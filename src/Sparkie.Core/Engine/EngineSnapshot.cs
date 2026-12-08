@@ -15,7 +15,9 @@ public sealed record DeviceSnapshot(
     double FramesPerSecond,
     double PacketsPerSecond);
 
-/// <summary>What the engine is doing, published a few times per second for previews.</summary>
+/// <summary>What the engine is doing, published many times per second for previews.</summary>
+/// <param name="Frame">A copy of the newest frame, or null when there is none or nobody is watching the preview.</param>
+/// <param name="CaptureNotice">Something about the picture worth knowing, such as protected video being blacked out.</param>
 public sealed record EngineSnapshot(
     ScreenFrame? Frame,
     RectN Content,
@@ -24,4 +26,5 @@ public sealed record EngineSnapshot(
     double LoopFps,
     double ProcessMilliseconds,
     string CaptureDescription,
-    string? CaptureError);
+    string? CaptureError,
+    string? CaptureNotice = null);

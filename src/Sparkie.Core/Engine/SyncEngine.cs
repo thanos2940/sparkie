@@ -10,14 +10,16 @@ using Sparkie.Core.Logging;
 namespace Sparkie.Core.Engine;
 
 /// <summary>
-/// The capture-to-lights loop. Runs on its own thread: grab a downscaled frame, average each device's zones,
-/// colour-correct and smooth, then hand the colours to each light's output (which sends on its own schedule).
-/// Layout and colour changes apply live; connection-level changes restart only the affected light.
+/// The capture-to-lights loop. Runs on its own thread: grab a downscaled frame, measure each device's zones in
+/// linear light, colour-correct and smooth, then hand the colours to each light's output (which sends on its own
+/// schedule). Layout and colour changes apply live; connection-level changes restart only the affected light.
 /// </summary>
 public sealed class SyncEngine : IAsyncDisposable
 {
     private const string Source = "Sync";
-    private static readonly TimeSpan SnapshotInterval = TimeSpan.FromMilliseconds(66);
+    /// <summary>About 30 previews a second while someone watches them, a few a second for status otherwise.</summary>
+    private static readonly TimeSpan SnapshotInterval = TimeSpan.FromMilliseconds(33);
+    private static readonly TimeSpan HiddenSnapshotInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly IScreenCaptureProvider _captures;
     private readonly LightOutputFactory _factory;
@@ -32,11 +34,13 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly List<Task> _pendingStops = [];
     private volatile Pipeline? _pipeline;
     private volatile bool _stopRequested;
+    private volatile bool _previewFrames = true;
     private Thread? _thread;
     private IDisposable? _timingPeriod;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
+    private string? _captureNotice;
 
     /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
     public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log, IPrecisionTiming? timing = null)
@@ -47,8 +51,18 @@ public sealed class SyncEngine : IAsyncDisposable
         _timing = timing;
     }
 
-    /// <summary>Raised on the engine thread roughly 15 times per second while running.</summary>
+    /// <summary>Raised on the engine thread about 30 times per second while running (4 while previews are off).</summary>
     public event Action<EngineSnapshot>? SnapshotReady;
+
+    /// <summary>
+    /// Whether snapshots carry a copy of the screen for previews. Turn it off while no preview is visible (the window
+    /// is in the tray) to skip the copies and send fewer snapshots.
+    /// </summary>
+    public bool PreviewFrames
+    {
+        get => _previewFrames;
+        set => _previewFrames = value;
+    }
 
     public bool IsRunning => _thread is not null;
 
@@ -232,6 +246,7 @@ public sealed class SyncEngine : IAsyncDisposable
         IScreenCapture? capture = null;
         CaptureSettings? activeSettings = null;
         ScreenFrame? last = null;
+        var sampler = new FrameSampler();
         var letterbox = new LetterboxDetector();
         var clock = Stopwatch.StartNew();
         var lastLoop = clock.Elapsed;
@@ -272,6 +287,8 @@ public sealed class SyncEngine : IAsyncDisposable
 
                 failures = 0;
                 _captureError = null;
+                _captureDescription = capture.Description;
+                _captureNotice = capture.Notice;
             }
             catch (Exception ex)
             {
@@ -295,12 +312,18 @@ public sealed class SyncEngine : IAsyncDisposable
 
             var content = last is not null && pipeline.Capture.LetterboxDetection ? letterbox.Update(last) : RectN.Full;
             var work = Stopwatch.StartNew();
+            if (last is not null)
+            {
+                // Measured once per new frame; every zone of every light then costs a few lookups.
+                sampler.Load(last);
+            }
+
             foreach (var slot in pipeline.Slots)
             {
                 TestPattern? test = _tests.TryGetValue(slot.DeviceId, out var p) ? p : null;
                 try
                 {
-                    slot.Process(last, content, pipeline.Color, dt, now.TotalSeconds, test);
+                    slot.Process(last is null ? null : sampler, content, pipeline.Color, dt, now.TotalSeconds, test);
                 }
                 catch (Exception ex)
                 {
@@ -314,7 +337,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _processMs = (_processMs * 0.9) + (work.Elapsed.TotalMilliseconds * 0.1);
             _loopRate.Add();
 
-            if (now - lastSnapshot >= SnapshotInterval)
+            if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
                 lastSnapshot = now;
                 PublishSnapshot(pipeline, last, content);
@@ -340,10 +363,14 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         var devices = pipeline.Slots.Select(s => s.Snapshot()).ToArray();
-        var copy = frame is null ? null : new ScreenFrame(frame.Width, frame.Height, (byte[])frame.Bgra.Clone(), frame.Sequence);
+
+        // Captures reuse their pixel buffers, so the preview gets its own copy (only while a preview is shown).
+        var copy = frame is null || !_previewFrames
+            ? null
+            : new ScreenFrame(frame.Width, frame.Height, (byte[])frame.Bgra.Clone(), frame.Sequence);
         try
         {
-            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError));
+            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice));
         }
         catch (Exception ex)
         {
@@ -362,11 +389,19 @@ public sealed class SyncEngine : IAsyncDisposable
     /// <summary>Per-light state owned by the engine thread (layout config is swapped atomically).</summary>
     private sealed class DeviceSlot
     {
+        /// <summary>
+        /// Colours that stop changing (a paused video, a still desktop) are passed on this many more times, in case a
+        /// Wi-Fi packet was lost, then left to each light's own keep-alive instead of being re-sent every frame.
+        /// </summary>
+        private const int UnchangedRepeats = 2;
+
         private readonly ColorProcessor _processor = new();
         private volatile SlotConfig _config;
         private Rgb[] _raw = [];
-        private Rgb[] _segments = [];
+        private LightSum[] _zoneLight = [];
         private Rgb[] _output = [];
+        private Rgb[] _submitted = [];
+        private int _repeats;
         private volatile Rgb[] _lastColors = [];
 
         private string? _movedKey;
@@ -414,7 +449,7 @@ public sealed class SyncEngine : IAsyncDisposable
         public void Update(DeviceConfig device) =>
             _config = new SlotConfig(device, LayoutBuilder.BuildZones(device.SegmentCount, device.Runs));
 
-        public void Process(ScreenFrame? frame, RectN content, ColorSettings color, double dt, double seconds, TestPattern? test)
+        public void Process(FrameSampler? frame, RectN content, ColorSettings color, double dt, double seconds, TestPattern? test)
         {
             var config = _config;
             var device = config.Device;
@@ -429,8 +464,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (test is TestPattern pattern)
             {
                 TestPatterns.Fill(pattern, _output, seconds);
-                Output.Submit(_output);
-                _lastColors = (Rgb[])_output.Clone();
+                Submit();
                 return;
             }
 
@@ -440,46 +474,60 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             var zones = config.Zones;
-            if (_segments.Length != zones.Length)
+            if (_zoneLight.Length != zones.Length)
             {
-                _segments = new Rgb[zones.Length];
+                _zoneLight = new LightSum[zones.Length];
             }
 
             for (var i = 0; i < zones.Length; i++)
             {
-                _segments[i] = zones[i] is RectN zone ? ZoneSampler.Average(frame, zone.Within(content)) : Rgb.Black;
+                _zoneLight[i] = zones[i] is RectN zone ? frame.Sum(zone.Within(content)) : default;
             }
 
             if (channels == 1 && zones.Length > 1)
             {
-                // Single-colour light: average every mapped zone.
-                int r = 0, g = 0, b = 0, n = 0;
-                for (var i = 0; i < zones.Length; i++)
+                // Single-colour light: all of its screen area mixed together, as one big zone would be.
+                var total = default(LightSum);
+                foreach (var light in _zoneLight)
                 {
-                    if (zones[i] is null)
-                    {
-                        continue;
-                    }
-
-                    r += _segments[i].R;
-                    g += _segments[i].G;
-                    b += _segments[i].B;
-                    n++;
+                    total += light;
                 }
 
-                _raw[0] = n == 0 ? Rgb.Black : new Rgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+                _raw[0] = total.Average;
             }
             else
             {
                 for (var i = 0; i < channels; i++)
                 {
-                    _raw[i] = i < _segments.Length ? _segments[i] : Rgb.Black;
+                    _raw[i] = i < _zoneLight.Length ? _zoneLight[i].Average : Rgb.Black;
                 }
             }
 
             _processor.Process(_raw, _output, color, device.ColorAdjust, dt);
+            Submit();
+        }
+
+        private void Submit()
+        {
+            if (_output.AsSpan().SequenceEqual(_submitted))
+            {
+                if (_repeats >= UnchangedRepeats)
+                {
+                    return;
+                }
+
+                _repeats++;
+            }
+            else
+            {
+                _repeats = 0;
+                _submitted = (Rgb[])_output.Clone();
+
+                // A new array each time, so snapshots taken on other threads never see a half-written one.
+                _lastColors = _submitted;
+            }
+
             Output.Submit(_output);
-            _lastColors = (Rgb[])_output.Clone();
         }
 
         public DeviceSnapshot Snapshot()

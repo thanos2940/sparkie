@@ -12,12 +12,14 @@ namespace Sparkie.Platform.Windows.Capture;
 internal sealed class GdiScreenCapture : IScreenCapture
 {
     private readonly WindowsMonitor _monitor;
+    private readonly string _description;
     private readonly int _width;
     private readonly int _height;
     private readonly IntPtr _memoryDc;
     private readonly IntPtr _bitmap;
     private readonly IntPtr _previous;
     private readonly IntPtr _bits;
+    private readonly byte[][] _buffers;
     private long _sequence;
     private bool _disposed;
 
@@ -26,6 +28,8 @@ internal sealed class GdiScreenCapture : IScreenCapture
         _monitor = monitor;
         _width = Math.Clamp(maxWidth, 16, Math.Max(16, monitor.Width));
         _height = Math.Max(1, (int)Math.Round(_width * monitor.Height / (double)monitor.Width));
+        _buffers = [new byte[_width * _height * 4], new byte[_width * _height * 4]];
+        _description = $"GDI · {Monitors.LabelOf(monitor)} · {monitor.Width}×{monitor.Height} → {_width}×{_height}";
 
         var screen = NativeMethods.GetDC(IntPtr.Zero);
         try
@@ -55,7 +59,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
     }
 
-    public string Description => $"GDI, {_monitor.DeviceName} ({_monitor.Width}x{_monitor.Height}) to {_width}x{_height}";
+    public string Description => _description;
 
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
@@ -74,7 +78,9 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
 
         NativeMethods.GdiFlush();
-        var pixels = new byte[_width * _height * 4];
+
+        // Two buffers in turn: the engine is still reading the previous frame while this one is written.
+        var pixels = _buffers[_sequence & 1];
         Marshal.Copy(_bits, pixels, 0, pixels.Length);
         return new ScreenFrame(_width, _height, pixels, ++_sequence);
     }

@@ -1,0 +1,148 @@
+using System.Runtime.InteropServices;
+
+namespace Sparkie.Platform.Windows.Capture;
+
+/// <summary>Reads the "SDR content brightness" Windows uses for a monitor in HDR mode (Settings, Display, HDR).</summary>
+internal static class DisplayConfig
+{
+    private const uint QdcOnlyActivePaths = 0x2;
+    private const int ErrorSuccess = 0;
+    private const int ErrorInsufficientBuffer = 122;
+    private const int GetSourceName = 1;
+    private const int GetSdrWhiteLevel = 11;
+
+    /// <summary>
+    /// SDR white for the monitor with GDI name <paramref name="gdiDeviceName"/> (such as \\.\DISPLAY1), in scRGB units
+    /// (1.0 is 80 nits), or null when Windows doesn't say (older Windows, or the monitor isn't found).
+    /// </summary>
+    public static float? TryGetSdrWhiteLevel(string gdiDeviceName)
+    {
+        try
+        {
+            foreach (var path in ActivePaths())
+            {
+                var source = new SourceDeviceName
+                {
+                    Header = new Header { Type = GetSourceName, Size = (uint)Marshal.SizeOf<SourceDeviceName>(), AdapterId = path.SourceAdapter, Id = path.SourceId },
+                };
+                if (DisplayConfigGetDeviceInfo(ref source) != ErrorSuccess ||
+                    !string.Equals(source.ViewGdiDeviceName, gdiDeviceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var white = new SdrWhiteLevel
+                {
+                    Header = new Header { Type = GetSdrWhiteLevel, Size = (uint)Marshal.SizeOf<SdrWhiteLevel>(), AdapterId = path.TargetAdapter, Id = path.TargetId },
+                };
+                if (DisplayConfigGetDeviceInfo(ref white) != ErrorSuccess || white.Level == 0)
+                {
+                    return null;
+                }
+
+                // Windows reports it in thousandths of 80 nits; its slider spans 80 to 480 nits.
+                return Math.Clamp(white.Level / 1000f, 0.5f, 12.5f);
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+
+        return null;
+    }
+
+    private static PathInfo[] ActivePaths()
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (GetDisplayConfigBufferSizes(QdcOnlyActivePaths, out var pathCount, out var modeCount) != ErrorSuccess)
+            {
+                return [];
+            }
+
+            var paths = new PathInfo[pathCount];
+            var modes = new ModeInfo[modeCount];
+            var status = QueryDisplayConfig(QdcOnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+            if (status == ErrorSuccess)
+            {
+                return paths[..(int)Math.Min(pathCount, (uint)paths.Length)];
+            }
+
+            if (status != ErrorInsufficientBuffer)
+            {
+                return [];
+            }
+        }
+
+        return [];
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] PathInfo[] paths, ref uint modeCount, [Out] ModeInfo[] modes, IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref SourceDeviceName request);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref SdrWhiteLevel request);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    /// <summary>DISPLAYCONFIG_PATH_INFO: only the ids are read.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 72)]
+    private struct PathInfo
+    {
+        [FieldOffset(0)]
+        public Luid SourceAdapter;
+
+        [FieldOffset(8)]
+        public uint SourceId;
+
+        [FieldOffset(20)]
+        public Luid TargetAdapter;
+
+        [FieldOffset(28)]
+        public uint TargetId;
+    }
+
+    /// <summary>DISPLAYCONFIG_MODE_INFO: room for Windows to write into; not read.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct ModeInfo
+    {
+        [FieldOffset(0)]
+        public uint InfoType;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Header
+    {
+        public int Type;
+        public uint Size;
+        public Luid AdapterId;
+        public uint Id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SourceDeviceName
+    {
+        public Header Header;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string ViewGdiDeviceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SdrWhiteLevel
+    {
+        public Header Header;
+        public uint Level;
+    }
+}

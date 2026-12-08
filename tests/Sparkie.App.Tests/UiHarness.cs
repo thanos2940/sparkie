@@ -123,6 +123,17 @@ public sealed class UiHarness : IAsyncDisposable
         return path;
     }
 
+    /// <summary>Scrolls the current page to the bottom, for screenshots of what is below the fold.</summary>
+    public void ScrollToEnd()
+    {
+        foreach (var scroller in Window.GetVisualDescendants().OfType<ScrollViewer>().Where(v => v.IsEffectivelyVisible))
+        {
+            scroller.ScrollToEnd();
+        }
+
+        Pump();
+    }
+
     public IEnumerable<string> VisibleTexts() =>
         Window.GetVisualDescendants().OfType<TextBlock>()
             .Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text))

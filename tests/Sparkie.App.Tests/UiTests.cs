@@ -66,10 +66,29 @@ public sealed class UiTests
             "The Wi-Fi light's device id should have been learned.");
 
         ui.ShowPage(AppPage.Sync);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.LightsSummary == "3 of 3 lights connected" && ui.Main.CaptureFacts.Count > 0, Timeout),
+            $"Status: '{ui.Main.SyncSummary}', capture facts: {string.Join(", ", ui.Main.CaptureFacts)}");
+        Assert.Contains("Syncing · 3 of 3 lights connected", ui.VisibleTexts());
+        Assert.Contains("Test pattern", ui.VisibleTexts());
         await Task.Delay(300);
         ui.Screenshot("sync-running");
+        ui.ScrollToEnd();
+        ui.Screenshot("sync-running-lights");
+
+        // Previews are only copied for the pages that show them.
+        Assert.True(ui.Host.Engine.PreviewFrames);
+        ui.ShowPage(AppPage.Settings);
+        Assert.False(ui.Host.Engine.PreviewFrames);
+
+        // A light's card on the Sync page opens it on the Lights page.
+        ui.ShowPage(AppPage.Sync);
+        ui.Main.OpenLightCommand.Execute(ui.Main.Devices[2]);
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.Same(ui.Main.Devices[2], ui.Main.LightsPage.SelectedDevice);
+
         ui.Main.LayoutPage.SelectedDevice = ui.Main.Devices[1];
         ui.ShowPage(AppPage.Layout);
+        Assert.True(ui.Host.Engine.PreviewFrames);
         ui.Screenshot("layout-running");
 
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Avalonia.Threading;
@@ -29,6 +30,9 @@ public sealed partial class MainViewModel : ObservableObject
     private static readonly TimeSpan ApplyDelay = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan SaveDelay = TimeSpan.FromSeconds(1);
 
+    /// <summary>Previews and colour strips follow every snapshot (about 30 a second); text changes 4 times a second so it stays readable.</summary>
+    private const long StatusIntervalMs = 250;
+
     private readonly DispatcherTimer _applyTimer;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _testStatusTimer;
@@ -39,8 +43,14 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _isSyncing;
     private bool _isBusy;
     private string? _notice;
-    private string _statsText = string.Empty;
+    private IReadOnlyList<string> _captureFacts = [];
+    private string _rateText = string.Empty;
     private string? _captureError;
+    private string? _captureNotice;
+    private string _lightsSummary = string.Empty;
+    private OutputState? _syncHealth;
+    private long _lastStatusUpdate = -StatusIntervalMs;
+    private bool _showZones = true;
     private DeviceViewModel? _testingDevice;
     private string? _testDescription;
     private bool _isWindowVisible = true;
@@ -81,6 +91,7 @@ public sealed partial class MainViewModel : ObservableObject
         Notice = host.ConfigProblem ?? host.LanProblem;
         CurrentPage = Devices.Count == 0 ? AppPage.Lights : AppPage.Sync;
         RebuildLayers();
+        UpdatePreviewDemand();
     }
 
     public AppHost Host { get; }
@@ -114,6 +125,7 @@ public sealed partial class MainViewModel : ObservableObject
 
                 OnPropertyChanged(nameof(CurrentPageIndex));
                 OnPropertyChanged(nameof(CurrentPageViewModel));
+                UpdatePreviewDemand();
             }
         }
     }
@@ -149,6 +161,7 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(SyncButtonText));
                 OnPropertyChanged(nameof(SyncStateText));
+                UpdateSyncSummary();
             }
         }
     }
@@ -178,10 +191,69 @@ public sealed partial class MainViewModel : ObservableObject
 
     public bool HasNotice => !string.IsNullOrEmpty(Notice);
 
-    public string StatsText
+    /// <summary>
+    /// What is being captured, as short facts for the preview's chips: method, display, resolution and HDR, then
+    /// the loop rate. Empty when not syncing.
+    /// </summary>
+    public IReadOnlyList<string> CaptureFacts
     {
-        get => _statsText;
-        private set => SetProperty(ref _statsText, value);
+        get => _captureFacts;
+        private set => SetProperty(ref _captureFacts, value);
+    }
+
+    /// <summary>
+    /// How often light colours are worked out, how often the screen delivered a new picture (a still screen sends
+    /// few) and how long the colour work takes per frame.
+    /// </summary>
+    public string RateText
+    {
+        get => _rateText;
+        private set => SetProperty(ref _rateText, value);
+    }
+
+    /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
+    public string? CaptureNotice
+    {
+        get => _captureNotice;
+        private set
+        {
+            if (SetProperty(ref _captureNotice, value))
+            {
+                OnPropertyChanged(nameof(HasCaptureNotice));
+            }
+        }
+    }
+
+    public bool HasCaptureNotice => !string.IsNullOrEmpty(CaptureNotice);
+
+    /// <summary>"Syncing · 2 of 3 lights connected" or "Not syncing", for the status pill.</summary>
+    public string SyncSummary => IsSyncing ? $"Syncing · {LightsSummary}" : "Not syncing";
+
+    /// <summary>"2 of 3 lights connected" while syncing.</summary>
+    public string LightsSummary
+    {
+        get => _lightsSummary;
+        private set
+        {
+            if (SetProperty(ref _lightsSummary, value))
+            {
+                OnPropertyChanged(nameof(SyncSummary));
+            }
+        }
+    }
+
+    /// <summary>The status pill's colour: Running when every light is connected, Connecting while some aren't, null when idle.</summary>
+    public OutputState? SyncHealth
+    {
+        get => _syncHealth;
+        private set => SetProperty(ref _syncHealth, value);
+    }
+
+    /// <summary>Draw each light's zones over the live preview (off shows the captured picture alone).</summary>
+    public bool ShowZones
+    {
+        get => _showZones;
+        set => SetProperty(ref _showZones, value);
     }
 
     public string? CaptureError
@@ -214,7 +286,13 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsWindowVisible
     {
         get => _isWindowVisible;
-        set => SetProperty(ref _isWindowVisible, value);
+        set
+        {
+            if (SetProperty(ref _isWindowVisible, value))
+            {
+                UpdatePreviewDemand();
+            }
+        }
     }
 
     public event Action? SyncStateChanged;
@@ -227,6 +305,19 @@ public sealed partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private void Navigate(AppPage page) => CurrentPage = page;
+
+    /// <summary>Opens a light's settings on the Lights page.</summary>
+    [RelayCommand]
+    private void OpenLight(DeviceViewModel? device)
+    {
+        if (device is null)
+        {
+            return;
+        }
+
+        LightsPage.SelectedDevice = device;
+        CurrentPage = AppPage.Lights;
+    }
 
     public async Task StartSyncAsync()
     {
@@ -246,6 +337,9 @@ public sealed partial class MainViewModel : ObservableObject
                 device.ClearRuntime(!device.Enabled ? "Turned off in Sparkie"
                     : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address" : "Starting...");
             }
+
+            _lastStatusUpdate = -StatusIntervalMs;
+            UpdateSyncSummary();
 
             if (!Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)))
             {
@@ -283,8 +377,10 @@ public sealed partial class MainViewModel : ObservableObject
             IsBusy = false;
             TestingDevice = null;
             TestDescription = null;
-            StatsText = string.Empty;
+            CaptureFacts = [];
+            RateText = string.Empty;
             CaptureError = null;
+            CaptureNotice = null;
             Preview.Frame = null;
             Preview.Content = RectN.Full;
             foreach (var device in Devices)
@@ -293,6 +389,7 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             RebuildLayers();
+            UpdateSyncSummary();
         }
 
         SyncStateChanged?.Invoke();
@@ -501,27 +598,86 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        var now = Environment.TickCount64;
+        var statusDue = now - _lastStatusUpdate >= StatusIntervalMs;
+        if (statusDue)
+        {
+            _lastStatusUpdate = now;
+        }
+
         var byId = snapshot.Devices.ToDictionary(d => d.DeviceId);
         foreach (var device in Devices)
         {
             if (byId.TryGetValue(device.Id, out var state))
             {
-                device.ApplyRuntime(state);
+                if (statusDue)
+                {
+                    device.ApplyRuntime(state);
+                }
+                else
+                {
+                    device.ApplyColors(state.Colors);
+                }
             }
         }
 
-        CaptureError = snapshot.CaptureError;
-        StatsText = snapshot.CaptureError is null
-            ? $"{snapshot.CaptureDescription} · capture {snapshot.CaptureFps:0} fps · processing {snapshot.ProcessMilliseconds:0.0} ms"
-            : string.Empty;
+        if (statusDue)
+        {
+            CaptureError = snapshot.CaptureError;
+            CaptureNotice = snapshot.CaptureError is null ? snapshot.CaptureNotice : null;
+            var facts = snapshot.CaptureError is null ? SplitFacts(snapshot.CaptureDescription) : [];
+            if (!facts.SequenceEqual(CaptureFacts))
+            {
+                CaptureFacts = facts;
+            }
+
+            RateText = snapshot.CaptureError is null
+                ? string.Create(CultureInfo.InvariantCulture, $"Lights {snapshot.LoopFps:0} fps · screen {snapshot.CaptureFps:0} fps · {snapshot.ProcessMilliseconds:0.0} ms per frame")
+                : string.Empty;
+            UpdateSyncSummary();
+        }
 
         if (IsWindowVisible)
         {
-            Preview.Frame = snapshot.Frame;
+            // Frames only come while a preview is on screen; keep the last one rather than blanking it.
+            if (snapshot.Frame is not null || snapshot.CaptureError is not null)
+            {
+                Preview.Frame = snapshot.Frame;
+            }
+
             Preview.Content = snapshot.Content;
             RebuildLayers(byId);
         }
     }
+
+    /// <summary>Capture descriptions list their facts separated by " · ".</summary>
+    private static string[] SplitFacts(string description) =>
+        description.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private void UpdateSyncSummary()
+    {
+        if (!IsSyncing)
+        {
+            LightsSummary = string.Empty;
+            SyncHealth = null;
+            OnPropertyChanged(nameof(SyncSummary));
+            return;
+        }
+
+        var active = Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
+        var running = active.Count(d => d.State == OutputState.Running);
+        LightsSummary = active.Count == 0
+            ? "no lights to send to"
+            : $"{running} of {active.Count} {(active.Count == 1 ? "light" : "lights")} connected";
+        SyncHealth = active.Count > 0 && running == active.Count ? OutputState.Running
+            : running == 0 && active.Count > 0 && active.All(d => d.State == OutputState.Unavailable) ? OutputState.Unavailable
+            : OutputState.Connecting;
+        OnPropertyChanged(nameof(SyncSummary));
+    }
+
+    /// <summary>Screen copies are only made for the pages that show them (Sync and Layout) while the window is open.</summary>
+    private void UpdatePreviewDemand() =>
+        Host.Engine.PreviewFrames = IsWindowVisible && CurrentPage is AppPage.Sync or AppPage.Layout;
 
     private void RebuildLayers(IReadOnlyDictionary<string, DeviceSnapshot>? runtime = null)
     {

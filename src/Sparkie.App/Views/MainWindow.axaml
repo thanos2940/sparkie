@@ -26,11 +26,13 @@
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Bottom" Spacing="12">
-          <StackPanel Orientation="Horizontal" Spacing="8" Margin="6,0,0,0">
-            <Ellipse Width="9" Height="9" VerticalAlignment="Center"
-                     Fill="{Binding IsSyncing, Converter={x:Static c:Converters.SyncBrush}}" />
-            <TextBlock Text="{Binding SyncStateText}" Classes="caption" />
-          </StackPanel>
+          <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" Margin="6,0,0,0">
+            <Ellipse Width="9" Height="9" Margin="0,0,8,0" VerticalAlignment="Center"
+                     Fill="{Binding SyncHealth, Converter={x:Static c:Converters.StateBrush}}" />
+            <TextBlock Grid.Column="1" Text="{Binding SyncStateText}" Classes="caption" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding LightsSummary}" Classes="caption" Margin="0,2,0,0"
+                       IsVisible="{Binding LightsSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </Grid>
           <Button Classes="sync" Classes.accent="{Binding !IsSyncing}" Command="{Binding ToggleSyncCommand}"
                   IsEnabled="{Binding !IsBusy}" ToolTip.Tip="Start or stop sending screen colours to your lights">
             <StackPanel Orientation="Horizontal" Spacing="8">

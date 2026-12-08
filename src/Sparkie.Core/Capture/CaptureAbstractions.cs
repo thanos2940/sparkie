@@ -44,11 +44,20 @@ public sealed class CaptureSettings
 
 public interface IScreenCapture : IDisposable
 {
+    /// <summary>
+    /// What is captured and how, as short facts separated by " · " (method, display, resolution, HDR). It can
+    /// change once frames arrive, for example when HDR is detected.
+    /// </summary>
     string Description { get; }
+
+    /// <summary>Something about the picture the user should know (such as protected video being blacked out), or null.</summary>
+    string? Notice => null;
 
     /// <summary>
     /// Returns a new frame, or null when the screen did not change within <paramref name="timeoutMs"/>
     /// (the caller keeps using the previous frame). Throws if the capture is lost and must be recreated.
+    /// Captures reuse pixel buffers to spare the garbage collector: a frame stays valid while it is the newest or
+    /// second-newest frame returned, so copy its pixels to keep them longer.
     /// </summary>
     ScreenFrame? CaptureFrame(int timeoutMs);
 }

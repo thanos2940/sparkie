@@ -33,7 +33,11 @@ public interface ILightOutput : IAsyncDisposable
 
     void Start();
 
-    /// <summary>Queues colours for the light (one per segment). Never blocks; newer frames replace older ones.</summary>
+    /// <summary>
+    /// Queues colours for the light (one per segment). Never blocks; newer frames replace older ones. Colours that
+    /// stay the same are not submitted again and again: outputs refresh the light themselves (keep-alives) and must
+    /// start a new connection with the last colours submitted.
+    /// </summary>
     void Submit(ReadOnlySpan<Rgb> colors);
 
     /// <summary>
@@ -284,24 +288,42 @@ public abstract class LightOutputBase : ILightOutput
         }
     }
 
-    /// <summary>Reduces several segment colours to one (for single-colour modes).</summary>
+    /// <summary>Mixes several segment colours into one (for single-colour modes), in linear light like the screen sampling.</summary>
     protected static Rgb Average(ReadOnlySpan<Rgb> colors)
     {
-        if (colors.IsEmpty)
+        switch (colors.Length)
         {
-            return Rgb.Black;
+            case 0:
+                return Rgb.Black;
+            case 1:
+                return colors[0];
         }
 
-        int r = 0, g = 0, b = 0;
+        double r = 0, g = 0, b = 0;
         foreach (var c in colors)
         {
-            r += c.R;
-            g += c.G;
-            b += c.B;
+            r += Srgb.ToLinear(c.R);
+            g += Srgb.ToLinear(c.G);
+            b += Srgb.ToLinear(c.B);
         }
 
         var n = colors.Length;
-        return new Rgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+        return new Rgb(Srgb.FromLinear(r / n), Srgb.FromLinear(g / n), Srgb.FromLinear(b / n));
+    }
+
+    /// <summary>
+    /// Hands the newest colours to a session that is just starting. The engine stops re-submitting colours that
+    /// don't change, so without this a light that reconnects during a still scene would wait for the next change.
+    /// </summary>
+    private void OfferLatestFrame()
+    {
+        lock (_frameGate)
+        {
+            if (_pending.Length > 0)
+            {
+                _hasPending = true;
+            }
+        }
     }
 
     private async Task RunWithRetriesAsync(CancellationToken ct)
@@ -313,6 +335,7 @@ public abstract class LightOutputBase : ILightOutput
             try
             {
                 SetState(OutputState.Connecting, "Connecting...");
+                OfferLatestFrame();
                 await RunSessionAsync(ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
                 {

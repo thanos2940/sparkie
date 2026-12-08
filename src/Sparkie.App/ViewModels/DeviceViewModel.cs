@@ -14,6 +14,7 @@ public sealed class DeviceViewModel : ObservableObject
     private string _statusText = "Not syncing";
     private string _rateText = string.Empty;
     private IReadOnlyList<Rgb> _colors = [];
+    private long _runningSince;
 
     public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed)
     {
@@ -228,13 +229,26 @@ public sealed class DeviceViewModel : ObservableObject
 
     public void ApplyRuntime(DeviceSnapshot snapshot)
     {
+        var now = Environment.TickCount64;
+        if (snapshot.State == OutputState.Running && State != OutputState.Running)
+        {
+            _runningSince = now;
+        }
+
         State = snapshot.State;
         StatusText = snapshot.Status;
-        RateText = snapshot.State == OutputState.Running
-            ? $"{snapshot.FramesPerSecond:0} fps · {snapshot.PacketsPerSecond:0} packets/s"
+        RateText = snapshot.State != OutputState.Running ? string.Empty
+            : snapshot.FramesPerSecond >= 1 ? $"{snapshot.FramesPerSecond:0} fps · {snapshot.PacketsPerSecond:0} packets/s"
+
+            // Colours that don't change aren't sent again (only kept alive), so a still screen is quiet, not stuck.
+            // Rates need a second to settle after connecting, so say nothing until then.
+            : now - _runningSince >= 2000 ? "Up to date: nothing new to send"
             : string.Empty;
         Colors = snapshot.Colors;
     }
+
+    /// <summary>Just the colours, for updates between status refreshes.</summary>
+    public void ApplyColors(IReadOnlyList<Rgb> colors) => Colors = colors;
 
     public void ApplyRuntime(OutputState state, string status)
     {

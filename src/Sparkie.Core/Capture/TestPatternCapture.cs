@@ -16,6 +16,7 @@ public sealed class TestPatternCapture : IScreenCapture
     private readonly int _width;
     private readonly int _height;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly byte[][] _buffers;
     private long _sequence;
 
     public TestPatternCapture(TestPatternKind kind, int width = 160, int height = 90)
@@ -23,9 +24,10 @@ public sealed class TestPatternCapture : IScreenCapture
         _kind = kind;
         _width = width;
         _height = height;
+        _buffers = [new byte[width * height * 4], new byte[width * height * 4]];
     }
 
-    public string Description => _kind == TestPatternKind.Edges ? "Test pattern: edges" : "Test pattern: rainbow";
+    public string Description => _kind == TestPatternKind.Edges ? "Test pattern · coloured edges" : "Test pattern · rainbow";
 
     /// <summary>Overrides the clock (seconds) for deterministic tests.</summary>
     public double? FixedTime { get; set; }
@@ -33,7 +35,7 @@ public sealed class TestPatternCapture : IScreenCapture
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
         var t = FixedTime ?? _clock.Elapsed.TotalSeconds;
-        var pixels = new byte[_width * _height * 4];
+        var pixels = _buffers[_sequence & 1];
         if (_kind == TestPatternKind.Edges)
         {
             RenderEdges(pixels, t);

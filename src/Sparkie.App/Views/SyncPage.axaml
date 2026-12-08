@@ -6,25 +6,88 @@
              x:DataType="vm:SyncPageViewModel">
   <ScrollViewer>
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
-      <StackPanel Spacing="4">
-        <TextBlock Classes="h1" Text="Screen sync" />
-        <TextBlock Classes="muted" Text="Each light shows the colours from the part of the screen it sits next to." />
-      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Classes="h1" Text="Screen sync" />
+          <TextBlock Classes="muted" Text="Each light shows the colours from the part of the screen it sits next to." />
+        </StackPanel>
+        <Border Grid.Column="1" Classes="pill" VerticalAlignment="Top" Margin="16,4,0,0">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                     Fill="{Binding Main.SyncHealth, Converter={x:Static c:Converters.StateBrush}}" />
+            <TextBlock Text="{Binding Main.SyncSummary}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </Grid>
 
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <Grid ColumnDefinitions="Auto,*">
+      <Border Classes="card" Padding="20,16,20,18">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="Auto,*,Auto">
             <TextBlock Classes="h2" Text="Live preview" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Classes="caption" Text="{Binding Main.StatsText}" HorizontalAlignment="Right"
-                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="16,0,0,0" />
+            <ToggleSwitch Grid.Column="2" IsChecked="{Binding Main.ShowZones}" OnContent="Zones" OffContent="Zones"
+                          VerticalAlignment="Center" ToolTip.Tip="Show where each light takes its colours from, or just the captured picture" />
           </Grid>
-          <c:ScreenPreview MaxHeight="460" Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
+          <c:ScreenPreview MaxHeight="500" ShowGlow="True" ShowZones="{Binding Main.ShowZones}"
+                           Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
                            Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" />
+          <ItemsControl ItemsSource="{Binding Main.CaptureFacts}" IsVisible="{Binding Main.IsSyncing}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel HorizontalAlignment="Center" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <Border Classes="chip">
+                  <TextBlock Text="{Binding}" />
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Classes="caption" HorizontalAlignment="Center" Text="{Binding Main.RateText}"
+                     IsVisible="{Binding Main.RateText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                     ToolTip.Tip="How often the lights' colours are worked out, how often the screen showed something new (a still screen sends few frames), and the time the colour work takes" />
           <TextBlock Classes="error" TextWrapping="Wrap" Text="{Binding Main.CaptureError, StringFormat='Screen capture problem: {0}'}"
                      IsVisible="{Binding Main.HasCaptureError}" />
-          <TextBlock Classes="caption" IsVisible="{Binding !Main.IsSyncing}"
+          <TextBlock Classes="warning" TextWrapping="Wrap" Text="{Binding Main.CaptureNotice}" IsVisible="{Binding Main.HasCaptureNotice}" />
+          <TextBlock Classes="caption" HorizontalAlignment="Center" IsVisible="{Binding !Main.IsSyncing}"
                      Text="Press Start sync to capture the screen. Until then the zones are shown in rainbow order, red at each light's first segment." />
         </StackPanel>
+      </Border>
+
+      <Border Classes="card" Padding="20,14,20,10">
+        <Grid ColumnDefinitions="*,24,*,24,*" RowDefinitions="Auto,Auto">
+          <Grid Grid.ColumnSpan="5" ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+            <TextBlock Classes="h2" Text="Quick adjustments" VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="14">
+              <ToggleSwitch IsChecked="{Binding Main.SettingsPage.LetterboxDetection}" OnContent="Ignore black bars" OffContent="Ignore black bars"
+                            ToolTip.Tip="Movies with black bars above and below keep the top and bottom lights lit" />
+              <Button Classes="link" Content="More colour settings" VerticalAlignment="Center"
+                      Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}" />
+            </StackPanel>
+          </Grid>
+          <StackPanel Grid.Row="1" Grid.Column="0">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="label" Text="Brightness" />
+              <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+            </Grid>
+            <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}" />
+          </StackPanel>
+          <StackPanel Grid.Row="1" Grid.Column="2">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="label" Text="Saturation" />
+              <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.Saturation, Converter={x:Static c:Converters.Decimal2}}" />
+            </Grid>
+            <Slider Minimum="0.5" Maximum="2" Value="{Binding Main.SettingsPage.Saturation}" />
+          </StackPanel>
+          <StackPanel Grid.Row="1" Grid.Column="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="label" Text="Smoothing" />
+              <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
+            </Grid>
+            <Slider Minimum="0" Maximum="500" Value="{Binding Main.SettingsPage.SmoothingMs}" />
+          </StackPanel>
+        </Grid>
       </Border>
 
       <Grid ColumnDefinitions="*,Auto">
@@ -48,7 +111,9 @@
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:DeviceViewModel">
-            <Border Classes="card" Width="292" Margin="0,0,14,14" Padding="16">
+            <Button Classes="lightCard" Width="292" Margin="0,0,14,14"
+                    Command="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).Main.OpenLightCommand}" CommandParameter="{Binding}"
+                    ToolTip.Tip="Open this light's settings">
               <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="Auto,*,Auto">
                   <Ellipse Width="9" Height="9" Margin="0,0,9,0" VerticalAlignment="Center"
@@ -59,11 +124,11 @@
                   </Border>
                 </Grid>
                 <TextBlock Classes="caption" Text="{Binding Subtitle}" />
-                <c:ColorStrip Colors="{Binding Colors}" Height="14" />
-                <TextBlock Classes="caption" Text="{Binding StatusText}" />
+                <c:ColorStrip Colors="{Binding Colors}" Height="18" />
+                <TextBlock Classes="caption" Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                 <TextBlock Classes="caption" Text="{Binding RateText}" IsVisible="{Binding RateText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
               </StackPanel>
-            </Border>
+            </Button>
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>

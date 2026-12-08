@@ -71,22 +71,158 @@ public class ColorProcessorTests
     }
 }
 
-public class ZoneSamplerTests
+public class FrameSamplerTests
 {
     [Fact]
-    public void Average_OfHalves()
+    public void Average_OfHalves_MixesInLinearLight()
     {
         var frame = Frames.Split(16, 8, new Rgb(255, 0, 0), new Rgb(0, 0, 255));
-        Assert.Equal(new Rgb(255, 0, 0), ZoneSampler.Average(frame, new RectN(0, 0, 0.5, 1)));
-        Assert.Equal(new Rgb(0, 0, 255), ZoneSampler.Average(frame, new RectN(0.5, 0, 0.5, 1)));
-        Assert.Equal(new Rgb(128, 0, 128), ZoneSampler.Average(frame, RectN.Full));
+        Assert.Equal(new Rgb(255, 0, 0), Average(frame, new RectN(0, 0, 0.5, 1)));
+        Assert.Equal(new Rgb(0, 0, 255), Average(frame, new RectN(0.5, 0, 0.5, 1)));
+
+        // Half the light of each is 188 in sRGB; averaging the stored values would give a too-dark 128.
+        Assert.Equal(new Rgb(188, 0, 188), Average(frame, RectN.Full));
     }
 
     [Fact]
     public void TinyZone_StillSamplesOnePixel()
     {
         var frame = Frames.Split(16, 8, new Rgb(255, 0, 0), new Rgb(0, 0, 255));
-        Assert.Equal(new Rgb(0, 0, 255), ZoneSampler.Average(frame, new RectN(0.99, 0.5, 0.0001, 0.0001)));
+        Assert.Equal(new Rgb(0, 0, 255), Average(frame, new RectN(0.99, 0.5, 0.0001, 0.0001)));
+        Assert.Equal(new Rgb(255, 0, 0), Average(frame, new RectN(-0.5, 0.5, 0, 0)));
+    }
+
+    [Fact]
+    public void UniformArea_KeepsItsExactColour()
+    {
+        var c = new Rgb(37, 150, 220);
+        var frame = Frames.Solid(10, 6, c);
+        Assert.Equal(c, Average(frame, new RectN(0.13, 0.27, 0.41, 0.33)));
+        Assert.Equal(c, Average(frame, RectN.Full));
+    }
+
+    [Fact]
+    public void PartlyCoveredPixels_CountByTheAreaCovered()
+    {
+        // Black, white, black, black.
+        var frame = Frames.Build(4, 1, (x, _) => x == 1 ? Rgb.White : Rgb.Black);
+        Assert.Equal(Rgb.White, Average(frame, new RectN(0.25, 0, 0.25, 1)));
+
+        // Half of pixel 0 and half of pixel 1: half the light of white.
+        Assert.Equal(new Rgb(188, 188, 188), Average(frame, new RectN(0.125, 0, 0.25, 1)));
+
+        // The last quarter of pixel 1 and three quarters of pixel 2.
+        Assert.Equal(Srgb.FromLinear(0.25), Average(frame, new RectN(1.75 / 4, 0, 0.25, 1)).R);
+    }
+
+    [Fact]
+    public void ZoneSlidingByFractionsOfAPixel_BrightensSmoothly()
+    {
+        var frame = Frames.Build(8, 2, (x, _) => x >= 4 ? Rgb.White : Rgb.Black);
+        var sampler = Load(frame);
+        for (var step = 0; step <= 10; step++)
+        {
+            // A one-pixel-wide zone moving from pixel 3 (black) onto pixel 4 (white) in tenths of a pixel.
+            var light = sampler.Sum(new RectN((3 + (step / 10.0)) / 8, 0, 1 / 8.0, 1));
+            Assert.Equal(step / 10.0, light.R / light.Area, 9);
+        }
+    }
+
+    [Fact]
+    public void LightOfNeighbouringZones_AddsUpToTheirUnion()
+    {
+        var frame = Frames.Build(16, 9, (x, y) => Rgb.FromHsv(x / 16.0, 1, (y + 1) / 9.0));
+        var sampler = Load(frame);
+        var both = sampler.Sum(new RectN(0.1, 0.2, 0.55, 0.5));
+        var sum = sampler.Sum(new RectN(0.1, 0.2, 0.3, 0.5)) + sampler.Sum(new RectN(0.4, 0.2, 0.25, 0.5));
+        Assert.Equal(both.R, sum.R, 9);
+        Assert.Equal(both.G, sum.G, 9);
+        Assert.Equal(both.B, sum.B, 9);
+        Assert.Equal(both.Area, sum.Area, 9);
+    }
+
+    [Fact]
+    public void LoadingANewFrame_ReplacesTheOldOne()
+    {
+        var sampler = Load(Frames.Solid(12, 7, new Rgb(250, 10, 10)));
+        sampler.Load(Frames.Split(12, 7, new Rgb(0, 200, 0), new Rgb(0, 0, 90)));
+        Assert.Equal(new Rgb(0, 200, 0), sampler.Average(new RectN(0, 0, 0.5, 1)));
+        Assert.Equal(new Rgb(0, 0, 90), sampler.Average(new RectN(0.5, 0, 0.5, 1)));
+    }
+
+    private static FrameSampler Load(ScreenFrame frame)
+    {
+        var sampler = new FrameSampler();
+        sampler.Load(frame);
+        return sampler;
+    }
+
+    private static Rgb Average(ScreenFrame frame, RectN zone) => Load(frame).Average(zone);
+}
+
+public class SrgbTests
+{
+    [Fact]
+    public void EveryByte_SurvivesARoundTripThroughLinearLight()
+    {
+        for (var i = 0; i < 256; i++)
+        {
+            Assert.Equal((byte)i, Srgb.FromLinear(Srgb.ToLinear((byte)i)));
+            Assert.Equal((byte)i, Srgb.FromLinearFast((float)Srgb.ToLinear((byte)i)));
+        }
+    }
+
+    [Fact]
+    public void OutOfRangeValues_AreClamped()
+    {
+        Assert.Equal(0, Srgb.FromLinear(-1));
+        Assert.Equal(0, Srgb.FromLinear(double.NaN));
+        Assert.Equal(255, Srgb.FromLinear(3));
+        Assert.Equal(0, Srgb.FromLinearFast(float.NaN));
+        Assert.Equal(255, Srgb.FromLinearFast(7f));
+    }
+}
+
+public class ScRgbTests
+{
+    private const float SdrWhite = 3f; // 240 nits
+
+    [Fact]
+    public void SdrWhite_BecomesFullWhite_AndMidGreyKeepsItsSdrValue()
+    {
+        Assert.Equal(new Rgb(255, 255, 255), Convert(SdrWhite, SdrWhite, SdrWhite));
+
+        // Half of SDR white is 188 in SDR, so it must be 188 here too (not clipped or washed out).
+        Assert.Equal(new Rgb(188, 188, 188), Convert(SdrWhite / 2, SdrWhite / 2, SdrWhite / 2));
+        Assert.Equal(Rgb.Black, Convert(0, 0, 0));
+    }
+
+    [Fact]
+    public void BrightHighlights_KeepTheirHue()
+    {
+        // Twice as bright as SDR white, orange: scaled down to fit, not clipped towards yellow-white.
+        Assert.Equal(new Rgb(255, 188, 0), Convert(2 * SdrWhite, SdrWhite, 0));
+    }
+
+    [Fact]
+    public void ColoursOutsideSrgb_AreClipped()
+    {
+        Assert.Equal(new Rgb(0, 255, 0), Convert(-0.2f, SdrWhite, -0.1f));
+    }
+
+    [Fact]
+    public void Alpha_IsOpaque()
+    {
+        var bgra = new byte[4];
+        ScRgb.ToBgra([(Half)0.5f, (Half)0.5f, (Half)0.5f, (Half)0f], bgra, SdrWhite);
+        Assert.Equal(255, bgra[3]);
+    }
+
+    private static Rgb Convert(float r, float g, float b)
+    {
+        var bgra = new byte[4];
+        ScRgb.ToBgra([(Half)r, (Half)g, (Half)b, (Half)1f], bgra, SdrWhite);
+        return new Rgb(bgra[2], bgra[1], bgra[0]);
     }
 }
 

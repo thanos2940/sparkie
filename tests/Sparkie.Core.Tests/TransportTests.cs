@@ -269,6 +269,51 @@ public sealed class EngineTests : IDisposable
     }
 
     [Fact]
+    public async Task StillScreen_IsNotResentEveryFrame_ButKeptAlive()
+    {
+        var config = TwoSegmentConfig();
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+        await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(5));
+
+        // The engine runs at 30 fps. Unchanged colours go out a couple more times, then only the light's 1 s keep-alive.
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        var before = _light.RazerFrames.Count;
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.InRange(_light.RazerFrames.Count - before, 1, 4);
+    }
+
+    [Fact]
+    public async Task ChangingScreen_IsSentEveryFrame()
+    {
+        var config = TwoSegmentConfig();
+        await using var engine = new SyncEngine(new SplitScreenProvider { Alternate = true }, new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+        await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(5));
+        var before = _light.RazerFrames.Count;
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        Assert.True(_light.RazerFrames.Count - before >= 15, $"only {_light.RazerFrames.Count - before} frames in a second");
+    }
+
+    [Fact]
+    public async Task Snapshots_CarryFramesOnlyWhilePreviewsAreWanted()
+    {
+        var config = TwoSegmentConfig();
+        config.Devices.Clear();
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        EngineSnapshot? latest = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latest, s);
+        engine.PreviewFrames = false;
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref latest) is not null, 3000));
+        Assert.Null(Volatile.Read(ref latest)!.Frame);
+
+        engine.PreviewFrames = true;
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref latest)?.Frame is not null, 3000));
+        Assert.Equal("split", Volatile.Read(ref latest)!.CaptureDescription);
+    }
+
+    [Fact]
     public async Task BluetoothDeviceWithoutPlatform_IsReportedUnavailable()
     {
         var config = new AppConfig();
@@ -285,23 +330,87 @@ public sealed class EngineTests : IDisposable
         _light.Dispose();
     }
 
+    private static AppConfig TwoSegmentConfig()
+    {
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Capture.TargetFps = 30;
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0 };
+        config.Devices.Add(new DeviceConfig
+        {
+            Name = "Bar",
+            Address = "127.0.0.1",
+            SegmentCount = 2,
+            RazerStartDelayMs = 0,
+            MaxFps = 60,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+        return config;
+    }
+
     private sealed class SplitScreenProvider : IScreenCaptureProvider
     {
+        /// <summary>Swap the halves every frame, so the colours never settle.</summary>
+        public bool Alternate { get; init; }
+
         public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
 
         public IReadOnlyList<MonitorDescriptor> GetMonitors() => [];
 
-        public IScreenCapture Create(CaptureSettings settings) => new Capture();
+        public IScreenCapture Create(CaptureSettings settings) => new Capture(Alternate);
 
-        private sealed class Capture : IScreenCapture
+        private sealed class Capture(bool alternate) : IScreenCapture
         {
+            private int _count;
+
             public string Description => "split";
 
-            public ScreenFrame? CaptureFrame(int timeoutMs) => Frames.Split(32, 18, new Rgb(255, 0, 0), new Rgb(0, 0, 255));
+            public ScreenFrame? CaptureFrame(int timeoutMs) => alternate && (++_count & 1) == 0
+                ? Frames.Split(32, 18, new Rgb(0, 0, 255), new Rgb(255, 0, 0))
+                : Frames.Split(32, 18, new Rgb(255, 0, 0), new Rgb(0, 0, 255));
 
             public void Dispose()
             {
             }
+        }
+    }
+}
+
+public class LightOutputBaseTests
+{
+    [Fact]
+    public async Task Reconnect_StartsWithTheLastColours_WithoutANewSubmit()
+    {
+        await using var output = new DroppingOutput(new DeviceConfig { Name = "Flaky" });
+        output.Start();
+        output.Submit([new Rgb(12, 34, 56)]);
+
+        // The first session takes the colours and drops; the next one must get them again, though nothing new arrived.
+        Assert.True(SpinWait.SpinUntil(() => output.Received.Count >= 2, 5000), $"sessions got {output.Received.Count} frame(s)");
+        Assert.All(output.Received, f => Assert.Equal(new Rgb(12, 34, 56), Assert.Single(f)));
+    }
+
+    private sealed class DroppingOutput(DeviceConfig device) : LightOutputBase(device, NullLog.Instance)
+    {
+        private int _sessions;
+
+        public System.Collections.Concurrent.ConcurrentQueue<Rgb[]> Received { get; } = new();
+
+        protected override async Task RunSessionAsync(CancellationToken ct)
+        {
+            var session = Interlocked.Increment(ref _sessions);
+            var frame = Array.Empty<Rgb>();
+            if (await WaitForFrameAsync(TimeSpan.FromSeconds(3), ct) && TryTakeFrame(ref frame))
+            {
+                Received.Enqueue(frame);
+            }
+
+            if (session == 1)
+            {
+                throw new IOException("Connection dropped");
+            }
+
+            await Task.Delay(Timeout.Infinite, ct);
         }
     }
 }

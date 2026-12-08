@@ -34,6 +34,13 @@ internal static class Monitors
         return result.OrderByDescending(m => m.IsPrimary).ThenBy(m => m.Left).ThenBy(m => m.Top).ToList();
     }
 
+    /// <summary>The monitor's name as the Settings page lists it ("Display 2").</summary>
+    public static string LabelOf(WindowsMonitor monitor)
+    {
+        var index = Enumerate().FindIndex(m => string.Equals(m.DeviceName, monitor.DeviceName, StringComparison.OrdinalIgnoreCase));
+        return index < 0 ? monitor.DeviceName : $"Display {index + 1}";
+    }
+
     public static WindowsMonitor Resolve(string? id)
     {
         var all = Enumerate();

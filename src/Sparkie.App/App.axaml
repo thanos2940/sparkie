@@ -18,6 +18,18 @@
       <SolidColorBrush x:Key="WarningBrush" Color="#FFB547" />
       <SolidColorBrush x:Key="ErrorBrush" Color="#FF5D73" />
       <SolidColorBrush x:Key="NoticeBrush" Color="#2A2216" />
+      <SolidColorBrush x:Key="OnAccentBrush" Color="#1B1208" />
+
+      <!-- Dark text on the orange accent: white on #FFA94D is hard to read (under 2:1), near-black is about 10:1. -->
+      <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="CheckBoxCheckGlyphForegroundChecked" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="OnAccentBrush" />
+      <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="OnAccentBrush" />
       <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace</FontFamily>
 
       <StreamGeometry x:Key="IconScreen">F0 M2,4 L22,4 L22,17 L2,17 Z M4,6 L4,15 L20,15 L20,6 Z M10,17 L14,17 L14,19 L17,19 L17,21 L7,21 L7,19 L10,19 Z</StreamGeometry>
@@ -103,6 +115,50 @@
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="#B7BDC9" />
+    </Style>
+
+    <Style Selector="Border.pill">
+      <Setter Property="Background" Value="#1A1E26" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Padding" Value="12,6" />
+    </Style>
+    <Style Selector="Border.pill TextBlock">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Border.chip">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="9,3" />
+      <Setter Property="Margin" Value="3" />
+    </Style>
+    <Style Selector="Border.chip > TextBlock">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="#B7BDC9" />
+    </Style>
+
+    <!-- Light cards on the Sync page: a whole card is a button that opens the light's settings. -->
+    <Style Selector="Button.lightCard">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="16" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.lightCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1B1F27" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.lightCard:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#20242D" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
     </Style>
 
     <Style Selector="Button.sync">
