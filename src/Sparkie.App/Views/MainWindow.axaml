@@ -1,0 +1,89 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Sparkie.App.ViewModels"
+        xmlns:views="using:Sparkie.App.Views"
+        xmlns:c="using:Sparkie.App.Controls"
+        x:Class="Sparkie.App.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Sparkie"
+        Icon="/Assets/sparkie.ico"
+        Width="1280" Height="840" MinWidth="1000" MinHeight="640"
+        WindowStartupLocation="CenterScreen">
+  <Window.DataTemplates>
+    <DataTemplate DataType="vm:SyncPageViewModel"><views:SyncPage /></DataTemplate>
+    <DataTemplate DataType="vm:DevicesPageViewModel"><views:DevicesPage /></DataTemplate>
+    <DataTemplate DataType="vm:LayoutPageViewModel"><views:LayoutPage /></DataTemplate>
+    <DataTemplate DataType="vm:SettingsPageViewModel"><views:SettingsPage /></DataTemplate>
+    <DataTemplate DataType="vm:LogPageViewModel"><views:LogPage /></DataTemplate>
+  </Window.DataTemplates>
+
+  <Grid ColumnDefinitions="232,*">
+    <Border Grid.Column="0" Background="{StaticResource NavBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+      <DockPanel Margin="14,22,14,18">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="10" Margin="8,0,0,26">
+          <Image Source="/Assets/sparkie-256.png" Width="34" Height="34" />
+          <TextBlock Text="Sparkie" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Spacing="12">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="6,0,0,0">
+            <Ellipse Width="9" Height="9" VerticalAlignment="Center"
+                     Fill="{Binding IsSyncing, Converter={x:Static c:Converters.SyncBrush}}" />
+            <TextBlock Text="{Binding SyncStateText}" Classes="caption" />
+          </StackPanel>
+          <Button Classes="sync" Classes.accent="{Binding !IsSyncing}" Command="{Binding ToggleSyncCommand}"
+                  IsEnabled="{Binding !IsBusy}" ToolTip.Tip="Start or stop sending screen colours to your lights">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <PathIcon Width="14" Height="14" Data="{StaticResource IconPlay}" IsVisible="{Binding !IsSyncing}" />
+              <PathIcon Width="14" Height="14" Data="{StaticResource IconStop}" IsVisible="{Binding IsSyncing}" />
+              <TextBlock Text="{Binding SyncButtonText}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <ListBox Classes="nav" SelectedIndex="{Binding CurrentPageIndex}">
+          <ListBoxItem>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Width="18" Height="18" Data="{StaticResource IconScreen}" />
+              <TextBlock Text="Sync" VerticalAlignment="Center" />
+            </StackPanel>
+          </ListBoxItem>
+          <ListBoxItem>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Width="18" Height="18" Data="{StaticResource IconBulb}" />
+              <TextBlock Text="Lights" VerticalAlignment="Center" />
+            </StackPanel>
+          </ListBoxItem>
+          <ListBoxItem>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Width="18" Height="18" Data="{StaticResource IconLayout}" />
+              <TextBlock Text="Layout" VerticalAlignment="Center" />
+            </StackPanel>
+          </ListBoxItem>
+          <ListBoxItem>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Width="18" Height="18" Data="{StaticResource IconSliders}" />
+              <TextBlock Text="Settings" VerticalAlignment="Center" />
+            </StackPanel>
+          </ListBoxItem>
+          <ListBoxItem>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <PathIcon Width="18" Height="18" Data="{StaticResource IconLog}" />
+              <TextBlock Text="Log" VerticalAlignment="Center" />
+            </StackPanel>
+          </ListBoxItem>
+        </ListBox>
+      </DockPanel>
+    </Border>
+
+    <DockPanel Grid.Column="1">
+      <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding HasNotice}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Content="Dismiss" Margin="12,0,0,0" Command="{Binding DismissNoticeCommand}" />
+        </Grid>
+      </Border>
+      <ContentControl Content="{Binding CurrentPageViewModel}" />
+    </DockPanel>
+  </Grid>
+</Window>

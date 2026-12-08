@@ -1,0 +1,53 @@
+namespace Sparkie.Core.Ble;
+
+/// <summary>A GATT connection to one Govee light (implemented with WinRT on Windows).</summary>
+public interface IBleLink : IAsyncDisposable
+{
+    string Address { get; }
+
+    /// <summary>Largest write the connection accepts (ATT MTU minus 3).</summary>
+    int MaxWriteLength { get; }
+
+    /// <summary>Raised for every notification on the Govee notify characteristic (2b10).</summary>
+    event Action<byte[]>? Notification;
+
+    event Action? Disconnected;
+
+    /// <summary>Connects, finds the Govee service and subscribes to notifications.</summary>
+    Task ConnectAsync(CancellationToken ct);
+
+    /// <summary>Reads the protocol-version characteristic (2b12); null when the light doesn't have it.</summary>
+    Task<byte[]?> ReadVersionAsync(CancellationToken ct);
+
+    /// <summary>Writes to the Govee write characteristic (2b11) without response.</summary>
+    Task WriteAsync(byte[] data, CancellationToken ct);
+}
+
+public interface IBleLinkFactory
+{
+    IBleLink Create(string address);
+}
+
+public sealed record BleAdvertisement(string Address, string Name, short Rssi, string? Sku, bool LooksLikeGovee);
+
+public interface IBleScanner : IDisposable
+{
+    event Action<BleAdvertisement>? Found;
+
+    event Action<string>? Stopped;
+
+    void Start();
+
+    void Stop();
+}
+
+/// <summary>Bluetooth support offered by the host platform.</summary>
+public interface IBluetoothPlatform
+{
+    IBleLinkFactory Links { get; }
+
+    IBleScanner CreateScanner();
+
+    /// <summary>Human-readable reason when Bluetooth can't be used (no adapter, radio off); null when fine.</summary>
+    Task<string?> CheckAvailabilityAsync();
+}

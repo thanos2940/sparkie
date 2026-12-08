@@ -1,0 +1,155 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Views.LayoutPage"
+             x:DataType="vm:LayoutPageViewModel">
+  <Grid ColumnDefinitions="*,400">
+    <ScrollViewer Grid.Column="0">
+      <StackPanel Margin="32,26,24,32" Spacing="16">
+        <StackPanel Spacing="4">
+          <TextBlock Classes="h1" Text="Layout" />
+          <TextBlock Classes="muted" Text="Tell Sparkie where each light sits around your screen. Each segment copies the colours of its box." />
+        </StackPanel>
+
+        <StackPanel Spacing="6" IsVisible="{Binding HasDevices}">
+          <TextBlock Classes="label" Text="Light" />
+          <ComboBox Width="360" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:DeviceViewModel">
+                <TextBlock Text="{Binding Title}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </StackPanel>
+
+        <Border Classes="card">
+          <StackPanel Spacing="12">
+            <c:ScreenPreview MaxHeight="520" ShowLabels="True" Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
+                             Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" HighlightId="{Binding SelectedDeviceId}" />
+            <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
+            <TextBlock Classes="caption" Text="Numbers are segment numbers; segment 1 has a white outline. Other lights are dimmed. While syncing the boxes show the colours being sent; otherwise they run red to purple from the first segment to the last." />
+          </StackPanel>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasNoDevices}">
+          <TextBlock Classes="muted" Text="Add a light on the Lights page first." />
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Column="1" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Background="#0E1015">
+      <ScrollViewer>
+        <StackPanel Margin="20,26,20,32" Spacing="14" IsEnabled="{Binding HasSelection}">
+          <TextBlock Classes="h2" Text="Quick setup" />
+          <TextBlock Classes="caption" Text="Run the segment walk test on the Lights page first, so you know where segment 1 is." />
+          <WrapPanel>
+            <Button Margin="0,0,8,8" Content="Whole screen" Command="{Binding ApplyEdgeCommand}" CommandParameter="FullScreen" />
+            <Button Margin="0,0,8,8" Content="Left edge" Command="{Binding ApplyEdgeCommand}" CommandParameter="Left" />
+            <Button Margin="0,0,8,8" Content="Right edge" Command="{Binding ApplyEdgeCommand}" CommandParameter="Right" />
+            <Button Margin="0,0,8,8" Content="Top edge" Command="{Binding ApplyEdgeCommand}" CommandParameter="Top" />
+            <Button Margin="0,0,8,8" Content="Bottom edge" Command="{Binding ApplyEdgeCommand}" CommandParameter="Bottom" />
+            <Button Margin="0,0,8,8" Content="Bars on both sides" Command="{Binding ApplySideBarsCommand}" />
+          </WrapPanel>
+
+          <Expander Header="Strip around the screen" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="10">
+              <TextBlock Classes="caption" Text="For a strip on the back of a TV or monitor, seen from the front. Enter how many segments are on each side." />
+              <Grid ColumnDefinitions="*,10,*" RowDefinitions="Auto,8,Auto">
+                <StackPanel>
+                  <TextBlock Classes="label" Text="Left" />
+                  <NumericUpDown Value="{Binding PerimeterLeft}" Minimum="0" Maximum="255" FormatString="0" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Classes="label" Text="Top" />
+                  <NumericUpDown Value="{Binding PerimeterTop}" Minimum="0" Maximum="255" FormatString="0" />
+                </StackPanel>
+                <StackPanel Grid.Row="2">
+                  <TextBlock Classes="label" Text="Right" />
+                  <NumericUpDown Value="{Binding PerimeterRight}" Minimum="0" Maximum="255" FormatString="0" />
+                </StackPanel>
+                <StackPanel Grid.Row="2" Grid.Column="2">
+                  <TextBlock Classes="label" Text="Bottom" />
+                  <NumericUpDown Value="{Binding PerimeterBottom}" Minimum="0" Maximum="255" FormatString="0" />
+                </StackPanel>
+              </Grid>
+              <StackPanel>
+                <TextBlock Classes="label" Text="Segment 1 is at the" />
+                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding CornerChoices}" SelectedItem="{Binding PerimeterStart}" />
+              </StackPanel>
+              <CheckBox Content="Runs clockwise (seen from the front)" IsChecked="{Binding PerimeterClockwise}" />
+              <TextBlock Classes="caption" Text="{Binding PerimeterTotalText}" />
+              <Button Classes="accent" Content="Apply" Command="{Binding ApplyPerimeterCommand}" />
+            </StackPanel>
+          </Expander>
+
+          <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,8,0,0">
+            <TextBlock Classes="h2" Text="Runs" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Margin="0,0,8,0" Content="Flip all" ToolTip.Tip="Reverse the whole light's segment order" Command="{Binding ReverseAllCommand}" />
+            <Button Grid.Column="2" Content="Add run" Command="{Binding AddRunCommand}" />
+          </Grid>
+          <TextBlock Classes="caption" Text="A run is a group of consecutive segments spread evenly along one edge or area." />
+
+          <ItemsControl ItemsSource="{Binding Runs}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:RunViewModel">
+                <Border Classes="card" Padding="14" Margin="0,0,0,10">
+                  <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="danger" Content="Remove" Padding="10,4" Command="{Binding RemoveCommand}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,10,*">
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="First segment" />
+                        <NumericUpDown Value="{Binding FirstSegment}" Minimum="1" Maximum="255" FormatString="0" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2">
+                        <TextBlock Classes="label" Text="Segments" />
+                        <NumericUpDown Value="{Binding Count}" Minimum="1" Maximum="255" FormatString="0" />
+                      </StackPanel>
+                    </Grid>
+                    <StackPanel>
+                      <TextBlock Classes="label" Text="Where" />
+                      <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding EdgeChoices}" SelectedItem="{Binding Edge}" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="64,*,44" RowDefinitions="Auto,Auto,Auto" IsVisible="{Binding IsEdge}">
+                      <TextBlock Grid.Row="0" Classes="caption" Text="From" VerticalAlignment="Center" />
+                      <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding FromPercent}" />
+                      <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding FromPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="1" Classes="caption" Text="To" VerticalAlignment="Center" />
+                      <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ToPercent}" />
+                      <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding ToPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="2" Classes="caption" Text="Depth" VerticalAlignment="Center" />
+                      <Slider Grid.Row="2" Grid.Column="1" Minimum="2" Maximum="50" Value="{Binding DepthPercent}" />
+                      <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding DepthPercent, Converter={x:Static c:Converters.Percent}}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="64,*,44" RowDefinitions="Auto,Auto,Auto,Auto,Auto" IsVisible="{Binding IsCustom}">
+                      <TextBlock Grid.Row="0" Classes="caption" Text="Left" VerticalAlignment="Center" />
+                      <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding CustomXPercent}" />
+                      <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding CustomXPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="1" Classes="caption" Text="Top" VerticalAlignment="Center" />
+                      <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding CustomYPercent}" />
+                      <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding CustomYPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="2" Classes="caption" Text="Width" VerticalAlignment="Center" />
+                      <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding CustomWidthPercent}" />
+                      <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding CustomWidthPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="3" Classes="caption" Text="Height" VerticalAlignment="Center" />
+                      <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding CustomHeightPercent}" />
+                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding CustomHeightPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <CheckBox Grid.Row="4" Grid.ColumnSpan="3" Content="Segments run vertically" IsChecked="{Binding CustomVertical}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding DirectionText, StringFormat='Order: {0}'}" />
+                      <ToggleButton Grid.Column="1" Content="Flip" Padding="10,4" IsChecked="{Binding Reverse}" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+  </Grid>
+</UserControl>

@@ -1,0 +1,93 @@
+using Sparkie.Core.Config;
+using Sparkie.Core.Engine;
+using Sparkie.Core.Lan;
+using Sparkie.Core.Logging;
+
+namespace Sparkie.App.Services;
+
+public sealed class AppHostOptions
+{
+    public string ConfigPath { get; init; } = ConfigStore.DefaultPath;
+
+    public string? LogPath { get; init; } = Path.Combine(ConfigStore.DefaultDirectory, "sparkie.log");
+
+    public GoveeLanOptions? LanOptions { get; init; }
+
+    /// <summary>Overrides the platform services (tests use the portable capture provider and fake Bluetooth).</summary>
+    public Func<ILog, PlatformServices>? Platform { get; init; }
+}
+
+/// <summary>Creates and owns the long-lived services: log, config, LAN client, sync engine and test runner.</summary>
+public sealed class AppHost : IAsyncDisposable
+{
+    private AppHost(AppHostOptions options)
+    {
+        ConfigPath = options.ConfigPath;
+        Log = new MemoryLog(2000, options.LogPath);
+        Config = ConfigStore.Load(ConfigPath, out var problem);
+        ConfigProblem = problem;
+        if (problem is not null)
+        {
+            Log.Warn("Config", problem);
+        }
+
+        Platform = (options.Platform ?? PlatformServices.CreateDefault)(Log);
+        Lan = new GoveeLanClient(Log, options.LanOptions);
+        try
+        {
+            Lan.Start();
+        }
+        catch (Exception ex)
+        {
+            LanProblem = $"Wi-Fi (LAN) control is unavailable: {ex.Message}";
+            Log.Error("LAN", LanProblem, ex);
+        }
+
+        Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
+        Engine = new SyncEngine(Platform.Capture, Factory, Log);
+        Tests = new DeviceTestRunner(Factory);
+        Log.Info("App", $"Sparkie {typeof(AppHost).Assembly.GetName().Version?.ToString(3)} started. Settings: {ConfigPath}");
+    }
+
+    public MemoryLog Log { get; }
+
+    public string ConfigPath { get; }
+
+    public AppConfig Config { get; }
+
+    public string? ConfigProblem { get; }
+
+    public PlatformServices Platform { get; }
+
+    public GoveeLanClient Lan { get; }
+
+    public string? LanProblem { get; }
+
+    public LightOutputFactory Factory { get; }
+
+    public SyncEngine Engine { get; }
+
+    public DeviceTestRunner Tests { get; }
+
+    public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
+
+    public void SaveConfig()
+    {
+        try
+        {
+            ConfigStore.Save(Config, ConfigPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("Config", $"Couldn't save settings to {ConfigPath}", ex);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Tests.DisposeAsync().ConfigureAwait(false);
+        await Engine.DisposeAsync().ConfigureAwait(false);
+        Lan.Dispose();
+        Log.Dispose();
+    }
+}

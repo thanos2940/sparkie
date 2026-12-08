@@ -1,0 +1,177 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Sparkie.App.App"
+             Name="Sparkie"
+             RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <Color x:Key="SparkAccent">#FFA94D</Color>
+      <SolidColorBrush x:Key="AccentBrush" Color="#FFA94D" />
+      <SolidColorBrush x:Key="WindowBrush" Color="#101217" />
+      <SolidColorBrush x:Key="NavBrush" Color="#0C0E12" />
+      <SolidColorBrush x:Key="CardBrush" Color="#171A21" />
+      <SolidColorBrush x:Key="CardBorderBrush" Color="#232731" />
+      <SolidColorBrush x:Key="LineBrush" Color="#1C2028" />
+      <SolidColorBrush x:Key="SubtleFillBrush" Color="#1F232C" />
+      <SolidColorBrush x:Key="TextBrush" Color="#E8EAF0" />
+      <SolidColorBrush x:Key="MutedBrush" Color="#8F96A3" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#FFB547" />
+      <SolidColorBrush x:Key="ErrorBrush" Color="#FF5D73" />
+      <SolidColorBrush x:Key="NoticeBrush" Color="#2A2216" />
+      <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace</FontFamily>
+
+      <StreamGeometry x:Key="IconScreen">F0 M2,4 L22,4 L22,17 L2,17 Z M4,6 L4,15 L20,15 L20,6 Z M10,17 L14,17 L14,19 L17,19 L17,21 L7,21 L7,19 L10,19 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconBulb">M12,2 C8.13,2 5,5.13 5,9 C5,11.38 6.19,13.47 8,14.74 L8,17 L16,17 L16,14.74 C17.81,13.47 19,11.38 19,9 C19,5.13 15.87,2 12,2 Z M9,18.5 L15,18.5 L15,19.5 C15,20.88 13.88,22 12.5,22 L11.5,22 C10.12,22 9,20.88 9,19.5 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconLayout">F0 M3,3 L21,3 L21,21 L3,21 Z M5,5 L5,19 L19,19 L19,5 Z M7,7 L17,7 L17,9 L7,9 Z M7,15 L17,15 L17,17 L7,17 Z M7,10.5 L9,10.5 L9,13.5 L7,13.5 Z M15,10.5 L17,10.5 L17,13.5 L15,13.5 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconSliders">M3,6 L13,6 L13,8 L3,8 Z M17,6 L21,6 L21,8 L17,8 Z M14,4 L16,4 L16,10 L14,10 Z M3,11 L7,11 L7,13 L3,13 Z M11,11 L21,11 L21,13 L11,13 Z M8,9 L10,9 L10,15 L8,15 Z M3,16 L15,16 L15,18 L3,18 Z M19,16 L21,16 L21,18 L19,18 Z M16,14 L18,14 L18,20 L16,20 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconLog">M4,5 L20,5 L20,7 L4,7 Z M4,9.5 L20,9.5 L20,11.5 L4,11.5 Z M4,14 L20,14 L20,16 L4,16 Z M4,18.5 L14,18.5 L14,20.5 L4,20.5 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconPlay">M8,5 L19,12 L8,19 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconStop">M7,7 L17,7 L17,17 L7,17 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconSearch">F0 M10,3 A7,7 0 1 1 10,17 A7,7 0 1 1 10,3 Z M10,5 A5,5 0 1 0 10,15 A5,5 0 1 0 10,5 Z M14.6,15.9 L15.9,14.6 L21.2,19.9 L19.9,21.2 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconPlus">M11,5 L13,5 L13,11 L19,11 L19,13 L13,13 L13,19 L11,19 L11,13 L5,13 L5,11 L11,11 Z</StreamGeometry>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Dark" Accent="#FFFFA94D" RegionColor="#FF101217" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{StaticResource WindowBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.h1">
+      <Setter Property="FontSize" Value="26" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.h2">
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.muted">
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.caption">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="Margin" Value="0,0,0,5" />
+    </Style>
+    <Style Selector="TextBlock.warning">
+      <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+    </Style>
+    <Style Selector="TextBlock.error">
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+    </Style>
+    <Style Selector="TextBlock.value">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+    </Style>
+
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="20" />
+    </Style>
+    <Style Selector="Border.notice">
+      <Setter Property="Background" Value="{StaticResource NoticeBrush}" />
+      <Setter Property="BorderBrush" Value="#5A4424" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="16,10" />
+    </Style>
+    <Style Selector="Border.badge">
+      <Setter Property="Background" Value="#232733" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="7,2" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.badge > TextBlock">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="#B7BDC9" />
+    </Style>
+
+    <Style Selector="Button.sync">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Padding" Value="12,11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="Button.swatch">
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Button.danger">
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+    </Style>
+    <Style Selector="Button.link">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <Style Selector="ListBox.nav">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem">
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="Margin" Value="0,2" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#171A21" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252A34" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected PathIcon">
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <Style Selector="ListBox.cards">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBox.cards ListBoxItem">
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+    </Style>
+    <Style Selector="ListBox.cards ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1C2028" />
+    </Style>
+    <Style Selector="ListBox.cards ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#262116" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="ListBox.cards ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2C261A" />
+    </Style>
+
+    <Style Selector="ListBox.log ListBoxItem">
+      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="MinHeight" Value="0" />
+    </Style>
+  </Application.Styles>
+</Application>

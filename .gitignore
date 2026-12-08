@@ -1,0 +1,14 @@
+# Build output
+bin/
+obj/
+artifacts/
+publish/
+*.user
+*.suo
+.vs/
+.idea/
+*.DotSettings.user
+TestResults/
+*.binlog
+# Screenshots produced by headless UI tests
+tests/**/screenshots/

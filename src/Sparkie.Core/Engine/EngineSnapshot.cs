@@ -1,0 +1,27 @@
+using Sparkie.Core.Capture;
+using Sparkie.Core.Color;
+using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
+
+namespace Sparkie.Core.Engine;
+
+public sealed record DeviceSnapshot(
+    string DeviceId,
+    string Name,
+    IReadOnlyList<RectN?> Zones,
+    IReadOnlyList<Rgb> Colors,
+    OutputState State,
+    string Status,
+    double FramesPerSecond,
+    double PacketsPerSecond);
+
+/// <summary>What the engine is doing, published a few times per second for previews.</summary>
+public sealed record EngineSnapshot(
+    ScreenFrame? Frame,
+    RectN Content,
+    IReadOnlyList<DeviceSnapshot> Devices,
+    double CaptureFps,
+    double LoopFps,
+    double ProcessMilliseconds,
+    string CaptureDescription,
+    string? CaptureError);

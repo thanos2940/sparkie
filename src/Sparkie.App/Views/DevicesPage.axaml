@@ -1,0 +1,254 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Views.DevicesPage"
+             x:DataType="vm:DevicesPageViewModel">
+  <Grid ColumnDefinitions="360,*">
+    <!-- Configured and discovered lights -->
+    <Border Grid.Column="0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+      <DockPanel Margin="24,26,16,16">
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,14">
+          <TextBlock Classes="h1" Text="Lights" />
+          <TextBlock Classes="muted" Text="Wi-Fi lights need LAN Control turned on in the Govee Home app. Bluetooth lights must be near this PC." />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,14">
+          <Button Classes="accent" Command="{Binding FindLightsCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <PathIcon Width="14" Height="14" Data="{StaticResource IconSearch}" />
+              <TextBlock Text="Find lights" />
+            </StackPanel>
+          </Button>
+          <Button Command="{Binding AddManuallyCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconPlus}" />
+              <TextBlock Text="Add manually" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <Border DockPanel.Dock="Top" Classes="card" Padding="14" Margin="0,0,0,14" IsVisible="{Binding ShowDiscovery}">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="h2" Text="Nearby lights" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                <Button Content="Stop" Command="{Binding StopDiscoveryCommand}" IsVisible="{Binding IsDiscovering}" />
+                <Button Content="Close" Command="{Binding CloseDiscoveryCommand}" />
+              </StackPanel>
+            </Grid>
+            <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsDiscovering}" />
+            <TextBlock Classes="caption" Text="{Binding DiscoveryStatus}" />
+            <TextBlock Classes="caption warning" Text="{Binding LanProblem}" IsVisible="{Binding HasLanProblem}" />
+            <TextBlock Classes="caption warning" Text="{Binding BluetoothProblem}" IsVisible="{Binding HasBluetoothProblem}" />
+            <ScrollViewer MaxHeight="300">
+              <ItemsControl ItemsSource="{Binding Discovered}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:DiscoveredDeviceViewModel">
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                      <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="170" />
+                          <Border Classes="badge">
+                            <TextBlock Text="{Binding TransportLabel}" />
+                          </Border>
+                        </StackPanel>
+                        <TextBlock Classes="caption" Text="{Binding Detail}" />
+                      </StackPanel>
+                      <Button Grid.Column="1" VerticalAlignment="Center" Content="Add" IsVisible="{Binding CanAdd}" Command="{Binding AddCommand}" />
+                      <TextBlock Grid.Column="1" VerticalAlignment="Center" Classes="caption" Text="Added" IsVisible="{Binding IsAdded}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+            <CheckBox Content="Show all Bluetooth devices" IsChecked="{Binding ShowAllBluetooth}" FontSize="12" />
+          </StackPanel>
+        </Border>
+
+        <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding HasNoDevices}" Margin="2,6,0,0"
+                   Text="No lights yet. Use Find lights, or Add manually if you know the light's IP or Bluetooth address." />
+
+        <ListBox Classes="cards" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:DeviceViewModel">
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <Ellipse Width="9" Height="9" Margin="0,0,11,0" VerticalAlignment="Center"
+                         Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Classes="caption" Text="{Binding Subtitle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                </StackPanel>
+                <Border Grid.Column="2" Classes="badge" Margin="8,0,0,0">
+                  <TextBlock Text="{Binding TransportBadge}" />
+                </Border>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Border>
+
+    <!-- Selected light -->
+    <ScrollViewer Grid.Column="1">
+      <Grid>
+        <ContentControl Content="{Binding Editor}">
+          <ContentControl.ContentTemplate>
+            <DataTemplate x:DataType="vm:DeviceEditorViewModel">
+              <StackPanel Margin="28,26,28,32" Spacing="16" MaxWidth="780" HorizontalAlignment="Left">
+                <StackPanel Spacing="6">
+                  <TextBlock Classes="h1" Text="{Binding Device.Title}" TextTrimming="CharacterEllipsis" />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Ellipse Width="9" Height="9" VerticalAlignment="Center"
+                             Fill="{Binding Device.State, Converter={x:Static c:Converters.StateBrush}}" />
+                    <TextBlock Classes="muted" Text="{Binding Device.StatusText}" />
+                    <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding Device.RateText}" />
+                  </StackPanel>
+                </StackPanel>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="14">
+                    <TextBlock Classes="h2" Text="Light" />
+                    <Grid ColumnDefinitions="*,16,*">
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="Name" />
+                        <TextBox Text="{Binding Device.Name}" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2">
+                        <TextBlock Classes="label" Text="Model number" />
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBox Text="{Binding Device.Sku}" PlaceholderText="e.g. H6056" />
+                          <Button Grid.Column="1" Margin="8,0,0,0" Content="Use suggested settings"
+                                  IsEnabled="{Binding Device.CanApplyModelDefaults}" Command="{Binding Page.ApplyModelDefaultsCommand}" />
+                        </Grid>
+                      </StackPanel>
+                    </Grid>
+                    <TextBlock Classes="caption" Text="{Binding Device.ModelDescription}" />
+                    <ToggleSwitch IsChecked="{Binding Device.Enabled}" OnContent="Used when syncing" OffContent="Not used when syncing" />
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="14">
+                    <TextBlock Classes="h2" Text="Connection" />
+                    <Grid ColumnDefinitions="*,16,*">
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="Connect with" />
+                        <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.TransportChoices}" SelectedItem="{Binding Device.Transport}" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2">
+                        <TextBlock Classes="label" Text="Address" />
+                        <TextBox Text="{Binding Device.Address}" PlaceholderText="{Binding Device.AddressHint}" />
+                      </StackPanel>
+                    </Grid>
+
+                    <StackPanel Spacing="14" IsVisible="{Binding Device.IsLan}">
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="Wi-Fi mode" />
+                        <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.LanModeChoices}" SelectedItem="{Binding Device.LanMode}" />
+                      </StackPanel>
+                      <Grid ColumnDefinitions="*,16,*" IsVisible="{Binding Device.IsRazer}">
+                        <CheckBox IsChecked="{Binding Device.RazerGradient}" Content="Blend smoothly between segments" />
+                        <StackPanel Grid.Column="2">
+                          <TextBlock Classes="label" Text="Start delay (ms)" />
+                          <NumericUpDown Value="{Binding Device.RazerStartDelayMs}" Minimum="0" Maximum="5000" Increment="50" FormatString="0" />
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock Classes="caption" Text="DreamView streaming sends every segment's colour in one packet, many times a second. If the light ignores it, try the single-colour mode, or switch to Bluetooth." />
+                    </StackPanel>
+
+                    <StackPanel Spacing="14" IsVisible="{Binding Device.IsBle}">
+                      <Grid ColumnDefinitions="*,16,*">
+                        <StackPanel>
+                          <TextBlock Classes="label" Text="Bluetooth mode" />
+                          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.BleModeChoices}" SelectedItem="{Binding Device.BleMode}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                          <TextBlock Classes="label" Text="Encryption" />
+                          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}" />
+                        </StackPanel>
+                      </Grid>
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="Bluetooth messages per second" />
+                        <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0" Width="180" HorizontalAlignment="Left" />
+                      </StackPanel>
+                      <TextBlock Classes="caption" Text="Bluetooth carries a few dozen updates per second, so segments that change most are sent first. Close the Govee Home app on your phone: a light accepts only one Bluetooth connection." />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,16,*">
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="Maximum updates per second" />
+                        <NumericUpDown Value="{Binding Device.MaxFps}" Minimum="1" Maximum="60" Increment="1" FormatString="0" />
+                      </StackPanel>
+                      <CheckBox Grid.Column="2" VerticalAlignment="Bottom" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="h2" Text="Segments" />
+                    <Grid ColumnDefinitions="180,*">
+                      <StackPanel>
+                        <TextBlock Classes="label" Text="Number of segments" />
+                        <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Bottom" Spacing="6">
+                        <TextBlock Classes="caption" Text="{Binding Device.ChannelSummary}" />
+                        <Button Content="Edit where the segments are" Command="{Binding Page.EditLayoutCommand}" />
+                      </StackPanel>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="h2" Text="Test" />
+                    <TextBlock Classes="caption" Text="Check that Sparkie can reach the light. Segment walk lights one segment at a time, segment 1 in red: count them and note where the strip starts." />
+                    <WrapPanel>
+                      <Button Classes="swatch" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
+                      <Button Classes="swatch" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
+                      <Button Classes="swatch" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
+                      <Button Classes="swatch" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" Command="{Binding Page.TestCommand}" CommandParameter="White" />
+                      <Button Margin="0,0,8,8" Content="Rainbow" Command="{Binding Page.TestCommand}" CommandParameter="Rainbow" />
+                      <Button Margin="0,0,8,8" Content="Segment walk" Command="{Binding Page.TestCommand}" CommandParameter="SegmentWalk" />
+                      <Button Margin="0,0,8,8" Content="Stop test" Command="{Binding Page.TestCommand}" CommandParameter="Off" />
+                    </WrapPanel>
+                    <TextBlock Classes="caption" Text="{Binding Page.Main.TestDescription}" IsVisible="{Binding Page.Main.TestDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="10">
+                    <TextBlock Classes="h2" Text="Colour" />
+                    <TextBlock Classes="caption" Text="Lower a channel if this light looks tinted next to your other lights." />
+                    <Grid ColumnDefinitions="110,*,52" RowDefinitions="Auto,Auto,Auto,Auto">
+                      <TextBlock Grid.Row="0" Text="Brightness" VerticalAlignment="Center" />
+                      <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" />
+                      <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="1" Text="Red" VerticalAlignment="Center" />
+                      <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" />
+                      <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="2" Text="Green" VerticalAlignment="Center" />
+                      <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" />
+                      <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" />
+                      <TextBlock Grid.Row="3" Text="Blue" VerticalAlignment="Center" />
+                      <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" />
+                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <Button Classes="danger" Content="Remove this light" Command="{Binding Page.RemoveSelectedCommand}" />
+              </StackPanel>
+            </DataTemplate>
+          </ContentControl.ContentTemplate>
+        </ContentControl>
+
+        <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding !HasSelection}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+          <TextBlock Classes="h2" Text="Select a light" HorizontalAlignment="Center" />
+          <TextBlock Classes="muted" TextAlignment="Center" Text="Pick a light on the left to change its settings, or use Find lights to add one." />
+        </StackPanel>
+      </Grid>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

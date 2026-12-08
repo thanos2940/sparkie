@@ -1,0 +1,175 @@
+using System.Net;
+using System.Net.Sockets;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Logging;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Sparkie.App.Services;
+using Sparkie.App.Tests.Fakes;
+using Sparkie.App.ViewModels;
+using Sparkie.App.Views;
+using Sparkie.Core.Capture;
+using Sparkie.Core.Config;
+using Sparkie.Core.Lan;
+using Sparkie.Core.Tests.Fakes;
+
+namespace Sparkie.App.Tests;
+
+/// <summary>A Sparkie window on the headless platform, wired to a fake LAN light and fake Bluetooth.</summary>
+public sealed class UiHarness : IAsyncDisposable
+{
+    private static readonly BindingErrorSink Sink = new();
+
+    private UiHarness(AppConfig config)
+    {
+        Logger.Sink = Sink;
+        Sink.Errors.Clear();
+        Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(Directory);
+        ConfigPath = Path.Combine(Directory, "config.json");
+
+        var replyPort = FreeUdpPort();
+        Light = new FakeGoveeLanDevice(replyPort);
+        foreach (var device in config.Devices.Where(d => d.Address == "LAN"))
+        {
+            device.Address = "127.0.0.1";
+        }
+
+        ConfigStore.Save(config, ConfigPath);
+        Bluetooth = new FakeBluetooth();
+        Host = AppHost.Create(new AppHostOptions
+        {
+            ConfigPath = ConfigPath,
+            LogPath = null,
+            LanOptions = new GoveeLanOptions
+            {
+                CommandPort = Light.CommandPort,
+                ScanPort = Light.ScanPort,
+                ListenPort = replyPort,
+                UseMulticast = false,
+                UseBroadcast = false,
+            },
+            Platform = _ => new PlatformServices(new PortableCaptureProvider(), Bluetooth, null),
+        });
+        Main = new MainViewModel(Host);
+        Window = new MainWindow { DataContext = Main, Width = 1280, Height = 840 };
+        Window.Show();
+        Pump();
+    }
+
+    public string Directory { get; }
+
+    public string ConfigPath { get; }
+
+    public FakeGoveeLanDevice Light { get; }
+
+    public FakeBluetooth Bluetooth { get; }
+
+    public AppHost Host { get; }
+
+    public MainViewModel Main { get; }
+
+    public MainWindow Window { get; }
+
+    public IReadOnlyList<string> BindingErrors => [.. Sink.Errors];
+
+    public static UiHarness Create(AppConfig config) => new(config);
+
+    public static string ScreenshotDirectory =>
+        Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 } dir
+            ? dir
+            : Path.Combine(AppContext.BaseDirectory, "screenshots");
+
+    public static void Pump()
+    {
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    public static async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            Pump();
+            if (condition())
+            {
+                return true;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Pump();
+        return condition();
+    }
+
+    public void ShowPage(AppPage page)
+    {
+        Main.CurrentPage = page;
+        Pump();
+    }
+
+    public string Screenshot(string name)
+    {
+        Pump();
+        using var frame = Window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");
+        System.IO.Directory.CreateDirectory(ScreenshotDirectory);
+        var path = Path.Combine(ScreenshotDirectory, name + ".png");
+        frame.Save(path, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        return path;
+    }
+
+    public IEnumerable<string> VisibleTexts() =>
+        Window.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text))
+            .Select(t => t.Text!);
+
+    public async ValueTask DisposeAsync()
+    {
+        await Main.StopSyncAsync();
+        await Main.StopTestAsync();
+        Window.Close();
+        await Host.DisposeAsync();
+        Light.Dispose();
+        Pump();
+        try
+        {
+            System.IO.Directory.Delete(Directory, true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private static int FreeUdpPort()
+    {
+        using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
+    }
+
+    /// <summary>Collects binding failures, which compiled bindings can't catch for $parent casts and paths through nulls.</summary>
+    private sealed class BindingErrorSink : ILogSink
+    {
+        public List<string> Errors { get; } = [];
+
+        public bool IsEnabled(LogEventLevel level, string area) => level >= LogEventLevel.Warning && area == LogArea.Binding;
+
+        public void Log(LogEventLevel level, string area, object? source, string messageTemplate) =>
+            Log(level, area, source, messageTemplate, []);
+
+        public void Log(LogEventLevel level, string area, object? source, string messageTemplate, params object?[] propertyValues)
+        {
+            if (IsEnabled(level, area))
+            {
+                lock (Errors)
+                {
+                    Errors.Add($"{messageTemplate} :: {string.Join(" | ", propertyValues)} (source: {source})");
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+using Sparkie.Core.Color;
+
+namespace Sparkie.Core.Protocol;
+
+/// <summary>
+/// Govee's Bluetooth LE command frames. Every frame is 20 bytes: payload padded with zeros to 19 bytes,
+/// then an XOR checksum of those 19 bytes. The same frames are tunnelled over Wi-Fi by the LAN
+/// "ptReal" command.
+/// </summary>
+/// <remarks>
+/// Sources: community reverse engineering (egold555/Govee-Reverse-Engineering, Beshelmek/govee_ble_lights,
+/// wez/govee2mqtt, homebridge-govee, lasswellt/govee-homeassistant). Colour sub-modes differ by model.
+/// </remarks>
+public static class GoveeBle
+{
+    public const int FrameLength = 20;
+
+    public static readonly Guid ServiceUuid = new("00010203-0405-0607-0809-0a0b0c0d1910");
+
+    /// <summary>Commands are written here (write-without-response).</summary>
+    public static readonly Guid WriteCharacteristicUuid = new("00010203-0405-0607-0809-0a0b0c0d2b11");
+
+    /// <summary>Replies, state pushes and the encrypted-session handshake arrive here.</summary>
+    public static readonly Guid NotifyCharacteristicUuid = new("00010203-0405-0607-0809-0a0b0c0d2b10");
+
+    /// <summary>Protocol version; byte 1 == 2 means frames must be AES-GCM wrapped (see <see cref="GoveeBleCrypto"/>).</summary>
+    public static readonly Guid VersionCharacteristicUuid = new("00010203-0405-0607-0809-0a0b0c0d2b12");
+
+    public const byte Command = 0x33;
+    public const byte CmdPower = 0x01;
+    public const byte CmdBrightness = 0x04;
+    public const byte CmdColor = 0x05;
+
+    /// <summary>Colour sub-mode used by most single-zone lights (e.g. H6127).</summary>
+    public const byte ModeManual = 0x02;
+
+    /// <summary>Alternate single-colour sub-mode reported for a few models (e.g. H615B).</summary>
+    public const byte ModeManualAlt = 0x0D;
+
+    /// <summary>Segment colour sub-mode for RGBIC models (e.g. H6053, H6072, H6102, H6199, H1270).</summary>
+    public const byte ModeSegments = 0x15;
+
+    /// <summary>Most segments a single <see cref="SegmentColor"/> mask can address.</summary>
+    public const int MaxMaskSegments = 32;
+
+    public static byte Checksum(ReadOnlySpan<byte> data)
+    {
+        byte x = 0;
+        foreach (var b in data)
+        {
+            x ^= b;
+        }
+
+        return x;
+    }
+
+    /// <summary>Pads <paramref name="payload"/> (max 19 bytes) to a full 20-byte frame with checksum.</summary>
+    public static byte[] Frame(params ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length > FrameLength - 1)
+        {
+            throw new ArgumentException("A Govee BLE frame carries at most 19 bytes of payload.", nameof(payload));
+        }
+
+        var frame = new byte[FrameLength];
+        payload.CopyTo(frame);
+        frame[FrameLength - 1] = Checksum(frame.AsSpan(0, FrameLength - 1));
+        return frame;
+    }
+
+    public static byte[] Power(bool on) => Frame(Command, CmdPower, (byte)(on ? 1 : 0));
+
+    /// <summary>Brightness 0..255 (most lights accept the full byte range).</summary>
+    public static byte[] Brightness(byte value) => Frame(Command, CmdBrightness, value);
+
+    /// <summary>Community-reported keep-alive (AA 01 ... AB), sent every ~2 s by the official app.</summary>
+    public static byte[] KeepAlive() => Frame(0xAA, 0x01);
+
+    /// <summary>Whole-light colour: 33 05 [mode] R G B.</summary>
+    public static byte[] ManualColor(Rgb color, byte mode = ModeManual) =>
+        Frame(Command, CmdColor, mode, color.R, color.G, color.B);
+
+    /// <summary>
+    /// Colour for the segments selected by <paramref name="mask"/> (bit n = segment n):
+    /// 33 05 15 01 R G B 00 00 00 00 00 [mask, 4 bytes little-endian].
+    /// </summary>
+    public static byte[] SegmentColor(Rgb color, uint mask) => Frame(
+        Command,
+        CmdColor,
+        ModeSegments,
+        0x01,
+        color.R,
+        color.G,
+        color.B,
+        0,
+        0,
+        0,
+        0,
+        0,
+        (byte)mask,
+        (byte)(mask >> 8),
+        (byte)(mask >> 16),
+        (byte)(mask >> 24));
+
+    public static uint AllSegmentsMask(int count) =>
+        count >= MaxMaskSegments ? uint.MaxValue : count <= 0 ? 0u : (1u << count) - 1;
+
+    public static bool IsValidFrame(ReadOnlySpan<byte> frame) =>
+        frame.Length == FrameLength && Checksum(frame[..^1]) == frame[^1];
+}

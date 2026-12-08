@@ -1,0 +1,90 @@
+namespace Sparkie.Core.Layout;
+
+public static class LayoutBuilder
+{
+    /// <summary>
+    /// Zones for each of a device's segments; null where no run covers a segment (the segment stays dark).
+    /// Later runs win when runs overlap.
+    /// </summary>
+    public static RectN?[] BuildZones(int segmentCount, IEnumerable<SegmentRun> runs)
+    {
+        var zones = new RectN?[Math.Max(0, segmentCount)];
+        foreach (var run in runs)
+        {
+            for (var i = 0; i < run.Count; i++)
+            {
+                var segment = run.Start + i;
+                if (segment >= 0 && segment < zones.Length)
+                {
+                    zones[segment] = run.ZoneAt(i);
+                }
+            }
+        }
+
+        return zones;
+    }
+
+    /// <summary>A single run covering every segment along one edge.</summary>
+    public static SegmentRun EdgeRun(EdgePreset edge, int segmentCount, bool reverse = false, double depth = 0.2) => new()
+    {
+        Start = 0,
+        Count = Math.Max(1, segmentCount),
+        Edge = edge,
+        Reverse = reverse,
+        Depth = depth,
+    };
+
+    /// <summary>
+    /// Runs for a strip wrapped around the screen (classic ambilight), viewed from the front.
+    /// Sides with a count of zero are skipped.
+    /// </summary>
+    public static List<SegmentRun> Perimeter(int left, int top, int right, int bottom, StartCorner start, bool clockwise, double depth = 0.15)
+    {
+        // Each side with the direction a clockwise walk takes along it.
+        // Clockwise (viewed from the front): left side goes up, top goes right, right side goes down, bottom goes left.
+        var sides = new (EdgePreset Edge, int Count, bool ReverseWhenClockwise)[]
+        {
+            (EdgePreset.Left, left, true),
+            (EdgePreset.Top, top, false),
+            (EdgePreset.Right, right, false),
+            (EdgePreset.Bottom, bottom, true),
+        };
+
+        // Index of the side a walk from each corner begins on.
+        var first = (start, clockwise) switch
+        {
+            (StartCorner.BottomLeft, true) => 0,
+            (StartCorner.TopLeft, true) => 1,
+            (StartCorner.TopRight, true) => 2,
+            (StartCorner.BottomRight, true) => 3,
+            (StartCorner.TopLeft, false) => 0,
+            (StartCorner.BottomLeft, false) => 3,
+            (StartCorner.BottomRight, false) => 2,
+            _ => 1, // TopRight, counter-clockwise
+        };
+
+        var runs = new List<SegmentRun>();
+        var next = 0;
+        for (var step = 0; step < 4; step++)
+        {
+            var index = clockwise ? (first + step) % 4 : ((first - step) % 4 + 4) % 4;
+            var (edge, count, reverseWhenClockwise) = sides[index];
+            if (count <= 0)
+            {
+                continue;
+            }
+
+            runs.Add(new SegmentRun
+            {
+                Start = next,
+                Count = count,
+                Edge = edge,
+                Depth = depth,
+                Reverse = clockwise ? reverseWhenClockwise : !reverseWhenClockwise,
+            });
+            next += count;
+        }
+
+        return runs;
+    }
+}

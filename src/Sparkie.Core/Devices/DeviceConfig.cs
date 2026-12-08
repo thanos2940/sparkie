@@ -1,0 +1,123 @@
+using Sparkie.Core.Color;
+using Sparkie.Core.Layout;
+
+namespace Sparkie.Core.Devices;
+
+public enum TransportKind
+{
+    /// <summary>Wi-Fi via Govee's local LAN API (UDP). Needs "LAN Control" enabled in the Govee Home app.</summary>
+    Lan,
+
+    /// <summary>Bluetooth LE. Works for Bluetooth-only lights and for Wi-Fi lights without LAN support.</summary>
+    Ble,
+}
+
+public enum LanStreamMode
+{
+    /// <summary>Per-segment streaming (the DreamView / Razer protocol). Best option when the light supports it.</summary>
+    Razer,
+
+    /// <summary>Official whole-light colour command. Works on every LAN light, one colour only, ~10 updates/s.</summary>
+    ColorWc,
+
+    /// <summary>Segment colour frames tunnelled as BLE packets over Wi-Fi ("ptReal"). Experimental.</summary>
+    PtRealSegments,
+}
+
+public enum BleStreamMode
+{
+    /// <summary>Per-segment colours (33 05 15 01 ... mask). RGBIC strips and bars.</summary>
+    Segments,
+
+    /// <summary>One colour for the whole light (33 05 02 R G B). Most single-zone lights.</summary>
+    SingleColor,
+
+    /// <summary>One colour using the alternate sub-mode (33 05 0D R G B), reported for a few models.</summary>
+    SingleColorAlt,
+
+    /// <summary>Razer/DreamView streaming packets written over Bluetooth. Untested guess; try it if segments are slow.</summary>
+    RazerExperimental,
+}
+
+public enum BleEncryptionMode
+{
+    /// <summary>Read the version characteristic and use encryption when the light asks for it.</summary>
+    Auto,
+    Off,
+    On,
+}
+
+public sealed class DeviceConfig
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public string Name { get; set; } = "Govee light";
+
+    /// <summary>Govee model number, e.g. H6056.</summary>
+    public string Sku { get; set; } = string.Empty;
+
+    public bool Enabled { get; set; } = true;
+
+    public TransportKind Transport { get; set; } = TransportKind.Lan;
+
+    /// <summary>IP address (LAN) or Bluetooth MAC address "AA:BB:CC:DD:EE:FF" (BLE).</summary>
+    public string Address { get; set; } = string.Empty;
+
+    /// <summary>Number of independently coloured segments the light exposes (colours per frame).</summary>
+    public int SegmentCount { get; set; } = 1;
+
+    public LanStreamMode LanMode { get; set; } = LanStreamMode.Razer;
+
+    /// <summary>Ask the light to blend between segment colours (razer mode only).</summary>
+    public bool RazerGradient { get; set; }
+
+    /// <summary>Delay between enabling razer mode and the first frame. Some models (H6159) need ~700 ms.</summary>
+    public int RazerStartDelayMs { get; set; } = 100;
+
+    public BleStreamMode BleMode { get; set; } = BleStreamMode.Segments;
+
+    public BleEncryptionMode BleEncryption { get; set; } = BleEncryptionMode.Auto;
+
+    /// <summary>Upper bound on Bluetooth writes per second; lower it if a light stutters or disconnects.</summary>
+    public int BlePacketsPerSecond { get; set; } = 40;
+
+    /// <summary>Maximum frames per second sent to this light.</summary>
+    public int MaxFps { get; set; } = 30;
+
+    public bool TurnOnWhenSyncStarts { get; set; } = true;
+
+    /// <summary>Per-light brightness multiplier, 0..1.</summary>
+    public double Brightness { get; set; } = 1.0;
+
+    public double RedGain { get; set; } = 1.0;
+
+    public double GreenGain { get; set; } = 1.0;
+
+    public double BlueGain { get; set; } = 1.0;
+
+    public List<SegmentRun> Runs { get; set; } = [];
+
+    public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain);
+
+    public DeviceConfig Clone()
+    {
+        var copy = (DeviceConfig)MemberwiseClone();
+        copy.Runs = Runs.Select(r => r.Clone()).ToList();
+        return copy;
+    }
+
+    /// <summary>Number of colour channels actually sent, after protocol limits.</summary>
+    public int EffectiveSegmentCount => Transport switch
+    {
+        TransportKind.Lan when LanMode == LanStreamMode.ColorWc => 1,
+        TransportKind.Ble when BleMode is BleStreamMode.SingleColor or BleStreamMode.SingleColorAlt => 1,
+        _ => Math.Clamp(SegmentCount, 1, MaxSegmentsFor()),
+    };
+
+    private int MaxSegmentsFor() => Transport switch
+    {
+        TransportKind.Ble when BleMode == BleStreamMode.Segments => Protocol.GoveeBle.MaxMaskSegments,
+        TransportKind.Lan when LanMode == LanStreamMode.PtRealSegments => Protocol.GoveeBle.MaxMaskSegments,
+        _ => Protocol.GoveeRazer.MaxColors,
+    };
+}

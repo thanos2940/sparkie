@@ -1,0 +1,72 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Views.SyncPage"
+             x:DataType="vm:SyncPageViewModel">
+  <ScrollViewer>
+    <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="h1" Text="Screen sync" />
+        <TextBlock Classes="muted" Text="Each light shows the colours from the part of the screen it sits next to." />
+      </StackPanel>
+
+      <Border Classes="card">
+        <StackPanel Spacing="12">
+          <Grid ColumnDefinitions="Auto,*">
+            <TextBlock Classes="h2" Text="Live preview" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Classes="caption" Text="{Binding Main.StatsText}" HorizontalAlignment="Right"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="16,0,0,0" />
+          </Grid>
+          <c:ScreenPreview MaxHeight="460" Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
+                           Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" />
+          <TextBlock Classes="error" TextWrapping="Wrap" Text="{Binding Main.CaptureError, StringFormat='Screen capture problem: {0}'}"
+                     IsVisible="{Binding Main.HasCaptureError}" />
+          <TextBlock Classes="caption" IsVisible="{Binding !Main.IsSyncing}"
+                     Text="Press Start sync to capture the screen. Until then the zones are shown in rainbow order, red at each light's first segment." />
+        </StackPanel>
+      </Border>
+
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Classes="h2" Text="Lights" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="Manage lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
+      </Grid>
+
+      <Border Classes="card" IsVisible="{Binding !Main.Devices.Count}">
+        <StackPanel Spacing="10">
+          <TextBlock Classes="h2" Text="No lights yet" />
+          <TextBlock Classes="muted" Text="Find your Govee lights on the Lights page. Sparkie can use Wi-Fi lights with LAN Control turned on, and Bluetooth lights within range of this PC." />
+          <Button Classes="accent" Content="Find lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
+        </StackPanel>
+      </Border>
+
+      <ItemsControl ItemsSource="{Binding Main.Devices}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <WrapPanel />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:DeviceViewModel">
+            <Border Classes="card" Width="292" Margin="0,0,14,14" Padding="16">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Ellipse Width="9" Height="9" Margin="0,0,9,0" VerticalAlignment="Center"
+                           Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  <Border Grid.Column="2" Classes="badge" Margin="8,0,0,0">
+                    <TextBlock Text="{Binding TransportBadge}" />
+                  </Border>
+                </Grid>
+                <TextBlock Classes="caption" Text="{Binding Subtitle}" />
+                <c:ColorStrip Colors="{Binding Colors}" Height="14" />
+                <TextBlock Classes="caption" Text="{Binding StatusText}" />
+                <TextBlock Classes="caption" Text="{Binding RateText}" IsVisible="{Binding RateText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

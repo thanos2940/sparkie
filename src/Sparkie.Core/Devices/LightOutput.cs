@@ -1,0 +1,359 @@
+using System.Diagnostics;
+using Sparkie.Core.Color;
+using Sparkie.Core.Logging;
+
+namespace Sparkie.Core.Devices;
+
+public enum OutputState
+{
+    Stopped,
+    Connecting,
+    Running,
+    Retrying,
+    Unavailable,
+}
+
+/// <summary>One light that receives colours. Implementations own their connection and send loop.</summary>
+public interface ILightOutput : IAsyncDisposable
+{
+    DeviceConfig Device { get; }
+
+    OutputState State { get; }
+
+    string Status { get; }
+
+    double FramesPerSecond { get; }
+
+    double PacketsPerSecond { get; }
+
+    event EventHandler? StatusChanged;
+
+    void Start();
+
+    /// <summary>Queues colours for the light (one per segment). Never blocks; newer frames replace older ones.</summary>
+    void Submit(ReadOnlySpan<Rgb> colors);
+
+    Task StopAsync();
+}
+
+/// <summary>Counts events and reports a per-second rate.</summary>
+public sealed class RateCounter
+{
+    private readonly object _gate = new();
+    private long _windowStart = Stopwatch.GetTimestamp();
+    private int _count;
+    private double _rate;
+
+    public double Rate
+    {
+        get
+        {
+            lock (_gate)
+            {
+                Roll(Stopwatch.GetTimestamp());
+                return _rate;
+            }
+        }
+    }
+
+    public void Add(int n = 1)
+    {
+        lock (_gate)
+        {
+            Roll(Stopwatch.GetTimestamp());
+            _count += n;
+        }
+    }
+
+    private void Roll(long now)
+    {
+        var elapsed = Stopwatch.GetElapsedTime(_windowStart, now).TotalSeconds;
+        if (elapsed >= 1.0)
+        {
+            _rate = elapsed > 3 ? 0 : _count / elapsed;
+            _count = 0;
+            _windowStart = now;
+        }
+    }
+}
+
+/// <summary>
+/// Shared plumbing: latest-frame mailbox, a background session with automatic reconnects, status and rates.
+/// Subclasses implement <see cref="RunSessionAsync"/>: connect, stream until cancelled, clean up in finally.
+/// </summary>
+public abstract class LightOutputBase : ILightOutput
+{
+    private readonly object _frameGate = new();
+    private readonly SemaphoreSlim _frameSignal = new(0, 1);
+    private readonly RateCounter _frames = new();
+    private readonly RateCounter _packets = new();
+    private readonly LogThrottle _throttle = new(TimeSpan.FromSeconds(30));
+    private Rgb[] _pending = [];
+    private bool _hasPending;
+    private CancellationTokenSource? _cts;
+    private Task? _run;
+    private volatile OutputState _state = OutputState.Stopped;
+    private volatile string _status = "Stopped";
+
+    protected LightOutputBase(DeviceConfig device, ILog log)
+    {
+        Device = device;
+        Log = log;
+    }
+
+    public DeviceConfig Device { get; }
+
+    public OutputState State => _state;
+
+    public string Status => _status;
+
+    public double FramesPerSecond => _frames.Rate;
+
+    public double PacketsPerSecond => _packets.Rate;
+
+    public event EventHandler? StatusChanged;
+
+    protected ILog Log { get; }
+
+    protected string Source => Device.Name;
+
+    protected Stopwatch Clock { get; } = Stopwatch.StartNew();
+
+    public void Start()
+    {
+        if (_run is not null)
+        {
+            return;
+        }
+
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+        _run = Task.Run(() => RunWithRetriesAsync(token));
+    }
+
+    public void Submit(ReadOnlySpan<Rgb> colors)
+    {
+        lock (_frameGate)
+        {
+            if (_pending.Length != colors.Length)
+            {
+                _pending = new Rgb[colors.Length];
+            }
+
+            colors.CopyTo(_pending);
+            _hasPending = true;
+        }
+
+        if (_frameSignal.CurrentCount == 0)
+        {
+            try
+            {
+                _frameSignal.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+                // Already signalled.
+            }
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        var run = _run;
+        if (run is null)
+        {
+            return;
+        }
+
+        _cts!.Cancel();
+        try
+        {
+            await run.WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Log.Warn(Source, "Timed out while stopping.");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        _cts.Dispose();
+        _cts = null;
+        _run = null;
+        SetState(OutputState.Stopped, "Stopped");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _frameSignal.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    protected abstract Task RunSessionAsync(CancellationToken ct);
+
+    /// <summary>Waits until a new frame is submitted or the timeout passes. True when a frame is waiting.</summary>
+    protected async Task<bool> WaitForFrameAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        if (HasPendingFrame)
+        {
+            return true;
+        }
+
+        await _frameSignal.WaitAsync(timeout, ct).ConfigureAwait(false);
+        return HasPendingFrame;
+    }
+
+    protected bool HasPendingFrame
+    {
+        get
+        {
+            lock (_frameGate)
+            {
+                return _hasPending;
+            }
+        }
+    }
+
+    /// <summary>Copies the newest frame into <paramref name="buffer"/> (resized as needed). False if nothing new.</summary>
+    protected bool TryTakeFrame(ref Rgb[] buffer)
+    {
+        lock (_frameGate)
+        {
+            if (!_hasPending)
+            {
+                return false;
+            }
+
+            if (buffer.Length != _pending.Length)
+            {
+                buffer = new Rgb[_pending.Length];
+            }
+
+            _pending.CopyTo(buffer, 0);
+            _hasPending = false;
+            return true;
+        }
+    }
+
+    protected void CountFrame() => _frames.Add();
+
+    protected void CountPackets(int n = 1) => _packets.Add(n);
+
+    protected void SetState(OutputState state, string status)
+    {
+        if (_state == state && _status == status)
+        {
+            return;
+        }
+
+        _state = state;
+        _status = status;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Logs a recurring problem at most once per 30 s per key.</summary>
+    protected void WarnThrottled(string key, string message, Exception? ex = null)
+    {
+        if (_throttle.ShouldLog(key))
+        {
+            Log.Warn(Source, message, ex);
+        }
+    }
+
+    /// <summary>Reduces several segment colours to one (for single-colour modes).</summary>
+    protected static Rgb Average(ReadOnlySpan<Rgb> colors)
+    {
+        if (colors.IsEmpty)
+        {
+            return Rgb.Black;
+        }
+
+        int r = 0, g = 0, b = 0;
+        foreach (var c in colors)
+        {
+            r += c.R;
+            g += c.G;
+            b += c.B;
+        }
+
+        var n = colors.Length;
+        return new Rgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+    }
+
+    private async Task RunWithRetriesAsync(CancellationToken ct)
+    {
+        var delay = TimeSpan.FromSeconds(1);
+        while (!ct.IsCancellationRequested)
+        {
+            var started = Clock.Elapsed;
+            try
+            {
+                SetState(OutputState.Connecting, "Connecting...");
+                await RunSessionAsync(ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                // A session that ran for a while earns a fast reconnect.
+                if (Clock.Elapsed - started > TimeSpan.FromSeconds(30))
+                {
+                    delay = TimeSpan.FromSeconds(1);
+                }
+
+                WarnThrottled("session:" + ex.GetType().Name + ex.Message, "Connection problem", ex);
+                SetState(OutputState.Retrying, $"{ex.Message} (retrying in {delay.TotalSeconds:0} s)");
+                try
+                {
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 15));
+            }
+        }
+    }
+}
+
+/// <summary>Placeholder for a light that can't be driven on this machine (e.g. Bluetooth on a non-Windows dev box).</summary>
+public sealed class UnavailableOutput(DeviceConfig device, string reason) : ILightOutput
+{
+    public DeviceConfig Device { get; } = device;
+
+    public OutputState State => OutputState.Unavailable;
+
+    public string Status { get; } = reason;
+
+    public double FramesPerSecond => 0;
+
+    public double PacketsPerSecond => 0;
+
+    public event EventHandler? StatusChanged
+    {
+        add { }
+        remove { }
+    }
+
+    public void Start()
+    {
+    }
+
+    public void Submit(ReadOnlySpan<Rgb> colors)
+    {
+    }
+
+    public Task StopAsync() => Task.CompletedTask;
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

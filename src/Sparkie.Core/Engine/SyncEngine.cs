@@ -1,0 +1,437 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using Sparkie.Core.Capture;
+using Sparkie.Core.Color;
+using Sparkie.Core.Config;
+using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
+using Sparkie.Core.Logging;
+
+namespace Sparkie.Core.Engine;
+
+/// <summary>
+/// The capture-to-lights loop. Runs on its own thread: grab a downscaled frame, average each device's zones,
+/// colour-correct and smooth, then hand the colours to each light's output (which sends on its own schedule).
+/// Layout and colour changes apply live; connection-level changes restart only the affected light.
+/// </summary>
+public sealed class SyncEngine : IAsyncDisposable
+{
+    private const string Source = "Sync";
+    private static readonly TimeSpan SnapshotInterval = TimeSpan.FromMilliseconds(66);
+
+    private readonly IScreenCaptureProvider _captures;
+    private readonly LightOutputFactory _factory;
+    private readonly ILog _log;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, DeviceSlot> _slots = [];
+    private readonly ConcurrentDictionary<string, TestPattern> _tests = new();
+    private readonly LogThrottle _throttle = new(TimeSpan.FromSeconds(30));
+    private readonly RateCounter _captureRate = new();
+    private readonly RateCounter _loopRate = new();
+    private readonly List<Task> _pendingStops = [];
+    private volatile Pipeline? _pipeline;
+    private volatile bool _stopRequested;
+    private Thread? _thread;
+    private double _processMs;
+    private string _captureDescription = string.Empty;
+    private string? _captureError;
+
+    public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log)
+    {
+        _captures = captures;
+        _factory = factory;
+        _log = log;
+    }
+
+    /// <summary>Raised on the engine thread roughly 15 times per second while running.</summary>
+    public event Action<EngineSnapshot>? SnapshotReady;
+
+    public bool IsRunning => _thread is not null;
+
+    public IReadOnlyList<ILightOutput> Outputs
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _slots.Values.Select(s => s.Output).ToArray();
+            }
+        }
+    }
+
+    public void Start(AppConfig config)
+    {
+        lock (_gate)
+        {
+            if (_thread is not null)
+            {
+                throw new InvalidOperationException("Sync is already running.");
+            }
+
+            _stopRequested = false;
+            ApplyLocked(config);
+            _thread = new Thread(Loop) { IsBackground = true, Name = "Sparkie sync", Priority = ThreadPriority.AboveNormal };
+            _thread.Start();
+        }
+
+        _log.Info(Source, $"Sync started with {config.Devices.Count(d => d.Enabled)} light(s).");
+    }
+
+    /// <summary>Applies an edited config while running (no-op when stopped).</summary>
+    public void UpdateConfig(AppConfig config)
+    {
+        lock (_gate)
+        {
+            if (_thread is not null)
+            {
+                ApplyLocked(config);
+            }
+        }
+    }
+
+    /// <summary>Overrides a light's colours with a test pattern while syncing (null restores screen colours).</summary>
+    public void SetTestPattern(string deviceId, TestPattern? pattern)
+    {
+        if (pattern is TestPattern p)
+        {
+            _tests[deviceId] = p;
+        }
+        else
+        {
+            _tests.TryRemove(deviceId, out _);
+        }
+    }
+
+    public bool HasOutputFor(string deviceId)
+    {
+        lock (_gate)
+        {
+            return _slots.ContainsKey(deviceId);
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        Thread? thread;
+        DeviceSlot[] slots;
+        Task[] pending;
+        lock (_gate)
+        {
+            thread = _thread;
+            if (thread is null)
+            {
+                return;
+            }
+
+            _stopRequested = true;
+            slots = [.. _slots.Values];
+            _slots.Clear();
+            pending = [.. _pendingStops];
+            _pendingStops.Clear();
+        }
+
+        await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+        await Task.WhenAll(slots.Select(s => s.Output.StopAsync()).Concat(pending)).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _thread = null;
+            _pipeline = null;
+        }
+
+        _tests.Clear();
+        _log.Info(Source, "Sync stopped.");
+    }
+
+    public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
+
+    private void ApplyLocked(AppConfig config)
+    {
+        var wanted = config.Devices
+            .Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address))
+            .GroupBy(d => d.Id)
+            .ToDictionary(g => g.Key, g => g.First().Clone());
+
+        foreach (var (id, slot) in _slots.ToArray())
+        {
+            if (wanted.TryGetValue(id, out var device) && LightOutputFactory.ConnectionKey(device) == slot.ConnectionKey)
+            {
+                continue;
+            }
+
+            _slots.Remove(id);
+            _pendingStops.RemoveAll(t => t.IsCompleted);
+            _pendingStops.Add(slot.Output.StopAsync());
+        }
+
+        foreach (var device in wanted.Values)
+        {
+            if (_slots.TryGetValue(device.Id, out var slot))
+            {
+                slot.Update(device);
+                continue;
+            }
+
+            var output = _factory.Create(device.Clone());
+            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device));
+            _slots[device.Id] = slot;
+
+            // Let a previous connection to the same light close first (Bluetooth allows one at a time).
+            var previousStops = _pendingStops.Where(t => !t.IsCompleted).ToArray();
+            if (previousStops.Length == 0)
+            {
+                output.Start();
+            }
+            else
+            {
+                _ = Task.WhenAll(previousStops).ContinueWith(_ => output.Start(), TaskScheduler.Default);
+            }
+        }
+
+        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), [.. _slots.Values]);
+    }
+
+    private void Loop()
+    {
+        IScreenCapture? capture = null;
+        CaptureSettings? activeSettings = null;
+        ScreenFrame? last = null;
+        var letterbox = new LetterboxDetector();
+        var clock = Stopwatch.StartNew();
+        var lastLoop = clock.Elapsed;
+        var lastSnapshot = TimeSpan.Zero;
+        var failures = 0;
+
+        while (!_stopRequested)
+        {
+            var pipeline = _pipeline;
+            if (pipeline is null)
+            {
+                Thread.Sleep(50);
+                continue;
+            }
+
+            var interval = TimeSpan.FromSeconds(1.0 / Math.Clamp(pipeline.Capture.TargetFps, 5, 120));
+            var loopStart = clock.Elapsed;
+            try
+            {
+                if (capture is null || !SameSource(activeSettings, pipeline.Capture))
+                {
+                    capture?.Dispose();
+                    capture = null;
+                    capture = _captures.Create(pipeline.Capture);
+                    activeSettings = pipeline.Capture;
+                    letterbox.Reset();
+                    last = null;
+                    _captureDescription = capture.Description;
+                    _log.Info(Source, $"Capturing: {capture.Description}");
+                }
+
+                var frame = capture.CaptureFrame(Math.Max(1, (int)interval.TotalMilliseconds));
+                if (frame is not null)
+                {
+                    last = frame;
+                    _captureRate.Add();
+                }
+
+                failures = 0;
+                _captureError = null;
+            }
+            catch (Exception ex)
+            {
+                capture?.Dispose();
+                capture = null;
+                failures++;
+                _captureError = ex.Message;
+                if (_throttle.ShouldLog("capture" + ex.GetType().Name))
+                {
+                    _log.Warn(Source, "Screen capture failed; retrying", ex);
+                }
+
+                PublishSnapshot(pipeline, null, RectN.Full);
+                Thread.Sleep(Math.Min(2000, 200 * failures));
+                continue;
+            }
+
+            var now = clock.Elapsed;
+            var dt = Math.Min((now - lastLoop).TotalSeconds, 0.5);
+            lastLoop = now;
+
+            var content = last is not null && pipeline.Capture.LetterboxDetection ? letterbox.Update(last) : RectN.Full;
+            var work = Stopwatch.StartNew();
+            foreach (var slot in pipeline.Slots)
+            {
+                TestPattern? test = _tests.TryGetValue(slot.DeviceId, out var p) ? p : null;
+                try
+                {
+                    slot.Process(last, content, pipeline.Color, dt, now.TotalSeconds, test);
+                }
+                catch (Exception ex)
+                {
+                    if (_throttle.ShouldLog("process" + slot.DeviceId))
+                    {
+                        _log.Error(Source, $"Processing failed for {slot.Name}", ex);
+                    }
+                }
+            }
+
+            _processMs = (_processMs * 0.9) + (work.Elapsed.TotalMilliseconds * 0.1);
+            _loopRate.Add();
+
+            if (now - lastSnapshot >= SnapshotInterval)
+            {
+                lastSnapshot = now;
+                PublishSnapshot(pipeline, last, content);
+            }
+
+            // Backends that return immediately (test patterns, GDI) need pacing; Desktop Duplication already waited.
+            var remaining = interval - (clock.Elapsed - loopStart);
+            if (remaining > TimeSpan.FromMilliseconds(1))
+            {
+                Thread.Sleep(remaining);
+            }
+        }
+
+        capture?.Dispose();
+    }
+
+    private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content)
+    {
+        var handler = SnapshotReady;
+        if (handler is null)
+        {
+            return;
+        }
+
+        var devices = pipeline.Slots.Select(s => s.Snapshot()).ToArray();
+        var copy = frame is null ? null : new ScreenFrame(frame.Width, frame.Height, (byte[])frame.Bgra.Clone(), frame.Sequence);
+        try
+        {
+            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError));
+        }
+        catch (Exception ex)
+        {
+            if (_throttle.ShouldLog("snapshot"))
+            {
+                _log.Warn(Source, "Preview update failed", ex);
+            }
+        }
+    }
+
+    private static bool SameSource(CaptureSettings? a, CaptureSettings b) =>
+        a is not null && a.Backend == b.Backend && a.MonitorId == b.MonitorId && a.SampleWidth == b.SampleWidth;
+
+    private sealed record Pipeline(CaptureSettings Capture, ColorSettings Color, DeviceSlot[] Slots);
+
+    /// <summary>Per-light state owned by the engine thread (layout config is swapped atomically).</summary>
+    private sealed class DeviceSlot
+    {
+        private readonly ColorProcessor _processor = new();
+        private volatile SlotConfig _config;
+        private Rgb[] _raw = [];
+        private Rgb[] _segments = [];
+        private Rgb[] _output = [];
+        private volatile Rgb[] _lastColors = [];
+
+        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey)
+        {
+            Output = output;
+            ConnectionKey = connectionKey;
+            _config = new SlotConfig(device, LayoutBuilder.BuildZones(device.SegmentCount, device.Runs));
+        }
+
+        public ILightOutput Output { get; }
+
+        public string ConnectionKey { get; }
+
+        public string DeviceId => _config.Device.Id;
+
+        public string Name => _config.Device.Name;
+
+        public void Update(DeviceConfig device) =>
+            _config = new SlotConfig(device, LayoutBuilder.BuildZones(device.SegmentCount, device.Runs));
+
+        public void Process(ScreenFrame? frame, RectN content, ColorSettings color, double dt, double seconds, TestPattern? test)
+        {
+            var config = _config;
+            var device = config.Device;
+            var channels = device.EffectiveSegmentCount;
+            if (_output.Length != channels)
+            {
+                _output = new Rgb[channels];
+                _raw = new Rgb[channels];
+                _processor.Reset();
+            }
+
+            if (test is TestPattern pattern)
+            {
+                TestPatterns.Fill(pattern, _output, seconds);
+                Output.Submit(_output);
+                _lastColors = (Rgb[])_output.Clone();
+                return;
+            }
+
+            if (frame is null)
+            {
+                return;
+            }
+
+            var zones = config.Zones;
+            if (_segments.Length != zones.Length)
+            {
+                _segments = new Rgb[zones.Length];
+            }
+
+            for (var i = 0; i < zones.Length; i++)
+            {
+                _segments[i] = zones[i] is RectN zone ? ZoneSampler.Average(frame, zone.Within(content)) : Rgb.Black;
+            }
+
+            if (channels == 1 && zones.Length > 1)
+            {
+                // Single-colour light: average every mapped zone.
+                int r = 0, g = 0, b = 0, n = 0;
+                for (var i = 0; i < zones.Length; i++)
+                {
+                    if (zones[i] is null)
+                    {
+                        continue;
+                    }
+
+                    r += _segments[i].R;
+                    g += _segments[i].G;
+                    b += _segments[i].B;
+                    n++;
+                }
+
+                _raw[0] = n == 0 ? Rgb.Black : new Rgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+            }
+            else
+            {
+                for (var i = 0; i < channels; i++)
+                {
+                    _raw[i] = i < _segments.Length ? _segments[i] : Rgb.Black;
+                }
+            }
+
+            _processor.Process(_raw, _output, color, device.ColorAdjust, dt);
+            Output.Submit(_output);
+            _lastColors = (Rgb[])_output.Clone();
+        }
+
+        public DeviceSnapshot Snapshot()
+        {
+            var config = _config;
+            return new DeviceSnapshot(
+                config.Device.Id,
+                config.Device.Name,
+                config.Zones,
+                _lastColors,
+                Output.State,
+                Output.Status,
+                Output.FramesPerSecond,
+                Output.PacketsPerSecond);
+        }
+
+        private sealed record SlotConfig(DeviceConfig Device, RectN?[] Zones);
+    }
+}

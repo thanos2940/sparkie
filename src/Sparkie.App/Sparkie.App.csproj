@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- Windows builds get screen capture and Bluetooth; other platforms build the UI with test patterns only. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(SparkieTargetWindows)' == 'true'">$(SparkieWindowsTfm)</TargetFramework>
+    <SupportedOSPlatformVersion Condition="'$(SparkieTargetWindows)' == 'true'">10.0.19041.0</SupportedOSPlatformVersion>
+    <AssemblyName>Sparkie</AssemblyName>
+    <RootNamespace>Sparkie.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\sparkie.ico</ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <!-- dotnet publish -c Release -r win-x64 produces one self-contained Sparkie.exe. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <!-- Keep the published folder to Sparkie.exe alone (native .pdb files from SkiaSharp are ~100 MB). -->
+  <Target Name="DropPdbsFromPublish" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+    <InternalsVisibleTo Include="Sparkie.App.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sparkie.Core\Sparkie.Core.csproj" />
+    <ProjectReference Include="..\Sparkie.Platform.Windows\Sparkie.Platform.Windows.csproj" Condition="'$(SparkieTargetWindows)' == 'true'" />
+  </ItemGroup>
+
+</Project>
