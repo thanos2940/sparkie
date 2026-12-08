@@ -30,15 +30,15 @@ Limits worth knowing:
 - **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie asks for a faster Bluetooth connection.
 - **One Bluetooth connection per light.** A Govee light talks to one device at a time. While syncing, close the Govee Home app on your phone, or turn off the phone's Bluetooth.
 - **Windows can hold a limited number of Bluetooth LE connections at once**, typically around 7 to 10 depending on the adapter.
-- **Protected video** (some streaming apps and browsers) shows as black in every screen capture. In the browser, turning off hardware acceleration usually fixes it.
+- **Protected video** (some streaming apps and browsers) shows as black in every screen capture. In a browser, turning off hardware acceleration often helps.
 - **HDR** desktops are converted to standard range before sampling, which can look washed out. Raise Saturation if so.
 - **Segment counts and order vary by model** and aren't documented by Govee. Sparkie suggests values for some models; use the segment walk test to confirm them.
 
 ## Getting started
 
-1. Get `Sparkie.exe`. Download it from the latest run of the *Build* workflow (artifact *Sparkie-win-x64*), or build it yourself (see below). It's a single file and needs no installation.
+1. Get `Sparkie.exe`. On GitHub, open **Actions → Build**, pick the latest successful run and download the *Sparkie-win-x64* artifact (a zip containing `Sparkie.exe`), or build it yourself (see below). It's a single file and needs no installation.
 2. In the **Govee Home** app, for each Wi-Fi light: open the light, tap the settings gear and turn on **LAN Control** if it's there.
-3. Run `Sparkie.exe`. When Windows Firewall asks, **allow it on private networks**: lights send their replies to UDP port 4002 on this PC.
+3. Run `Sparkie.exe`. The exe isn't signed, so Windows SmartScreen may warn about it: select *More info → Run anyway*. When Windows Firewall asks, **allow it on private networks**: lights send their replies to UDP port 4002 on this PC.
 4. **Lights → Find lights**, then **Add** each light. Each light is listed with its model number (for example H6199), which the Govee Home app also shows. If a light is missing, use **Add manually** with its IP address or Bluetooth address.
 5. Select a light, then **Test → Segment walk**. One segment lights at a time, and segment 1 shows red. Count the segments, set **Number of segments**, and note where segment 1 is.
 6. **Layout:** pick the light, choose a **Quick setup** (e.g. *Left edge*, *Bars on both sides* or *Strip around the screen*), then adjust the runs until the numbers in the preview match where the segments really are. Select **Flip** if the order is backwards.
@@ -50,8 +50,8 @@ Settings are saved to `%APPDATA%\Sparkie\config.json` and the log to `%APPDATA%\
 
 | Problem | Things to try |
 |---|---|
-| A Wi-Fi light isn't found | Check LAN Control is on and the light is on the same network and subnet as the PC. Allow Sparkie in Windows Firewall (Private). Close **Govee Desktop** and **Razer Synapse/Chroma**, which also use port 4002. Add the light's IP under *Settings → Network*. |
-| A Wi-Fi light is found but doesn't change | Set *Wi-Fi mode* to *Single colour: official LAN command*, which every LAN light supports, or raise *Start delay (ms)* to 700. Updating the light's firmware in the Govee app can add DreamView support. Otherwise switch the light to Bluetooth. |
+| A Wi-Fi light isn't found | Check LAN Control is on and the light is on the same network and subnet as the PC. Allow Sparkie in Windows Firewall (Private). Close **Govee Desktop** and **Razer Synapse/Chroma**, which can also use port 4002. Add the light's IP under *Settings → Network*. |
+| A Wi-Fi light is found but doesn't change | Set *Wi-Fi mode* to *Single colour: official LAN command*, which every LAN light supports, or raise *Start delay (ms)* to 700. Check for a firmware update in the Govee app. Otherwise switch the light to Bluetooth. |
 | A Bluetooth light won't connect | Close the Govee Home app on every phone, or turn off the phones' Bluetooth. Move the PC closer, or use a USB Bluetooth adapter on an extension cable. Try *Encryption* **On** or **Off** instead of Automatic. |
 | A Bluetooth light stutters or drops | Lower *Bluetooth messages per second* (e.g. to 20) and *Maximum updates per second*. Too many Bluetooth lights on one adapter can also cause this. |
 | Colours are wrong on one light | Check *Bluetooth mode*: some single-colour models need *Single colour, alternate command*. Use the colour balance sliders to match lights. |
