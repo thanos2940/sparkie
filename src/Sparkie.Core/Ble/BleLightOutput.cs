@@ -14,7 +14,7 @@ namespace Sparkie.Core.Ble;
 /// </summary>
 public sealed class BleLightOutput : LightOutputBase
 {
-    private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SingleColorRefresh = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RazerRefresh = TimeSpan.FromSeconds(1);
 
@@ -53,6 +53,8 @@ public sealed class BleLightOutput : LightOutputBase
     internal TimeSpan NegotiateTimeout { get; init; } = DefaultNegotiateTimeout;
 
     internal TimeSpan WriteTimeout { get; init; } = DefaultWriteTimeout;
+
+    internal TimeSpan KeepAliveInterval { get; init; } = DefaultKeepAliveInterval;
 
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
@@ -130,6 +132,7 @@ public sealed class BleLightOutput : LightOutputBase
         var single = new Rgb[1];
         var mixed = Array.Empty<Rgb>();
         var lastWrite = Clock.Elapsed;
+        var lastKeepAlive = lastWrite;
         TimeSpan? lastTake = null;
         var unsent = false;
 
@@ -144,6 +147,16 @@ public sealed class BleLightOutput : LightOutputBase
                 // One write per slot.
                 await DelayUntilAsync(nextSlot, lost.Task, ct).ConfigureAwait(false);
                 var now = Clock.Elapsed;
+
+                // Govee BLE firmware drops connections after ~10-55 s without periodic AA 01 keep-alives,
+                // even while colour frames are actively streaming.
+                if (now - lastKeepAlive >= KeepAliveInterval)
+                {
+                    await Write(GoveeBle.KeepAlive()).ConfigureAwait(false);
+                    lastKeepAlive = now;
+                    lastWrite = now;
+                    continue;
+                }
 
                 // Plan against the newest colours (taken at most MaxFps times a second).
                 if ((lastTake is not { } taken || now - taken >= frameInterval) && TryTakeFrame(ref frame))
@@ -224,15 +237,8 @@ public sealed class BleLightOutput : LightOutputBase
                     continue;
                 }
 
-                if (now - lastWrite >= KeepAliveInterval)
-                {
-                    await Write(GoveeBle.KeepAlive()).ConfigureAwait(false);
-                    lastWrite = now;
-                    continue;
-                }
-
                 // Nothing to send yet.
-                var until = lastWrite + KeepAliveInterval;
+                var until = lastKeepAlive + KeepAliveInterval;
                 if (HasPendingFrame && lastTake is { } last)
                 {
                     // New colours are waiting for the frame-rate cap.

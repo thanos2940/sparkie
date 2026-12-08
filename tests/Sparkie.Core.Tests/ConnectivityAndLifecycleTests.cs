@@ -351,6 +351,63 @@ public class ConnectivityAndLifecycleTests
         Assert.Equal(GoveeRazer.Frame([red, red, blue, blue], gradient: false), frames[1]);
     }
 
+    [Theory]
+    [InlineData(BleStreamMode.Segments)]
+    [InlineData(BleStreamMode.SingleColorAlt)]
+    [InlineData(BleStreamMode.RazerExperimental)]
+    public async Task BleLightOutput_SendsKeepAlivePeriodically_EvenWhileStreamingColours(BleStreamMode mode)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var link = new FakeBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:42",
+            SegmentCount = mode == BleStreamMode.SingleColorAlt ? 1 : 2,
+            BleMode = mode,
+            BlePacketsPerSecond = 40,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            KeepAliveInterval = TimeSpan.FromMilliseconds(120),
+        };
+        output.Start();
+
+        var keepAlive = GoveeBle.KeepAlive();
+        var razerEnable = GoveeRazer.Enable.ToArray();
+        var step = 0;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+
+        static bool IsKeepAlive(byte[] f, byte[] ka) => f.SequenceEqual(ka);
+        static bool IsColorFrame(byte[] f, byte[] ka, byte[] enable) => !f.SequenceEqual(ka) && !f.SequenceEqual(enable);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            step++;
+            var c1 = new Rgb((byte)(step * 37 % 256), (byte)(step * 73 % 256), (byte)(step * 113 % 256));
+            var c2 = new Rgb((byte)(step * 53 % 256), (byte)(step * 97 % 256), (byte)(step * 131 % 256));
+            output.Submit(device.SegmentCount == 1 ? [c1] : [c1, c2]);
+
+            var snapshot = link.Frames.ToArray();
+            if (snapshot.Count(f => IsKeepAlive(f, keepAlive)) >= 2
+                && snapshot.Count(f => IsColorFrame(f, keepAlive, razerEnable)) >= 5)
+            {
+                break;
+            }
+
+            await Task.Delay(15, ct);
+        }
+
+        var frames = link.Frames.ToArray();
+        var keepAliveCount = frames.Count(f => IsKeepAlive(f, keepAlive));
+        var colorCount = frames.Count(f => IsColorFrame(f, keepAlive, razerEnable));
+        Assert.True(keepAliveCount >= 2, $"expected >= 2 keep-alives during active {mode} streaming, got {keepAliveCount}");
+        Assert.True(colorCount >= 5, $"expected >= 5 colour frames during active {mode} streaming, got {colorCount}");
+    }
+
     [Fact]
     public void ModelCatalogAndMatcher_SupportH617CAndNonHexSkus()
     {
