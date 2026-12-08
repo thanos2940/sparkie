@@ -2,7 +2,7 @@
 
 Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor and makes each light show the colours from the part of the screen it sits next to, over **Wi-Fi** (Govee's LAN API and DreamView streaming) or **Bluetooth**.
 
-> **Status: first version.** Everything builds, and the automated tests pass: protocol test vectors, a simulated Wi-Fi light, a simulated Bluetooth light including the encrypted handshake, and off-screen tests of the whole UI. It has **not yet been run against real Govee lights or on a real Windows PC**, so expect to adjust a setting or two per light. Please report what works with your models.
+> **Status: first version.** It builds, and its automated tests pass on Linux and on GitHub's Windows build machines: protocol test vectors, a simulated Wi-Fi light, a simulated Bluetooth light including the encrypted handshake, and off-screen tests of the whole UI. It has **not yet been run against real Govee lights, or on a Windows PC with a screen and Bluetooth**, so expect to adjust a setting or two per light. Please report what works with your models.
 
 ## What it does
 
