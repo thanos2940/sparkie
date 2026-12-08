@@ -6,10 +6,13 @@ using Sparkie.Core.Layout;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>The Layout page: where each light's segments sit relative to the screen.</summary>
-public sealed partial class LayoutPageViewModel : ObservableObject
+public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 {
     private readonly MainViewModel _main;
     private DeviceViewModel? _selectedDevice;
+    private decimal? _combineFirst = 1;
+    private decimal? _combineLast = 2;
+    private string _groupStatus = string.Empty;
     private decimal? _perimeterLeft = 10;
     private decimal? _perimeterTop = 18;
     private decimal? _perimeterRight = 10;
@@ -40,6 +43,39 @@ public sealed partial class LayoutPageViewModel : ObservableObject
     public ObservableCollection<DeviceViewModel> Devices => _main.Devices;
 
     public ObservableCollection<RunViewModel> Runs { get; } = [];
+
+    /// <summary>The selected light's segments that act as one.</summary>
+    public ObservableCollection<GroupViewModel> Groups { get; } = [];
+
+    public bool HasGroups => Groups.Count > 0;
+
+    /// <summary>First segment (1-based) of the range to combine.</summary>
+    public decimal? CombineFirst
+    {
+        get => _combineFirst;
+        set => SetProperty(ref _combineFirst, Math.Clamp(value ?? 1, 1, 255));
+    }
+
+    /// <summary>Last segment (1-based) of the range to combine.</summary>
+    public decimal? CombineLast
+    {
+        get => _combineLast;
+        set => SetProperty(ref _combineLast, Math.Clamp(value ?? 1, 1, 255));
+    }
+
+    public string GroupStatus
+    {
+        get => _groupStatus;
+        private set
+        {
+            if (SetProperty(ref _groupStatus, value))
+            {
+                OnPropertyChanged(nameof(HasGroupStatus));
+            }
+        }
+    }
+
+    public bool HasGroupStatus => GroupStatus.Length > 0;
 
     public IReadOnlyList<Choice<StartCorner>> CornerChoices => Choices.Corners;
 
@@ -223,8 +259,100 @@ public sealed partial class LayoutPageViewModel : ObservableObject
         _main.NotifyDeviceChanged(device);
     }
 
+    [RelayCommand]
+    private void Combine()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var segments = device.Model.SegmentCount;
+        var first = (int)(CombineFirst ?? 1);
+        var last = (int)(CombineLast ?? 1);
+        if (last < first)
+        {
+            (first, last) = (last, first);
+        }
+
+        last = Math.Min(last, segments);
+        if (first >= last)
+        {
+            GroupStatus = segments < 2
+                ? "This light has only one segment."
+                : $"Pick two or more segments, from 1 to {segments}.";
+            return;
+        }
+
+        var replaced = SegmentGroups.Combine(device.Model.Groups, first - 1, last - first + 1);
+        GroupStatus = replaced.Count == 0
+            ? $"Segments {first}–{last} now act as one."
+            : $"Segments {first}–{last} now act as one (replacing {string.Join(", ", replaced.Select(g => $"{g.Start + 1}–{g.End}"))}).";
+        OnGroupsChanged(device);
+    }
+
     /// <summary>Re-reads the selected light's runs (after they were changed elsewhere).</summary>
     public void Refresh() => RebuildRuns();
+
+    bool IRunGrouping.IsGrouped(int start, int count) =>
+        SelectedDevice?.Model.Groups.Any(g => g.Start == start && g.Count == count) ?? false;
+
+    void IRunGrouping.SetGrouped(int start, int count, bool grouped)
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        if (grouped)
+        {
+            SegmentGroups.Combine(device.Model.Groups, start, count);
+        }
+        else
+        {
+            device.Model.Groups.RemoveAll(g => g.Start == start && g.Count == count);
+        }
+
+        GroupStatus = string.Empty;
+        OnGroupsChanged(device);
+    }
+
+    private void Separate(GroupViewModel group)
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        device.Model.Groups.Remove(group.Model);
+        GroupStatus = $"{group.Description} show their own colours again.";
+        OnGroupsChanged(device);
+    }
+
+    private void OnGroupsChanged(DeviceViewModel device)
+    {
+        RebuildGroups();
+        foreach (var run in Runs)
+        {
+            run.RefreshGrouping();
+        }
+
+        _main.NotifyDeviceChanged(device);
+    }
+
+    private void RebuildGroups()
+    {
+        Groups.Clear();
+        if (SelectedDevice is { } device)
+        {
+            foreach (var group in device.Model.Groups.OrderBy(g => g.Start))
+            {
+                Groups.Add(new GroupViewModel(group, Separate));
+            }
+        }
+
+        OnPropertyChanged(nameof(HasGroups));
+    }
 
     private void SetRuns(DeviceViewModel device, List<SegmentRun> runs)
     {
@@ -240,10 +368,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject
         {
             foreach (var run in device.Model.Runs)
             {
-                Runs.Add(new RunViewModel(run, () => OnRunChanged(device), RemoveRun));
+                Runs.Add(new RunViewModel(run, () => OnRunChanged(device), RemoveRun, this));
             }
         }
 
+        RebuildGroups();
+        GroupStatus = string.Empty;
         UpdateSummary();
         OnPropertyChanged(nameof(PerimeterTotalText));
     }

@@ -9,11 +9,13 @@ namespace Sparkie.App.ViewModels;
 public sealed class RunViewModel : ObservableObject
 {
     private readonly Action _changed;
+    private readonly IRunGrouping? _grouping;
 
-    public RunViewModel(SegmentRun model, Action changed, Action<RunViewModel> remove)
+    public RunViewModel(SegmentRun model, Action changed, Action<RunViewModel> remove, IRunGrouping? grouping = null)
     {
         Model = model;
         _changed = changed;
+        _grouping = grouping;
         RemoveCommand = new RelayCommand(() => remove(this));
     }
 
@@ -27,13 +29,38 @@ public sealed class RunViewModel : ObservableObject
     public decimal? FirstSegment
     {
         get => Model.Start + 1;
-        set => Set(Model.Start, (int)Math.Clamp((value ?? 1) - 1, 0, 254), v => Model.Start = v, [nameof(Summary)]);
+        set => SetRange((int)Math.Clamp((value ?? 1) - 1, 0, 254), Model.Count);
     }
 
     public decimal? Count
     {
         get => Model.Count;
-        set => Set(Model.Count, (int)Math.Clamp(value ?? 1, 1, 255), v => Model.Count = v, [nameof(Summary)]);
+        set => SetRange(Model.Start, (int)Math.Clamp(value ?? 1, 1, 255));
+    }
+
+    /// <summary>The whole run shows one colour, from its whole area (its segments are one group).</summary>
+    public bool ActsAsOne
+    {
+        get => _grouping?.IsGrouped(Model.Start, Model.Count) ?? false;
+        set
+        {
+            if (_grouping is null || value == ActsAsOne || Model.Count < 2)
+            {
+                return;
+            }
+
+            _grouping.SetGrouped(Model.Start, Model.Count, value);
+            OnPropertyChanged();
+        }
+    }
+
+    public bool CanActAsOne => _grouping is not null && Model.Count >= 2;
+
+    /// <summary>Called when the light's groups changed elsewhere.</summary>
+    public void RefreshGrouping()
+    {
+        OnPropertyChanged(nameof(ActsAsOne));
+        OnPropertyChanged(nameof(CanActAsOne));
     }
 
     public Choice<EdgePreset> Edge
@@ -109,6 +136,34 @@ public sealed class RunViewModel : ObservableObject
         ? $"Segment {Model.Start + 1}"
         : $"Segments {Model.Start + 1}–{Model.Start + Model.Count}";
 
+    private void SetRange(int start, int count)
+    {
+        if (start == Model.Start && count == Model.Count)
+        {
+            return;
+        }
+
+        // A run that acts as one keeps doing so as its segments change.
+        var wasOne = ActsAsOne;
+        if (wasOne)
+        {
+            _grouping!.SetGrouped(Model.Start, Model.Count, false);
+        }
+
+        Model.Start = start;
+        Model.Count = count;
+        if (wasOne && count >= 2)
+        {
+            _grouping!.SetGrouped(start, count, true);
+        }
+
+        OnPropertyChanged(nameof(FirstSegment));
+        OnPropertyChanged(nameof(Count));
+        OnPropertyChanged(nameof(Summary));
+        RefreshGrouping();
+        _changed();
+    }
+
     private void SetArea(RectN area) => Set(Model.CustomArea, area, v => Model.CustomArea = v,
         [nameof(CustomXPercent), nameof(CustomYPercent), nameof(CustomWidthPercent), nameof(CustomHeightPercent)]);
 
@@ -128,4 +183,12 @@ public sealed class RunViewModel : ObservableObject
 
         _changed();
     }
+}
+
+/// <summary>Lets a run card make its segments act as one without knowing where the light's groups are kept.</summary>
+public interface IRunGrouping
+{
+    bool IsGrouped(int start, int count);
+
+    void SetGrouped(int start, int count, bool grouped);
 }

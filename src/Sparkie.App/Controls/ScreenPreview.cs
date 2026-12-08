@@ -12,8 +12,17 @@ using Sparkie.Core.Layout;
 
 namespace Sparkie.App.Controls;
 
-/// <summary>One light's zones on the screen and, while syncing, the colours being sent to them.</summary>
-public sealed record PreviewLayer(string Id, string Name, IReadOnlyList<RectN?> Zones, IReadOnlyList<Rgb>? Colors, bool Enabled);
+/// <summary>
+/// One light's zones on the screen and, while syncing, the colours being sent to them. <paramref name="Leaders"/>
+/// gives, for each segment, the first segment of the group it acts as one with (see <see cref="SegmentGroups.Leaders"/>).
+/// </summary>
+public sealed record PreviewLayer(
+    string Id,
+    string Name,
+    IReadOnlyList<RectN?> Zones,
+    IReadOnlyList<Rgb>? Colors,
+    bool Enabled,
+    IReadOnlyList<int>? Leaders = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame
@@ -290,21 +299,41 @@ public sealed class ScreenPreview : Control
         var alpha = live ? (byte)0x8C : (byte)0xE6;
         var pen = live ? LiveZonePen : ZonePen;
         var zones = layer.Zones;
-        for (var i = 0; i < zones.Count; i++)
+        var leaders = layer.Leaders;
+        var buffer = new List<Rect>();
+        for (var i = 0; i < zones.Count;)
         {
-            if (zones[i] is not RectN zone)
+            // Segments that act as one share a box, a colour and a label ("4–6").
+            var end = i + 1;
+            while (leaders is not null && end < zones.Count && end < leaders.Count && leaders[end] == leaders[i])
             {
-                continue;
+                end++;
             }
 
-            var rect = Map(zone, content).Deflate(0.5);
-            var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
-            var brush = new ImmutableSolidColorBrush(Color.FromArgb(alpha, rgb.R, rgb.G, rgb.B));
-            context.DrawRectangle(brush, pen, rect, 2, 2);
-            if (labels && rect.Width >= 16 && rect.Height >= 14)
+            buffer.Clear();
+            for (var k = i; k < end; k++)
             {
-                DrawLabel(context, (i + 1).ToString(CultureInfo.InvariantCulture), rect);
+                if (zones[k] is RectN zone)
+                {
+                    buffer.Add(Map(zone, content));
+                }
             }
+
+            if (buffer.Count > 0)
+            {
+                var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
+                var brush = new ImmutableSolidColorBrush(Color.FromArgb(alpha, rgb.R, rgb.G, rgb.B));
+                var text = end - i == 1
+                    ? (i + 1).ToString(CultureInfo.InvariantCulture)
+                    : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
+                var labelRect = DrawGroup(context, buffer, brush, pen);
+                if (labels && labelRect.Width >= 16 && labelRect.Height >= 14)
+                {
+                    DrawLabel(context, text, labelRect);
+                }
+            }
+
+            i = end;
         }
 
         // Outline segment 1 so the start of the strip is obvious.
@@ -312,6 +341,41 @@ public sealed class ScreenPreview : Control
         {
             context.DrawRectangle(FirstZonePen, Map(start, content).Deflate(1.5), 2);
         }
+    }
+
+    /// <summary>
+    /// Draws one segment, or segments that act as one: as a single box when their areas tile one (a stretch along
+    /// one edge), otherwise as boxes of the same colour (a group that turns a corner). Returns where to label it.
+    /// </summary>
+    private static Rect DrawGroup(DrawingContext context, List<Rect> rects, IBrush brush, IPen pen)
+    {
+        var union = rects[0];
+        var area = 0.0;
+        var largest = rects[0];
+        foreach (var rect in rects)
+        {
+            union = union.Union(rect);
+            area += rect.Width * rect.Height;
+            if (rect.Width * rect.Height > largest.Width * largest.Height)
+            {
+                largest = rect;
+            }
+        }
+
+        var unionArea = union.Width * union.Height;
+        if (rects.Count == 1 || Math.Abs(unionArea - area) <= unionArea * 0.02)
+        {
+            var box = union.Deflate(0.5);
+            context.DrawRectangle(brush, pen, box, 2, 2);
+            return box;
+        }
+
+        foreach (var rect in rects)
+        {
+            context.DrawRectangle(brush, pen, rect.Deflate(0.5), 2, 2);
+        }
+
+        return largest.Deflate(0.5);
     }
 
     private static void DrawLabel(DrawingContext context, string text, Rect rect)

@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
+using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Ble;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Protocol;
@@ -24,6 +26,10 @@ public sealed partial class DevicesPageViewModel : ObservableObject
     private string _discoveryStatus = string.Empty;
     private string? _bluetoothProblem;
     private CancellationTokenSource? _discovery;
+    private string _apiKey = string.Empty;
+    private string _namesStatus = string.Empty;
+    private bool _showNameImport;
+    private bool _isFetchingNames;
 
     public DevicesPageViewModel(MainViewModel main)
     {
@@ -116,6 +122,54 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
     public bool HasLanProblem => !string.IsNullOrEmpty(LanProblem);
 
+    /// <summary>A Govee API key, pasted to read the names from the Govee Home app. Never saved.</summary>
+    public string ApiKey
+    {
+        get => _apiKey;
+        set => SetProperty(ref _apiKey, value ?? string.Empty);
+    }
+
+    public bool ShowNameImport
+    {
+        get => _showNameImport;
+        set
+        {
+            if (SetProperty(ref _showNameImport, value))
+            {
+                OnPropertyChanged(nameof(NamesButtonText));
+            }
+        }
+    }
+
+    public bool IsFetchingNames
+    {
+        get => _isFetchingNames;
+        private set => SetProperty(ref _isFetchingNames, value);
+    }
+
+    public string NamesStatus
+    {
+        get => _namesStatus;
+        private set
+        {
+            if (SetProperty(ref _namesStatus, value))
+            {
+                OnPropertyChanged(nameof(HasNamesStatus));
+            }
+        }
+    }
+
+    public bool HasNamesStatus => NamesStatus.Length > 0;
+
+    public string NamesSummary => _main.Host.Config.GoveeNames.Count switch
+    {
+        0 => "Bluetooth lights only give model codes. Sparkie can show the names you gave them in the Govee Home app instead.",
+        1 => "Using 1 name from the Govee Home app.",
+        var n => $"Using {n} names from the Govee Home app.",
+    };
+
+    public string NamesButtonText => ShowNameImport ? "Hide" : _main.Host.Config.GoveeNames.Count == 0 ? "Get names" : "Update";
+
     [RelayCommand]
     private async Task FindLightsAsync()
     {
@@ -199,6 +253,41 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
     [RelayCommand]
     private void StopDiscovery() => _discovery?.Cancel();
+
+    [RelayCommand]
+    private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
+
+    /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is then forgotten.</summary>
+    [RelayCommand]
+    private async Task GetNamesAsync()
+    {
+        if (IsFetchingNames)
+        {
+            return;
+        }
+
+        IsFetchingNames = true;
+        NamesStatus = "Asking Govee for your lights' names...";
+        try
+        {
+            var names = await _main.Host.Cloud.GetNamesAsync(ApiKey);
+            ApiKey = string.Empty;
+            var result = _main.ApplyGoveeNames(names);
+            RebuildDiscovered();
+            NamesStatus = Describe(names.Count, result);
+            ShowNameImport = false;
+            OnPropertyChanged(nameof(NamesSummary));
+            OnPropertyChanged(nameof(NamesButtonText));
+        }
+        catch (GoveeCloudException ex)
+        {
+            NamesStatus = ex.Message;
+        }
+        finally
+        {
+            IsFetchingNames = false;
+        }
+    }
 
     [RelayCommand]
     private void CloseDiscovery()
@@ -336,6 +425,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
     private void RebuildDiscovered()
     {
+        ApplyNames();
         var visible = _found.Values
             .Where(f => f.Transport == TransportKind.Lan || ShowAllBluetooth || f.LooksLikeGovee)
             .OrderBy(f => f.Transport)
@@ -367,6 +457,66 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
         RefreshAdded();
     }
+
+    /// <summary>
+    /// Names each found light from the Govee Home app when it can, and adds a short id to lights that would otherwise
+    /// look the same ("Smart LED Bulb (E14F)").
+    /// </summary>
+    private void ApplyNames()
+    {
+        var found = _found.Values.ToList();
+        var names = _main.Host.Config.GoveeNames;
+        var matched = names.Count == 0 ? null : GoveeNameMatcher.Match(names, found.Select(Identity).ToList());
+        for (var i = 0; i < found.Count; i++)
+        {
+            found[i].GoveeName = matched?[i];
+        }
+
+        foreach (var same in found.GroupBy(f => f.BaseTitle, StringComparer.OrdinalIgnoreCase))
+        {
+            var several = same.Skip(1).Any();
+            foreach (var light in same)
+            {
+                light.ShowShortId = several;
+            }
+        }
+    }
+
+    private static LightIdentity Identity(DiscoveredDeviceViewModel found) => found.Transport == TransportKind.Lan
+        ? new LightIdentity(found.DeviceId, null, found.Sku)
+        : new LightIdentity(null, found.Address, found.Sku, found.Name);
+
+    private string Describe(int count, GoveeNameResult result)
+    {
+        if (count == 0)
+        {
+            return "Govee listed no named lights for this key. Lights that only have Bluetooth are often missing from " +
+                "Govee's list: type their names under Name.";
+        }
+
+        var text = new StringBuilder($"Read {Count(count, "name")} from the Govee Home app.");
+        if (result.Renamed > 0)
+        {
+            text.Append($" Renamed {Count(result.Renamed, "light")}.");
+        }
+
+        if (result.Kept > 0)
+        {
+            text.Append(result.Kept == 1 ? " 1 light you named here kept its name." : $" {result.Kept} lights you named here kept their names.");
+        }
+
+        var unnamed = result.Unmatched + _found.Values.Count(f => f.GoveeName is null && f.LooksLikeGovee && !f.IsAdded);
+        if (unnamed > 0)
+        {
+            text.Append(unnamed == 1
+                ? " 1 light isn't in Govee's list (often a light that only has Bluetooth): type its name under Name."
+                : $" {unnamed} lights aren't in Govee's list (often lights that only have Bluetooth): type their names under Name.");
+        }
+
+        return text.ToString();
+    }
+
+    private static string Count(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
     private void RefreshAdded()
     {

@@ -12,14 +12,78 @@ public class SegmentSchedulerTests
     private static readonly Rgb Blue = new(0, 0, 255);
 
     [Fact]
-    public void FirstPlan_GroupsIdenticalColoursIntoOnePacketEach()
+    public void FirstPlan_PaintsEverySegmentAtOnce_ThenFixesTheOdderOnes()
     {
+        // Nothing is known about the light yet, so the first packet covers every segment with the commonest colour.
         var s = new SegmentScheduler(6);
         var updates = new SegmentUpdate[8];
         var n = s.Plan([Red, Red, Red, Blue, Blue, Red], 8, 0, updates);
         Assert.Equal(2, n);
-        Assert.Contains(updates[..n], u => u.Color == Red && u.Mask == 0b100111);
-        Assert.Contains(updates[..n], u => u.Color == Blue && u.Mask == 0b011000);
+        Assert.Equal(new SegmentUpdate(Red, 0b111111), updates[0]);
+        Assert.Equal(new SegmentUpdate(Blue, 0b011000), updates[1]);
+    }
+
+    [Fact]
+    public void SceneChange_RepaintsTheWholeLightWithinTwoPackets()
+    {
+        var s = new SegmentScheduler(12);
+        var updates = new SegmentUpdate[16];
+        var before = Enumerable.Repeat(Blue, 12).ToArray();
+        Drain(s, before, 0);
+
+        // Left half turns shades of red, right half shades of green: twelve different colours.
+        var after = Enumerable.Range(0, 12)
+            .Select(i => i < 6 ? new Rgb((byte)(200 + (i * 8)), 20, 10) : new Rgb(10, (byte)(160 + (i * 8)), 30))
+            .ToArray();
+        var shown = (Rgb[])before.Clone();
+        var n = s.Plan(after, 2, 0.1, updates);
+        Apply(shown, updates.AsSpan(0, n));
+        Assert.Equal(2, n);
+        for (var i = 0; i < 12; i++)
+        {
+            Assert.True(shown[i].DistanceTo(after[i]) <= 40, $"segment {i + 1} still shows {shown[i]} instead of about {after[i]}");
+        }
+
+        // Then it keeps sharpening until every segment is exact, without wasting packets.
+        var total = n;
+        while ((n = s.Plan(after, 1, 0.2, updates)) > 0)
+        {
+            Apply(shown, updates.AsSpan(0, n));
+            total += n;
+            Assert.True(total <= 16, "should settle within a few packets of one per colour");
+        }
+
+        Assert.Equal(after, shown);
+    }
+
+    [Fact]
+    public void SegmentsThatWait_AreNotStarvedByBusierOnes()
+    {
+        var s = new SegmentScheduler(8);
+        var updates = new SegmentUpdate[1];
+        var rng = new Random(3);
+        var targets = new Rgb[8];
+        Array.Fill(targets, Rgb.Black);
+        Drain(s, targets, 0);
+
+        // Segment 8 is a little off and stays that way, while the others change completely 40 times a second.
+        targets[7] = new Rgb(30, 30, 30);
+        double? fixedAt = null;
+        for (var tick = 1; tick <= 200 && fixedAt is null; tick++)
+        {
+            for (var i = 0; i < 7; i++)
+            {
+                targets[i] = new Rgb((byte)rng.Next(256), (byte)rng.Next(256), (byte)rng.Next(256));
+            }
+
+            if (s.Plan(targets, 1, tick / 40.0, updates) == 1 && (updates[0].Mask & (1u << 7)) != 0)
+            {
+                fixedAt = tick / 40.0;
+            }
+        }
+
+        Assert.NotNull(fixedAt);
+        Assert.True(fixedAt < 3, $"segment 8 waited {fixedAt:0.0} s");
     }
 
     [Fact]
@@ -57,6 +121,29 @@ public class SegmentSchedulerTests
         s.Plan([Red, Blue], 4, 0, updates);
         s.Reset();
         Assert.Equal(2, s.Plan([Red, Blue], 4, 0.1, updates));
+        Assert.Equal(0b11u, updates[0].Mask);
+    }
+
+    private static void Drain(SegmentScheduler s, Rgb[] targets, double now)
+    {
+        var updates = new SegmentUpdate[32];
+        while (s.Plan(targets, updates.Length, now, updates) > 0)
+        {
+        }
+    }
+
+    private static void Apply(Rgb[] shown, ReadOnlySpan<SegmentUpdate> updates)
+    {
+        foreach (var update in updates)
+        {
+            for (var i = 0; i < shown.Length; i++)
+            {
+                if ((update.Mask & (1u << i)) != 0)
+                {
+                    shown[i] = update.Color;
+                }
+            }
+        }
     }
 }
 

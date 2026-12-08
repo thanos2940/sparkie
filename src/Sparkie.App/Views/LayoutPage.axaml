@@ -28,7 +28,7 @@
             <c:ScreenPreview MaxHeight="520" ShowLabels="True" Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
                              Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" HighlightId="{Binding SelectedDeviceId}" />
             <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
-            <TextBlock Classes="caption" Text="Numbers are segment numbers; segment 1 has a white outline. Other lights are dimmed. While syncing the boxes show the colours being sent; otherwise they run red to purple from the first segment to the last." />
+            <TextBlock Classes="caption" TextWrapping="Wrap" Text="Numbers are segment numbers; segment 1 has a white outline, and segments that act as one share a box. Other lights are dimmed. While syncing the boxes show the colours being sent; otherwise they run red to purple from the first segment to the last." />
           </StackPanel>
         </Border>
 
@@ -143,7 +143,42 @@
                       <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding DirectionText, StringFormat='Order: {0}'}" />
                       <ToggleButton Grid.Column="1" Content="Flip" Padding="10,4" IsChecked="{Binding Reverse}" />
                     </Grid>
+                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding CanActAsOne}">
+                      <StackPanel VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="Act as one" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="One colour for the whole run, from its whole area." />
+                      </StackPanel>
+                      <ToggleSwitch Grid.Column="1" OnContent="" OffContent="" IsChecked="{Binding ActsAsOne}" />
+                    </Grid>
                   </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <TextBlock Classes="h2" Text="Combined segments" Margin="0,8,0,0" />
+          <TextBlock Classes="caption" TextWrapping="Wrap"
+                     Text="Segments that act as one show a single colour, taken from all of their boxes together. Fewer colours also means fewer messages, so Bluetooth lights keep up better." />
+          <Grid ColumnDefinitions="*,10,*,10,Auto">
+            <StackPanel>
+              <TextBlock Classes="label" Text="From segment" />
+              <NumericUpDown Value="{Binding CombineFirst}" Minimum="1" Maximum="255" FormatString="0" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Classes="label" Text="To segment" />
+              <NumericUpDown Value="{Binding CombineLast}" Minimum="1" Maximum="255" FormatString="0" />
+            </StackPanel>
+            <Button Grid.Column="4" VerticalAlignment="Bottom" Content="Combine" Command="{Binding CombineCommand}" />
+          </Grid>
+          <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding GroupStatus}" IsVisible="{Binding HasGroupStatus}" />
+          <ItemsControl ItemsSource="{Binding Groups}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:GroupViewModel">
+                <Border Classes="card" Padding="14,8" Margin="0,0,0,8">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding Description}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Content="Separate" Padding="10,4" Command="{Binding SeparateCommand}" />
+                  </Grid>
                 </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>

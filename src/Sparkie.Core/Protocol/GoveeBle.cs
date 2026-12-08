@@ -31,10 +31,10 @@ public static class GoveeBle
     public const byte CmdBrightness = 0x04;
     public const byte CmdColor = 0x05;
 
-    /// <summary>Colour sub-mode used by most single-zone lights (e.g. H6127).</summary>
+    /// <summary>Older single-colour sub-mode (e.g. H6127).</summary>
     public const byte ModeManual = 0x02;
 
-    /// <summary>Alternate single-colour sub-mode reported for a few models (e.g. H615B).</summary>
+    /// <summary>Single-colour sub-mode of most current bulbs and strips (e.g. H6008, H615B).</summary>
     public const byte ModeManualAlt = 0x0D;
 
     /// <summary>Segment colour sub-mode for RGBIC models (e.g. H6053, H6072, H6102, H6199, H1270).</summary>

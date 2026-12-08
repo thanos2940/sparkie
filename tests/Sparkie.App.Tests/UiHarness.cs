@@ -39,8 +39,10 @@ public sealed class UiHarness : IAsyncDisposable
 
         ConfigStore.Save(config, ConfigPath);
         Bluetooth = new FakeBluetooth();
+        Cloud = new FakeGoveeCloud();
         Host = AppHost.Create(new AppHostOptions
         {
+            CloudHandler = Cloud,
             ConfigPath = ConfigPath,
             LogPath = null,
             LanOptions = new GoveeLanOptions
@@ -66,6 +68,9 @@ public sealed class UiHarness : IAsyncDisposable
     public FakeGoveeLanDevice Light { get; }
 
     public FakeBluetooth Bluetooth { get; }
+
+    /// <summary>Govee's cloud, for reading names from the Govee Home app.</summary>
+    public FakeGoveeCloud Cloud { get; }
 
     public AppHost Host { get; }
 

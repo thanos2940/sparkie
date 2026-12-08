@@ -341,3 +341,47 @@ internal static class Frames
         return new ScreenFrame(w, h, data);
     }
 }
+
+public class SegmentGroupTests
+{
+    [Fact]
+    public void Leaders_PointEachGroupedSegmentAtTheGroupsFirst()
+    {
+        var leaders = SegmentGroups.Leaders(8, [new SegmentGroup { Start = 1, Count = 3 }, new SegmentGroup { Start = 5, Count = 2 }]);
+        Assert.NotNull(leaders);
+        Assert.Equal([0, 1, 1, 1, 4, 5, 5, 7], leaders);
+    }
+
+    [Fact]
+    public void Leaders_AreNull_WhenNothingIsReallyGrouped()
+    {
+        Assert.Null(SegmentGroups.Leaders(4, []));
+        Assert.Null(SegmentGroups.Leaders(4, null));
+        Assert.Null(SegmentGroups.Leaders(4, [new SegmentGroup { Start = 3, Count = 5 }])); // only segment 4 exists
+        Assert.Null(SegmentGroups.Leaders(1, [new SegmentGroup { Start = 0, Count = 2 }]));
+    }
+
+    [Fact]
+    public void Leaders_ClipGroupsToTheLight_AndSplitOverlapsSensibly()
+    {
+        var clipped = SegmentGroups.Leaders(4, [new SegmentGroup { Start = 2, Count = 9 }]);
+        Assert.NotNull(clipped);
+        Assert.Equal([0, 1, 2, 2], clipped);
+
+        // A hand-edited file with overlapping groups: the later one wins, what is left of the earlier stays grouped.
+        var leaders = SegmentGroups.Leaders(8, [new SegmentGroup { Start = 0, Count = 8 }, new SegmentGroup { Start = 3, Count = 2 }]);
+        Assert.NotNull(leaders);
+        Assert.Equal([0, 0, 0, 3, 3, 5, 5, 5], leaders);
+    }
+
+    [Fact]
+    public void Combine_ReplacesGroupsItOverlaps_AndKeepsThemInOrder()
+    {
+        var groups = new List<SegmentGroup> { new() { Start = 6, Count = 2 }, new() { Start = 0, Count = 3 } };
+        var replaced = SegmentGroups.Combine(groups, 2, 3);
+        Assert.Equal(0, Assert.Single(replaced).Start);
+        Assert.Equal([(2, 3), (6, 2)], groups.Select(g => (g.Start, g.Count)));
+        Assert.Equal("Segments 3–5", SegmentGroups.Describe(groups[0]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SegmentGroups.Combine(groups, 0, 1));
+    }
+}

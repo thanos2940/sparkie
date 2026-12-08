@@ -410,7 +410,7 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             Output = output;
             ConnectionKey = connectionKey;
-            _config = new SlotConfig(device, LayoutBuilder.BuildZones(device.SegmentCount, device.Runs));
+            _config = SlotConfig.For(device);
         }
 
         public ILightOutput Output { get; }
@@ -446,8 +446,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public string Name => _config.Device.Name;
 
-        public void Update(DeviceConfig device) =>
-            _config = new SlotConfig(device, LayoutBuilder.BuildZones(device.SegmentCount, device.Runs));
+        public void Update(DeviceConfig device) => _config = SlotConfig.For(device);
 
         public void Process(FrameSampler? frame, RectN content, ColorSettings color, double dt, double seconds, TestPattern? test)
         {
@@ -484,6 +483,26 @@ public sealed class SyncEngine : IAsyncDisposable
                 _zoneLight[i] = zones[i] is RectN zone ? frame.Sum(zone.Within(content)) : default;
             }
 
+            if (config.Leaders is { } leaders && channels > 1)
+            {
+                // Grouped segments act as one: each takes the light of all of its group's areas together.
+                for (var i = 0; i < leaders.Length; i++)
+                {
+                    if (leaders[i] != i)
+                    {
+                        _zoneLight[leaders[i]] += _zoneLight[i];
+                    }
+                }
+
+                for (var i = 0; i < leaders.Length; i++)
+                {
+                    if (leaders[i] != i)
+                    {
+                        _zoneLight[i] = _zoneLight[leaders[i]];
+                    }
+                }
+            }
+
             if (channels == 1 && zones.Length > 1)
             {
                 // Single-colour light: all of its screen area mixed together, as one big zone would be.
@@ -504,6 +523,18 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _processor.Process(_raw, _output, color, device.ColorAdjust, dt);
+            if (config.Leaders is { } groupLeaders && channels > 1)
+            {
+                // Smoothing keeps state per segment; a newly made group must not show its old differences.
+                for (var i = 0; i < channels && i < groupLeaders.Length; i++)
+                {
+                    if (groupLeaders[i] != i)
+                    {
+                        _output[i] = _output[groupLeaders[i]];
+                    }
+                }
+            }
+
             Submit();
         }
 
@@ -544,6 +575,13 @@ public sealed class SyncEngine : IAsyncDisposable
                 Output.PacketsPerSecond);
         }
 
-        private sealed record SlotConfig(DeviceConfig Device, RectN?[] Zones);
+        /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
+        private sealed record SlotConfig(DeviceConfig Device, RectN?[] Zones, int[]? Leaders)
+        {
+            public static SlotConfig For(DeviceConfig device) => new(
+                device,
+                LayoutBuilder.BuildZones(device.SegmentCount, device.Runs),
+                SegmentGroups.Leaders(device.SegmentCount, device.Groups));
+        }
     }
 }

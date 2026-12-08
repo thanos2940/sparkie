@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 
@@ -24,6 +25,12 @@ public sealed class AppConfig
     public bool StartMinimized { get; set; }
 
     public bool MinimizeToTray { get; set; } = true;
+
+    /// <summary>
+    /// Names from the Govee Home app, as last read with an API key (the key itself is never saved). They name lights
+    /// as they are found.
+    /// </summary>
+    public List<GoveeName> GoveeNames { get; set; } = [];
 
     public AppConfig Clone() => ConfigStore.Deserialize(ConfigStore.Serialize(this));
 }
@@ -94,9 +101,12 @@ public static class ConfigStore
         config.Color ??= new ColorSettings();
         config.Devices ??= [];
         config.ExtraLanAddresses ??= [];
+        config.GoveeNames ??= [];
+        config.GoveeNames.RemoveAll(n => n is null || string.IsNullOrWhiteSpace(n.Name));
         foreach (var device in config.Devices)
         {
             device.Runs ??= [];
+            device.Groups ??= [];
             device.Address ??= string.Empty;
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);

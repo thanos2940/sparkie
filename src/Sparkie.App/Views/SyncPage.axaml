@@ -56,7 +56,7 @@
       </Border>
 
       <Border Classes="card" Padding="20,14,20,10">
-        <Grid ColumnDefinitions="*,24,*,24,*" RowDefinitions="Auto,Auto">
+        <Grid ColumnDefinitions="*,24,*,24,*" RowDefinitions="Auto,Auto,Auto">
           <Grid Grid.ColumnSpan="5" ColumnDefinitions="*,Auto" Margin="0,0,0,2">
             <TextBlock Classes="h2" Text="Quick adjustments" VerticalAlignment="Center" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="14">
@@ -85,8 +85,11 @@
               <TextBlock Classes="label" Text="Smoothing" />
               <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
             </Grid>
-            <Slider Minimum="0" Maximum="500" Value="{Binding Main.SettingsPage.SmoothingMs}" />
+            <Slider Minimum="0" Maximum="500" Value="{Binding Main.SettingsPage.SmoothingMs}"
+                    ToolTip.Tip="Softens small flickers. Big changes such as scene cuts show at once at any setting." />
           </StackPanel>
+          <TextBlock Grid.Row="2" Grid.ColumnSpan="5" Classes="caption" Margin="0,0,0,4"
+                     Text="Smoothing only softens small flickers: scene cuts show at once at any setting. If Bluetooth lights trail the screen, combine segments on the Layout page so there are fewer colours to send." />
         </Grid>
       </Border>
 

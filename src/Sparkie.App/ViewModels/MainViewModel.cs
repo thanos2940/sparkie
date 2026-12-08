@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using Avalonia.Threading;
 using Sparkie.App.Controls;
 using Sparkie.App.Services;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
@@ -36,7 +37,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly DispatcherTimer _applyTimer;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _testStatusTimer;
-    private readonly Dictionary<string, RectN?[]> _zones = [];
+    private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
     private AppPage _currentPage;
@@ -523,6 +524,45 @@ public sealed partial class MainViewModel : ObservableObject
     public void NotifyDeviceChanged(DeviceViewModel device) => OnDeviceChanged(device);
 
     /// <summary>
+    /// Keeps the names read from the Govee Home app, and gives them to lights whose names nobody chose (Bluetooth names
+    /// like ihoment_H6008_E14F, or the model's name). A name typed in Sparkie is kept.
+    /// </summary>
+    internal GoveeNameResult ApplyGoveeNames(IReadOnlyList<GoveeName> names)
+    {
+        Host.Config.GoveeNames = [.. names.Select(n => n.Clone())];
+        var matched = GoveeNameMatcher.Match(names, [.. Devices.Select(d => Identity(d.Model))]);
+        int renamed = 0, kept = 0, unmatched = 0;
+        for (var i = 0; i < Devices.Count; i++)
+        {
+            var device = Devices[i];
+            if (matched[i] is not { } name)
+            {
+                unmatched++;
+            }
+            else if (string.Equals(device.Name, name, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            else if (GoveeNameMatcher.LooksAutomatic(device.Name, device.Model.Sku))
+            {
+                device.Name = name;
+                renamed++;
+            }
+            else
+            {
+                kept++;
+            }
+        }
+
+        ConfigChanged();
+        return new GoveeNameResult(renamed, kept, unmatched);
+    }
+
+    private static LightIdentity Identity(DeviceConfig device) => device.Transport == TransportKind.Ble
+        ? new LightIdentity(device.LanDeviceId, device.Address, device.Sku, device.Name)
+        : new LightIdentity(device.LanDeviceId, null, device.Sku);
+
+    /// <summary>
     /// A Wi-Fi light answered a scan. Remembers the device id of lights added by IP address, and updates the
     /// address of a known light the router has moved (Wi-Fi lights are identified by device id, not IP).
     /// </summary>
@@ -684,21 +724,26 @@ public sealed partial class MainViewModel : ObservableObject
         var layers = new List<PreviewLayer>(Devices.Count);
         foreach (var device in Devices)
         {
-            if (!_zones.TryGetValue(device.Id, out var zones))
+            if (!_zones.TryGetValue(device.Id, out var placed))
             {
-                zones = LayoutBuilder.BuildZones(device.Model.SegmentCount, device.Model.Runs);
-                _zones[device.Id] = zones;
+                placed = (LayoutBuilder.BuildZones(device.Model.SegmentCount, device.Model.Runs),
+                    SegmentGroups.Leaders(device.Model.SegmentCount, device.Model.Groups));
+                _zones[device.Id] = placed;
             }
 
             IReadOnlyList<Rgb>? colors = null;
             if (runtime is not null && runtime.TryGetValue(device.Id, out var state))
             {
-                colors = ColorsForZones(state.Colors, zones.Length);
+                colors = ColorsForZones(state.Colors, placed.Zones.Length);
             }
 
-            layers.Add(new PreviewLayer(device.Id, device.Title, zones, colors, device.Enabled));
+            layers.Add(new PreviewLayer(device.Id, device.Title, placed.Zones, colors, device.Enabled, placed.Leaders));
         }
 
         Preview.Layers = layers;
     }
 }
+
+/// <summary>What reading names from the Govee Home app changed: lights renamed, lights that kept a name typed in
+/// Sparkie, and lights Govee's list doesn't have.</summary>
+internal readonly record struct GoveeNameResult(int Renamed, int Kept, int Unmatched);

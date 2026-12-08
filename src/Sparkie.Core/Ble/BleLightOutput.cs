@@ -97,6 +97,7 @@ public sealed class BleLightOutput : LightOutputBase
         var updates = new SegmentUpdate[1];
         var frame = Array.Empty<Rgb>();
         var single = new Rgb[1];
+        var mixed = Array.Empty<Rgb>();
         var lastWrite = Clock.Elapsed;
         TimeSpan? lastTake = null;
         var unsent = false;
@@ -154,8 +155,24 @@ public sealed class BleLightOutput : LightOutputBase
                         case BleStreamMode.RazerExperimental:
                             if (unsent || now - lastWrite > RazerRefresh)
                             {
-                                var colors = Math.Min(frame.Length, Math.Max(1, (link.MaxWriteLength - 7) / 3));
-                                packet = GoveeRazer.Frame(frame.AsSpan(0, colors), device.RazerGradient);
+                                // One Bluetooth message has room for only a few colours (4 in a 20-byte write, more if
+                                // Windows and the light agree on bigger messages), so neighbouring segments are mixed
+                                // down to fit and the whole light is still covered.
+                                var room = Math.Max(1, (link.MaxWriteLength - 7) / 3);
+                                if (frame.Length <= room)
+                                {
+                                    packet = GoveeRazer.Frame(frame, device.RazerGradient);
+                                }
+                                else
+                                {
+                                    if (mixed.Length != room)
+                                    {
+                                        mixed = new Rgb[room];
+                                    }
+
+                                    Downsample(frame, mixed);
+                                    packet = GoveeRazer.Frame(mixed, device.RazerGradient);
+                                }
                             }
 
                             break;

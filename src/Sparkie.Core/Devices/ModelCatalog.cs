@@ -39,7 +39,9 @@ public static partial class ModelCatalog
         ["H6102"] = new("H6102", "RGBIC strip", 15, null, BleStreamMode.Segments, "Segmented Bluetooth model (Beshelmek)."),
         ["H1270"] = new("H1270", "RGBIC light", 15, null, BleStreamMode.Segments, "Encrypted Bluetooth; segment colour command (lasswellt)."),
         ["H6127"] = new("H6127", "RGB strip", 1, null, BleStreamMode.SingleColor, "Single colour sub-mode 0x02 (egold555)."),
-        ["H615B"] = new("H615B", "RGB strip", 1, LanStreamMode.ColorWc, BleStreamMode.SingleColorAlt, "Alternate colour sub-mode 0x0D (community)."),
+        ["H615B"] = new("H615B", "RGB strip", 1, LanStreamMode.ColorWc, BleStreamMode.SingleColorAlt, "Colour command 0x0D (community)."),
+        ["H6008"] = new("H6008", "Smart LED Bulb", 1, null, BleStreamMode.SingleColorAlt,
+            "Single colour; Bluetooth colour command 0x0D (LightSync). Try the older command if it doesn't change colour."),
     };
 
     public static IReadOnlyCollection<ModelInfo> All => Models.Values;

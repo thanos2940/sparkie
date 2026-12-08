@@ -3,18 +3,34 @@ using Sparkie.Core.Color;
 namespace Sparkie.Core.Devices;
 
 /// <summary>
-/// Decides which masked segment-colour packets to send when the link can't carry a full update every
-/// frame (Bluetooth manages a few dozen writes per second). Each packet sets one colour on any set of
-/// segments, so the scheduler sends the most out-of-date segment first and folds every other segment
-/// that wants a similar colour into the same packet. Segments are re-sent periodically because
-/// write-without-response packets can be dropped.
+/// Decides which masked segment-colour packets to send when the link can't carry a full update every frame
+/// (Bluetooth manages a few dozen writes per second). Each packet sets one colour on any set of segments, so
+/// every packet is planned to remove as much visible error as it can: the colour and the set of segments that
+/// together bring the most segments closest to their targets. After a scene change the first packet or two
+/// repaint the whole light roughly right and the following ones sharpen it, instead of fixing one segment
+/// at a time while the rest still show the old scene. Segments that have waited longer count for more, so
+/// none is starved, and unchanged segments are re-sent now and then because write-without-response packets
+/// can be dropped.
 /// </summary>
 public sealed class SegmentScheduler
 {
+    /// <summary>Error of a segment whose colour on the light isn't known: more than any real difference (255).</summary>
+    private const int UnknownError = 512;
+
+    /// <summary>
+    /// A segment's error counts double once it has waited this long for a packet, triple after twice that, so even
+    /// a small difference gets its turn while bigger ones keep changing elsewhere.
+    /// </summary>
+    private const double AgeWeightSeconds = 0.5;
+
+    /// <summary>Waiting stops raising a segment's priority after this long (keeps the numbers sensible).</summary>
+    private const double MaxAgeSeconds = 30;
+
     private readonly Rgb[] _shown;
     private readonly bool[] _known;
     private readonly double[] _lastSent;
-    private readonly bool[] _taken;
+    private readonly int[] _error;
+    private readonly double[] _weight;
 
     public SegmentScheduler(int segmentCount)
     {
@@ -27,15 +43,16 @@ public sealed class SegmentScheduler
         _shown = new Rgb[segmentCount];
         _known = new bool[segmentCount];
         _lastSent = new double[segmentCount];
-        _taken = new bool[segmentCount];
+        _error = new int[segmentCount];
+        _weight = new double[segmentCount];
     }
 
     public int SegmentCount { get; }
 
-    /// <summary>Changes at or below this (max channel difference) are not worth a packet.</summary>
+    /// <summary>Differences at or below this (largest channel difference) are invisible and not worth a packet.</summary>
     public int ChangeThreshold { get; set; } = 3;
 
-    /// <summary>Segments whose targets are within this distance share a packet.</summary>
+    /// <summary>A segment whose target is within this of a packet's colour is close enough to take it.</summary>
     public int GroupTolerance { get; set; } = 6;
 
     /// <summary>Seconds after which an unchanged segment is sent again anyway.</summary>
@@ -45,8 +62,8 @@ public sealed class SegmentScheduler
     public void Reset() => Array.Clear(_known);
 
     /// <summary>
-    /// Plans at most <paramref name="budget"/> packets towards <paramref name="targets"/>, assuming they
-    /// are sent right away. Returns how many entries of <paramref name="output"/> were filled.
+    /// Plans at most <paramref name="budget"/> packets towards <paramref name="targets"/>, assuming they are sent
+    /// right away and in order. Returns how many entries of <paramref name="output"/> were filled.
     /// </summary>
     public int Plan(ReadOnlySpan<Rgb> targets, int budget, double nowSeconds, Span<SegmentUpdate> output)
     {
@@ -56,76 +73,145 @@ public sealed class SegmentScheduler
         }
 
         budget = Math.Min(budget, output.Length);
-        Array.Clear(_taken);
         var planned = 0;
         while (planned < budget)
         {
-            var best = -1;
-            var bestPriority = 0.0;
             for (var i = 0; i < SegmentCount; i++)
             {
-                if (_taken[i])
+                _error[i] = _known[i] ? targets[i].DistanceTo(_shown[i]) : UnknownError;
+                _weight[i] = 1 + (Math.Clamp(nowSeconds - _lastSent[i], 0, MaxAgeSeconds) / AgeWeightSeconds);
+            }
+
+            // Every segment that is visibly off proposes its own target; the members' average is tried as well,
+            // since it can suit a group better than any one member's colour.
+            var bestGain = 0.0;
+            var bestColor = default(Rgb);
+            uint bestMask = 0;
+            for (var j = 0; j < SegmentCount; j++)
+            {
+                if (_error[j] <= ChangeThreshold)
                 {
                     continue;
                 }
 
-                var priority = Priority(i, targets[i], nowSeconds);
-                if (priority > bestPriority)
+                var color = targets[j];
+                var (mask, gain) = Evaluate(targets, color);
+                var mean = Mean(targets, mask);
+                if (mean != color)
                 {
-                    bestPriority = priority;
-                    best = i;
+                    var (meanMask, meanGain) = Evaluate(targets, mean);
+                    if (meanGain > gain)
+                    {
+                        (color, mask, gain) = (mean, meanMask, meanGain);
+                    }
+                }
+
+                if (gain > bestGain)
+                {
+                    (bestGain, bestColor, bestMask) = (gain, color, mask);
                 }
             }
 
-            if (best < 0)
+            if (bestMask == 0)
             {
-                break;
+                // Nothing is visibly off. Re-send what has gone longest without a packet, in case one was lost.
+                (bestColor, bestMask) = PlanRefresh(targets, nowSeconds);
+                if (bestMask == 0)
+                {
+                    break;
+                }
             }
 
-            var color = targets[best];
-            uint mask = 0;
             for (var i = 0; i < SegmentCount; i++)
             {
-                if (_taken[i] || targets[i].DistanceTo(color) > GroupTolerance)
+                if ((bestMask & (1u << i)) != 0)
                 {
-                    continue;
+                    _shown[i] = bestColor;
+                    _known[i] = true;
+                    _lastSent[i] = nowSeconds;
                 }
-
-                // Only fold in segments that benefit: unknown, stale, or visibly different from the target.
-                if (i != best && Priority(i, targets[i], nowSeconds) <= 0)
-                {
-                    continue;
-                }
-
-                mask |= 1u << i;
-                _taken[i] = true;
-                _shown[i] = color;
-                _known[i] = true;
-                _lastSent[i] = nowSeconds;
             }
 
-            output[planned++] = new SegmentUpdate(color, mask);
+            output[planned++] = new SegmentUpdate(bestColor, bestMask);
         }
 
         return planned;
     }
 
-    private double Priority(int i, Rgb target, double now)
+    /// <summary>
+    /// The segments that <paramref name="color"/> helps, and how much visible error it removes from them (weighted
+    /// by how long each has waited). A segment takes the colour when it ends up close to its target, or at least
+    /// twice as close as before; one that is already right joins when it stays right, which refreshes it for free.
+    /// </summary>
+    private (uint Mask, double Gain) Evaluate(ReadOnlySpan<Rgb> targets, Rgb color)
     {
-        if (!_known[i])
+        uint mask = 0;
+        var gain = 0.0;
+        for (var i = 0; i < SegmentCount; i++)
         {
-            return 1000;
+            var before = _error[i];
+            var after = targets[i].DistanceTo(color);
+            var helps = after < before
+                ? after <= GroupTolerance || after * 2 <= before
+                : after <= ChangeThreshold;
+            if (!helps)
+            {
+                continue;
+            }
+
+            mask |= 1u << i;
+            gain += _weight[i] * (Visible(before) - Visible(after));
         }
 
-        var distance = target.DistanceTo(_shown[i]);
-        if (distance > ChangeThreshold)
+        return (mask, gain);
+    }
+
+    private (Rgb Color, uint Mask) PlanRefresh(ReadOnlySpan<Rgb> targets, double now)
+    {
+        var stalest = -1;
+        for (var i = 0; i < SegmentCount; i++)
         {
-            return distance;
+            if (now - _lastSent[i] >= RefreshSeconds && (stalest < 0 || _lastSent[i] < _lastSent[stalest]))
+            {
+                stalest = i;
+            }
         }
 
-        // Low-priority refresh for segments that haven't been sent for a while.
-        var age = now - _lastSent[i];
-        return age >= RefreshSeconds ? 0.5 + Math.Min(age, 60) / 1000 : 0;
+        if (stalest < 0)
+        {
+            return (default, 0);
+        }
+
+        var color = targets[stalest];
+        uint mask = 0;
+        for (var i = 0; i < SegmentCount; i++)
+        {
+            if (targets[i].DistanceTo(color) <= ChangeThreshold)
+            {
+                mask |= 1u << i;
+            }
+        }
+
+        return (color, mask);
+    }
+
+    private int Visible(int error) => error > ChangeThreshold ? error : 0;
+
+    private Rgb Mean(ReadOnlySpan<Rgb> targets, uint mask)
+    {
+        int r = 0, g = 0, b = 0, n = 0;
+        for (var i = 0; i < SegmentCount; i++)
+        {
+            if ((mask & (1u << i)) != 0)
+            {
+                r += targets[i].R;
+                g += targets[i].G;
+                b += targets[i].B;
+                n++;
+            }
+        }
+
+        return n == 0 ? default : new Rgb((byte)((r + (n / 2)) / n), (byte)((g + (n / 2)) / n), (byte)((b + (n / 2)) / n));
     }
 }
 

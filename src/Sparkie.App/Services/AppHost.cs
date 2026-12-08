@@ -1,4 +1,5 @@
 using System.Net;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
@@ -16,11 +17,16 @@ public sealed class AppHostOptions
 
     /// <summary>Overrides the platform services (tests use the portable capture provider and fake Bluetooth).</summary>
     public Func<ILog, PlatformServices>? Platform { get; init; }
+
+    /// <summary>Answers requests to Govee's cloud in place of the internet (tests).</summary>
+    public HttpMessageHandler? CloudHandler { get; init; }
 }
 
 /// <summary>Creates and owns the long-lived services: log, config, LAN client, sync engine and test runner.</summary>
 public sealed class AppHost : IAsyncDisposable
 {
+    private readonly HttpClient _http;
+
     private AppHost(AppHostOptions options)
     {
         ConfigPath = options.ConfigPath;
@@ -45,6 +51,12 @@ public sealed class AppHost : IAsyncDisposable
             Log.Error("LAN", LanProblem, ex);
         }
 
+        _http = options.CloudHandler is { } handler
+            ? new HttpClient(handler, disposeHandler: false)
+            : new HttpClient();
+        _http.Timeout = TimeSpan.FromSeconds(20);
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd($"Sparkie/{typeof(AppHost).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"}");
+        Cloud = new GoveeCloudClient(_http);
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
         Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing);
         Tests = new DeviceTestRunner(Factory);
@@ -70,6 +82,9 @@ public sealed class AppHost : IAsyncDisposable
     public SyncEngine Engine { get; }
 
     public DeviceTestRunner Tests { get; }
+
+    /// <summary>Reads light names from the Govee Home app (only when asked, with a key the person pastes).</summary>
+    public GoveeCloudClient Cloud { get; }
 
     public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
 
@@ -97,6 +112,7 @@ public sealed class AppHost : IAsyncDisposable
         await Tests.DisposeAsync().ConfigureAwait(false);
         await Engine.DisposeAsync().ConfigureAwait(false);
         Lan.Dispose();
+        _http.Dispose();
         Log.Dispose();
     }
 }

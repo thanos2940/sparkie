@@ -29,10 +29,10 @@ public enum BleStreamMode
     /// <summary>Per-segment colours (33 05 15 01 ... mask). RGBIC strips and bars.</summary>
     Segments,
 
-    /// <summary>One colour for the whole light (33 05 02 R G B). Most single-zone lights.</summary>
+    /// <summary>One colour for the whole light with the older command (33 05 02 R G B), e.g. H6127.</summary>
     SingleColor,
 
-    /// <summary>One colour using the alternate sub-mode (33 05 0D R G B), reported for a few models.</summary>
+    /// <summary>One colour with the command most current bulbs and strips use (33 05 0D R G B), e.g. H6008.</summary>
     SingleColorAlt,
 
     /// <summary>Razer/DreamView streaming packets written over Bluetooth. Untested guess; try it if segments are slow.</summary>
@@ -103,12 +103,16 @@ public sealed class DeviceConfig
 
     public List<SegmentRun> Runs { get; set; } = [];
 
+    /// <summary>Segments that act as one: each group shows a single colour from all of its segments' areas.</summary>
+    public List<SegmentGroup> Groups { get; set; } = [];
+
     public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain);
 
     public DeviceConfig Clone()
     {
         var copy = (DeviceConfig)MemberwiseClone();
         copy.Runs = Runs.Select(r => r.Clone()).ToList();
+        copy.Groups = Groups.Select(g => g.Clone()).ToList();
         return copy;
     }
 

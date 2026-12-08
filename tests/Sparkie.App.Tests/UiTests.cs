@@ -3,6 +3,7 @@ using Avalonia.Headless.XUnit;
 using Sparkie.App.ViewModels;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
@@ -141,6 +142,83 @@ public sealed class UiTests
     }
 
     [AvaloniaFact]
+    public async Task Names_from_the_govee_home_app_replace_bluetooth_names()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Name = "ihoment_H6008_E14F", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:12:E1:4F" },
+                new DeviceConfig { Name = "Desk bulb", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:12:47:85" },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.Bluetooth.Advertisements.Add(new BleAdvertisement("D0:C9:07:00:46:13", "ihoment_H6008_4613", -60, "H6008", true));
+        ui.Bluetooth.Advertisements.Add(new BleAdvertisement("D0:C9:07:00:9C:21", "ihoment_H6008_9C21", -64, "H6008", true));
+        ui.Bluetooth.Advertisements.Add(new BleAdvertisement("A4:C1:38:00:6B:18", "Govee_H617C_6B18", -70, "H617C", true));
+        var page = ui.Main.LightsPage;
+
+        var search = page.FindLightsCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => page.Discovered.Count == 3, Timeout));
+        page.StopDiscoveryCommand.Execute(null);
+        await search;
+
+        // Without names, lights of one model are told apart by the end of their address, as in their Bluetooth names.
+        Assert.Equal(["Govee H617C", "Smart LED Bulb (4613)", "Smart LED Bulb (9C21)"], page.Discovered.Select(d => d.Title).Order());
+
+        // A wrong key is explained, and kept so it can be corrected.
+        ui.Cloud.Respond = _ => (HttpStatusCode.Unauthorized, "");
+        Assert.Equal("Get names", page.NamesButtonText);
+        page.ToggleNameImportCommand.Execute(null);
+        Assert.Equal("Hide", page.NamesButtonText);
+        page.ApiKey = "wrong-key";
+        await page.GetNamesCommand.ExecuteAsync(null);
+        Assert.Contains("didn't accept that API key", page.NamesStatus);
+        Assert.Equal("wrong-key", page.ApiKey);
+        Assert.True(page.ShowNameImport);
+        ui.ShowPage(AppPage.Lights);
+        ui.Screenshot("discovery-key");
+
+        ui.Cloud.Requests.Clear();
+        ui.Cloud.Respond = _ => (HttpStatusCode.OK, FakeGoveeCloud.DevicesJson(
+            ("11:22:A4:C1:38:12:E1:4F", "H6008", "Kitchen"),
+            ("33:44:A4:C1:38:12:47:85", "H6008", "Hallway"),
+            ("55:66:D0:C9:07:00:46:13", "H6008", "Bedroom")));
+        page.ApiKey = "secret-test-key";
+        await page.GetNamesCommand.ExecuteAsync(null);
+        Assert.Equal((GoveeCloudClient.DevicesUri, "secret-test-key"), Assert.Single(ui.Cloud.Requests));
+        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.False(page.ShowNameImport);
+
+        // The light still called by its Bluetooth name gets its Govee Home name; one named here keeps its name.
+        Assert.Equal("Kitchen", ui.Main.Devices[0].Name);
+        Assert.Equal("Desk bulb", ui.Main.Devices[1].Name);
+        Assert.Equal(["Bedroom", "Govee H617C", "Smart LED Bulb"], page.Discovered.Select(d => d.Title).Order());
+        Assert.Equal(
+            "Read 3 names from the Govee Home app. Renamed 1 light. 1 light you named here kept its name. 2 lights aren't in " +
+            "Govee's list (often lights that only have Bluetooth): type their names under Name.",
+            page.NamesStatus);
+        Assert.Equal("Update", page.NamesButtonText);
+        Assert.Equal("Using 3 names from the Govee Home app.", page.NamesSummary);
+        ui.ShowPage(AppPage.Lights);
+        ui.Screenshot("discovery-names");
+
+        // Lights found later are added under their Govee Home names.
+        page.AddDiscoveredCommand.Execute(page.Discovered.Single(d => d.Title == "Bedroom"));
+        Assert.Equal("Bedroom", ui.Main.Devices[2].Name);
+
+        // The names are saved; the key never is.
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.Equal(["Kitchen", "Hallway", "Bedroom"], saved.GoveeNames.Select(n => n.Name));
+        var file = File.ReadAllText(ui.ConfigPath);
+        Assert.DoesNotContain("secret-test-key", file);
+        Assert.DoesNotContain("wrong-key", file);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task Test_buttons_drive_a_light_without_syncing()
     {
         await using var ui = UiHarness.Create(DemoConfig());
@@ -194,6 +272,77 @@ public sealed class UiTests
         layout.ReverseAllCommand.Execute(null);
         Assert.Equal(0, device.Runs[0].Start);
         Assert.Equal(EdgePreset.Right, device.Runs[0].Edge);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Segments_can_be_combined_to_act_as_one()
+    {
+        await using var ui = UiHarness.Create(DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        layout.SelectedDevice = ui.Main.Devices[1];
+        var tv = layout.SelectedDevice!;
+        var device = tv.Model;
+
+        // Three segments in the middle of the top edge (segments 4–8) become one area...
+        layout.CombineFirst = 5;
+        layout.CombineLast = 7;
+        layout.CombineCommand.Execute(null);
+        var group = Assert.Single(device.Groups);
+        Assert.Equal((4, 3), (group.Start, group.Count));
+        Assert.Equal("Segments 5–7 now act as one.", layout.GroupStatus);
+        Assert.Equal("Segments 5–7", Assert.Single(layout.Groups).Description);
+        ui.Screenshot("layout-combined");
+        ui.ScrollToEnd();
+        ui.Screenshot("layout-combined-list");
+
+        // ...that the preview draws as one box.
+        var layer = Assert.Single(ui.Main.Preview.Layers!, l => l.Id == tv.Id);
+        Assert.Equal([0, 1, 2, 3, 4, 4, 4, 7, 8, 9, 10, 11, 12, 13, 14], layer.Leaders);
+
+        // A whole run can act as one too; it replaces the group it overlaps, and keeps acting as one as it grows.
+        var top = layout.Runs[1];
+        Assert.Equal("Segments 4–8", top.Summary);
+        Assert.True(top.CanActAsOne);
+        Assert.False(top.ActsAsOne);
+        top.ActsAsOne = true;
+        group = Assert.Single(device.Groups);
+        Assert.Equal((3, 5), (group.Start, group.Count));
+        top.Count = 6;
+        group = Assert.Single(device.Groups);
+        Assert.Equal((3, 6), (group.Start, group.Count));
+        Assert.True(top.ActsAsOne);
+
+        // Combining across it replaces it, and says so.
+        layout.CombineFirst = 8;
+        layout.CombineLast = 10;
+        layout.CombineCommand.Execute(null);
+        group = Assert.Single(device.Groups);
+        Assert.Equal((7, 3), (group.Start, group.Count));
+        Assert.Equal("Segments 8–10 now act as one (replacing 4–9).", layout.GroupStatus);
+        Assert.False(top.ActsAsOne);
+
+        // Separate gives every segment its own colour again.
+        layout.Groups[0].SeparateCommand.Execute(null);
+        Assert.Empty(device.Groups);
+        Assert.False(layout.HasGroups);
+        Assert.Equal("Segments 8–10 show their own colours again.", layout.GroupStatus);
+        Assert.Null(Assert.Single(ui.Main.Preview.Layers!, l => l.Id == tv.Id).Leaders);
+
+        // A one-segment light has nothing to combine.
+        layout.SelectedDevice = ui.Main.Devices[2];
+        layout.CombineCommand.Execute(null);
+        Assert.Equal("This light has only one segment.", layout.GroupStatus);
+        Assert.False(layout.Runs[0].CanActAsOne);
+
+        layout.SelectedDevice = tv;
+        layout.Runs[0].ActsAsOne = true;
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        var savedGroup = Assert.Single(saved.Devices[1].Groups);
+        Assert.Equal((0, 3), (savedGroup.Start, savedGroup.Count));
         AssertNoBindingErrors(ui);
     }
 

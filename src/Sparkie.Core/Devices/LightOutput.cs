@@ -312,6 +312,20 @@ public abstract class LightOutputBase : ILightOutput
     }
 
     /// <summary>
+    /// Mixes neighbouring colours (in linear light) down to <paramref name="target"/>'s length, so a message with room for
+    /// only a few colours still covers the whole light.
+    /// </summary>
+    protected static void Downsample(ReadOnlySpan<Rgb> colors, Span<Rgb> target)
+    {
+        for (var i = 0; i < target.Length; i++)
+        {
+            var start = i * colors.Length / target.Length;
+            var end = Math.Max(start + 1, (i + 1) * colors.Length / target.Length);
+            target[i] = Average(colors[start..end]);
+        }
+    }
+
+    /// <summary>
     /// Hands the newest colours to a session that is just starting. The engine stops re-submitting colours that
     /// don't change, so without this a light that reconnects during a still scene would wait for the next change.
     /// </summary>

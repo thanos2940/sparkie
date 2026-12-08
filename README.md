@@ -8,9 +8,11 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 
 - Captures a monitor about 30 times a second using DXGI Desktop Duplication. The image is shrunk on the graphics card first, so the cost stays low even at 4K. GDI capture is the fallback. HDR desktops are captured too, with colours that match the screen (see [Screen capture and colour accuracy](#screen-capture-and-colour-accuracy)).
 - You place each light's segments around the screen: one edge, bars on both sides, a strip around the screen, or custom areas. Each segment takes the average colour of its area, mixed the way light mixes.
-- Colours reach each light in the fastest way it supports:
+- Neighbouring segments can **act as one**: they show a single colour taken from all of their areas together (see [Combining segments](#combining-segments)).
+- Colours reach each light in the fastest way it supports (see [How colours reach your lights](#how-colours-reach-your-lights)):
   - **Wi-Fi lights with LAN Control:** the DreamView ("Razer") streaming protocol, with every segment in every frame over UDP.
-  - **Bluetooth-only lights, and Wi-Fi lights without LAN Control:** Bluetooth LE segment colour commands. The most out-of-date segments go first. Newer lights that encrypt their Bluetooth traffic are detected and handled automatically.
+  - **Bluetooth-only lights, and Wi-Fi lights without LAN Control:** Bluetooth LE segment colour commands. Each message sets one colour on any number of segments, so Sparkie first sends a colour that suits most of the light, then corrects the segments that are furthest off. Newer lights that encrypt their Bluetooth traffic are detected and handled automatically.
+- Lights are listed by model name (*Smart LED Bulb (E14F)*) instead of Bluetooth names like *ihoment_H6008_E14F*, or by the names you gave them in the Govee Home app (see [Light names](#light-names)).
 - Keeps every light connected and in step (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)).
 - Colour tuning: smoothing with instant scene cuts, saturation, gamma, black level and letterbox (black bar) detection. Each light also has its own brightness and colour balance.
 - A live dashboard: the captured screen with each light's zones on top and the light they cast glowing around it, which lights are connected, and quick brightness, saturation and smoothing controls. Select a light's card to open its settings.
@@ -41,12 +43,59 @@ Limits worth knowing:
 1. Get `Sparkie.exe`. On GitHub, open **Actions → Build**, pick the latest successful run and download the *Sparkie-win-x64* artifact (a zip containing `Sparkie.exe`), or build it yourself (see below). It's a single file and needs no installation.
 2. In the **Govee Home** app, for each Wi-Fi light: open the light, tap the settings gear and turn on **LAN Control** if it's there.
 3. Run `Sparkie.exe`. The exe isn't signed, so Windows SmartScreen may warn about it: select *More info → Run anyway*. When Windows Firewall asks, **allow Sparkie on the type of network your PC is on**: usually *Private* at home, but check *Settings → Network & internet → (your connection)*, since Windows sometimes marks a home network *Public*. Lights send their replies to UDP port 4002 on this PC. If the firewall blocks them, colours still go out but Sparkie can't find lights or check on them.
-4. **Lights → Find lights**, then **Add** each light. Each light is listed with its model number (for example H6199), which the Govee Home app also shows. If a light is missing, use **Add manually** with its IP address or Bluetooth address.
+4. **Lights → Find lights**, then **Add** each light. Each light is listed by its model's name and number (for example H6199), which the Govee Home app also shows; lights of the same model are told apart by the last four characters of their address. To see the names from the Govee Home app instead, see [Light names](#light-names). If a light is missing, use **Add manually** with its IP address or Bluetooth address.
 5. Select a light, then **Test → Segment walk**. One segment lights at a time, and segment 1 shows red. Count the segments, set **Number of segments**, and note where segment 1 is.
-6. **Layout:** pick the light, choose a **Quick setup** (e.g. *Left edge*, *Bars on both sides* or *Strip around the screen*), then adjust the runs until the numbers in the preview match where the segments really are. Select **Flip** if the order is backwards.
+6. **Layout:** pick the light, choose a **Quick setup** (e.g. *Left edge*, *Bars on both sides* or *Strip around the screen*), then adjust the runs until the numbers in the preview match where the segments really are. Select **Flip** if the order is backwards. To make segments share one colour, see [Combining segments](#combining-segments).
 7. Select **Start sync**. The Sync page shows the captured screen, how many lights are connected, and quick brightness, saturation and smoothing controls.
 
 Settings are saved to `%APPDATA%\Sparkie\config.json` and the log to `%APPDATA%\Sparkie\sparkie.log`.
+
+### Combining segments
+
+On the **Layout** page, segments can act as one: they show a single colour, taken from all of their areas together. Use it for a stretch that should glow evenly, or for a light whose segments are too small to show detail.
+
+- To combine any segments, enter the first and last under **Combined segments** and select **Combine**. Combining over an existing group replaces it.
+- To combine a whole run, turn on **Act as one** on that run. It stays combined when you change the run's segments.
+- **Separate** gives the segments their own colours again.
+
+The preview draws combined segments as one box, numbered like *4–6*. On Bluetooth lights, combining also speeds things up: segments that share a colour are updated by one message instead of several.
+
+### Light names
+
+Over Bluetooth, Govee lights only give a code such as *ihoment_H6008_E14F*: the model number and the end of the light's address. Sparkie shows the model's name instead, and adds the last four characters (*Smart LED Bulb (E14F)*) when several lights would otherwise look alike.
+
+The names you gave your lights in the Govee Home app are only kept in Govee's cloud. Sparkie can read them once with a Govee API key:
+
+1. In the **Govee Home** app, open **Profile**, then **Settings** (the gear), then **Apply for API Key**. Govee emails you the key.
+2. In Sparkie, select **Lights → Find lights**. Under **Names from Govee Home**, select **Get names**, paste the key and select **Read names**.
+
+Lights still called by a Bluetooth name or their model's name take their Govee Home names, and lights you find later are added under them. Names you typed in Sparkie are kept. Sparkie saves the names but not the key, and never sends colours through the cloud. Govee's list is meant for lights that connect to Wi-Fi, so **lights that only have Bluetooth are often missing** and keep their model names: type a name for them under **Name** on the Lights page.
+
+A name is matched to a light by its Wi-Fi device ID; by its Bluetooth address, which some models' device IDs contain; by the model and the last four characters of the address; or, when you have one light of a model and Govee lists one, by the model alone. A light that can't be matched keeps its model name.
+
+## How colours reach your lights
+
+Sparkie sends each light its colours directly, over your network or over Bluetooth. Nothing goes through Govee's cloud, and Govee's DreamView groups aren't used: each light of a group is added and driven on its own.
+
+**Wi-Fi: DreamView streaming.** This is the protocol behind Govee's DreamView, Govee Desktop and Razer Chroma sync. Govee doesn't document it; the OpenRGB and SignalRGB projects worked it out (see [credits](#protocol-notes-and-credits)).
+
+1. Sparkie switches streaming on with a `razer` command to UDP port 4003: `{"msg":{"cmd":"razer","data":{"pt":"uwABsQEK"}}}`. The `pt` value is base64 for the bytes `BB 00 01 B1 01 0A`.
+2. Each frame is then one small UDP message with the same command. Its `pt` holds `BB`, a length, `B0`, a gradient flag, the number of colours, three bytes (red, green, blue) for each colour, and a checksum. The light spreads the colours over its segments, blending between them when *Blend smoothly between segments* is on.
+3. One message carries every segment, up to 255 colours, so the whole light changes at once, 30 times a second by default (up to 60).
+4. The light never confirms anything, so the switch-on is sent three times, and Sparkie checks every 5 seconds that streaming is still on (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)).
+
+A light that ignores streaming can use *Single colour: official LAN command*, Govee's documented `colorwc` command, which sets the whole light to one colour.
+
+**Bluetooth: segment colour messages.** A Bluetooth LE message to a Govee light is 20 bytes. The segment command, `33 05 15 01 R G B … mask`, sets one colour on any set of segments: the mask has one bit per segment, up to 32. A light takes a few dozen messages a second (40 by default). On a strip whose segments all differ, a complete update therefore takes several messages, so Sparkie chooses each message to fix as much as it can:
+
+- After a scene cut, the first message paints the whole light a colour close to most of it; the next ones correct the segments that are furthest off, longest-waiting first. In a simulation of a 15-segment strip, every segment was close to its new colour about 0.1 seconds after a cut (0.34 seconds with the previous version), with the details following.
+- In the same simulation, during busy video, segments were on average 40% closer to the screen's colours than with the previous version.
+- Segments that act as one share a message, so [combining segments](#combining-segments) makes a light keep up better.
+- Single-colour bulbs need one message per change: `33 05 0D R G B` on most current models, `33 05 02 R G B` on older ones. If a bulb doesn't change colour, try the other *Single colour* mode.
+
+**DreamView streaming over Bluetooth (experimental).** This Bluetooth mode sends the Wi-Fi streaming frames over Bluetooth instead. It isn't known which lights accept them. A 20-byte message has room for 4 colours, so Sparkie mixes neighbouring segments down to 4, or to more if Windows and the light agree on bigger messages. Use *Segments* unless you want to experiment.
+
+**Smoothing and speed.** The *Smoothing* slider only softens small changes, to hide flicker. A change bigger than *Snap on scene change* (on the Settings page) skips smoothing, so scene cuts show at once at any smoothing setting. If a Bluetooth light still trails the screen, the limit is Bluetooth's message rate: combine segments, or use fewer segments.
 
 ## How Sparkie keeps lights in sync
 
@@ -98,7 +147,9 @@ These come from how other Govee and lighting projects solved the same problems (
 | A Wi-Fi light is found but doesn't change | Set *Wi-Fi mode* to *Single colour: official LAN command*, which every LAN light supports, or raise *Start delay (ms)* to 700. Check for a firmware update in the Govee app. Otherwise switch the light to Bluetooth. |
 | A Bluetooth light won't connect | Close the Govee Home app on every phone, or turn off the phones' Bluetooth. Move the PC closer, or use a USB Bluetooth adapter on an extension cable. Try *Encryption* **On** or **Off** instead of Automatic. *Waiting for another Bluetooth light to finish connecting* is normal for a few seconds: lights connect one at a time. |
 | A Bluetooth light stutters or drops | Lower *Bluetooth messages per second* (e.g. to 20) and *Maximum updates per second*. Too many Bluetooth lights on one adapter can also cause this. |
-| Colours are wrong on one light | Check *Bluetooth mode*: some single-colour models need *Single colour, alternate command*. Use the colour balance sliders to match lights. |
+| Colours are wrong on one light | Check *Bluetooth mode*: single-colour lights use either *Single colour, newer bulbs and strips (command 0D)* or *Single colour, older lights (command 02)*, so try the other one. Use the colour balance sliders to match lights. |
+| A Bluetooth light trails the screen | Smoothing isn't the cause: scene cuts skip it (see [Smoothing and speed](#how-colours-reach-your-lights)). Bluetooth carries a few dozen messages a second, so [combine segments](#combining-segments) that don't need their own colour, and keep *Bluetooth messages per second* at 40 unless the light stutters. |
+| Lights are listed as *ihoment_…* or *Govee_…* | Those are Bluetooth names. Sparkie lists lights by model name; to use the names from the Govee Home app, see [Light names](#light-names). Lights that only have Bluetooth are often missing from Govee's list: type a name under **Name**. |
 | Everything is black while watching video | That's protected video (see Limits). Test with the *Test pattern: coloured edges* capture method to check the rest of the setup. |
 | Colours look washed out or too dark with HDR on | Check that the Sync page lists *HDR* under the preview. If it lists *GDI* instead, set *Settings → Capture method* to *Desktop Duplication* (rotated displays always use GDI). Lights follow Windows' *SDR content brightness* slider, as SDR content on the screen does. |
 | A light's card says *Up to date: nothing new to send* | That's normal while the picture isn't changing: Sparkie only sends colours when they change, plus a keep-alive. |
@@ -129,14 +180,15 @@ On Linux and macOS the app builds without screen capture and Bluetooth: it runs 
 
 - `src/Sparkie.Core` has no Windows dependencies:
   - Protocols: Govee LAN JSON, DreamView/Razer packets, Bluetooth frames and the Bluetooth AES-GCM session.
-  - Colour pipeline (linear-light zone sampling, HDR conversion), layout model, Bluetooth update scheduler, sync engine and settings.
+  - Colour pipeline (linear-light zone sampling, HDR conversion), layout model and combined segments, Bluetooth update scheduler, sync engine and settings.
+  - Reading light names from Govee's developer API, and matching them to lights.
 - `src/Sparkie.Platform.Windows` has the DXGI Desktop Duplication and GDI capture (including the HDR path and Windows' SDR white level), and WinRT Bluetooth LE.
 - `src/Sparkie.App` is the Avalonia desktop UI.
 - `tests/Sparkie.Core.Tests` holds protocol vectors, colour, sampling, HDR and layout tests, and end-to-end tests:
   - against a simulated UDP light: packet spacing, the repeated streaming commands, and following a light to a new address;
   - against a simulated Bluetooth light: even message spacing, one-at-a-time connections, reconnects and encryption;
   - of settings that change during a sync without reconnecting, and of still screens not being re-sent.
-- `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync, discovery, tests and layout tools. Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
+- `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync, discovery, light names, tests, layout tools and combined segments. Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
 
 ## Protocol notes and credits
 
@@ -151,6 +203,8 @@ Sparkie builds on public work by people who documented these protocols:
 - **Bluetooth commands:**
   - 20-byte frames with an XOR checksum, and segment colour masks.
   - Sources: [govee_ble_lights](https://github.com/Beshelmek/govee_ble_lights), [govee_btled](https://github.com/chvolkmann/govee_btled), [GeneralZero's notes](https://notes.generalzero.org/Reverse%20Engineering/Signals/Bluetooth/Govee_lights.html) and the [Home Assistant community thread](https://community.home-assistant.io/t/govee-h617a-ble-led-strip-lights-reverse-engineering/901353).
+- **Single-colour Bluetooth commands:** `33 05 0D` for most current bulbs and strips, `33 05 02` for older ones, as in [LightSync](https://github.com/thecristopher/lightsync/blob/main/crates/lightsync-core/src/govee.rs).
+- **Light names:** Govee's [developer API](https://developer.govee.com) device list (`/router/api/v1/user/devices`, falling back to the original `/v1/devices`). That device IDs often contain the Bluetooth address comes from the [govee2mqtt FAQ](https://github.com/wez/govee2mqtt/blob/main/docs/FAQ.md).
 - **Bluetooth encryption** on newer models (an AES-128-GCM handshake and session):
   - From [lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant) and [homebridge-govee](https://app.unpkg.com/@homebridge-plugins/homebridge-govee@11.24.0/files/lib/utils/ble-protocol.js).
 - **Connection handling** (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)):

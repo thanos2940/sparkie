@@ -103,7 +103,7 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(await PumpUntil(output, colors, () => _light.PtRealFrames.Count >= 2));
         var frames = _light.PtRealFrames.ToArray();
         Assert.All(frames, f => Assert.True(GoveeBle.IsValidFrame(f)));
-        Assert.Contains(frames, f => f[4] == 255 && f[12] == 0b0011);
+        Assert.Contains(frames, f => f[4] == 255 && (f[12] & 0b0011) == 0b0011);
         Assert.Contains(frames, f => f[6] == 255 && f[12] == 0b1100);
     }
 
@@ -162,7 +162,9 @@ public class BleTransportTests
         Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 4));
         var frames = link.Frames.ToArray();
         Assert.Equal(GoveeBle.Power(true), frames[0]);
-        Assert.Contains(frames, f => f[2] == 0x15 && f[4] == 255 && f[12] == 0b0011);
+
+        // The first colour covers every segment (nothing is known about the light yet), then the others follow.
+        Assert.Equal(GoveeBle.SegmentColor(new Rgb(255, 0, 0), 0b1111), frames[1]);
         Assert.Contains(frames, f => f[2] == 0x15 && f[5] == 255 && f[12] == 0b0100);
         Assert.Contains(frames, f => f[2] == 0x15 && f[6] == 255 && f[12] == 0b1000);
     }
@@ -176,6 +178,26 @@ public class BleTransportTests
         output.Start();
         Assert.True(await LanTransportTests.PumpUntil(output, [new Rgb(10, 20, 30)], () => !link.Frames.IsEmpty));
         Assert.Equal(GoveeBle.ManualColor(new Rgb(10, 20, 30)), link.Frames.First());
+    }
+
+    [Fact]
+    public async Task DreamViewOverBluetooth_MixesTheWholeLightIntoTheColoursThatFit()
+    {
+        // A 20-byte write holds 4 colours, so 12 segments are mixed down 3 to a colour, rather than cut to the first 4.
+        var link = new FakeBleLink { MaxWriteLength = 20 };
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 12,
+            BleMode = BleStreamMode.RazerExperimental, TurnOnWhenSyncStarts = false,
+        };
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+        Rgb red = new(255, 0, 0), blue = new(0, 0, 255);
+        Rgb[] colors = [red, red, red, red, red, red, blue, blue, blue, blue, blue, blue];
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 2));
+        var frames = link.Frames.ToArray();
+        Assert.Equal(GoveeRazer.Enable.ToArray(), frames[0]);
+        Assert.Equal(GoveeRazer.Frame([red, red, blue, blue], gradient: false), frames[1]);
     }
 
     [Theory]
@@ -266,6 +288,27 @@ public sealed class EngineTests : IDisposable
 
         await engine.StopAsync();
         Assert.True(SpinWait.SpinUntil(() => _light.RazerDisables >= 1, 2000));
+    }
+
+    [Fact]
+    public async Task GroupedSegments_ShowOneColourFromTheirCombinedArea()
+    {
+        var config = TwoSegmentConfig();
+        var device = config.Devices[0];
+        device.SegmentCount = 4;
+        device.Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }];
+
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+        Rgb red = new(255, 0, 0), blue = new(0, 0, 255);
+        Assert.NotNull(await _light.WaitForRazerFrameAsync(f => f.SequenceEqual([red, red, blue, blue]), TimeSpan.FromSeconds(5)));
+
+        // Segments 2 and 3 act as one: half red and half blue light mix to purple, and both show it. Applies live.
+        SegmentGroups.Combine(device.Groups, 1, 2);
+        engine.UpdateConfig(config);
+        Rgb purple = new(188, 0, 188);
+        Assert.NotNull(await _light.WaitForRazerFrameAsync(f => f.SequenceEqual([red, purple, purple, blue]), TimeSpan.FromSeconds(5)));
+        Assert.Equal(3, _light.RazerEnables);
     }
 
     [Fact]
