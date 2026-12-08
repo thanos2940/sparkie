@@ -97,6 +97,8 @@ public static class ConfigStore
         foreach (var device in config.Devices)
         {
             device.Runs ??= [];
+            device.Address ??= string.Empty;
+            device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
             if (string.IsNullOrWhiteSpace(device.Id))
             {

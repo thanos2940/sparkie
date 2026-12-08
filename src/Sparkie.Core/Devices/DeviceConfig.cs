@@ -63,6 +63,12 @@ public sealed class DeviceConfig
     /// <summary>IP address (LAN) or Bluetooth MAC address "AA:BB:CC:DD:EE:FF" (BLE).</summary>
     public string Address { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Govee device id of a Wi-Fi light, from its discovery reply. Lets Sparkie find the light again when the
+    /// router gives it a new IP address. Filled in automatically.
+    /// </summary>
+    public string LanDeviceId { get; set; } = string.Empty;
+
     /// <summary>Number of independently coloured segments the light exposes (colours per frame).</summary>
     public int SegmentCount { get; set; } = 1;
 

@@ -19,8 +19,17 @@ public sealed class GoveeLanOptions
     /// <summary>Send discovery to the multicast group on every network adapter.</summary>
     public bool UseMulticast { get; init; } = true;
 
-    /// <summary>Also send discovery to each adapter's broadcast address (some newer models only answer this).</summary>
+    /// <summary>
+    /// Also send discovery as a broadcast on every adapter: to the adapter's subnet and to 255.255.255.255.
+    /// Some newer models only answer broadcasts, and multicast often doesn't cross mesh Wi-Fi or access points.
+    /// </summary>
     public bool UseBroadcast { get; init; } = true;
+
+    /// <summary>
+    /// Minimum gap between datagrams to one light. Firmware drops a datagram that arrives right behind
+    /// another; 15 ms is the spacing DMXCore's Govee plugin settled on, and still allows about 60 frames a second.
+    /// </summary>
+    public TimeSpan CommandSpacing { get; init; } = TimeSpan.FromMilliseconds(15);
 }
 
 /// <summary>
@@ -35,12 +44,15 @@ public sealed class GoveeLanClient : IDisposable
     private readonly ILog _log;
     private readonly ConcurrentDictionary<string, LanDeviceInfo> _devices = new();
     private readonly ConcurrentDictionary<long, Waiter> _waiters = new();
+    private readonly ConcurrentDictionary<long, ScanWaiter> _scanWaiters = new();
+    private readonly ConcurrentDictionary<IPAddress, DatagramPacer> _pacers = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly object _startGate = new();
     private Socket? _command;
     private Socket? _listen;
     private long _nextWaiterId;
     private bool _started;
+    private volatile IPAddress[] _extraScanTargets = [];
 
     public GoveeLanClient(ILog log, GoveeLanOptions? options = null)
     {
@@ -57,6 +69,16 @@ public sealed class GoveeLanClient : IDisposable
 
     /// <summary>False if UDP port 4002 couldn't be opened (another app holds it); discovery then relies on direct replies.</summary>
     public bool ListeningForBroadcasts => _listen is not null;
+
+    /// <summary>
+    /// Addresses every scan also goes to directly: lights on another subnet or VLAN, or behind access points
+    /// that don't pass multicast. Set from the app's settings.
+    /// </summary>
+    public IReadOnlyList<IPAddress> ExtraScanTargets
+    {
+        get => _extraScanTargets;
+        set => _extraScanTargets = [.. value ?? []];
+    }
 
     public void Start()
     {
@@ -115,44 +137,94 @@ public sealed class GoveeLanClient : IDisposable
         }
     }
 
-    /// <summary>Sends a discovery request everywhere it might be heard. Replies arrive via <see cref="DeviceDiscovered"/>.</summary>
+    /// <summary>
+    /// Sends a discovery request everywhere it might be heard: multicast and broadcast on every adapter, plus
+    /// <see cref="ExtraScanTargets"/> and <paramref name="directTargets"/>. Replies arrive via <see cref="DeviceDiscovered"/>.
+    /// </summary>
     public void Scan(IEnumerable<IPAddress>? directTargets = null)
     {
         Start();
         var scan = GoveeLan.Scan();
         foreach (var (address, broadcast) in LocalInterfaces())
         {
+            if (!_options.UseMulticast && !_options.UseBroadcast)
+            {
+                break;
+            }
+
+            Socket socket;
             try
             {
-                using var socket = CreateUdpSocket();
+                socket = CreateUdpSocket();
                 socket.Bind(new IPEndPoint(address, 0));
-                if (_options.UseMulticast)
-                {
-                    socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, address.GetAddressBytes());
-                    socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 2);
-                    socket.SendTo(scan, new IPEndPoint(GoveeLan.MulticastGroup, _options.ScanPort));
-                }
-
-                if (_options.UseBroadcast && broadcast is not null)
-                {
-                    socket.EnableBroadcast = true;
-                    socket.SendTo(scan, new IPEndPoint(broadcast, _options.ScanPort));
-                }
             }
             catch (SocketException ex)
             {
                 _log.Debug(Source, $"Scan via {address} failed: {ex.Message}");
+                continue;
+            }
+
+            using (socket)
+            {
+                // Each way is tried on its own: an adapter that refuses one may still carry the others.
+                if (_options.UseMulticast)
+                {
+                    TrySendScan(socket, address, GoveeLan.MulticastGroup, scan, s =>
+                    {
+                        s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, address.GetAddressBytes());
+                        s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 2);
+                    });
+                }
+
+                if (_options.UseBroadcast)
+                {
+                    if (broadcast is not null)
+                    {
+                        TrySendScan(socket, address, broadcast, scan, s => s.EnableBroadcast = true);
+                    }
+
+                    TrySendScan(socket, address, IPAddress.Broadcast, scan, s => s.EnableBroadcast = true);
+                }
             }
         }
 
-        foreach (var target in directTargets ?? [])
+        foreach (var target in _extraScanTargets.Concat(directTargets ?? []).Distinct())
         {
             TrySend(target, _options.ScanPort, scan);
         }
     }
 
-    /// <summary>Fire-and-forget command to a light's control port.</summary>
-    public bool Send(IPAddress address, byte[] payload) => TrySend(address, _options.CommandPort, payload);
+    /// <summary>
+    /// Fire-and-forget command to a light's control port, sent once the light is ready for another datagram
+    /// (see <see cref="GoveeLanOptions.CommandSpacing"/>). Datagrams to one light go out in call order.
+    /// </summary>
+    public ValueTask<bool> SendAsync(IPAddress address, byte[] payload, CancellationToken ct = default) =>
+        PacerFor(address).SendAsync(() => TrySend(address, _options.CommandPort, payload), ct);
+
+    /// <summary>Asks one light directly for its scan reply: device id, model and firmware versions. Null if it doesn't answer.</summary>
+    public Task<LanDeviceInfo?> ProbeAsync(IPAddress address, TimeSpan timeout, CancellationToken ct = default) =>
+        WaitForScanReplyAsync(
+            info => info.Address.Equals(address),
+            async token => await PacerFor(address).SendAsync(() => TrySend(address, _options.ScanPort, GoveeLan.Scan()), token).ConfigureAwait(false),
+            timeout,
+            ct);
+
+    /// <summary>
+    /// Finds a light by its Govee device id wherever it is now, e.g. after the router gave it a new IP address.
+    /// Scans every way <see cref="Scan"/> does, once a second until it answers. Null if it doesn't.
+    /// </summary>
+    public Task<LanDeviceInfo?> LocateAsync(string deviceId, TimeSpan timeout, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(deviceId)
+            ? Task.FromResult<LanDeviceInfo?>(null)
+            : WaitForScanReplyAsync(
+                info => string.Equals(info.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase),
+                _ =>
+                {
+                    Scan();
+                    return ValueTask.CompletedTask;
+                },
+                timeout,
+                ct);
 
     public async Task<LanDeviceStatus?> QueryStatusAsync(IPAddress address, TimeSpan timeout, CancellationToken ct = default)
     {
@@ -258,7 +330,7 @@ public sealed class GoveeLanClient : IDisposable
         _waiters[id] = waiter;
         try
         {
-            if (!Send(address, payload))
+            if (!await PacerFor(address).SendAsync(() => TrySend(address, _options.CommandPort, payload), ct).ConfigureAwait(false))
             {
                 return null;
             }
@@ -274,6 +346,56 @@ public sealed class GoveeLanClient : IDisposable
             _waiters.TryRemove(id, out _);
         }
     }
+
+    /// <summary>Sends <paramref name="send"/> once a second until a scan reply matches or the timeout passes (null).</summary>
+    private async Task<LanDeviceInfo?> WaitForScanReplyAsync(
+        Func<LanDeviceInfo, bool> match, Func<CancellationToken, ValueTask> send, TimeSpan timeout, CancellationToken ct)
+    {
+        Start();
+        var id = Interlocked.Increment(ref _nextWaiterId);
+        var waiter = new ScanWaiter(match);
+        _scanWaiters[id] = waiter;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            while (true)
+            {
+                await send(deadline.Token).ConfigureAwait(false);
+                var resend = Task.Delay(TimeSpan.FromSeconds(1), deadline.Token);
+                if (await Task.WhenAny(waiter.Completion.Task, resend).ConfigureAwait(false) == waiter.Completion.Task)
+                {
+                    return await waiter.Completion.Task.ConfigureAwait(false);
+                }
+
+                await resend.ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            _scanWaiters.TryRemove(id, out _);
+        }
+    }
+
+    private void TrySendScan(Socket socket, IPAddress via, IPAddress destination, byte[] scan, Action<Socket> prepare)
+    {
+        try
+        {
+            prepare(socket);
+            socket.SendTo(scan, new IPEndPoint(destination, _options.ScanPort));
+        }
+        catch (SocketException ex)
+        {
+            _log.Debug(Source, $"Scan to {destination} via {via} failed: {ex.Message}");
+        }
+    }
+
+    private DatagramPacer PacerFor(IPAddress address) =>
+        _pacers.GetOrAdd(address, static (_, spacing) => new DatagramPacer(spacing), _options.CommandSpacing);
 
     private bool TrySend(IPAddress address, int port, byte[] payload)
     {
@@ -382,6 +504,14 @@ public sealed class GoveeLanClient : IDisposable
                 _log.Info(Source, $"Found {info.Sku} at {info.Address}");
             }
 
+            foreach (var waiter in _scanWaiters.Values)
+            {
+                if (waiter.Match(info))
+                {
+                    waiter.Completion.TrySetResult(info);
+                }
+            }
+
             DeviceDiscovered?.Invoke(info);
             return;
         }
@@ -395,6 +525,13 @@ public sealed class GoveeLanClient : IDisposable
         }
 
         MessageReceived?.Invoke(from, command, data);
+    }
+
+    private sealed class ScanWaiter(Func<LanDeviceInfo, bool> match)
+    {
+        public Func<LanDeviceInfo, bool> Match { get; } = match;
+
+        public TaskCompletionSource<LanDeviceInfo?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class Waiter(IPAddress address, string command)

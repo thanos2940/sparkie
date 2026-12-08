@@ -1,3 +1,4 @@
+using System.Net;
 using Sparkie.Core.Config;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
@@ -33,6 +34,7 @@ public sealed class AppHost : IAsyncDisposable
 
         Platform = (options.Platform ?? PlatformServices.CreateDefault)(Log);
         Lan = new GoveeLanClient(Log, options.LanOptions);
+        ApplyLanScanTargets();
         try
         {
             Lan.Start();
@@ -44,7 +46,7 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
-        Engine = new SyncEngine(Platform.Capture, Factory, Log);
+        Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing);
         Tests = new DeviceTestRunner(Factory);
         Log.Info("App", $"Sparkie {typeof(AppHost).Assembly.GetName().Version?.ToString(3)} started. Settings: {ConfigPath}");
     }
@@ -70,6 +72,13 @@ public sealed class AppHost : IAsyncDisposable
     public DeviceTestRunner Tests { get; }
 
     public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
+
+    /// <summary>Points every scan (discovery, and finding lights whose IP changed) at the extra addresses from the settings.</summary>
+    public void ApplyLanScanTargets() =>
+        Lan.ExtraScanTargets = Config.ExtraLanAddresses
+            .Select(a => IPAddress.TryParse(a.Trim(), out var ip) ? ip : null)
+            .OfType<IPAddress>()
+            .ToArray();
 
     public void SaveConfig()
     {

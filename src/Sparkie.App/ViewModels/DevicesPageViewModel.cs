@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Net;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -166,7 +165,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
             {
                 if (_main.Host.LanProblem is null)
                 {
-                    _main.Host.Lan.Scan(ExtraLanAddresses());
+                    _main.Host.Lan.Scan();
                 }
 
                 await Task.Delay(ScanInterval, cts.Token);
@@ -189,8 +188,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject
             IsDiscovering = false;
             DiscoveryStatus = Discovered.Count switch
             {
-                0 => "No lights found. For Wi-Fi lights, turn on LAN Control in the Govee Home app (light settings). " +
-                     "Bluetooth lights must be powered, nearby, and not connected to the Govee app on a phone.",
+                0 => "No lights found. For Wi-Fi lights, turn on LAN Control in the Govee Home app (light settings) and let Sparkie " +
+                     "through Windows Firewall on this network type. Bluetooth lights must be powered, nearby, and not connected " +
+                     "to the Govee app on a phone.",
                 1 => "Found 1 light.",
                 var n => $"Found {n} lights.",
             };
@@ -221,6 +221,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
             Sku = found.Sku ?? string.Empty,
             Transport = found.Transport,
             Address = found.Address,
+            LanDeviceId = found.DeviceId,
         };
         ModelCatalog.ApplyDefaults(device);
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
@@ -287,15 +288,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         _main.CurrentPage = AppPage.Layout;
     }
 
-    internal IEnumerable<IPAddress> ExtraLanAddresses() =>
-        _main.Host.Config.ExtraLanAddresses
-            .Select(a => IPAddress.TryParse(a.Trim(), out var ip) ? ip : null)
-            .OfType<IPAddress>();
-
     internal void OnLanDevice(LanDeviceInfo info)
     {
+        // Wi-Fi lights are listed by device id, so one the router moves shows up once, at its new address.
         var address = info.Address.ToString();
-        var found = GetOrAdd(TransportKind.Lan, address);
+        var found = GetOrAdd(TransportKind.Lan, string.IsNullOrWhiteSpace(info.DeviceId) ? address : info.DeviceId, address);
+        found.Address = address;
+        found.DeviceId = info.DeviceId;
         found.Sku = string.IsNullOrWhiteSpace(info.Sku) ? found.Sku : info.Sku;
         found.Name = string.IsNullOrWhiteSpace(found.Name) ? $"Govee {info.Sku}" : found.Name;
         RebuildDiscovered();
@@ -303,7 +302,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
     internal void OnBleFound(BleAdvertisement advertisement)
     {
-        var found = GetOrAdd(TransportKind.Ble, BleAddress.Normalize(advertisement.Address));
+        var address = BleAddress.Normalize(advertisement.Address);
+        var found = GetOrAdd(TransportKind.Ble, address, address);
         found.Name = advertisement.Name;
         found.Sku = advertisement.Sku ?? found.Sku;
         found.Rssi = advertisement.Rssi;
@@ -322,9 +322,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         }
     }
 
-    private DiscoveredDeviceViewModel GetOrAdd(TransportKind transport, string address)
+    private DiscoveredDeviceViewModel GetOrAdd(TransportKind transport, string id, string address)
     {
-        var key = $"{transport}:{address}";
+        var key = $"{transport}:{id}";
         if (!_found.TryGetValue(key, out var found))
         {
             found = new DiscoveredDeviceViewModel(transport, address, AddDiscovered);
@@ -374,7 +374,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         {
             found.IsAdded = Devices.Any(d =>
                 d.Model.Transport == found.Transport &&
-                string.Equals(BleAddress.Normalize(d.Model.Address), BleAddress.Normalize(found.Address), StringComparison.OrdinalIgnoreCase));
+                (string.Equals(BleAddress.Normalize(d.Model.Address), BleAddress.Normalize(found.Address), StringComparison.OrdinalIgnoreCase) ||
+                 (found.DeviceId.Length > 0 && string.Equals(d.Model.LanDeviceId, found.DeviceId, StringComparison.OrdinalIgnoreCase))));
         }
     }
 }

@@ -1,5 +1,6 @@
 using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Engine;
 using Sparkie.Core.Logging;
 #if WINDOWS
 using Sparkie.Platform.Windows;
@@ -17,13 +18,21 @@ public interface IStartupRegistration
     void SetEnabled(bool enabled);
 }
 
-/// <summary>The OS-specific pieces: screen capture, Bluetooth and autostart.</summary>
-public sealed record PlatformServices(IScreenCaptureProvider Capture, IBluetoothPlatform? Bluetooth, IStartupRegistration? Startup)
+/// <summary>The OS-specific pieces: screen capture, Bluetooth, autostart and precise timers.</summary>
+public sealed record PlatformServices(
+    IScreenCaptureProvider Capture,
+    IBluetoothPlatform? Bluetooth,
+    IStartupRegistration? Startup,
+    IPrecisionTiming? Timing = null)
 {
     public static PlatformServices CreateDefault(ILog log)
     {
 #if WINDOWS
-        return new PlatformServices(new WindowsCaptureProvider(log), new WindowsBluetoothPlatform(log), new WindowsStartupRegistration());
+        return new PlatformServices(
+            new WindowsCaptureProvider(log),
+            new WindowsBluetoothPlatform(log),
+            new WindowsStartupRegistration(),
+            new WindowsPrecisionTiming(log));
 #else
         return new PlatformServices(new PortableCaptureProvider(), null, null);
 #endif

@@ -11,6 +11,7 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 - Colours reach each light in the fastest way it supports:
   - **Wi-Fi lights with LAN Control:** the DreamView ("Razer") streaming protocol, with every segment in every frame over UDP.
   - **Bluetooth-only lights, and Wi-Fi lights without LAN Control:** Bluetooth LE segment colour commands. The most out-of-date segments go first. Newer lights that encrypt their Bluetooth traffic are detected and handled automatically.
+- Keeps every light connected and in step (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)).
 - Colour tuning: smoothing with instant scene cuts, saturation, gamma, black level and letterbox (black bar) detection. Each light also has its own brightness and colour balance.
 - Built-in tests: solid colours, rainbow, and a **segment walk** to count segments and find where a strip starts.
 - Tray icon, start with Windows, and start sync on launch.
@@ -19,7 +20,7 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 
 | Your light | How Sparkie talks to it | What you get |
 |---|---|---|
-| Wi-Fi light whose settings in the Govee Home app have **LAN Control** | Wi-Fi, DreamView streaming | Every segment, up to ~30 updates per second |
+| Wi-Fi light whose settings in the Govee Home app have **LAN Control** | Wi-Fi, DreamView streaming | Every segment, 30 updates per second by default (up to about 60) |
 | Wi-Fi light without LAN Control | Bluetooth (Govee's Wi-Fi lights also have Bluetooth) | Every segment, but fewer updates per second (see below) |
 | Bluetooth-only strip or lamp | Bluetooth | Same as above |
 | DreamView hosts such as Flow Plus / Flow Pro bars | Add each light on its own, over Wi-Fi if it offers LAN Control, otherwise Bluetooth | Sparkie drives every light directly and doesn't use DreamView groups |
@@ -27,7 +28,7 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 
 Limits worth knowing:
 
-- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie asks for a faster Bluetooth connection.
+- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie asks for a faster Bluetooth connection for up to two lights; Microsoft warns that the faster setting reduces how many lights one adapter can hold.
 - **One Bluetooth connection per light.** A Govee light talks to one device at a time. While syncing, close the Govee Home app on your phone, or turn off the phone's Bluetooth.
 - **Windows can hold a limited number of Bluetooth LE connections at once**, typically around 7 to 10 depending on the adapter.
 - **Protected video** (some streaming apps and browsers) shows as black in every screen capture. In a browser, turning off hardware acceleration often helps.
@@ -38,7 +39,7 @@ Limits worth knowing:
 
 1. Get `Sparkie.exe`. On GitHub, open **Actions → Build**, pick the latest successful run and download the *Sparkie-win-x64* artifact (a zip containing `Sparkie.exe`), or build it yourself (see below). It's a single file and needs no installation.
 2. In the **Govee Home** app, for each Wi-Fi light: open the light, tap the settings gear and turn on **LAN Control** if it's there.
-3. Run `Sparkie.exe`. The exe isn't signed, so Windows SmartScreen may warn about it: select *More info → Run anyway*. When Windows Firewall asks, **allow it on private networks**: lights send their replies to UDP port 4002 on this PC.
+3. Run `Sparkie.exe`. The exe isn't signed, so Windows SmartScreen may warn about it: select *More info → Run anyway*. When Windows Firewall asks, **allow Sparkie on the type of network your PC is on**: usually *Private* at home, but check *Settings → Network & internet → (your connection)*, since Windows sometimes marks a home network *Public*. Lights send their replies to UDP port 4002 on this PC. If the firewall blocks them, colours still go out but Sparkie can't find lights or check on them.
 4. **Lights → Find lights**, then **Add** each light. Each light is listed with its model number (for example H6199), which the Govee Home app also shows. If a light is missing, use **Add manually** with its IP address or Bluetooth address.
 5. Select a light, then **Test → Segment walk**. One segment lights at a time, and segment 1 shows red. Count the segments, set **Number of segments**, and note where segment 1 is.
 6. **Layout:** pick the light, choose a **Quick setup** (e.g. *Left edge*, *Bars on both sides* or *Strip around the screen*), then adjust the runs until the numbers in the preview match where the segments really are. Select **Flip** if the order is backwards.
@@ -46,13 +47,43 @@ Limits worth knowing:
 
 Settings are saved to `%APPDATA%\Sparkie\config.json` and the log to `%APPDATA%\Sparkie\sparkie.log`.
 
+## How Sparkie keeps lights in sync
+
+These come from how other Govee and lighting projects solved the same problems (see [credits](#protocol-notes-and-credits)).
+
+**Wi-Fi lights**
+
+- Packets to a light are sent at least 15 ms apart. Govee firmware silently drops a packet that arrives right behind another, so a status check or a "start streaming" command sent next to a frame would cost one of them.
+- The "start streaming" and "stop streaming" commands go out three times, 50 ms apart, because the light never confirms them.
+- Every 5 seconds Sparkie asks the light whether it is still streaming and switches streaming back on if it isn't (for example after someone picks a scene in the Govee app). Lights that don't answer that question get streaming switched on again every 10 seconds instead.
+- A light's status says when it isn't answering (*light hasn't replied* or *light stopped replying*). Sparkie keeps sending meanwhile, asks the light again every 2 seconds, and clears the message as soon as it answers.
+- Sparkie remembers each Wi-Fi light's device ID. If a light stops answering, for example because the router gave it a new IP address, Sparkie searches the network for that ID, carries on at the new address and saves it. Lights added by IP address have their ID filled in automatically.
+- Searches go out as multicast, as broadcasts on every network adapter, and directly to any addresses under *Settings → Network*, because mesh Wi-Fi and access points often drop multicast.
+
+**Bluetooth lights**
+
+- Messages are spaced evenly at the light's *Bluetooth messages per second*, and each one carries the newest colours. Bursts would queue up inside Windows and arrive late.
+- Lights connect one at a time. A Bluetooth adapter only sets up one connection at a time anyway, and this way one light's setup and encryption handshake doesn't compete with another's. A light that doesn't answer holds up the others for at most 6 seconds.
+- Sparkie uses Windows' cached list of the light's Bluetooth services, which skips a slow lookup, and asks the light again only if that list turns out to be out of date. A light counts as connected only once Windows reports the link is up and it is still up a moment later. A connection attempt gives up after 20 seconds, and a message that doesn't go through after 5.
+
+**On every light**
+
+- After a dropped connection the first retry comes half a second later; further retries back off to one every 15 seconds.
+- Changing rates, segment counts or the gradient option while syncing takes effect straight away, without reconnecting. Start options apply the next time the light connects.
+
+**On Windows**
+
+- While syncing, Sparkie asks Windows for 1 ms timers and opts out of Windows' power throttling for background apps. Otherwise Windows rounds waits up to about 16 ms, and Windows 11 does so on purpose for apps that are minimised or hidden behind other windows, which makes colour updates uneven. Both settings go back to normal when sync stops.
+
 ## Troubleshooting
 
 | Problem | Things to try |
 |---|---|
-| A Wi-Fi light isn't found | Check LAN Control is on and the light is on the same network and subnet as the PC. Allow Sparkie in Windows Firewall (Private). Close **Govee Desktop** and **Razer Synapse/Chroma**, which can also use port 4002. Add the light's IP under *Settings → Network*. |
+| A Wi-Fi light isn't found | Check LAN Control is on and the light is on the same network and subnet as the PC. Allow Sparkie in Windows Firewall for the network type your PC uses (see Getting started). Close **Govee Desktop** and **Razer Synapse/Chroma**, which can also use port 4002. Add the light's IP under *Settings → Network*. |
+| A Wi-Fi light stops responding after the router restarts | Sparkie follows a light to a new IP address within about half a minute if it can find it on the network. If the light is on another subnet, add its new IP under *Settings → Network*. To avoid the problem entirely, reserve a fixed address for the light in the router's DHCP settings. |
+| A Wi-Fi light shows *Sending (light hasn't replied)* or *Sending (light stopped replying)* | Sparkie is still sending, so the light may still change colour; Sparkie just can't hear it. If the message stays, allow Sparkie in Windows Firewall (the light's replies are blocked otherwise), check the light's IP address, and close **Govee Desktop** and **Razer Synapse/Chroma**. |
 | A Wi-Fi light is found but doesn't change | Set *Wi-Fi mode* to *Single colour: official LAN command*, which every LAN light supports, or raise *Start delay (ms)* to 700. Check for a firmware update in the Govee app. Otherwise switch the light to Bluetooth. |
-| A Bluetooth light won't connect | Close the Govee Home app on every phone, or turn off the phones' Bluetooth. Move the PC closer, or use a USB Bluetooth adapter on an extension cable. Try *Encryption* **On** or **Off** instead of Automatic. |
+| A Bluetooth light won't connect | Close the Govee Home app on every phone, or turn off the phones' Bluetooth. Move the PC closer, or use a USB Bluetooth adapter on an extension cable. Try *Encryption* **On** or **Off** instead of Automatic. *Waiting for another Bluetooth light to finish connecting* is normal for a few seconds: lights connect one at a time. |
 | A Bluetooth light stutters or drops | Lower *Bluetooth messages per second* (e.g. to 20) and *Maximum updates per second*. Too many Bluetooth lights on one adapter can also cause this. |
 | Colours are wrong on one light | Check *Bluetooth mode*: some single-colour models need *Single colour, alternate command*. Use the colour balance sliders to match lights. |
 | Everything is black while watching video | That's protected video (see Limits). Test with the *Test pattern: coloured edges* capture method to check the rest of the setup. |
@@ -86,7 +117,10 @@ On Linux and macOS the app builds without screen capture and Bluetooth: it runs 
   - Colour pipeline, layout model, Bluetooth update scheduler, sync engine and settings.
 - `src/Sparkie.Platform.Windows` has the DXGI Desktop Duplication and GDI capture, and WinRT Bluetooth LE.
 - `src/Sparkie.App` is the Avalonia desktop UI.
-- `tests/Sparkie.Core.Tests` holds protocol vectors, colour and layout tests, and end-to-end tests against a simulated UDP light and a simulated Bluetooth light.
+- `tests/Sparkie.Core.Tests` holds protocol vectors, colour and layout tests, and end-to-end tests:
+  - against a simulated UDP light: packet spacing, the repeated streaming commands, and following a light to a new address;
+  - against a simulated Bluetooth light: even message spacing, one-at-a-time connections, reconnects and encryption;
+  - of settings that change during a sync without reconnecting.
 - `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync, discovery, tests and layout tools. Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
 
 ## Protocol notes and credits
@@ -104,5 +138,10 @@ Sparkie builds on public work by people who documented these protocols:
   - Sources: [govee_ble_lights](https://github.com/Beshelmek/govee_ble_lights), [govee_btled](https://github.com/chvolkmann/govee_btled), [GeneralZero's notes](https://notes.generalzero.org/Reverse%20Engineering/Signals/Bluetooth/Govee_lights.html) and the [Home Assistant community thread](https://community.home-assistant.io/t/govee-h617a-ble-led-strip-lights-reverse-engineering/901353).
 - **Bluetooth encryption** on newer models (an AES-128-GCM handshake and session):
   - From [lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant) and [homebridge-govee](https://app.unpkg.com/@homebridge-plugins/homebridge-govee@11.24.0/files/lib/utils/ble-protocol.js).
+- **Connection handling** (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)):
+  - Windows timer fix: [OpenRGB merge request 2802](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/2802) and Microsoft's [timeBeginPeriod](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timebeginperiod) notes.
+  - Wi-Fi packet spacing and re-arming: the [DMXCore Govee plugin](https://www.nuget.org/packages/DMXCore.Plugin.Govee), [LumiSync](https://pypi.org/project/lumisync/) and OpenRGB's Govee controller.
+  - Finding moved lights by device ID, and broadcast discovery: [govee2mqtt](https://github.com/wez/govee2mqtt) and [govee-local-api](https://pypi.org/project/govee-local-api/).
+  - Bluetooth connection sequence, retries and timeouts: [bleak](https://bleak.readthedocs.io/en/latest/backends/windows.html), [bleak-retry-connector](https://pypi.org/project/bleak-retry-connector/) and homebridge-govee.
 
 Sparkie is not affiliated with or endorsed by Govee or Razer. Govee, DreamView and Razer Chroma are trademarks of their respective owners.

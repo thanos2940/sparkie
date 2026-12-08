@@ -1,3 +1,4 @@
+using System.Net;
 using Avalonia.Headless.XUnit;
 using Sparkie.App.ViewModels;
 using Sparkie.Core.Ble;
@@ -6,6 +7,8 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Protocol;
+using Sparkie.Core.Tests.Fakes;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -58,6 +61,10 @@ public sealed class UiTests
         Assert.Equal(4, device.Colors.Count);
         Assert.True(ui.Bluetooth.Writes > 0, "Bluetooth lights should have been sent colours too.");
 
+        // The light was added by IP address; Sparkie asks it for its device id so it can follow it if the IP changes.
+        Assert.True(await UiHarness.WaitUntilAsync(() => device.Model.LanDeviceId == FakeGoveeLanDevice.DefaultDeviceId, Timeout),
+            "The Wi-Fi light's device id should have been learned.");
+
         ui.ShowPage(AppPage.Sync);
         await Task.Delay(300);
         ui.Screenshot("sync-running");
@@ -97,8 +104,14 @@ public sealed class UiTests
         page.ShowAllBluetooth = true;
         Assert.Equal(3, page.Discovered.Count);
 
+        page.AddDiscoveredCommand.Execute(wifi);
+        var addedWifi = Assert.Single(ui.Main.Devices);
+        Assert.Equal("127.0.0.1", addedWifi.Address);
+        Assert.Equal(FakeGoveeLanDevice.DefaultDeviceId, addedWifi.Model.LanDeviceId);
+        Assert.True(wifi.IsAdded);
+
         page.AddDiscoveredCommand.Execute(ble);
-        var added = Assert.Single(ui.Main.Devices);
+        var added = ui.Main.Devices[1];
         Assert.Equal(TransportKind.Ble, added.Model.Transport);
         Assert.Equal("A4:C1:38:00:11:22", added.Address);
         Assert.Equal(15, added.Model.SegmentCount);
@@ -183,6 +196,34 @@ public sealed class UiTests
         Assert.Equal("Desk bars", saved.Devices[0].Name);
         Assert.Equal(TransportKind.Ble, saved.Devices[0].Transport);
         Assert.Equal(["192.168.1.50", "192.168.1.51"], saved.ExtraLanAddresses);
+    }
+
+    [AvaloniaFact]
+    public async Task Wifi_lights_remember_their_id_and_follow_a_new_address()
+    {
+        await using var ui = UiHarness.Create(DemoConfig());
+        var bars = ui.Main.Devices[0];
+        Assert.Equal(string.Empty, bars.Model.LanDeviceId);
+        const string id = "11:22:33:44:55:66:77:88";
+
+        // A scan reply from the light's address teaches Sparkie its device id...
+        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Loopback, id, "H6056", "", "", "", ""));
+        Assert.Equal(id, bars.Model.LanDeviceId);
+
+        // ...so a later reply from another address means the router gave it a new one.
+        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Parse("192.168.1.77"), id, "H6056", "", "", "", ""));
+        Assert.Equal("192.168.1.77", bars.Address);
+
+        // Other lights are left alone.
+        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Parse("192.168.1.78"), "99:99:99:99:99:99:99:99", "H6056", "", "", "", ""));
+        Assert.Equal("192.168.1.77", bars.Address);
+
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.Equal("192.168.1.77", saved.Devices[0].Address);
+        Assert.Equal(id, saved.Devices[0].LanDeviceId);
+        AssertNoBindingErrors(ui);
     }
 
     internal static AppConfig DemoConfig()

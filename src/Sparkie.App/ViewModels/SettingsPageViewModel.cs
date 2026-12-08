@@ -161,6 +161,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
                 Config.ExtraLanAddresses = _extraLanAddresses
                     .Split([',', ';', ' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .ToList();
+                _main.Host.ApplyLanScanTargets();
                 _main.ConfigChanged();
             }
         }

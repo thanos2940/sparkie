@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Sparkie.Core.Ble;
@@ -12,12 +13,31 @@ namespace Sparkie.Platform.Windows.Bluetooth;
 
 /// <summary>
 /// GATT connection to a Govee light through the WinRT Bluetooth APIs. Lights don't need to be paired:
-/// Windows connects to any light it has recently heard advertising.
+/// Windows connects to any light it has recently heard advertising. The connection sequence follows bleak's
+/// WinRT backend: keep the connection alive with a GATT session, use Windows' cached services when it has
+/// them, and only report "connected" once the session is active.
 /// </summary>
 internal sealed class WinRtBleLink : IBleLink
 {
     private const string Source = "Bluetooth";
     private static readonly TimeSpan AdvertisementWait = TimeSpan.FromSeconds(8);
+
+    /// <summary>How long Windows may take to bring the connection up once the session asks for it.</summary>
+    private static readonly TimeSpan SessionActiveTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>A weak link can drop a moment after connecting (homebridge-govee checks after 500 ms); check before streaming.</summary>
+    private static readonly TimeSpan SettleTime = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>
+    /// Lights that get throughput-optimised connection parameters. Microsoft warns those parameters reduce how many
+    /// connections the radio can hold at once, so the rest keep the defaults.
+    /// </summary>
+    private const int MaxFastLinks = 2;
+
+    /// <summary>Lights whose cached GATT services may be stale (a connection or write failed): look them up over the air next time.</summary>
+    private static readonly ConcurrentDictionary<ulong, byte> NeedsFreshServices = new();
+
+    private static int s_fastLinks;
 
     private readonly ILog _log;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -29,6 +49,9 @@ internal sealed class WinRtBleLink : IBleLink
     private GattCharacteristic? _version;
     private GattWriteOption _writeOption = GattWriteOption.WriteWithoutResponse;
     private BluetoothLEPreferredConnectionParametersRequest? _connectionRequest;
+    private ulong _address;
+    private bool _reachedWithCachedServices;
+    private bool _holdsFastLink;
     private volatile bool _connected;
     private int _disconnectRaised;
     private bool _disposed;
@@ -54,6 +77,22 @@ internal sealed class WinRtBleLink : IBleLink
             throw new ArgumentException($"'{Address}' is not a Bluetooth address (expected the form A4:C1:38:12:34:56).");
         }
 
+        _address = address;
+        try
+        {
+            await ConnectCoreAsync(address, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (_reachedWithCachedServices && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
+        {
+            // The light was there but setting up with Windows' cached copy of its services failed; that copy may be
+            // out of date (e.g. after a firmware update), so ask the light itself next time.
+            NeedsFreshServices[address] = 0;
+            throw;
+        }
+    }
+
+    private async Task ConnectCoreAsync(ulong address, CancellationToken ct)
+    {
         _device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct).ConfigureAwait(false);
         if (_device is null)
         {
@@ -73,11 +112,19 @@ internal sealed class WinRtBleLink : IBleLink
 
         _device.ConnectionStatusChanged += OnConnectionStatusChanged;
         _session = await GattSession.FromDeviceIdAsync(_device.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
-        _session.MaintainConnection = true;
         _session.SessionStatusChanged += OnSessionStatusChanged;
+        var maintained = _session.CanMaintainConnection;
+        if (maintained)
+        {
+            // Makes Windows connect now and stay connected (it otherwise drops idle links after a few seconds).
+            _session.MaintainConnection = true;
+        }
 
-        var cacheMode = BluetoothCacheMode.Uncached;
-        (_service, cacheMode) = await FindServiceAsync(_device, ct).ConfigureAwait(false);
+        // Cached services skip a GATT discovery round trip; fall back to asking the light when there are none.
+        // Without a maintained session nothing else makes Windows connect, so then the light is asked directly.
+        var fresh = !maintained || NeedsFreshServices.ContainsKey(address);
+        BluetoothCacheMode cacheMode;
+        (_service, cacheMode) = await FindServiceAsync(_device, fresh, ct).ConfigureAwait(false);
         _write = await FindCharacteristicAsync(_service, GoveeBle.WriteCharacteristicUuid, cacheMode, ct).ConfigureAwait(false)
             ?? throw new IOException("The light has no Govee write characteristic.");
         _notify = await FindCharacteristicAsync(_service, GoveeBle.NotifyCharacteristicUuid, cacheMode, ct).ConfigureAwait(false);
@@ -87,14 +134,34 @@ internal sealed class WinRtBleLink : IBleLink
             ? GattWriteOption.WriteWithoutResponse
             : GattWriteOption.WriteWithResponse;
 
+        // Services from the cache don't prove the light is reachable; the session going active does.
+        if (maintained)
+        {
+            await WaitForActiveSessionAsync(_session, ct).ConfigureAwait(false);
+        }
+
+        _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached;
+
         if (_notify is not null)
         {
             await SubscribeAsync(_notify, ct).ConfigureAwait(false);
         }
 
         RequestFastConnection();
+
+        await Task.Delay(SettleTime, ct).ConfigureAwait(false);
+        if (_device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
+        {
+            throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
+        }
+
         _connected = true;
-        _log.Debug(Source, $"{Address}: connected, ATT MTU {_session.MaxPduSize}, {_writeOption}.");
+        if (cacheMode == BluetoothCacheMode.Uncached)
+        {
+            NeedsFreshServices.TryRemove(address, out _);
+        }
+
+        _log.Debug(Source, $"{Address}: connected ({cacheMode} services), ATT MTU {_session.MaxPduSize}, {_writeOption}.");
     }
 
     public async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
@@ -117,6 +184,12 @@ internal sealed class WinRtBleLink : IBleLink
             var result = await characteristic.WriteValueWithResultAsync(data.AsBuffer(), _writeOption).AsTask(ct).ConfigureAwait(false);
             if (result.Status != GattCommunicationStatus.Success)
             {
+                if (result.Status == GattCommunicationStatus.ProtocolError)
+                {
+                    // e.g. an invalid handle from stale cached services.
+                    NeedsFreshServices[_address] = 0;
+                }
+
                 throw new IOException(DescribeFailure("Write", result.Status, result.ProtocolError));
             }
         }
@@ -165,9 +238,12 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         TryRun(() => _connectionRequest?.Dispose());
+        ReleaseFastLink();
+
         TryRun(() => _service?.Dispose());
         TryRun(() => _device?.Dispose());
-        _writeLock.Dispose();
+
+        // _writeLock is left undisposed: a write abandoned after its timeout may still finish and release it.
     }
 
     private static async Task<BluetoothAddressType?> WaitForAdvertisementAsync(ulong address, TimeSpan timeout, CancellationToken ct)
@@ -199,11 +275,43 @@ internal sealed class WinRtBleLink : IBleLink
         }
     }
 
-    private static async Task<(GattDeviceService Service, BluetoothCacheMode Mode)> FindServiceAsync(BluetoothLEDevice device, CancellationToken ct)
+    private static async Task WaitForActiveSessionAsync(GattSession session, CancellationToken ct)
     {
-        // Uncached discovery makes Windows connect now; the cached fallback helps lights that are slow to answer.
+        var active = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnStatus(GattSession sender, GattSessionStatusChangedEventArgs args)
+        {
+            if (args.Status == GattSessionStatus.Active)
+            {
+                active.TrySetResult();
+            }
+        }
+
+        session.SessionStatusChanged += OnStatus;
+        try
+        {
+            if (session.SessionStatus != GattSessionStatus.Active)
+            {
+                await active.Task.WaitAsync(SessionActiveTimeout, ct).ConfigureAwait(false);
+            }
+        }
+        catch (TimeoutException)
+        {
+            throw new IOException(
+                "The light didn't accept the connection. Check that it is powered, in range, and not connected to the Govee Home app on a phone.");
+        }
+        finally
+        {
+            session.SessionStatusChanged -= OnStatus;
+        }
+    }
+
+    private static async Task<(GattDeviceService Service, BluetoothCacheMode Mode)> FindServiceAsync(BluetoothLEDevice device, bool fresh, CancellationToken ct)
+    {
         GattDeviceServicesResult? last = null;
-        foreach (var mode in new[] { BluetoothCacheMode.Uncached, BluetoothCacheMode.Cached })
+        BluetoothCacheMode[] modes = fresh
+            ? [BluetoothCacheMode.Uncached, BluetoothCacheMode.Cached]
+            : [BluetoothCacheMode.Cached, BluetoothCacheMode.Uncached];
+        foreach (var mode in modes)
         {
             last = await device.GetGattServicesForUuidAsync(GoveeBle.ServiceUuid, mode).AsTask(ct).ConfigureAwait(false);
             if (last.Status == GattCommunicationStatus.Success && last.Services.Count > 0)
@@ -227,15 +335,10 @@ internal sealed class WinRtBleLink : IBleLink
 
     private static async Task<GattCharacteristic?> FindCharacteristicAsync(GattDeviceService service, Guid uuid, BluetoothCacheMode mode, CancellationToken ct)
     {
-        var result = await service.GetCharacteristicsForUuidAsync(uuid, mode).AsTask(ct).ConfigureAwait(false);
-        if (result.Status == GattCommunicationStatus.Success && result.Characteristics.Count > 0)
+        // Try the other mode too: a stale cache can lack a characteristic, and a busy light can fail a live lookup.
+        foreach (var attempt in new[] { mode, mode == BluetoothCacheMode.Cached ? BluetoothCacheMode.Uncached : BluetoothCacheMode.Cached })
         {
-            return result.Characteristics[0];
-        }
-
-        if (mode == BluetoothCacheMode.Uncached)
-        {
-            result = await service.GetCharacteristicsForUuidAsync(uuid, BluetoothCacheMode.Cached).AsTask(ct).ConfigureAwait(false);
+            var result = await service.GetCharacteristicsForUuidAsync(uuid, attempt).AsTask(ct).ConfigureAwait(false);
             if (result.Status == GattCommunicationStatus.Success && result.Characteristics.Count > 0)
             {
                 return result.Characteristics[0];
@@ -268,20 +371,44 @@ internal sealed class WinRtBleLink : IBleLink
 
     private void RequestFastConnection()
     {
-        // Windows 11 lets apps ask for a short connection interval, which roughly doubles how many updates get through.
+        // Windows 11 lets apps ask for a short connection interval, so more writes get through each second.
         if (_device is null || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
             return;
         }
 
+        if (Interlocked.Increment(ref s_fastLinks) > MaxFastLinks)
+        {
+            Interlocked.Decrement(ref s_fastLinks);
+            _log.Debug(Source, $"{Address}: keeping default connection parameters ({MaxFastLinks} lights already use faster ones).");
+            return;
+        }
+
+        _holdsFastLink = true;
         try
         {
             _connectionRequest = _device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
             _log.Debug(Source, $"{Address}: throughput-optimised connection parameters {_connectionRequest.Status}.");
+            if (_connectionRequest.Status != BluetoothLEPreferredConnectionParametersRequestStatus.Success)
+            {
+                TryRun(_connectionRequest.Dispose);
+                _connectionRequest = null;
+                ReleaseFastLink();
+            }
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or TypeLoadException or MissingMethodException)
         {
             _log.Debug(Source, $"{Address}: couldn't request faster connection parameters: {ex.Message}");
+            ReleaseFastLink();
+        }
+    }
+
+    private void ReleaseFastLink()
+    {
+        if (_holdsFastLink)
+        {
+            _holdsFastLink = false;
+            Interlocked.Decrement(ref s_fastLinks);
         }
     }
 

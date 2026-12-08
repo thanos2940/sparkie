@@ -28,10 +28,19 @@ public interface ILightOutput : IAsyncDisposable
 
     event EventHandler? StatusChanged;
 
+    /// <summary>Raised when the light turned up at a new address (its IP changed); the argument is that address.</summary>
+    event EventHandler<string>? AddressChanged;
+
     void Start();
 
     /// <summary>Queues colours for the light (one per segment). Never blocks; newer frames replace older ones.</summary>
     void Submit(ReadOnlySpan<Rgb> colors);
+
+    /// <summary>
+    /// Applies settings that take effect without reconnecting (rates, gradient, start options). Settings that
+    /// are part of <see cref="Engine.LightOutputFactory.ConnectionKey"/> need a new output instead.
+    /// </summary>
+    void UpdateSettings(DeviceConfig device);
 
     Task StopAsync();
 }
@@ -83,6 +92,10 @@ public sealed class RateCounter
 /// </summary>
 public abstract class LightOutputBase : ILightOutput
 {
+    /// <summary>First reconnect delay. Most drops are transient, so retry quickly before backing off (as bleak-retry-connector does).</summary>
+    private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
+
     private readonly object _frameGate = new();
     private readonly SemaphoreSlim _frameSignal = new(0, 1);
     private readonly RateCounter _frames = new();
@@ -94,14 +107,16 @@ public abstract class LightOutputBase : ILightOutput
     private Task? _run;
     private volatile OutputState _state = OutputState.Stopped;
     private volatile string _status = "Stopped";
+    private volatile DeviceConfig _device;
 
     protected LightOutputBase(DeviceConfig device, ILog log)
     {
-        Device = device;
+        _device = device;
         Log = log;
     }
 
-    public DeviceConfig Device { get; }
+    /// <summary>The light's current settings. Sessions read it as they go, so live changes apply without reconnecting.</summary>
+    public DeviceConfig Device => _device;
 
     public OutputState State => _state;
 
@@ -112,6 +127,8 @@ public abstract class LightOutputBase : ILightOutput
     public double PacketsPerSecond => _packets.Rate;
 
     public event EventHandler? StatusChanged;
+
+    public event EventHandler<string>? AddressChanged;
 
     protected ILog Log { get; }
 
@@ -156,6 +173,8 @@ public abstract class LightOutputBase : ILightOutput
             }
         }
     }
+
+    public void UpdateSettings(DeviceConfig device) => _device = device;
 
     public async Task StopAsync()
     {
@@ -239,6 +258,9 @@ public abstract class LightOutputBase : ILightOutput
 
     protected void CountFrame() => _frames.Add();
 
+    /// <summary>Tells listeners (the engine, then the app's settings) that the light now answers at another address.</summary>
+    protected void ReportAddress(string address) => AddressChanged?.Invoke(this, address);
+
     protected void CountPackets(int n = 1) => _packets.Add(n);
 
     protected void SetState(OutputState state, string status)
@@ -284,7 +306,7 @@ public abstract class LightOutputBase : ILightOutput
 
     private async Task RunWithRetriesAsync(CancellationToken ct)
     {
-        var delay = TimeSpan.FromSeconds(1);
+        var delay = FirstRetryDelay;
         while (!ct.IsCancellationRequested)
         {
             var started = Clock.Elapsed;
@@ -306,11 +328,13 @@ public abstract class LightOutputBase : ILightOutput
                 // A session that ran for a while earns a fast reconnect.
                 if (Clock.Elapsed - started > TimeSpan.FromSeconds(30))
                 {
-                    delay = TimeSpan.FromSeconds(1);
+                    delay = FirstRetryDelay;
                 }
 
                 WarnThrottled("session:" + ex.GetType().Name + ex.Message, "Connection problem", ex);
-                SetState(OutputState.Retrying, $"{ex.Message} (retrying in {delay.TotalSeconds:0} s)");
+                SetState(OutputState.Retrying, delay < TimeSpan.FromSeconds(1)
+                    ? $"{ex.Message} (retrying)"
+                    : $"{ex.Message} (retrying in {delay.TotalSeconds:0} s)");
                 try
                 {
                     await Task.Delay(delay, ct).ConfigureAwait(false);
@@ -320,7 +344,7 @@ public abstract class LightOutputBase : ILightOutput
                     break;
                 }
 
-                delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 15));
+                delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, MaxRetryDelay.TotalSeconds));
             }
         }
     }
@@ -345,11 +369,21 @@ public sealed class UnavailableOutput(DeviceConfig device, string reason) : ILig
         remove { }
     }
 
+    public event EventHandler<string>? AddressChanged
+    {
+        add { }
+        remove { }
+    }
+
     public void Start()
     {
     }
 
     public void Submit(ReadOnlySpan<Rgb> colors)
+    {
+    }
+
+    public void UpdateSettings(DeviceConfig device)
     {
     }
 

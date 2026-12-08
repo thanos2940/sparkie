@@ -16,9 +16,20 @@ public sealed class DiscoveredDeviceViewModel(TransportKind transport, string ad
 
     public IRelayCommand AddCommand => field ??= new RelayCommand(() => add(this));
 
-    public string Address { get; } = address;
+    public string Address
+    {
+        get => address;
+        set
+        {
+            if (SetProperty(ref address, value))
+            {
+                OnPropertyChanged(nameof(Detail));
+            }
+        }
+    }
 
-    public string Key => $"{Transport}:{Address}";
+    /// <summary>Govee device id of a Wi-Fi light (empty for Bluetooth).</summary>
+    public string DeviceId { get; set; } = string.Empty;
 
     public bool LooksLikeGovee { get; set; } = true;
 

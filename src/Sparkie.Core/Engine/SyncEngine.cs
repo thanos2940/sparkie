@@ -22,6 +22,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly IScreenCaptureProvider _captures;
     private readonly LightOutputFactory _factory;
     private readonly ILog _log;
+    private readonly IPrecisionTiming? _timing;
     private readonly object _gate = new();
     private readonly Dictionary<string, DeviceSlot> _slots = [];
     private readonly ConcurrentDictionary<string, TestPattern> _tests = new();
@@ -32,15 +33,18 @@ public sealed class SyncEngine : IAsyncDisposable
     private volatile Pipeline? _pipeline;
     private volatile bool _stopRequested;
     private Thread? _thread;
+    private IDisposable? _timingPeriod;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
 
-    public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log)
+    /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
+    public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log, IPrecisionTiming? timing = null)
     {
         _captures = captures;
         _factory = factory;
         _log = log;
+        _timing = timing;
     }
 
     /// <summary>Raised on the engine thread roughly 15 times per second while running.</summary>
@@ -72,6 +76,7 @@ public sealed class SyncEngine : IAsyncDisposable
             ApplyLocked(config);
             _thread = new Thread(Loop) { IsBackground = true, Name = "Sparkie sync", Priority = ThreadPriority.AboveNormal };
             _thread.Start();
+            _timingPeriod = BeginPreciseTiming();
         }
 
         _log.Info(Source, $"Sync started with {config.Devices.Count(d => d.Enabled)} light(s).");
@@ -136,6 +141,8 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             _thread = null;
             _pipeline = null;
+            _timingPeriod?.Dispose();
+            _timingPeriod = null;
         }
 
         _tests.Clear();
@@ -153,7 +160,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
         foreach (var (id, slot) in _slots.ToArray())
         {
-            if (wanted.TryGetValue(id, out var device) && LightOutputFactory.ConnectionKey(device) == slot.ConnectionKey)
+            if (wanted.TryGetValue(id, out var device) && slot.AcceptsKey(LightOutputFactory.ConnectionKey(device)))
             {
                 continue;
             }
@@ -168,12 +175,15 @@ public sealed class SyncEngine : IAsyncDisposable
             if (_slots.TryGetValue(device.Id, out var slot))
             {
                 slot.Update(device);
+                slot.Output.UpdateSettings(device.Clone());
                 continue;
             }
 
             var output = _factory.Create(device.Clone());
             slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device));
             _slots[device.Id] = slot;
+            var moving = slot;
+            output.AddressChanged += (_, address) => OnAddressChanged(moving, address);
 
             // Let a previous connection to the same light close first (Bluetooth allows one at a time).
             var previousStops = _pendingStops.Where(t => !t.IsCompleted).ToArray();
@@ -188,6 +198,33 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), [.. _slots.Values]);
+    }
+
+    /// <summary>
+    /// A Wi-Fi light answered at a new IP address and its output already follows it. The app saves the new
+    /// address soon after; until then, either address is accepted so the light isn't reconnected.
+    /// </summary>
+    private void OnAddressChanged(DeviceSlot slot, string address)
+    {
+        lock (_gate)
+        {
+            slot.AcceptAddress(address);
+        }
+
+        _log.Info(Source, $"{slot.Name} is now at {address}.");
+    }
+
+    private IDisposable? BeginPreciseTiming()
+    {
+        try
+        {
+            return _timing?.Begin();
+        }
+        catch (Exception ex)
+        {
+            _log.Warn(Source, "Couldn't raise timer precision; frame pacing may be less even.", ex);
+            return null;
+        }
     }
 
     private void Loop()
@@ -332,6 +369,8 @@ public sealed class SyncEngine : IAsyncDisposable
         private Rgb[] _output = [];
         private volatile Rgb[] _lastColors = [];
 
+        private string? _movedKey;
+
         public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey)
         {
             Output = output;
@@ -341,7 +380,32 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public ILightOutput Output { get; }
 
-        public string ConnectionKey { get; }
+        public string ConnectionKey { get; private set; }
+
+        /// <summary>True when <paramref name="key"/> needs no new connection: the current key, or the address the light moved to.</summary>
+        public bool AcceptsKey(string key)
+        {
+            if (key == ConnectionKey)
+            {
+                return true;
+            }
+
+            if (key != _movedKey)
+            {
+                return false;
+            }
+
+            ConnectionKey = key;
+            _movedKey = null;
+            return true;
+        }
+
+        public void AcceptAddress(string address)
+        {
+            var moved = _config.Device.Clone();
+            moved.Address = address;
+            _movedKey = LightOutputFactory.ConnectionKey(moved);
+        }
 
         public string DeviceId => _config.Device.Id;
 

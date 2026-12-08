@@ -7,32 +7,57 @@ using Sparkie.Core.Protocol;
 namespace Sparkie.Core.Ble;
 
 /// <summary>
-/// Streams colours to a light over Bluetooth LE. Bluetooth carries a few dozen 20-byte writes per second,
-/// so segment updates go through <see cref="SegmentScheduler"/> under a packets-per-second budget.
+/// Streams colours to a light over Bluetooth LE. Bluetooth carries a few dozen 20-byte writes per second, so
+/// writes are spaced evenly at the light's packets-per-second rate and each one is planned against the newest
+/// colours by <see cref="SegmentScheduler"/>. Sending in bursts would queue writes up in the Bluetooth stack,
+/// where colours go stale and delay everything behind them.
 /// </summary>
 public sealed class BleLightOutput : LightOutputBase
 {
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SingleColorRefresh = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RazerRefresh = TimeSpan.FromSeconds(1);
+
+    /// <summary>Longest wait for new colours before checking for refreshes and keep-alives.</summary>
+    private static readonly TimeSpan IdleWait = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>Finding the light, GATT discovery and the encryption handshake must finish within this (bleak-retry-connector also allows 20 s).</summary>
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>A write still pending after this long means the link is stuck (homebridge-govee also gives writes 5 s).</summary>
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Longest wait for another light to finish connecting. A light that is switched off can take the whole
+    /// connect timeout to fail, and must not hold up the others for that long.
+    /// </summary>
+    private static readonly TimeSpan MaxGateWait = TimeSpan.FromSeconds(6);
 
     private readonly IBleLinkFactory _links;
+    private readonly SemaphoreSlim? _connectGate;
 
-    public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log)
+    /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
+    public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
         : base(device, log)
     {
         _links = links;
+        _connectGate = connectGate;
     }
 
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
         await using var link = _links.Create(Device.Address.Trim());
-        SetState(OutputState.Connecting, "Connecting over Bluetooth...");
-        await link.ConnectAsync(ct).ConfigureAwait(false);
 
+        // Subscribe first, so a drop right after the link reports itself connected isn't missed.
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         link.Disconnected += () => lost.TrySetResult();
 
-        using var session = await NegotiateAsync(link, ct).ConfigureAwait(false);
+        using var session = await ConnectAsync(link, ct).ConfigureAwait(false);
+        var mode = Device.BleMode;
+        var nextSlot = Clock.Elapsed;
+
         async Task Write(byte[] frame)
         {
             if (lost.Task.IsCompleted)
@@ -40,11 +65,21 @@ public sealed class BleLightOutput : LightOutputBase
                 throw new IOException("Bluetooth connection lost");
             }
 
-            await link.WriteAsync(session is null ? frame : session.Seal(frame), ct).ConfigureAwait(false);
+            // Book the next slot from when this write starts, so slow writes don't lower the rate further.
+            var start = Clock.Elapsed;
+            nextSlot = (nextSlot > start ? nextSlot : start) + Slot(Device);
+            try
+            {
+                await link.WriteAsync(session is null ? frame : session.Seal(frame), ct).WaitAsync(WriteTimeout, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw new IOException($"A Bluetooth write didn't complete within {WriteTimeout.TotalSeconds:0} s");
+            }
+
             CountPackets();
         }
 
-        var mode = Device.BleMode;
         if (Device.TurnOnWhenSyncStarts)
         {
             await Write(GoveeBle.Power(true)).ConfigureAwait(false);
@@ -58,101 +93,111 @@ public sealed class BleLightOutput : LightOutputBase
         SetState(OutputState.Running, session is null ? Describe(mode) : Describe(mode) + " (encrypted)");
         Log.Info(Source, $"Connected over Bluetooth ({Describe(mode)}{(session is null ? string.Empty : ", encrypted")})");
 
-        var segments = Math.Clamp(Device.SegmentCount, 1, GoveeBle.MaxMaskSegments);
-        var scheduler = new SegmentScheduler(mode == BleStreamMode.Segments ? segments : 1);
-        var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
+        SegmentScheduler? scheduler = null;
+        var updates = new SegmentUpdate[1];
         var frame = Array.Empty<Rgb>();
         var single = new Rgb[1];
-        var packetsPerSecond = Math.Clamp(Device.BlePacketsPerSecond, 1, 200);
-        var maxFps = Math.Clamp(Device.MaxFps, 1, 60);
-        var minInterval = TimeSpan.FromSeconds(1.0 / maxFps);
-        var tokens = 2.0;
-        var lastRefill = Clock.Elapsed;
         var lastWrite = Clock.Elapsed;
-        var lastTick = TimeSpan.Zero;
+        TimeSpan? lastTake = null;
+        var unsent = false;
 
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var waitFrame = WaitForFrameAsync(TimeSpan.FromMilliseconds(250), ct);
-                var finished = await Task.WhenAny(waitFrame, lost.Task).ConfigureAwait(false);
-                if (finished == lost.Task)
-                {
-                    throw new IOException("Bluetooth connection lost");
-                }
+                // Settings are read every round, so rate changes apply without reconnecting.
+                var device = Device;
+                var frameInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(device.MaxFps, 1, 60));
 
-                await waitFrame.ConfigureAwait(false);
-                var sinceTick = Clock.Elapsed - lastTick;
-                if (sinceTick < minInterval)
-                {
-                    await Task.Delay(minInterval - sinceTick, ct).ConfigureAwait(false);
-                }
-
+                // One write per slot.
+                await DelayUntilAsync(nextSlot, lost.Task, ct).ConfigureAwait(false);
                 var now = Clock.Elapsed;
-                lastTick = now;
-                tokens = Math.Min(tokens + ((now - lastRefill).TotalSeconds * packetsPerSecond), Math.Max(2, packetsPerSecond / 5.0));
-                lastRefill = now;
 
-                var fresh = TryTakeFrame(ref frame);
-                var wrote = 0;
-                if (frame.Length > 0 && tokens >= 1)
+                // Plan against the newest colours (taken at most MaxFps times a second).
+                if ((lastTake is not { } taken || now - taken >= frameInterval) && TryTakeFrame(ref frame))
+                {
+                    lastTake = now;
+                    unsent = true;
+                }
+
+                byte[]? packet = null;
+                if (frame.Length > 0)
                 {
                     switch (mode)
                     {
                         case BleStreamMode.Segments:
-                            if (frame.Length >= segments)
+                            var segments = device.EffectiveSegmentCount;
+                            if (scheduler is null || scheduler.SegmentCount != segments)
                             {
-                                var count = scheduler.Plan(frame.AsSpan(0, segments), (int)tokens, now.TotalSeconds, updates);
-                                for (var i = 0; i < count; i++)
-                                {
-                                    await Write(GoveeBle.SegmentColor(updates[i].Color, updates[i].Mask)).ConfigureAwait(false);
-                                }
+                                scheduler = new SegmentScheduler(segments);
+                            }
 
-                                wrote = count;
+                            if (frame.Length >= segments && scheduler.Plan(frame.AsSpan(0, segments), 1, now.TotalSeconds, updates) == 1)
+                            {
+                                packet = GoveeBle.SegmentColor(updates[0].Color, updates[0].Mask);
                             }
 
                             break;
 
                         case BleStreamMode.SingleColor:
                         case BleStreamMode.SingleColorAlt:
+                            scheduler ??= new SegmentScheduler(1) { RefreshSeconds = SingleColorRefresh.TotalSeconds };
                             single[0] = Average(frame);
-                            scheduler.RefreshSeconds = SingleColorRefresh.TotalSeconds;
                             if (scheduler.Plan(single, 1, now.TotalSeconds, updates) == 1)
                             {
                                 var sub = mode == BleStreamMode.SingleColor ? GoveeBle.ModeManual : GoveeBle.ModeManualAlt;
-                                await Write(GoveeBle.ManualColor(updates[0].Color, sub)).ConfigureAwait(false);
-                                wrote = 1;
+                                packet = GoveeBle.ManualColor(updates[0].Color, sub);
                             }
 
                             break;
 
                         case BleStreamMode.RazerExperimental:
-                            if (fresh || now - lastWrite > TimeSpan.FromSeconds(1))
+                            if (unsent || now - lastWrite > RazerRefresh)
                             {
-                                var packet = GoveeRazer.Frame(frame.AsSpan(0, Math.Min(frame.Length, Math.Max(1, (link.MaxWriteLength - 7) / 3))), Device.RazerGradient);
-                                await Write(packet).ConfigureAwait(false);
-                                wrote = 1;
+                                var colors = Math.Min(frame.Length, Math.Max(1, (link.MaxWriteLength - 7) / 3));
+                                packet = GoveeRazer.Frame(frame.AsSpan(0, colors), device.RazerGradient);
                             }
 
                             break;
                     }
                 }
 
-                if (wrote > 0)
+                if (packet is not null)
                 {
-                    tokens -= wrote;
+                    await Write(packet).ConfigureAwait(false);
                     lastWrite = now;
-                    if (fresh)
+                    if (unsent)
                     {
                         CountFrame();
+                        unsent = false;
                     }
+
+                    continue;
                 }
-                else if (now - lastWrite > KeepAliveInterval)
+
+                if (now - lastWrite >= KeepAliveInterval)
                 {
                     await Write(GoveeBle.KeepAlive()).ConfigureAwait(false);
                     lastWrite = now;
+                    continue;
                 }
+
+                // Nothing to send yet.
+                var until = lastWrite + KeepAliveInterval;
+                if (HasPendingFrame && lastTake is { } last)
+                {
+                    // New colours are waiting for the frame-rate cap.
+                    await DelayUntilAsync(last + frameInterval < until ? last + frameInterval : until, lost.Task, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                var waitFrame = WaitForFrameAsync(until - now < IdleWait ? until - now : IdleWait, ct);
+                if (await Task.WhenAny(waitFrame, lost.Task).ConfigureAwait(false) == lost.Task)
+                {
+                    throw new IOException("Bluetooth connection lost");
+                }
+
+                await waitFrame.ConfigureAwait(false);
             }
         }
         finally
@@ -168,6 +213,78 @@ public sealed class BleLightOutput : LightOutputBase
                 catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException)
                 {
                 }
+            }
+        }
+    }
+
+    private static TimeSpan Slot(DeviceConfig device) => TimeSpan.FromSeconds(1.0 / Math.Clamp(device.BlePacketsPerSecond, 1, 200));
+
+    /// <summary>Waits until <see cref="LightOutputBase.Clock"/> reaches <paramref name="due"/>; throws if the link drops first.</summary>
+    private async Task DelayUntilAsync(TimeSpan due, Task lost, CancellationToken ct)
+    {
+        TimeSpan wait;
+        while ((wait = due - Clock.Elapsed) > TimeSpan.Zero)
+        {
+            // Rounded up and re-checked: timers fire on a coarse clock, a little early or a tick late.
+            var timer = Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), ct);
+            if (await Task.WhenAny(timer, lost).ConfigureAwait(false) == lost)
+            {
+                throw new IOException("Bluetooth connection lost");
+            }
+
+            await timer.ConfigureAwait(false);
+        }
+
+        if (lost.IsCompleted)
+        {
+            throw new IOException("Bluetooth connection lost");
+        }
+    }
+
+    private static string Describe(BleStreamMode mode) => mode switch
+    {
+        BleStreamMode.Segments => "Bluetooth segments",
+        BleStreamMode.SingleColor => "Bluetooth single colour",
+        BleStreamMode.SingleColorAlt => "Bluetooth single colour (alt)",
+        _ => "Bluetooth razer (experimental)",
+    };
+
+    /// <summary>Connects (one light at a time when a gate is shared) and negotiates encryption if the light wants it.</summary>
+    private async Task<GoveeBleSession?> ConnectAsync(IBleLink link, CancellationToken ct)
+    {
+        var gate = _connectGate;
+        var holding = false;
+        if (gate is not null)
+        {
+            holding = await gate.WaitAsync(0, ct).ConfigureAwait(false);
+            if (!holding)
+            {
+                SetState(OutputState.Connecting, "Waiting for another Bluetooth light to finish connecting...");
+                holding = await gate.WaitAsync(MaxGateWait, ct).ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            SetState(OutputState.Connecting, "Connecting over Bluetooth...");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(ConnectTimeout);
+            try
+            {
+                await link.ConnectAsync(timeout.Token).ConfigureAwait(false);
+                return await NegotiateAsync(link, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"Connecting took longer than {ConnectTimeout.TotalSeconds:0} s. The light may be out of range or connected to a phone.");
+            }
+        }
+        finally
+        {
+            if (holding)
+            {
+                gate!.Release();
             }
         }
     }
@@ -204,7 +321,7 @@ public sealed class BleLightOutput : LightOutputBase
                 var iv = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvLength);
                 var txIvKey = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvKeyLength);
                 await link.WriteAsync(GoveeBleCrypto.BuildHandshakeRequest(iv, txIvKey, tagLength), ct).ConfigureAwait(false);
-                var response = await reply.Task.WaitAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+                var response = await reply.Task.WaitAsync(HandshakeTimeout, ct).ConfigureAwait(false);
                 var parsed = GoveeBleCrypto.ParseHandshakeResponse(response);
                 Log.Info(Source, $"Encrypted session established with {parsed.Sku} ({parsed.Mac}).");
                 return GoveeBleSession.FromHandshake(txIvKey, parsed);
@@ -221,12 +338,4 @@ public sealed class BleLightOutput : LightOutputBase
 
         throw new InvalidOperationException("The light did not answer the encryption handshake");
     }
-
-    private static string Describe(BleStreamMode mode) => mode switch
-    {
-        BleStreamMode.Segments => "Bluetooth segments",
-        BleStreamMode.SingleColor => "Bluetooth single colour",
-        BleStreamMode.SingleColorAlt => "Bluetooth single colour (alt)",
-        _ => "Bluetooth razer (experimental)",
-    };
 }

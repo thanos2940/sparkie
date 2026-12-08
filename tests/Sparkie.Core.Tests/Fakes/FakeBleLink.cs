@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Protocol;
 
@@ -7,6 +8,7 @@ namespace Sparkie.Core.Tests.Fakes;
 /// <summary>An in-memory Govee Bluetooth light. With <see cref="Encrypted"/> it plays the light's side of the v2 handshake.</summary>
 public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 {
+    private readonly ConcurrentQueue<long> _writeTimes = new();
     private GoveeBleSession? _deviceSession;
 
     public string Address { get; private set; } = "A4:C1:38:11:22:33";
@@ -19,6 +21,12 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public string Sku { get; set; } = "H6199";
 
+    /// <summary>How long connecting takes.</summary>
+    public TimeSpan ConnectDelay { get; set; }
+
+    /// <summary>Shared between links to see how many connect at the same time.</summary>
+    public ConnectTracker? Tracker { get; set; }
+
     public int Connects;
 
     /// <summary>Plain 20-byte frames the light accepted (decrypted when encrypted).</summary>
@@ -28,17 +36,36 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public event Action? Disconnected;
 
+    /// <summary>Gaps between consecutive writes, in order.</summary>
+    public IReadOnlyList<TimeSpan> WriteGaps()
+    {
+        var times = _writeTimes.ToArray();
+        return [.. times.Zip(times.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b))];
+    }
+
     public IBleLink Create(string address)
     {
         Address = address;
         return this;
     }
 
-    public Task ConnectAsync(CancellationToken ct)
+    public async Task ConnectAsync(CancellationToken ct)
     {
+        Tracker?.Enter();
+        try
+        {
+            if (ConnectDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(ConnectDelay, ct);
+            }
+        }
+        finally
+        {
+            Tracker?.Exit();
+        }
+
         Interlocked.Increment(ref Connects);
         _deviceSession = null;
-        return Task.CompletedTask;
     }
 
     public Task<byte[]?> ReadVersionAsync(CancellationToken ct) =>
@@ -46,6 +73,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public Task WriteAsync(byte[] data, CancellationToken ct)
     {
+        _writeTimes.Enqueue(Stopwatch.GetTimestamp());
         if (data.Length > MaxWriteLength)
         {
             throw new InvalidOperationException("Write exceeds MTU");
@@ -92,4 +120,24 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
     public void SimulateDisconnect() => Disconnected?.Invoke();
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>Counts overlapping connection attempts.</summary>
+public sealed class ConnectTracker
+{
+    private int _current;
+    private int _max;
+
+    public int MaxConcurrent => Volatile.Read(ref _max);
+
+    public void Enter()
+    {
+        var now = Interlocked.Increment(ref _current);
+        int max;
+        while (now > (max = Volatile.Read(ref _max)) && Interlocked.CompareExchange(ref _max, now, max) != max)
+        {
+        }
+    }
+
+    public void Exit() => Interlocked.Decrement(ref _current);
 }

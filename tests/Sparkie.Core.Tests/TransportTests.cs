@@ -69,7 +69,7 @@ public sealed class LanTransportTests : IDisposable
         Assert.Equal(OutputState.Running, output.State);
 
         await output.StopAsync();
-        Assert.True(SpinWait.SpinUntil(() => _light.RazerDisables >= 1, 2000));
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerDisables >= 3, 2000));
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public sealed class LanTransportTests : IDisposable
         var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
         await using var output = new LanLightOutput(device, _client, NullLog.Instance);
         output.Start();
-        Assert.True(await PumpUntil(output, [new Rgb(1, 1, 1)], () => _light.RazerEnables >= 1));
+        Assert.True(await PumpUntil(output, [new Rgb(1, 1, 1)], () => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty));
         _light.RazerArmed = false; // e.g. someone picked a scene in the Govee app
         var enables = _light.RazerEnables;
         Assert.True(await PumpUntil(output, [new Rgb(1, 1, 1)], () => _light.RazerEnables > enables, TimeSpan.FromSeconds(25)));
@@ -256,7 +256,8 @@ public sealed class EngineTests : IDisposable
         config.Devices[0].Runs[0].Reverse = true;
         engine.UpdateConfig(config);
         await _light.WaitForRazerFrameAsync(f => f.Length == 2 && f[0] == new Rgb(0, 0, 255) && f[1] == new Rgb(255, 0, 0), TimeSpan.FromSeconds(5));
-        Assert.Equal(1, _light.RazerEnables);
+        Assert.Equal(3, _light.RazerEnables); // switched on once (the command is sent three times) and never off
+        Assert.Equal(0, _light.RazerDisables);
 
         // Test pattern override.
         engine.SetTestPattern(config.Devices[0].Id, TestPattern.Green);

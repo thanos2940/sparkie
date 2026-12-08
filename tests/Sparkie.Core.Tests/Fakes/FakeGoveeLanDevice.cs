@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -8,33 +9,46 @@ using Sparkie.Core.Protocol;
 
 namespace Sparkie.Core.Tests.Fakes;
 
-/// <summary>A Govee LAN light on 127.0.0.1 that records what it receives and answers like firmware does.</summary>
+/// <summary>
+/// A Govee LAN light on 127.0.0.1 that records what it receives and answers like firmware does. Each socket
+/// is read on its own thread, so arrival times are measured as datagrams land.
+/// </summary>
 public sealed class FakeGoveeLanDevice : IDisposable
 {
-    private readonly UdpClient _command;
-    private readonly UdpClient _scan;
-    private readonly int _replyPort;
-    private readonly CancellationTokenSource _cts = new();
+    public const string DefaultDeviceId = "AA:BB:CC:DD:EE:FF:00:11";
 
-    public FakeGoveeLanDevice(int replyPort, string sku = "H6056")
+    private readonly Socket _command;
+    private readonly Socket _scan;
+    private readonly int _replyPort;
+    private readonly ConcurrentQueue<long> _arrivals = new();
+    private volatile bool _disposed;
+
+    public FakeGoveeLanDevice(int replyPort, string sku = "H6056", string deviceId = DefaultDeviceId)
     {
         _replyPort = replyPort;
         Sku = sku;
-        _command = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        _scan = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        _ = Loop(_command, _cts.Token);
-        _ = Loop(_scan, _cts.Token);
+        DeviceId = deviceId;
+        _command = Bind();
+        _scan = Bind();
+        StartReader(_command, "fake light commands");
+        StartReader(_scan, "fake light scans");
     }
 
     public string Sku { get; }
 
-    public int CommandPort => ((IPEndPoint)_command.Client.LocalEndPoint!).Port;
+    public string DeviceId { get; }
 
-    public int ScanPort => ((IPEndPoint)_scan.Client.LocalEndPoint!).Port;
+    public int CommandPort => ((IPEndPoint)_command.LocalEndPoint!).Port;
+
+    public int ScanPort => ((IPEndPoint)_scan.LocalEndPoint!).Port;
 
     public bool RazerArmed { get; set; }
 
+    /// <summary>Answer the razer streaming status query.</summary>
     public bool AnswerStatus { get; set; } = true;
+
+    /// <summary>Answer devStatus queries.</summary>
+    public bool AnswerDevStatus { get; set; } = true;
 
     public ConcurrentQueue<string> Commands { get; } = new();
 
@@ -42,8 +56,18 @@ public sealed class FakeGoveeLanDevice : IDisposable
 
     public ConcurrentQueue<byte[]> PtRealFrames { get; } = new();
 
+    /// <summary>Gradient flag of the latest razer frame.</summary>
+    public bool LastGradient { get; private set; }
+
     public int RazerEnables;
     public int RazerDisables;
+
+    /// <summary>Gaps between consecutive datagrams on the command port, in arrival order.</summary>
+    public IReadOnlyList<TimeSpan> CommandGaps()
+    {
+        var times = _arrivals.ToArray();
+        return [.. times.Zip(times.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b))];
+    }
 
     public async Task<Rgb[]> WaitForRazerFrameAsync(Func<Rgb[], bool> predicate, TimeSpan timeout)
     {
@@ -67,58 +91,96 @@ public sealed class FakeGoveeLanDevice : IDisposable
 
     public void Dispose()
     {
-        _cts.Cancel();
+        _disposed = true;
         _command.Dispose();
         _scan.Dispose();
     }
 
-    private async Task Loop(UdpClient socket, CancellationToken ct)
+    private static Socket Bind()
     {
-        while (!ct.IsCancellationRequested)
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return socket;
+    }
+
+    private void StartReader(Socket socket, string name)
+    {
+        var thread = new Thread(() => Read(socket)) { IsBackground = true, Name = name, Priority = ThreadPriority.Highest };
+        thread.Start();
+    }
+
+    private void Read(Socket socket)
+    {
+        var buffer = new byte[4096];
+        while (!_disposed)
         {
-            UdpReceiveResult received;
+            EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+            int length;
             try
             {
-                received = await socket.ReceiveAsync(ct);
+                length = socket.ReceiveFrom(buffer, ref from);
+            }
+            catch (SocketException) when (!_disposed)
+            {
+                continue;
             }
             catch (Exception)
             {
                 return;
             }
 
-            if (!GoveeLan.TryParse(received.Buffer, out var cmd, out var data))
+            if (socket == _command)
             {
-                continue;
+                _arrivals.Enqueue(Stopwatch.GetTimestamp());
             }
 
-            Commands.Enqueue(cmd);
-            switch (cmd)
+            try
             {
-                case "scan":
-                    var scan = """{"msg":{"cmd":"scan","data":{"ip":"127.0.0.1","device":"AA:BB:CC:DD:EE:FF:00:11","sku":"SKU","bleVersionHard":"1","bleVersionSoft":"1","wifiVersionHard":"1","wifiVersionSoft":"1"}}}""".Replace("SKU", Sku);
-                    await socket.SendAsync(Encoding.UTF8.GetBytes(scan), new IPEndPoint(IPAddress.Loopback, _replyPort));
-                    break;
-                case "devStatus":
-                    var status = """{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":80,"color":{"r":1,"g":2,"b":3},"colorTemInKelvin":0}}}""";
-                    await socket.SendAsync(Encoding.UTF8.GetBytes(status), received.RemoteEndPoint);
-                    break;
-                case "status" when AnswerStatus:
-                    byte[] pt = [0xBB, 0x00, 0x01, 0xB2, (byte)(RazerArmed ? 1 : 0), 0];
-                    pt[5] = GoveeBle.Checksum(pt.AsSpan(0, 5));
-                    var reply = """{"msg":{"cmd":"status","data":{"pt":"PT"}}}""".Replace("PT", Convert.ToBase64String(pt));
-                    await socket.SendAsync(Encoding.UTF8.GetBytes(reply), received.RemoteEndPoint);
-                    break;
-                case "razer":
-                    HandleRazer(Convert.FromBase64String(data.GetProperty("pt").GetString()!));
-                    break;
-                case "ptReal":
-                    foreach (var item in data.GetProperty("command").EnumerateArray())
-                    {
-                        PtRealFrames.Enqueue(Convert.FromBase64String(item.GetString()!));
-                    }
-
-                    break;
+                Handle(socket, buffer.AsSpan(0, length).ToArray(), (IPEndPoint)from);
             }
+            catch (Exception) when (_disposed)
+            {
+                return;
+            }
+        }
+    }
+
+    private void Handle(Socket socket, byte[] datagram, IPEndPoint from)
+    {
+        if (!GoveeLan.TryParse(datagram, out var cmd, out var data))
+        {
+            return;
+        }
+
+        Commands.Enqueue(cmd);
+        switch (cmd)
+        {
+            case "scan":
+                var scan = """{"msg":{"cmd":"scan","data":{"ip":"127.0.0.1","device":"DEVICE","sku":"SKU","bleVersionHard":"1","bleVersionSoft":"1","wifiVersionHard":"1","wifiVersionSoft":"1"}}}"""
+                    .Replace("DEVICE", DeviceId)
+                    .Replace("SKU", Sku);
+                socket.SendTo(Encoding.UTF8.GetBytes(scan), new IPEndPoint(IPAddress.Loopback, _replyPort));
+                break;
+            case "devStatus" when AnswerDevStatus:
+                var status = """{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":80,"color":{"r":1,"g":2,"b":3},"colorTemInKelvin":0}}}""";
+                socket.SendTo(Encoding.UTF8.GetBytes(status), from);
+                break;
+            case "status" when AnswerStatus:
+                byte[] pt = [0xBB, 0x00, 0x01, 0xB2, (byte)(RazerArmed ? 1 : 0), 0];
+                pt[5] = GoveeBle.Checksum(pt.AsSpan(0, 5));
+                var reply = """{"msg":{"cmd":"status","data":{"pt":"PT"}}}""".Replace("PT", Convert.ToBase64String(pt));
+                socket.SendTo(Encoding.UTF8.GetBytes(reply), from);
+                break;
+            case "razer":
+                HandleRazer(Convert.FromBase64String(data.GetProperty("pt").GetString()!));
+                break;
+            case "ptReal":
+                foreach (var item in data.GetProperty("command").EnumerateArray())
+                {
+                    PtRealFrames.Enqueue(Convert.FromBase64String(item.GetString()!));
+                }
+
+                break;
         }
     }
 
@@ -151,6 +213,7 @@ public sealed class FakeGoveeLanDevice : IDisposable
                 colors[i] = new Rgb(pt[6 + (3 * i)], pt[7 + (3 * i)], pt[8 + (3 * i)]);
             }
 
+            LastGradient = pt[4] != 0;
             RazerFrames.Enqueue(colors);
         }
     }

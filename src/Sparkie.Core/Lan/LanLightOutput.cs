@@ -6,16 +6,58 @@ using Sparkie.Core.Protocol;
 
 namespace Sparkie.Core.Lan;
 
-/// <summary>Streams colours to a Wi-Fi light over Govee's LAN API.</summary>
+/// <summary>
+/// Streams colours to a Wi-Fi light over Govee's LAN API. Datagrams to the light are spaced out by the
+/// client (firmware drops one that arrives right behind another). Razer mode is switched with repeated
+/// commands because UDP gives no acknowledgement, and kept on while streaming. A light that goes quiet is
+/// looked up by its device id, so a new IP address from the router doesn't end the sync.
+/// </summary>
 public sealed class LanLightOutput : LightOutputBase
 {
+    /// <summary>Re-send the last frame this often when the picture is still, so razer mode doesn't time out.</summary>
     private static readonly TimeSpan RazerKeepAlive = TimeSpan.FromSeconds(1);
+
+    /// <summary>Re-send the colour this often in the other modes, in case a datagram was lost.</summary>
     private static readonly TimeSpan SlowKeepAlive = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan StatusPollInterval = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan BlindRearmInterval = TimeSpan.FromSeconds(60);
+
+    /// <summary>Lights that answer the razer status query are asked this often whether streaming is still on.</summary>
+    private static readonly TimeSpan StatusPollInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>Lights that don't answer it get razer mode switched on again this often (LumiSync re-asserts every 10 s).</summary>
+    private static readonly TimeSpan BlindRearmInterval = TimeSpan.FromSeconds(10);
+
+    /// <summary>How often a light is asked for its state when nothing else shows it is still there.</summary>
+    private static readonly TimeSpan AlivePollInterval = TimeSpan.FromSeconds(15);
+
+    /// <summary>After a pause this long (PC sleep, stalled app) razer mode is switched on again before the next frame.</summary>
     private static readonly TimeSpan GapRearm = TimeSpan.FromSeconds(5);
 
+    /// <summary>No reply for this long: the light may have a new IP address, so look for it by device id.</summary>
+    private static readonly TimeSpan SilenceBeforeRelocate = TimeSpan.FromSeconds(20);
+
+    /// <summary>Minimum time between searches for a light that has gone quiet.</summary>
+    private static readonly TimeSpan RelocateInterval = TimeSpan.FromSeconds(30);
+
+    private static readonly TimeSpan StartReplyTimeout = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan PollReplyTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan RelocateTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Razer on/off is a single unacknowledged datagram, so it is sent this many times, this far apart.</summary>
+    private const int RazerSwitchRepeats = 3;
+    private static readonly TimeSpan RazerSwitchGap = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>A light that isn't answering is asked this often instead, so its status clears soon after it does.</summary>
+    private static readonly TimeSpan QuickPollInterval = TimeSpan.FromSeconds(2);
+
+    /// <summary>Unanswered status polls, from a light that never answered one, before deciding it doesn't support the query.</summary>
+    private const int UnansweredPollsBeforeGivingUp = 2;
+
+    private const string NotRepliedYet = "Sending (light hasn't replied)";
+    private const string StoppedReplying = "Sending (light stopped replying)";
+
     private readonly GoveeLanClient _lan;
+    private volatile IPAddress? _address;
+    private volatile string? _learnedDeviceId;
 
     public LanLightOutput(DeviceConfig device, GoveeLanClient lan, ILog log)
         : base(device, log)
@@ -23,54 +65,104 @@ public sealed class LanLightOutput : LightOutputBase
         _lan = lan;
     }
 
+    /// <summary>Where colours are being sent; differs from the configured address once the light was found elsewhere.</summary>
+    public IPAddress? CurrentAddress => _address;
+
+    /// <summary>The light's Govee device id: from the settings, or learned from the light when it was added by IP.</summary>
+    private string DeviceId => string.IsNullOrWhiteSpace(Device.LanDeviceId) ? _learnedDeviceId ?? string.Empty : Device.LanDeviceId.Trim();
+
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
-        if (!IPAddress.TryParse(Device.Address.Trim(), out var ip))
-        {
-            throw new InvalidOperationException($"'{Device.Address}' is not an IP address");
-        }
-
+        var ip = _address ??= ParseAddress(Device.Address);
         var mode = Device.LanMode;
-        if (Device.TurnOnWhenSyncStarts)
+
+        var answering = await StartAsync(ip, ct).ConfigureAwait(false) is not null;
+        if (!answering && DeviceId is { Length: > 0 } knownId)
         {
-            _lan.Send(ip, GoveeLan.Turn(true));
+            // It may have been given a new IP address: look for it by device id.
+            SetState(OutputState.Connecting, "Looking for the light on the network...");
+            if (await RelocateAsync(ip, knownId, ct).ConfigureAwait(false) is { } found)
+            {
+                answering = true;
+                if (!found.Equals(ip))
+                {
+                    ip = found;
+                    await StartAsync(ip, ct).ConfigureAwait(false);
+                }
+            }
         }
 
-        var status = await _lan.QueryStatusAsync(ip, TimeSpan.FromSeconds(1.5), ct).ConfigureAwait(false);
-        if (status is null)
+        if (!answering)
         {
             WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
-                "and that the Windows firewall allows Sparkie. Sending anyway.");
+                "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
         }
-
-        bool? statusSupported = null;
-        if (mode == LanStreamMode.Razer)
-        {
-            _lan.Send(ip, GoveeLan.Razer(GoveeRazer.Enable));
-            await Task.Delay(Math.Clamp(Device.RazerStartDelayMs, 0, 5000), ct).ConfigureAwait(false);
-        }
-
-        SetState(OutputState.Running, status is null ? "Sending (light hasn't replied)" : DescribeMode(mode));
-        Log.Info(Source, $"Streaming to {ip} using {DescribeMode(mode)}");
 
         var frame = Array.Empty<Rgb>();
         var lastSent = Array.Empty<Rgb>();
-        var minInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(mode == LanStreamMode.ColorWc ? Math.Min(Device.MaxFps, 15) : Device.MaxFps, 1, 120));
         var lastSendTime = TimeSpan.Zero;
         var lastArm = Clock.Elapsed;
+        var lastReply = Clock.Elapsed;
         var lastStatusPoll = Clock.Elapsed;
-        var scheduler = mode == LanStreamMode.PtRealSegments ? new SegmentScheduler(Math.Clamp(Device.SegmentCount, 1, GoveeBle.MaxMaskSegments)) : null;
+        var lastAlivePoll = Clock.Elapsed;
+        var lastRelocate = answering ? TimeSpan.Zero : Clock.Elapsed;
+        SegmentScheduler? scheduler = null;
         var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
         var keepAlive = mode == LanStreamMode.Razer ? RazerKeepAlive : SlowKeepAlive;
-        Task<bool?>? pendingPoll = null;
+        bool? statusSupported = null;
+        var unansweredPolls = 0;
+        Task<bool?>? statusPoll = null;
+        Task<LanDeviceStatus?>? alivePoll = null;
+        Task<IPAddress?>? relocation = null;
+        Task? learning = answering && DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
+
+        // Replies keep the status honest: it says when the light isn't answering, and stops saying so once it does.
+        void Heard(TimeSpan at)
+        {
+            lastReply = at;
+            if (!answering)
+            {
+                answering = true;
+                SetState(OutputState.Running, DescribeMode(mode));
+                learning ??= DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
+            }
+        }
+
+        void Silent()
+        {
+            if (answering)
+            {
+                answering = false;
+                SetState(OutputState.Running, StoppedReplying);
+                WarnThrottled("silent", $"No reply from {ip} for {SilenceBeforeRelocate.TotalSeconds:0} s. Still sending.");
+            }
+        }
 
         try
         {
+            if (mode == LanStreamMode.Razer)
+            {
+                await SwitchRazerAsync(ip, on: true, ct).ConfigureAwait(false);
+                var delay = Math.Clamp(Device.RazerStartDelayMs, 0, 5000);
+                if (delay > 0)
+                {
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
+
+                lastArm = Clock.Elapsed;
+            }
+
+            SetState(OutputState.Running, answering ? DescribeMode(mode) : NotRepliedYet);
+            Log.Info(Source, $"Streaming to {ip} using {DescribeMode(mode)}");
+
             while (!ct.IsCancellationRequested)
             {
                 var got = await WaitForFrameAsync(keepAlive, ct).ConfigureAwait(false);
 
-                // Respect the frame-rate cap.
+                // Respect the frame-rate cap (read live, so changing it needs no reconnect).
+                var device = Device;
+                var maxFps = mode == LanStreamMode.ColorWc ? Math.Min(device.MaxFps, 15) : device.MaxFps;
+                var minInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(maxFps, 1, 120));
                 var sinceLast = Clock.Elapsed - lastSendTime;
                 if (sinceLast < minInterval)
                 {
@@ -79,6 +171,98 @@ public sealed class LanLightOutput : LightOutputBase
 
                 var fresh = got && TryTakeFrame(ref frame);
                 var now = Clock.Elapsed;
+                var rearm = false;
+
+                // Results of the background checks started below.
+                if (statusPoll is { IsCompleted: true })
+                {
+                    var armed = statusPoll.IsCompletedSuccessfully ? statusPoll.Result : null;
+                    statusPoll = null;
+                    if (armed is bool on)
+                    {
+                        statusSupported = true;
+                        unansweredPolls = 0;
+                        Heard(now);
+                        if (!on)
+                        {
+                            Log.Info(Source, "Light left streaming mode; switching it back on.");
+                            rearm = true;
+                        }
+                    }
+                    else if (statusSupported is null && answering && ++unansweredPolls >= UnansweredPollsBeforeGivingUp)
+                    {
+                        // Only decided while the light answers other queries, so an unreachable light isn't misjudged.
+                        statusSupported = false;
+                        Log.Debug(Source, $"No answer to the streaming status query; re-enabling streaming every {BlindRearmInterval.TotalSeconds:0} s instead.");
+                    }
+                }
+
+                if (alivePoll is { IsCompleted: true })
+                {
+                    if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
+                    {
+                        Heard(now);
+                    }
+
+                    alivePoll = null;
+                }
+
+                if (relocation is { IsCompleted: true })
+                {
+                    var found = relocation.IsCompletedSuccessfully ? relocation.Result : null;
+                    relocation = null;
+                    if (found is null)
+                    {
+                        Silent();
+                    }
+                    else
+                    {
+                        Heard(now);
+                        if (!found.Equals(ip))
+                        {
+                            // RelocateAsync has already told the engine; send there from now on.
+                            ip = found;
+                            statusPoll = null;
+                            alivePoll = null;
+                            if (mode == LanStreamMode.Razer)
+                            {
+                                await SwitchRazerAsync(ip, on: true, ct).ConfigureAwait(false);
+                                lastArm = Clock.Elapsed;
+                            }
+                        }
+                    }
+                }
+
+                // Start the next background checks; frames keep flowing while they wait for replies. A light that
+                // isn't answering is asked more often, so its status clears soon after it answers again.
+                if (mode == LanStreamMode.Razer && statusPoll is null && statusSupported != false &&
+                    now - lastStatusPoll > (answering ? StatusPollInterval : QuickPollInterval))
+                {
+                    lastStatusPoll = now;
+                    statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeout, ct);
+                }
+
+                if (alivePoll is null && (mode != LanStreamMode.Razer || statusSupported != true) &&
+                    now - lastAlivePoll > (answering ? AlivePollInterval : QuickPollInterval))
+                {
+                    lastAlivePoll = now;
+                    alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeout, ct);
+                }
+
+                if (now - lastReply > SilenceBeforeRelocate)
+                {
+                    if (DeviceId is not { Length: > 0 } id)
+                    {
+                        Silent();
+                    }
+                    else if (relocation is null && now - lastRelocate > RelocateInterval)
+                    {
+                        // It may have been given a new IP address: look for it by device id.
+                        lastRelocate = now;
+                        relocation = RelocateAsync(ip, id, ct);
+                    }
+                }
+
                 if (!fresh && now - lastSendTime < keepAlive)
                 {
                     continue;
@@ -91,39 +275,20 @@ public sealed class LanLightOutput : LightOutputBase
 
                 if (mode == LanStreamMode.Razer)
                 {
-                    // Re-arm after a long gap (PC sleep) or when the light reports it dropped out of razer mode.
-                    var rearm = now - lastSendTime > GapRearm && lastSendTime != TimeSpan.Zero;
-                    if (pendingPoll is { IsCompleted: true })
+                    if (lastSendTime != TimeSpan.Zero && now - lastSendTime > GapRearm)
                     {
-                        var armed = pendingPoll.Result;
-                        statusSupported ??= armed.HasValue;
-                        if (armed == false)
-                        {
-                            Log.Info(Source, "Light left streaming mode; re-enabling.");
-                            rearm = true;
-                        }
-
-                        pendingPoll = null;
+                        // Back from a pause (PC sleep): the light has likely dropped out of streaming mode.
+                        await SwitchRazerAsync(ip, on: true, ct).ConfigureAwait(false);
+                        lastArm = Clock.Elapsed;
                     }
-
-                    if (statusSupported == false && now - lastArm > BlindRearmInterval)
+                    else if (rearm || ((statusSupported != true || !answering) && now - lastArm > BlindRearmInterval))
                     {
-                        rearm = true;
-                    }
-
-                    if (rearm)
-                    {
-                        _lan.Send(ip, GoveeLan.Razer(GoveeRazer.Enable));
+                        // Re-enabled when the light says streaming is off, or blindly when it can't say.
+                        await _lan.SendAsync(ip, GoveeLan.Razer(GoveeRazer.Enable), ct).ConfigureAwait(false);
                         lastArm = now;
                     }
 
-                    if (pendingPoll is null && statusSupported != false && now - lastStatusPoll > StatusPollInterval)
-                    {
-                        lastStatusPoll = now;
-                        pendingPoll = _lan.QueryRazerArmedAsync(ip, TimeSpan.FromSeconds(1), ct);
-                    }
-
-                    _lan.Send(ip, GoveeLan.Razer(GoveeRazer.Frame(frame, Device.RazerGradient)));
+                    await _lan.SendAsync(ip, GoveeLan.Razer(GoveeRazer.Frame(frame, device.RazerGradient)), ct).ConfigureAwait(false);
                     CountPackets();
                 }
                 else if (mode == LanStreamMode.ColorWc)
@@ -134,20 +299,25 @@ public sealed class LanLightOutput : LightOutputBase
                         continue;
                     }
 
-                    _lan.Send(ip, GoveeLan.ColorWc(color));
+                    await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
                     lastSent = [color];
                     CountPackets();
                 }
                 else
                 {
-                    var targets = frame.AsSpan(0, Math.Min(frame.Length, scheduler!.SegmentCount));
-                    if (targets.Length != scheduler.SegmentCount)
+                    var segments = device.EffectiveSegmentCount;
+                    if (scheduler is null || scheduler.SegmentCount != segments)
+                    {
+                        scheduler = new SegmentScheduler(segments);
+                    }
+
+                    if (frame.Length < segments)
                     {
                         continue;
                     }
 
-                    var budget = Math.Max(1, Device.BlePacketsPerSecond / Math.Max(1, Device.MaxFps));
-                    var count = scheduler.Plan(targets, budget, now.TotalSeconds, updates);
+                    var budget = Math.Max(1, device.BlePacketsPerSecond / Math.Max(1, device.MaxFps));
+                    var count = scheduler.Plan(frame.AsSpan(0, segments), budget, now.TotalSeconds, updates);
                     if (count == 0)
                     {
                         lastSendTime = now;
@@ -160,7 +330,7 @@ public sealed class LanLightOutput : LightOutputBase
                         frames[i] = GoveeBle.SegmentColor(updates[i].Color, updates[i].Mask);
                     }
 
-                    _lan.Send(ip, GoveeLan.PtReal(frames));
+                    await _lan.SendAsync(ip, GoveeLan.PtReal(frames), ct).ConfigureAwait(false);
                     CountPackets(count);
                 }
 
@@ -172,11 +342,16 @@ public sealed class LanLightOutput : LightOutputBase
         {
             if (mode == LanStreamMode.Razer)
             {
-                // Hands the light back to whatever mode it was in before.
-                _lan.Send(ip, GoveeLan.Razer(GoveeRazer.Disable));
+                // Hands the light back to whatever it was showing before.
+                await SwitchRazerAsync(ip, on: false, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }
+
+    private static IPAddress ParseAddress(string address) =>
+        IPAddress.TryParse(address.Trim(), out var ip)
+            ? ip
+            : throw new InvalidOperationException($"'{address}' is not an IP address");
 
     private static string DescribeMode(LanStreamMode mode) => mode switch
     {
@@ -184,4 +359,69 @@ public sealed class LanLightOutput : LightOutputBase
         LanStreamMode.ColorWc => "Wi-Fi single colour",
         _ => "Wi-Fi segment commands",
     };
+
+    /// <summary>Optionally turns the light on, then asks for its state. Null if it doesn't answer.</summary>
+    private async Task<LanDeviceStatus?> StartAsync(IPAddress ip, CancellationToken ct)
+    {
+        if (Device.TurnOnWhenSyncStarts)
+        {
+            await _lan.SendAsync(ip, GoveeLan.Turn(true), ct).ConfigureAwait(false);
+        }
+
+        return await _lan.QueryStatusAsync(ip, StartReplyTimeout, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Searches the network for the light by device id; null if it doesn't answer. A light that answers at a new
+    /// address is followed straight away, and the move reported before the app saves the new address, so the
+    /// engine keeps this connection instead of starting another.
+    /// </summary>
+    private async Task<IPAddress?> RelocateAsync(IPAddress from, string deviceId, CancellationToken ct)
+    {
+        var found = await _lan.LocateAsync(deviceId, RelocateTimeout, ct).ConfigureAwait(false);
+        if (found is not null && !found.Address.Equals(from))
+        {
+            Log.Info(Source, $"Light moved from {from} to {found.Address}; following it.");
+            _address = found.Address;
+            ReportAddress(found.Address.ToString());
+        }
+
+        return found?.Address;
+    }
+
+    /// <summary>
+    /// Asks a light added by IP address for its device id, so it can be found again if the address changes. The
+    /// reply also reaches the app as a discovered light, which saves the id with the light's settings.
+    /// </summary>
+    private async Task LearnDeviceIdAsync(IPAddress ip, CancellationToken ct)
+    {
+        try
+        {
+            if (await _lan.ProbeAsync(ip, TimeSpan.FromSeconds(2), ct).ConfigureAwait(false) is { DeviceId.Length: > 0 } info)
+            {
+                _learnedDeviceId = info.DeviceId;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(Source, $"Couldn't read the device id from {ip}: {ex.Message}");
+        }
+    }
+
+    private async Task SwitchRazerAsync(IPAddress ip, bool on, CancellationToken ct)
+    {
+        var packet = GoveeLan.Razer(on ? GoveeRazer.Enable : GoveeRazer.Disable);
+        for (var i = 0; i < RazerSwitchRepeats; i++)
+        {
+            if (i > 0)
+            {
+                await Task.Delay(RazerSwitchGap, ct).ConfigureAwait(false);
+            }
+
+            await _lan.SendAsync(ip, packet, ct).ConfigureAwait(false);
+        }
+    }
 }

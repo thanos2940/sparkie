@@ -9,6 +9,7 @@ using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Protocol;
 
 namespace Sparkie.App.ViewModels;
 
@@ -76,6 +77,7 @@ public sealed partial class MainViewModel : ObservableObject
         LogPage = new LogPageViewModel(host.Log);
 
         host.Engine.SnapshotReady += OnSnapshot;
+        host.Lan.DeviceDiscovered += info => Dispatcher.UIThread.Post(() => OnLanDeviceSeen(info));
         Notice = host.ConfigProblem ?? host.LanProblem;
         CurrentPage = Devices.Count == 0 ? AppPage.Lights : AppPage.Sync;
         RebuildLayers();
@@ -422,6 +424,44 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>A light's settings or layout changed.</summary>
     public void NotifyDeviceChanged(DeviceViewModel device) => OnDeviceChanged(device);
+
+    /// <summary>
+    /// A Wi-Fi light answered a scan. Remembers the device id of lights added by IP address, and updates the
+    /// address of a known light the router has moved (Wi-Fi lights are identified by device id, not IP).
+    /// </summary>
+    internal void OnLanDeviceSeen(LanDeviceInfo info)
+    {
+        if (string.IsNullOrWhiteSpace(info.DeviceId))
+        {
+            return;
+        }
+
+        var address = info.Address.ToString();
+        foreach (var device in Devices)
+        {
+            var model = device.Model;
+            if (model.Transport != TransportKind.Lan)
+            {
+                continue;
+            }
+
+            if (string.Equals(model.LanDeviceId, info.DeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (model.Address.Trim() != address)
+                {
+                    Host.Log.Info(Source, $"{device.Title} moved from {model.Address} to {address}; address updated.");
+                    model.Address = address;
+                    device.Refresh();
+                    OnDeviceChanged(device);
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(model.LanDeviceId) && model.Address.Trim() == address)
+            {
+                model.LanDeviceId = info.DeviceId;
+                ConfigChanged();
+            }
+        }
+    }
 
     private void OnDeviceChanged(DeviceViewModel device)
     {
