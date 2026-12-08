@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -12,14 +14,22 @@ using Sparkie.Core.Protocol;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>The Lights page: configured lights, discovery and the selected light's settings and tests.</summary>
-public sealed partial class DevicesPageViewModel : ObservableObject
+public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 {
     private static readonly TimeSpan DiscoveryDuration = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(2.5);
+    private static readonly TimeSpan BleRebuildInterval = TimeSpan.FromMilliseconds(200);
 
     private readonly MainViewModel _main;
     private readonly Dictionary<string, DiscoveredDeviceViewModel> _found = [];
+    private readonly ConcurrentQueue<BleAdvertisement> _pendingBle = new();
+    private readonly DispatcherTimer _bleFlushTimer;
+    private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
+    private readonly NotifyCollectionChangedEventHandler _devicesChanged;
+    private int _bleFlushScheduled;
+    private bool _disposed;
     private DeviceViewModel? _selectedDevice;
+    private GuidedCalibrationViewModel? _calibration;
     private bool _isDiscovering;
     private bool _showDiscovery;
     private bool _showAllBluetooth;
@@ -28,6 +38,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
     private CancellationTokenSource? _discovery;
     private string _apiKey = string.Empty;
     private string _namesStatus = string.Empty;
+    private bool _isNamesError;
     private bool _showNameImport;
     private bool _isFetchingNames;
 
@@ -36,13 +47,24 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         _main = main;
         _selectedDevice = main.Devices.FirstOrDefault();
         Editor = _selectedDevice is null ? null : new DeviceEditorViewModel(this, _selectedDevice);
-        main.Host.Lan.DeviceDiscovered += info => Dispatcher.UIThread.Post(() => OnLanDevice(info));
-        main.Devices.CollectionChanged += (_, _) =>
+        _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
+        _bleFlushTimer.Tick += OnBleFlushTick;
+
+        _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                OnLanDevice(info);
+            }
+        });
+        _devicesChanged = (_, _) =>
         {
             RefreshAdded();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
         };
+        main.Host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
+        main.Devices.CollectionChanged += _devicesChanged;
     }
 
     public MainViewModel Main => _main;
@@ -62,6 +84,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         {
             if (SetProperty(ref _selectedDevice, value))
             {
+                if (Calibration is not null && Calibration.Device != value)
+                {
+                    _ = CloseCalibrationAsync();
+                }
+
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
@@ -73,6 +100,21 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
     /// <summary>The editor for the selected light (null when nothing is selected, so the editor's bindings never see a null light).</summary>
     public DeviceEditorViewModel? Editor { get; private set; }
+
+    /// <summary>Active guided colour calibration session for the selected light, or null when closed.</summary>
+    public GuidedCalibrationViewModel? Calibration
+    {
+        get => _calibration;
+        private set
+        {
+            if (SetProperty(ref _calibration, value))
+            {
+                OnPropertyChanged(nameof(IsCalibrating));
+            }
+        }
+    }
+
+    public bool IsCalibrating => Calibration is not null;
 
     public bool IsDiscovering
     {
@@ -159,6 +201,12 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         }
     }
 
+    public bool IsNamesError
+    {
+        get => _isNamesError;
+        private set => SetProperty(ref _isNamesError, value);
+    }
+
     public bool HasNamesStatus => NamesStatus.Length > 0;
 
     public string NamesSummary => _main.Host.Config.GoveeNames.Count switch
@@ -197,7 +245,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         else
         {
             BluetoothProblem = await bluetooth.CheckAvailabilityAsync();
-            if (BluetoothProblem is null)
+            if (BluetoothProblem is null && !cts.IsCancellationRequested)
             {
                 scanner = bluetooth.CreateScanner();
                 scanner.Found += OnBleFoundBackground;
@@ -238,6 +286,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
                 scanner.Dispose();
             }
 
+            FlushPendingBle();
             _discovery = null;
             IsDiscovering = false;
             DiscoveryStatus = Discovered.Count switch
@@ -267,6 +316,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         }
 
         IsFetchingNames = true;
+        IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
         try
         {
@@ -274,6 +324,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
             ApiKey = string.Empty;
             var result = _main.ApplyGoveeNames(names);
             RebuildDiscovered();
+            IsNamesError = false;
             NamesStatus = Describe(names.Count, result);
             ShowNameImport = false;
             OnPropertyChanged(nameof(NamesSummary));
@@ -281,6 +332,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         }
         catch (GoveeCloudException ex)
         {
+            IsNamesError = true;
             NamesStatus = ex.Message;
         }
         finally
@@ -371,10 +423,54 @@ public sealed partial class DevicesPageViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task StartCalibrationAsync()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        if (Calibration is not null && Calibration.Device == device)
+        {
+            return;
+        }
+
+        var session = new GuidedCalibrationViewModel(_main, device, CloseCalibrationAsync);
+        Calibration = session;
+        await session.StartAsync();
+    }
+
+    public async Task CloseCalibrationAsync()
+    {
+        if (Calibration is null)
+        {
+            return;
+        }
+
+        Calibration = null;
+        await _main.StopCalibrationAsync();
+    }
+
+    [RelayCommand]
     private void EditLayout()
     {
         _main.LayoutPage.SelectedDevice = SelectedDevice;
         _main.CurrentPage = AppPage.Layout;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _discovery?.Cancel();
+        _bleFlushTimer.Stop();
+        _bleFlushTimer.Tick -= OnBleFlushTick;
+        _main.Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
+        _main.Devices.CollectionChanged -= _devicesChanged;
     }
 
     internal void OnLanDevice(LanDeviceInfo info)
@@ -391,23 +487,88 @@ public sealed partial class DevicesPageViewModel : ObservableObject
 
     internal void OnBleFound(BleAdvertisement advertisement)
     {
+        if (ApplyBleAdvertisement(advertisement))
+        {
+            RebuildDiscovered();
+        }
+    }
+
+    private bool ApplyBleAdvertisement(BleAdvertisement advertisement)
+    {
         var address = BleAddress.Normalize(advertisement.Address);
+        var key = $"{TransportKind.Ble}:{address}";
+        var isNew = !_found.ContainsKey(key);
         var found = GetOrAdd(TransportKind.Ble, address, address);
+        var nameChanged = !string.Equals(found.Name, advertisement.Name, StringComparison.Ordinal);
+        var skuChanged = advertisement.Sku is not null && !string.Equals(found.Sku, advertisement.Sku, StringComparison.OrdinalIgnoreCase);
+        var goveeChanged = found.LooksLikeGovee != advertisement.LooksLikeGovee;
         found.Name = advertisement.Name;
         found.Sku = advertisement.Sku ?? found.Sku;
         found.Rssi = advertisement.Rssi;
         found.LooksLikeGovee = advertisement.LooksLikeGovee;
-        RebuildDiscovered();
+        return (ShowAllBluetooth || found.LooksLikeGovee) && (isNew || nameChanged || skuChanged || goveeChanged);
     }
 
-    private void OnBleFoundBackground(BleAdvertisement advertisement) =>
-        Dispatcher.UIThread.Post(() => OnBleFound(advertisement));
+    private void OnBleFoundBackground(BleAdvertisement advertisement)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _pendingBle.Enqueue(advertisement);
+        if (Interlocked.Exchange(ref _bleFlushScheduled, 1) == 0)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed && !_bleFlushTimer.IsEnabled)
+                {
+                    _bleFlushTimer.Start();
+                }
+            });
+        }
+    }
+
+    private void OnBleFlushTick(object? sender, EventArgs e)
+    {
+        _bleFlushTimer.Stop();
+        FlushPendingBle();
+    }
+
+    private void FlushPendingBle()
+    {
+        Interlocked.Exchange(ref _bleFlushScheduled, 0);
+        if (_disposed)
+        {
+            return;
+        }
+
+        var needsRebuild = false;
+        while (_pendingBle.TryDequeue(out var advertisement))
+        {
+            if (ApplyBleAdvertisement(advertisement))
+            {
+                needsRebuild = true;
+            }
+        }
+
+        if (needsRebuild)
+        {
+            RebuildDiscovered();
+        }
+    }
 
     private void OnBleStoppedBackground(string reason)
     {
         if (!string.IsNullOrEmpty(reason))
         {
-            Dispatcher.UIThread.Post(() => BluetoothProblem = reason);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed)
+                {
+                    BluetoothProblem = reason;
+                }
+            });
         }
     }
 
@@ -429,7 +590,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject
         var visible = _found.Values
             .Where(f => f.Transport == TransportKind.Lan || ShowAllBluetooth || f.LooksLikeGovee)
             .OrderBy(f => f.Transport)
-            .ThenByDescending(f => f.Rssi ?? 0)
+            .ThenByDescending(f => f.SortRssi is short r ? (int)r : int.MinValue)
             .ThenBy(f => f.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 

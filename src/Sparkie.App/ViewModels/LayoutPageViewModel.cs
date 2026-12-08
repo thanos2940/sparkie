@@ -92,6 +92,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             {
                 OnPropertyChanged(nameof(HasSelection));
                 OnPropertyChanged(nameof(SelectedDeviceId));
+                if (value is not null)
+                {
+                    SeedPerimeter(value.Model.SegmentCount);
+                }
+
                 RebuildRuns();
             }
         }
@@ -246,7 +251,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             return;
         }
 
-        // Mirror the whole strip: every run flips direction and the run order reverses.
+        // Mirror the whole strip: every run flips direction, the run order reverses, and combined groups remap.
         var total = device.Model.Runs.Max(r => r.Start + r.Count);
         foreach (var run in device.Model.Runs)
         {
@@ -255,6 +260,13 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         device.Model.Runs.Sort((a, b) => a.Start.CompareTo(b.Start));
+        foreach (var group in device.Model.Groups)
+        {
+            group.Start = total - group.Start - group.Count;
+        }
+
+        device.Model.Groups.RemoveAll(g => g.Start < 0 || g.Start + g.Count > total);
+        device.Model.Groups.Sort((a, b) => a.Start.CompareTo(b.Start));
         RebuildRuns();
         _main.NotifyDeviceChanged(device);
     }
@@ -357,8 +369,45 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private void SetRuns(DeviceViewModel device, List<SegmentRun> runs)
     {
         device.Model.Runs = runs;
+        device.Model.Groups.Clear();
         RebuildRuns();
         _main.NotifyDeviceChanged(device);
+    }
+
+    private void SeedPerimeter(int total)
+    {
+        int left, top, right, bottom;
+        if (total <= 0)
+        {
+            left = top = right = bottom = 0;
+        }
+        else if (total < 4)
+        {
+            left = total >= 2 ? 1 : 0;
+            top = total >= 1 ? 1 : 0;
+            right = total >= 3 ? 1 : 0;
+            bottom = 0;
+        }
+        else
+        {
+            var side = Math.Max(1, (int)Math.Round(total * 9.0 / 50.0));
+            var horizontal = Math.Max(2, total - (2 * side));
+            left = side;
+            right = side;
+            top = (horizontal + 1) / 2;
+            bottom = horizontal - top;
+        }
+
+        _perimeterLeft = left;
+        _perimeterTop = top;
+        _perimeterRight = right;
+        _perimeterBottom = bottom;
+        OnPropertyChanged(nameof(PerimeterLeft));
+        OnPropertyChanged(nameof(PerimeterTop));
+        OnPropertyChanged(nameof(PerimeterRight));
+        OnPropertyChanged(nameof(PerimeterBottom));
+        OnPropertyChanged(nameof(PerimeterTotal));
+        OnPropertyChanged(nameof(PerimeterTotalText));
     }
 
     private void RebuildRuns()

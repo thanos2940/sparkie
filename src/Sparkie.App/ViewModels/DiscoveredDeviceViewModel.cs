@@ -13,6 +13,7 @@ public sealed class DiscoveredDeviceViewModel(TransportKind transport, string ad
     private string _deviceId = string.Empty;
     private string? _goveeName;
     private short? _rssi;
+    private short? _sortRssi;
     private bool _isAdded;
     private bool _showShortId;
 
@@ -114,12 +115,20 @@ public sealed class DiscoveredDeviceViewModel(TransportKind transport, string ad
         get => _rssi;
         set
         {
+            if (value is not null && _sortRssi is null)
+            {
+                _sortRssi = value;
+            }
+
             if (SetProperty(ref _rssi, value))
             {
                 OnPropertyChanged(nameof(Detail));
             }
         }
     }
+
+    /// <summary>First RSSI observed during discovery, used for stable sorting so live RSSI jitter never moves rows under the cursor.</summary>
+    internal short? SortRssi => _sortRssi;
 
     public bool IsAdded
     {

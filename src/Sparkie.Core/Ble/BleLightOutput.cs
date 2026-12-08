@@ -21,19 +21,13 @@ public sealed class BleLightOutput : LightOutputBase
     /// <summary>Longest wait for new colours before checking for refreshes and keep-alives.</summary>
     private static readonly TimeSpan IdleWait = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Finding the light, GATT discovery and the encryption handshake must finish within this (bleak-retry-connector also allows 20 s).</summary>
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>Finding the light, GATT discovery and the encryption handshake must finish within this so an offline light releases the connect gate promptly.</summary>
+    private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(7);
 
     /// <summary>A write still pending after this long means the link is stuck (homebridge-govee also gives writes 5 s).</summary>
-    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// Longest wait for another light to finish connecting. A light that is switched off can take the whole
-    /// connect timeout to fail, and must not hold up the others for that long.
-    /// </summary>
-    private static readonly TimeSpan MaxGateWait = TimeSpan.FromSeconds(6);
 
     private readonly IBleLinkFactory _links;
     private readonly SemaphoreSlim? _connectGate;
@@ -46,15 +40,20 @@ public sealed class BleLightOutput : LightOutputBase
         _connectGate = connectGate;
     }
 
+    internal TimeSpan ConnectTimeout { get; init; } = DefaultConnectTimeout;
+
+    internal TimeSpan WriteTimeout { get; init; } = DefaultWriteTimeout;
+
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
-        await using var link = _links.Create(Device.Address.Trim());
+        await using var link = _links.Create(Device.Address.Trim(), Device.EffectiveSegmentCount > 1);
 
         // Subscribe first, so a drop right after the link reports itself connected isn't missed.
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         link.Disconnected += () => lost.TrySetResult();
 
-        using var session = await ConnectAsync(link, ct).ConfigureAwait(false);
+        var (session, encryptionOverhead) = await ConnectAsync(link, lost.Task, ct).ConfigureAwait(false);
+        using var ownedSession = session;
         var mode = Device.BleMode;
         var nextSlot = Clock.Elapsed;
 
@@ -68,11 +67,13 @@ public sealed class BleLightOutput : LightOutputBase
             // Book the next slot from when this write starts, so slow writes don't lower the rate further.
             var start = Clock.Elapsed;
             nextSlot = (nextSlot > start ? nextSlot : start) + Slot(Device);
+            using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            writeTimeout.CancelAfter(WriteTimeout);
             try
             {
-                await link.WriteAsync(session is null ? frame : session.Seal(frame), ct).WaitAsync(WriteTimeout, ct).ConfigureAwait(false);
+                await link.WriteAsync(session is null ? frame : session.Seal(frame), writeTimeout.Token).ConfigureAwait(false);
             }
-            catch (TimeoutException)
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 throw new IOException($"A Bluetooth write didn't complete within {WriteTimeout.TotalSeconds:0} s");
             }
@@ -157,8 +158,9 @@ public sealed class BleLightOutput : LightOutputBase
                             {
                                 // One Bluetooth message has room for only a few colours (4 in a 20-byte write, more if
                                 // Windows and the light agree on bigger messages), so neighbouring segments are mixed
-                                // down to fit and the whole light is still covered.
-                                var room = Math.Max(1, (link.MaxWriteLength - 7) / 3);
+                                // down to fit and the whole light is still covered. Subtract AES-GCM framing overhead when encrypted.
+                                var maxPlainLength = link.MaxWriteLength - encryptionOverhead;
+                                var room = Math.Max(1, (maxPlainLength - 7) / 3);
                                 if (frame.Length <= room)
                                 {
                                     packet = GoveeRazer.Frame(frame, device.RazerGradient);
@@ -267,7 +269,7 @@ public sealed class BleLightOutput : LightOutputBase
     };
 
     /// <summary>Connects (one light at a time when a gate is shared) and negotiates encryption if the light wants it.</summary>
-    private async Task<GoveeBleSession?> ConnectAsync(IBleLink link, CancellationToken ct)
+    private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> ConnectAsync(IBleLink link, Task lost, CancellationToken ct)
     {
         var gate = _connectGate;
         var holding = false;
@@ -277,7 +279,8 @@ public sealed class BleLightOutput : LightOutputBase
             if (!holding)
             {
                 SetState(OutputState.Connecting, "Waiting for another Bluetooth light to finish connecting...");
-                holding = await gate.WaitAsync(MaxGateWait, ct).ConfigureAwait(false);
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                holding = true;
             }
         }
 
@@ -289,7 +292,7 @@ public sealed class BleLightOutput : LightOutputBase
             try
             {
                 await link.ConnectAsync(timeout.Token).ConfigureAwait(false);
-                return await NegotiateAsync(link, timeout.Token).ConfigureAwait(false);
+                return await NegotiateAsync(link, lost, timeout.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -306,7 +309,7 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
-    private async Task<GoveeBleSession?> NegotiateAsync(IBleLink link, CancellationToken ct)
+    private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct)
     {
         var encrypt = Device.BleEncryption switch
         {
@@ -317,12 +320,17 @@ public sealed class BleLightOutput : LightOutputBase
 
         if (!encrypt)
         {
-            return null;
+            return (null, 0);
         }
 
         SetState(OutputState.Connecting, "Negotiating encryption...");
         foreach (var tagLength in new[] { GoveeBleCrypto.DefaultTagLength, 12 })
         {
+            if (lost.IsCompleted)
+            {
+                throw new IOException("Bluetooth connection lost during encryption handshake");
+            }
+
             var reply = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnNotification(byte[] data)
             {
@@ -338,10 +346,16 @@ public sealed class BleLightOutput : LightOutputBase
                 var iv = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvLength);
                 var txIvKey = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvKeyLength);
                 await link.WriteAsync(GoveeBleCrypto.BuildHandshakeRequest(iv, txIvKey, tagLength), ct).ConfigureAwait(false);
-                var response = await reply.Task.WaitAsync(HandshakeTimeout, ct).ConfigureAwait(false);
+                var replyWait = reply.Task.WaitAsync(HandshakeTimeout, ct);
+                if (await Task.WhenAny(replyWait, lost).ConfigureAwait(false) == lost)
+                {
+                    throw new IOException("Bluetooth connection lost during encryption handshake");
+                }
+
+                var response = await replyWait.ConfigureAwait(false);
                 var parsed = GoveeBleCrypto.ParseHandshakeResponse(response);
                 Log.Info(Source, $"Encrypted session established with {parsed.Sku} ({parsed.Mac}).");
-                return GoveeBleSession.FromHandshake(txIvKey, parsed);
+                return (GoveeBleSession.FromHandshake(txIvKey, parsed), GoveeBleCrypto.CounterLength + parsed.TagLength);
             }
             catch (TimeoutException)
             {

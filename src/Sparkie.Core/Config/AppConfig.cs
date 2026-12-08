@@ -89,31 +89,65 @@ public static class ConfigStore
     /// <summary>Atomic save: write to a temp file, then replace.</summary>
     public static void Save(AppConfig config, string path)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         var temp = path + ".tmp";
         File.WriteAllText(temp, Serialize(config));
         File.Move(temp, path, overwrite: true);
     }
 
-    private static void Normalize(AppConfig config)
+    internal static void Normalize(AppConfig config)
     {
         config.Capture ??= new CaptureSettings();
+        config.Capture.SampleWidth = Math.Clamp(config.Capture.SampleWidth, 16, 1024);
+        config.Capture.TargetFps = Math.Clamp(config.Capture.TargetFps, 5, 120);
+
         config.Color ??= new ColorSettings();
+        config.Color.Saturation = FiniteOr(config.Color.Saturation, 1.25, 0, 4);
+        config.Color.Gamma = FiniteOr(config.Color.Gamma, 1.2, 0.1, 4);
+        config.Color.Brightness = FiniteOr(config.Color.Brightness, 1.0, 0, 1);
+        config.Color.SmoothingMs = FiniteOr(config.Color.SmoothingMs, 90, 0, 2000);
+        config.Color.BlackThreshold = Math.Clamp(config.Color.BlackThreshold, 0, 255);
+        config.Color.MinBrightness = float.IsFinite(config.Color.MinBrightness) ? Math.Clamp(config.Color.MinBrightness, 0f, 0.25f) : 0f;
+        config.Color.FastChangeThreshold = Math.Clamp(config.Color.FastChangeThreshold, 0, 255);
+
         config.Devices ??= [];
+        config.Devices.RemoveAll(d => d is null);
         config.ExtraLanAddresses ??= [];
+        config.ExtraLanAddresses.RemoveAll(string.IsNullOrWhiteSpace);
         config.GoveeNames ??= [];
         config.GoveeNames.RemoveAll(n => n is null || string.IsNullOrWhiteSpace(n.Name));
         foreach (var device in config.Devices)
         {
             device.Runs ??= [];
+            device.Runs.RemoveAll(r => r is null);
             device.Groups ??= [];
+            device.Groups.RemoveAll(g => g is null);
+            device.Name ??= "Govee light";
+            device.Sku ??= string.Empty;
             device.Address ??= string.Empty;
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
+            device.MaxFps = Math.Clamp(device.MaxFps, 1, 120);
+            device.BlePacketsPerSecond = Math.Clamp(device.BlePacketsPerSecond, 1, 200);
+            device.RazerStartDelayMs = Math.Clamp(device.RazerStartDelayMs, 0, 5000);
+            device.Brightness = FiniteOr(device.Brightness, 1.0, 0, 1);
+            device.RedGain = FiniteOr(device.RedGain, 1.0, 0, 2);
+            device.GreenGain = FiniteOr(device.GreenGain, 1.0, 0, 2);
+            device.BlueGain = FiniteOr(device.BlueGain, 1.0, 0, 2);
+            device.ColorTemperatureK = Math.Clamp(device.ColorTemperatureK, 2000, 10000);
+            device.Gamma = float.IsFinite(device.Gamma) ? Math.Clamp(device.Gamma, 0.5f, 3.0f) : 1.0f;
             if (string.IsNullOrWhiteSpace(device.Id))
             {
                 device.Id = Guid.NewGuid().ToString("N");
             }
         }
     }
+
+    private static double FiniteOr(double value, double fallback, double min, double max) =>
+        double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 }

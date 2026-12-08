@@ -104,41 +104,54 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var result = _duplication.AcquireNextFrame((uint)Math.Max(0, timeoutMs), out var info, out var resource);
-        if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
+        var budgetMs = Math.Max(0, timeoutMs);
+        var startTimestamp = Stopwatch.GetTimestamp();
+        while (true)
         {
-            return null;
-        }
-
-        if (result.Code == Vortice.DXGI.ResultCode.AccessLost.Code)
-        {
-            resource?.Dispose();
-            throw new IOException("Desktop capture was interrupted (display mode change, UAC prompt or fullscreen switch).");
-        }
-
-        result.CheckError();
-        try
-        {
-            // LastPresentTime == 0 means only the mouse moved; the desktop image is unchanged.
-            if (info.LastPresentTime == 0 && _hasFrame)
+            var elapsedMs = (int)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            var remainingMs = Math.Max(0, budgetMs - elapsedMs);
+            var result = _duplication.AcquireNextFrame((uint)remainingMs, out var info, out var resource);
+            if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
             {
                 return null;
             }
 
-            Notice = info.ProtectedContentMaskedOut ? ProtectedContentNotice : null;
-            using var texture = resource!.QueryInterface<ID3D11Texture2D>();
-            var format = texture.Description.Format;
-            if (format != _sourceFormat || _mipTexture is null)
+            if (result.Code == Vortice.DXGI.ResultCode.AccessLost.Code)
             {
-                Prepare(format);
+                resource?.Dispose();
+                throw new IOException("Desktop capture was interrupted (display mode change, UAC prompt or fullscreen switch).");
             }
 
-            _context.CopySubresourceRegion(_mipTexture, 0, 0, 0, 0, texture, 0);
-        }
-        finally
-        {
-            resource?.Dispose();
-            _duplication.ReleaseFrame();
+            result.CheckError();
+            try
+            {
+                // LastPresentTime == 0 means only the mouse moved; the desktop image is unchanged.
+                if (info.LastPresentTime == 0 && _hasFrame)
+                {
+                    if (Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds < budgetMs)
+                    {
+                        continue;
+                    }
+
+                    return null;
+                }
+
+                Notice = info.ProtectedContentMaskedOut ? ProtectedContentNotice : null;
+                using var texture = resource!.QueryInterface<ID3D11Texture2D>();
+                var format = texture.Description.Format;
+                if (format != _sourceFormat || _mipTexture is null)
+                {
+                    Prepare(format);
+                }
+
+                _context.CopySubresourceRegion(_mipTexture, 0, 0, 0, 0, texture, 0);
+                break;
+            }
+            finally
+            {
+                resource?.Dispose();
+                _duplication.ReleaseFrame();
+            }
         }
 
         _context.GenerateMips(_mipView);

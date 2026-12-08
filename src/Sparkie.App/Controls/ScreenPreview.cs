@@ -78,6 +78,11 @@ public sealed class ScreenPreview : Control
     private static readonly Typeface LabelTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
 
     private WriteableBitmap? _bitmap;
+    private readonly List<Rect> _groupBuffer = [];
+    private readonly List<GlowEdge> _glowEdges = [];
+    private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
+
+    private readonly record struct GlowEdge(int Edge, Rect Source, Rgb Color);
 
     static ScreenPreview()
     {
@@ -220,13 +225,43 @@ public sealed class ScreenPreview : Control
             }
 
             var highlight = HighlightId;
-            foreach (var layer in layers.OrderBy(l => l.Id == highlight))
+            if (highlight is null)
             {
-                var focused = highlight is null || layer.Id == highlight;
-                var opacity = !focused ? 0.22 : layer.Enabled ? 1.0 : 0.45;
-                using (context.PushOpacity(opacity))
+                for (var i = 0; i < layers.Count; i++)
                 {
-                    DrawLayer(context, layer, contentRect, focused && ShowLabels, live);
+                    var layer = layers[i];
+                    var opacity = layer.Enabled ? 1.0 : 0.45;
+                    using (context.PushOpacity(opacity))
+                    {
+                        DrawLayer(context, layer, contentRect, ShowLabels, live);
+                    }
+                }
+            }
+            else
+            {
+                PreviewLayer? highlighted = null;
+                for (var i = 0; i < layers.Count; i++)
+                {
+                    var layer = layers[i];
+                    if (layer.Id == highlight)
+                    {
+                        highlighted = layer;
+                        continue;
+                    }
+
+                    using (context.PushOpacity(0.22))
+                    {
+                        DrawLayer(context, layer, contentRect, false, live);
+                    }
+                }
+
+                if (highlighted is not null)
+                {
+                    var opacity = highlighted.Enabled ? 1.0 : 0.45;
+                    using (context.PushOpacity(opacity))
+                    {
+                        DrawLayer(context, highlighted, contentRect, ShowLabels, live);
+                    }
                 }
             }
         }
@@ -241,14 +276,18 @@ public sealed class ScreenPreview : Control
     {
         using var clip = context.PushClip(new Rect(Bounds.Size));
         var reach = Math.Min(screen.Width, screen.Height) * 0.15;
-        foreach (var layer in layers)
+        _glowEdges.Clear();
+
+        for (var li = 0; li < layers.Count; li++)
         {
+            var layer = layers[li];
             if (!layer.Enabled || layer.Colors is not { Count: > 0 } colors)
             {
                 continue;
             }
 
-            for (var i = 0; i < layer.Zones.Count && i < colors.Count; i++)
+            var count = Math.Min(layer.Zones.Count, colors.Count);
+            for (var i = 0; i < count; i++)
             {
                 var rgb = colors[i];
                 if (layer.Zones[i] is not RectN zone || rgb.Max < 6)
@@ -262,9 +301,11 @@ public sealed class ScreenPreview : Control
                     continue;
                 }
 
+                int edge;
                 Rect source;
                 if (rect.Width >= screen.Width * 0.6 && rect.Height >= screen.Height * 0.6)
                 {
+                    edge = 4;
                     source = screen;
                 }
                 else
@@ -280,27 +321,95 @@ public sealed class ScreenPreview : Control
                         continue;
                     }
 
-                    source = nearest == toLeft ? new Rect(screen.Left, rect.Top, 2, rect.Height)
-                        : nearest == toRight ? new Rect(screen.Right - 2, rect.Top, 2, rect.Height)
-                        : nearest == toTop ? new Rect(rect.Left, screen.Top, rect.Width, 2)
-                        : new Rect(rect.Left, screen.Bottom - 2, rect.Width, 2);
+                    if (nearest == toLeft)
+                    {
+                        edge = 0;
+                        source = new Rect(screen.Left, rect.Top, 2, rect.Height);
+                    }
+                    else if (nearest == toRight)
+                    {
+                        edge = 1;
+                        source = new Rect(screen.Right - 2, rect.Top, 2, rect.Height);
+                    }
+                    else if (nearest == toTop)
+                    {
+                        edge = 2;
+                        source = new Rect(rect.Left, screen.Top, rect.Width, 2);
+                    }
+                    else
+                    {
+                        edge = 3;
+                        source = new Rect(rect.Left, screen.Bottom - 2, rect.Width, 2);
+                    }
                 }
 
-                var colour = Color.FromArgb(235, rgb.R, rgb.G, rgb.B);
-                var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-                context.DrawRectangle(new ImmutableSolidColorBrush(colour), null, new RoundedRect(source), glow);
+                // Coalesce adjacent segments on the same edge with similar colours to keep Gaussian blur passes low.
+                if (_glowEdges.Count > 0)
+                {
+                    var prev = _glowEdges[^1];
+                    if (prev.Edge == edge && edge < 4 && IsSimilarColor(prev.Color, rgb) && AreAdjacentOnEdge(edge, prev.Source, source))
+                    {
+                        var merged = prev.Source.Union(source);
+                        var avg = new Rgb(
+                            (byte)((prev.Color.R + rgb.R) / 2),
+                            (byte)((prev.Color.G + rgb.G) / 2),
+                            (byte)((prev.Color.B + rgb.B) / 2));
+                        _glowEdges[^1] = new GlowEdge(edge, merged, avg);
+                        continue;
+                    }
+                }
+
+                _glowEdges.Add(new GlowEdge(edge, source, rgb));
             }
+        }
+
+        for (var i = 0; i < _glowEdges.Count; i++)
+        {
+            var g = _glowEdges[i];
+            var colour = Color.FromArgb(235, g.Color.R, g.Color.G, g.Color.B);
+            var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
+            context.DrawRectangle(GetBrush(235, g.Color.R, g.Color.G, g.Color.B), null, new RoundedRect(g.Source), glow);
         }
     }
 
-    private static void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live)
+    private static bool IsSimilarColor(Rgb a, Rgb b) =>
+        Math.Abs(a.R - b.R) <= 14 && Math.Abs(a.G - b.G) <= 14 && Math.Abs(a.B - b.B) <= 14;
+
+    private static bool AreAdjacentOnEdge(int edge, Rect a, Rect b)
+    {
+        if (edge is 0 or 1)
+        {
+            return a.Top <= b.Bottom + 2 && b.Top <= a.Bottom + 2;
+        }
+
+        return a.Left <= b.Right + 2 && b.Left <= a.Right + 2;
+    }
+
+    private ImmutableSolidColorBrush GetBrush(byte a, byte r, byte g, byte b)
+    {
+        var key = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
+        if (!_brushCache.TryGetValue(key, out var brush))
+        {
+            if (_brushCache.Count >= 512)
+            {
+                _brushCache.Clear();
+            }
+
+            brush = new ImmutableSolidColorBrush(Color.FromArgb(a, r, g, b));
+            _brushCache[key] = brush;
+        }
+
+        return brush;
+    }
+
+    private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live)
     {
         // Over a live picture the zones are see-through, so you can see what each one is looking at.
         var alpha = live ? (byte)0x8C : (byte)0xE6;
         var pen = live ? LiveZonePen : ZonePen;
         var zones = layer.Zones;
         var leaders = layer.Leaders;
-        var buffer = new List<Rect>();
+        var buffer = _groupBuffer;
         for (var i = 0; i < zones.Count;)
         {
             // Segments that act as one share a box, a colour and a label ("4–6").
@@ -322,7 +431,7 @@ public sealed class ScreenPreview : Control
             if (buffer.Count > 0)
             {
                 var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
-                var brush = new ImmutableSolidColorBrush(Color.FromArgb(alpha, rgb.R, rgb.G, rgb.B));
+                var brush = GetBrush(alpha, rgb.R, rgb.G, rgb.B);
                 var text = end - i == 1
                     ? (i + 1).ToString(CultureInfo.InvariantCulture)
                     : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
@@ -336,10 +445,51 @@ public sealed class ScreenPreview : Control
             i = end;
         }
 
-        // Outline segment 1 so the start of the strip is obvious.
-        if (zones.Count > 1 && zones[0] is RectN start)
+        // Outline segment 1 (or its combined group) so the start of the strip is obvious.
+        if (zones.Count > 1 && zones[0] is RectN)
         {
-            context.DrawRectangle(FirstZonePen, Map(start, content).Deflate(1.5), 2);
+            var firstEnd = 1;
+            while (leaders is not null && firstEnd < zones.Count && firstEnd < leaders.Count && leaders[firstEnd] == leaders[0])
+            {
+                firstEnd++;
+            }
+
+            buffer.Clear();
+            for (var k = 0; k < firstEnd; k++)
+            {
+                if (zones[k] is RectN z)
+                {
+                    buffer.Add(Map(z, content));
+                }
+            }
+
+            if (buffer.Count > 0)
+            {
+                DrawGroupOutline(context, buffer, FirstZonePen);
+            }
+        }
+    }
+
+    private static void DrawGroupOutline(DrawingContext context, List<Rect> rects, IPen pen)
+    {
+        var union = rects[0];
+        var area = 0.0;
+        foreach (var rect in rects)
+        {
+            union = union.Union(rect);
+            area += rect.Width * rect.Height;
+        }
+
+        var unionArea = union.Width * union.Height;
+        if (rects.Count == 1 || Math.Abs(unionArea - area) <= unionArea * 0.02)
+        {
+            context.DrawRectangle(pen, union.Deflate(1.5), 2);
+            return;
+        }
+
+        foreach (var rect in rects)
+        {
+            context.DrawRectangle(pen, rect.Deflate(1.5), 2);
         }
     }
 

@@ -101,12 +101,18 @@ public sealed class DeviceConfig
 
     public double BlueGain { get; set; } = 1.0;
 
+    /// <summary>Per-light white-point colour temperature in Kelvin (2000..10000; 6500 = D65 neutral).</summary>
+    public int ColorTemperatureK { get; set; } = ColorTemperature.NeutralKelvin;
+
+    /// <summary>Per-light output gamma multiplier applied on top of global ColorSettings.Gamma (0.5..3.0; 1.0 = neutral).</summary>
+    public float Gamma { get; set; } = 1.0f;
+
     public List<SegmentRun> Runs { get; set; } = [];
 
     /// <summary>Segments that act as one: each group shows a single colour from all of its segments' areas.</summary>
     public List<SegmentGroup> Groups { get; set; } = [];
 
-    public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain);
+    public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma);
 
     public DeviceConfig Clone()
     {

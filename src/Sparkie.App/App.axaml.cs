@@ -19,6 +19,7 @@ public partial class App : Application
     private TrayIcon? _tray;
     private NativeMenuItem? _syncItem;
     private bool _quitting;
+    private int _shutdownCleaned;
 
     /// <summary>Set by Program before start-up so a second launch can bring this window forward.</summary>
     internal static SingleInstance? Instance { get; set; }
@@ -59,7 +60,7 @@ public partial class App : Application
                 desktop.MainWindow = _window;
             }
 
-            desktop.ShutdownRequested += (_, _) => _main.FlushSave();
+            desktop.ShutdownRequested += OnShutdownRequested;
             Instance?.Listen(() => Dispatcher.UIThread.Post(ShowWindow));
             if (_host.Config.StartSyncOnLaunch)
             {
@@ -156,6 +157,45 @@ public partial class App : Application
         Quit();
     }
 
+    private void OnShutdownRequested(object? sender, ShutdownRequestedEventArgs e)
+    {
+        if (Interlocked.Exchange(ref _shutdownCleaned, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _main?.FlushSave();
+            _main?.Dispose();
+            if (_host is { } host)
+            {
+                // Run async engine/output teardown off the UI thread with a bounded timeout so Windows logoff/shutdown
+                // cleanly disables Razer mode and closes BLE links without deadlocking the dispatcher.
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        await host.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Best-effort during OS shutdown.
+                    }
+                }).Wait(TimeSpan.FromSeconds(3));
+            }
+        }
+        catch
+        {
+            // Never block OS shutdown.
+        }
+        finally
+        {
+            _tray?.Dispose();
+            _tray = null;
+        }
+    }
+
     private async void Quit()
     {
         if (_quitting)
@@ -164,6 +204,7 @@ public partial class App : Application
         }
 
         _quitting = true;
+        Interlocked.Exchange(ref _shutdownCleaned, 1);
         try
         {
             _main?.FlushSave();
@@ -171,6 +212,8 @@ public partial class App : Application
             {
                 await _main.StopSyncAsync();
                 await _main.StopTestAsync();
+                await _main.StopCalibrationAsync();
+                _main.Dispose();
             }
 
             if (_host is not null)
@@ -185,6 +228,7 @@ public partial class App : Application
         finally
         {
             _tray?.Dispose();
+            _tray = null;
             (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
         }
     }

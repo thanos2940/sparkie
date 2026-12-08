@@ -15,8 +15,19 @@ public static class Srgb
 
     public static double ToLinear(byte value) => DecodeTable[value];
 
-    /// <summary>Encodes linear light (clamped to 0..1) as an 8-bit sRGB value.</summary>
-    public static byte FromLinear(double linear)
+    /// <summary>Converts a unit sRGB value (0..1, or above 1 for >1 gain) to linear light.</summary>
+    public static double ToLinearUnit(double srgb)
+    {
+        if (!(srgb > 0))
+        {
+            return 0;
+        }
+
+        return srgb <= 0.04045 ? srgb / 12.92 : Math.Pow((srgb + 0.055) / 1.055, 2.4);
+    }
+
+    /// <summary>Converts a linear-light value (clamped to 0..1) to a unit sRGB value (0..1).</summary>
+    public static double FromLinearUnit(double linear)
     {
         if (!(linear > 0))
         {
@@ -25,10 +36,16 @@ public static class Srgb
 
         if (linear >= 1)
         {
-            return 255;
+            return 1;
         }
 
-        var encoded = linear <= 0.0031308 ? 12.92 * linear : (1.055 * Math.Pow(linear, 1 / 2.4)) - 0.055;
+        return linear <= 0.0031308 ? 12.92 * linear : (1.055 * Math.Pow(linear, 1 / 2.4)) - 0.055;
+    }
+
+    /// <summary>Encodes linear light (clamped to 0..1) as an 8-bit sRGB value.</summary>
+    public static byte FromLinear(double linear)
+    {
+        var encoded = FromLinearUnit(linear);
         return (byte)Math.Round(encoded * 255, MidpointRounding.AwayFromZero);
     }
 

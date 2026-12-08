@@ -150,7 +150,7 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-        await Task.WhenAll(slots.Select(s => s.Output.StopAsync()).Concat(pending)).ConfigureAwait(false);
+        await Task.WhenAll(slots.Select(s => s.Output.DisposeAsync().AsTask()).Concat(pending)).ConfigureAwait(false);
         lock (_gate)
         {
             _thread = null;
@@ -181,7 +181,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             _slots.Remove(id);
             _pendingStops.RemoveAll(t => t.IsCompleted);
-            _pendingStops.Add(slot.Output.StopAsync());
+            _pendingStops.Add(slot.Output.DisposeAsync().AsTask());
         }
 
         foreach (var device in wanted.Values)
@@ -197,6 +197,7 @@ public sealed class SyncEngine : IAsyncDisposable
             slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device));
             _slots[device.Id] = slot;
             var moving = slot;
+            var deviceId = device.Id;
             output.AddressChanged += (_, address) => OnAddressChanged(moving, address);
 
             // Let a previous connection to the same light close first (Bluetooth allows one at a time).
@@ -207,7 +208,20 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             else
             {
-                _ = Task.WhenAll(previousStops).ContinueWith(_ => output.Start(), TaskScheduler.Default);
+                _ = Task.WhenAll(previousStops).ContinueWith(
+                    _ =>
+                    {
+                        lock (_gate)
+                        {
+                            if (_stopRequested || !_slots.TryGetValue(deviceId, out var current) || !ReferenceEquals(current, moving))
+                            {
+                                return;
+                            }
+
+                            output.Start();
+                        }
+                    },
+                    TaskScheduler.Default);
             }
         }
 
@@ -248,6 +262,9 @@ public sealed class SyncEngine : IAsyncDisposable
         ScreenFrame? last = null;
         var sampler = new FrameSampler();
         var letterbox = new LetterboxDetector();
+        var content = RectN.Full;
+        long lastLetterboxSeq = -1;
+        var letterboxEnabled = false;
         var clock = Stopwatch.StartNew();
         var lastLoop = clock.Elapsed;
         var lastSnapshot = TimeSpan.Zero;
@@ -273,6 +290,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     capture = _captures.Create(pipeline.Capture);
                     activeSettings = pipeline.Capture;
                     letterbox.Reset();
+                    content = RectN.Full;
+                    lastLetterboxSeq = -1;
                     last = null;
                     _captureDescription = capture.Description;
                     _log.Info(Source, $"Capturing: {capture.Description}");
@@ -310,8 +329,33 @@ public sealed class SyncEngine : IAsyncDisposable
             var dt = Math.Min((now - lastLoop).TotalSeconds, 0.5);
             lastLoop = now;
 
-            var content = last is not null && pipeline.Capture.LetterboxDetection ? letterbox.Update(last) : RectN.Full;
-            var work = Stopwatch.StartNew();
+            if (!pipeline.Capture.LetterboxDetection)
+            {
+                if (letterboxEnabled)
+                {
+                    letterbox.Reset();
+                    letterboxEnabled = false;
+                }
+
+                content = RectN.Full;
+                lastLetterboxSeq = -1;
+            }
+            else
+            {
+                letterboxEnabled = true;
+                if (last is null)
+                {
+                    content = RectN.Full;
+                    lastLetterboxSeq = -1;
+                }
+                else if (last.Sequence != lastLetterboxSeq)
+                {
+                    content = letterbox.Update(last);
+                    lastLetterboxSeq = last.Sequence;
+                }
+            }
+
+            var workStart = Stopwatch.GetTimestamp();
             if (last is not null)
             {
                 // Measured once per new frame; every zone of every light then costs a few lookups.
@@ -334,7 +378,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
             }
 
-            _processMs = (_processMs * 0.9) + (work.Elapsed.TotalMilliseconds * 0.1);
+            _processMs = (_processMs * 0.9) + (Stopwatch.GetElapsedTime(workStart).TotalMilliseconds * 0.1);
             _loopRate.Add();
 
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))

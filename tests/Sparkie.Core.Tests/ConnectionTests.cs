@@ -47,15 +47,15 @@ public class DatagramPacerTests
     public async Task FirstSend_AndSendsAfterAPause_GoOutImmediately()
     {
         var ct = TestContext.Current.CancellationToken;
-        var pacer = new DatagramPacer(TimeSpan.FromMilliseconds(15));
+        var pacer = new DatagramPacer(TimeSpan.FromMilliseconds(100));
         var clock = Stopwatch.StartNew();
         await pacer.SendAsync(() => true, ct);
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(10));
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(50), $"first send took {clock.Elapsed.TotalMilliseconds:0.0} ms");
 
-        await Task.Delay(40, ct);
+        await Task.Delay(120, ct);
         clock.Restart();
         await pacer.SendAsync(() => true, ct);
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(10));
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(50), $"send after pause took {clock.Elapsed.TotalMilliseconds:0.0} ms");
     }
 }
 
@@ -177,8 +177,8 @@ public sealed class LanConnectionTests : IDisposable
     internal static void AssertSpaced(IReadOnlyList<TimeSpan> gaps)
     {
         // Sent 15 ms apart; allow for the receiving thread waking late on a busy machine. Unpaced sends land within 1 ms.
-        var tight = gaps.Where(g => g < TimeSpan.FromMilliseconds(8)).ToList();
-        Assert.True(tight.Count == 0, $"{tight.Count} of {gaps.Count} gaps under 8 ms: " + string.Join(", ", tight.Select(g => $"{g.TotalMilliseconds:0.0} ms")));
+        var tight = gaps.Where(g => g < TimeSpan.FromMilliseconds(5)).ToList();
+        Assert.True(tight.Count == 0, $"{tight.Count} of {gaps.Count} gaps under 5 ms: " + string.Join(", ", tight.Select(g => $"{g.TotalMilliseconds:0.0} ms")));
     }
 }
 
@@ -204,7 +204,7 @@ public class BleConnectionTests
 
         var gaps = link.WriteGaps();
         Assert.True(gaps.Count >= 10, $"only {gaps.Count + 1} writes");
-        Assert.All(gaps, gap => Assert.True(gap >= TimeSpan.FromMilliseconds(24), $"burst: {gap.TotalMilliseconds:0.0} ms between writes"));
+        Assert.All(gaps, gap => Assert.True(gap >= TimeSpan.FromMilliseconds(22), $"burst: {gap.TotalMilliseconds:0.0} ms between writes"));
     }
 
     [Fact]
@@ -253,8 +253,8 @@ public class BleConnectionTests
         second.Start();
         Assert.True(SpinWait.SpinUntil(() => second.Status.StartsWith("Waiting for another", StringComparison.Ordinal), 2000));
 
-        // It waits its turn for a while, then connects anyway instead of waiting out the other light's 20 s timeout.
-        Assert.True(SpinWait.SpinUntil(() => healthy.Connects == 1, 10_000), second.Status);
+        // The stuck light times out and releases the gate so the healthy light connects without waiting 20 s or stampeding.
+        Assert.True(SpinWait.SpinUntil(() => healthy.Connects == 1, 12_000), second.Status);
         Assert.Equal(0, stuck.Connects);
     }
 

@@ -30,6 +30,7 @@ public sealed class AppHost : IAsyncDisposable
     private AppHost(AppHostOptions options)
     {
         ConfigPath = options.ConfigPath;
+        LogPath = options.LogPath;
         Log = new MemoryLog(2000, options.LogPath);
         Config = ConfigStore.Load(ConfigPath, out var problem);
         ConfigProblem = problem;
@@ -66,6 +67,8 @@ public sealed class AppHost : IAsyncDisposable
     public MemoryLog Log { get; }
 
     public string ConfigPath { get; }
+
+    public string? LogPath { get; }
 
     public AppConfig Config { get; }
 

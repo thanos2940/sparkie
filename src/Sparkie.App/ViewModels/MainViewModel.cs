@@ -25,11 +25,12 @@ public enum AppPage
 }
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
-public sealed partial class MainViewModel : ObservableObject
+public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private const string Source = "App";
     private static readonly TimeSpan ApplyDelay = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan SaveDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan TestUpdateDelay = TimeSpan.FromMilliseconds(80);
 
     /// <summary>Previews and colour strips follow every snapshot (about 30 a second); text changes 4 times a second so it stays readable.</summary>
     private const long StatusIntervalMs = 250;
@@ -37,12 +38,19 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly DispatcherTimer _applyTimer;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _testStatusTimer;
+    private readonly DispatcherTimer _testUpdateTimer;
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private readonly SemaphoreSlim _testGate = new(1, 1);
+    private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
+    private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
     private AppPage _currentPage;
     private bool _isSyncing;
     private bool _isBusy;
+    private bool _stopPending;
+    private bool _disposed;
     private string? _notice;
     private IReadOnlyList<string> _captureFacts = [];
     private string _rateText = string.Empty;
@@ -54,6 +62,10 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _showZones = true;
     private DeviceViewModel? _testingDevice;
     private string? _testDescription;
+    private DeviceViewModel? _calibrationDevice;
+    private ILightOutput? _calibrationOutput;
+    private string? _calibrationKey;
+    private Rgb? _calibrationReferenceColor;
     private bool _isWindowVisible = true;
 
     public MainViewModel(AppHost host)
@@ -65,30 +77,33 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         _applyTimer = new DispatcherTimer { Interval = ApplyDelay };
-        _applyTimer.Tick += (_, _) =>
-        {
-            _applyTimer.Stop();
-            if (IsSyncing)
-            {
-                Host.Engine.UpdateConfig(Host.Config.Clone());
-            }
-        };
+        _applyTimer.Tick += OnApplyTick;
 
         _saveTimer = new DispatcherTimer { Interval = SaveDelay };
-        _saveTimer.Tick += (_, _) => FlushSave();
+        _saveTimer.Tick += OnSaveTick;
 
         _testStatusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _testStatusTimer.Tick += (_, _) => UpdateTestStatus();
+        _testStatusTimer.Tick += OnTestStatusTick;
+
+        _testUpdateTimer = new DispatcherTimer { Interval = TestUpdateDelay };
+        _testUpdateTimer.Tick += OnTestUpdateTick;
 
         Preview = new PreviewState();
         SyncPage = new SyncPageViewModel(this);
         LightsPage = new DevicesPageViewModel(this);
         LayoutPage = new LayoutPageViewModel(this);
         SettingsPage = new SettingsPageViewModel(this);
-        LogPage = new LogPageViewModel(host.Log);
+        LogPage = new LogPageViewModel(host.Log, Path.GetDirectoryName(host.LogPath ?? host.ConfigPath));
 
+        _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                OnLanDeviceSeen(info);
+            }
+        });
         host.Engine.SnapshotReady += OnSnapshot;
-        host.Lan.DeviceDiscovered += info => Dispatcher.UIThread.Post(() => OnLanDeviceSeen(info));
+        host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
         Notice = host.ConfigProblem ?? host.LanProblem;
         CurrentPage = Devices.Count == 0 ? AppPage.Lights : AppPage.Sync;
         RebuildLayers();
@@ -127,6 +142,10 @@ public sealed partial class MainViewModel : ObservableObject
                 OnPropertyChanged(nameof(CurrentPageIndex));
                 OnPropertyChanged(nameof(CurrentPageViewModel));
                 UpdatePreviewDemand();
+                if (IsPreviewPageVisible)
+                {
+                    RebuildLayers();
+                }
             }
         }
     }
@@ -322,39 +341,59 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task StartSyncAsync()
     {
-        if (IsSyncing || IsBusy)
+        if (IsSyncing || IsBusy || _disposed)
         {
             return;
         }
 
-        IsBusy = true;
+        await _syncGate.WaitAsync();
         try
         {
-            await StopTestAsync();
-            Host.Engine.Start(Host.Config.Clone());
-            IsSyncing = true;
-            foreach (var device in Devices)
+            if (IsSyncing || _disposed)
             {
-                device.ClearRuntime(!device.Enabled ? "Turned off in Sparkie"
-                    : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address" : "Starting...");
+                return;
             }
 
-            _lastStatusUpdate = -StatusIntervalMs;
-            UpdateSyncSummary();
-
-            if (!Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)))
+            _stopPending = false;
+            IsBusy = true;
+            try
             {
-                Notice = "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                await StopTestAsync();
+                await StopCalibrationAsync();
+                if (_stopPending || _disposed)
+                {
+                    return;
+                }
+
+                Host.Engine.Start(Host.Config.Clone());
+                IsSyncing = true;
+                foreach (var device in Devices)
+                {
+                    device.ClearRuntime(!device.Enabled ? "Turned off in Sparkie"
+                        : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address" : "Starting...");
+                }
+
+                _lastStatusUpdate = -StatusIntervalMs;
+                UpdateSyncSummary();
+
+                if (!Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)))
+                {
+                    Notice = "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            Host.Log.Error(Source, "Couldn't start sync", ex);
-            Notice = $"Couldn't start sync: {ex.Message}";
+            catch (Exception ex)
+            {
+                Host.Log.Error(Source, "Couldn't start sync", ex);
+                Notice = $"Couldn't start sync: {ex.Message}";
+            }
+            finally
+            {
+                IsBusy = false;
+            }
         }
         finally
         {
-            IsBusy = false;
+            _syncGate.Release();
         }
 
         SyncStateChanged?.Invoke();
@@ -362,35 +401,49 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task StopSyncAsync()
     {
-        if (!IsSyncing || IsBusy)
+        _stopPending = true;
+        if (!IsSyncing && !IsBusy && !Host.Engine.IsRunning)
         {
             return;
         }
 
-        IsBusy = true;
+        await _syncGate.WaitAsync();
         try
         {
-            await Host.Engine.StopAsync();
+            if (!IsSyncing && !Host.Engine.IsRunning)
+            {
+                return;
+            }
+
+            IsBusy = true;
+            try
+            {
+                await Host.Engine.StopAsync();
+            }
+            finally
+            {
+                IsSyncing = false;
+                IsBusy = false;
+                TestingDevice = null;
+                TestDescription = null;
+                CaptureFacts = [];
+                RateText = string.Empty;
+                CaptureError = null;
+                CaptureNotice = null;
+                Preview.Frame = null;
+                Preview.Content = RectN.Full;
+                foreach (var device in Devices)
+                {
+                    device.ClearRuntime("Not syncing");
+                }
+
+                RebuildLayers();
+                UpdateSyncSummary();
+            }
         }
         finally
         {
-            IsSyncing = false;
-            IsBusy = false;
-            TestingDevice = null;
-            TestDescription = null;
-            CaptureFacts = [];
-            RateText = string.Empty;
-            CaptureError = null;
-            CaptureNotice = null;
-            Preview.Frame = null;
-            Preview.Content = RectN.Full;
-            foreach (var device in Devices)
-            {
-                device.ClearRuntime("Not syncing");
-            }
-
-            RebuildLayers();
-            UpdateSyncSummary();
+            _syncGate.Release();
         }
 
         SyncStateChanged?.Invoke();
@@ -399,52 +452,158 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
     public async Task RunTestAsync(DeviceViewModel device, TestPattern pattern)
     {
-        if (IsSyncing && Host.Engine.HasOutputFor(device.Id))
+        await _testGate.WaitAsync();
+        try
         {
-            Host.Engine.SetTestPattern(device.Id, pattern == TestPattern.Off ? null : pattern);
-            if (TestingDevice is { } previous && previous != device)
+            await StopCalibrationCoreAsync();
+
+            if (IsSyncing && Host.Engine.HasOutputFor(device.Id))
             {
-                Host.Engine.SetTestPattern(previous.Id, null);
+                Host.Engine.SetTestPattern(device.Id, pattern == TestPattern.Off ? null : pattern);
+                if (TestingDevice is { } previous && previous != device)
+                {
+                    Host.Engine.SetTestPattern(previous.Id, null);
+                }
+
+                TestingDevice = pattern == TestPattern.Off ? null : device;
+                TestDescription = pattern == TestPattern.Off ? null : Describe(pattern);
+                return;
             }
 
-            TestingDevice = pattern == TestPattern.Off ? null : device;
-            TestDescription = pattern == TestPattern.Off ? null : Describe(pattern);
-            return;
-        }
+            if (pattern == TestPattern.Off)
+            {
+                await StopTestCoreAsync();
+                return;
+            }
 
-        if (pattern == TestPattern.Off)
+            if (string.IsNullOrWhiteSpace(device.Address))
+            {
+                device.ApplyRuntime(OutputState.Unavailable, "Enter the light's address first.");
+                return;
+            }
+
+            if (IsSyncing && !device.Enabled)
+            {
+                device.ApplyRuntime(OutputState.Unavailable, "Turn the light on in Sparkie (or stop sync) to test it.");
+                return;
+            }
+
+            if (TestingDevice is { } other && other != device)
+            {
+                other.ClearRuntime(IsSyncing ? other.StatusText : "Not syncing");
+            }
+
+            try
+            {
+                await Host.Tests.RunAsync(device.Model.Clone(), pattern);
+                TestingDevice = device;
+                TestDescription = Describe(pattern);
+                _testStatusTimer.Start();
+                UpdateTestStatus();
+            }
+            catch (Exception ex)
+            {
+                Host.Log.Error(Source, $"Couldn't run test pattern on {device.Title}", ex);
+                device.ApplyRuntime(OutputState.Unavailable, $"Test failed: {ex.Message}");
+            }
+        }
+        finally
         {
-            await StopTestAsync();
-            return;
+            _testGate.Release();
         }
-
-        if (string.IsNullOrWhiteSpace(device.Address))
-        {
-            device.ApplyRuntime(OutputState.Unavailable, "Enter the light's address first.");
-            return;
-        }
-
-        if (IsSyncing && !device.Enabled)
-        {
-            device.ApplyRuntime(OutputState.Unavailable, "Turn the light on in Sparkie (or stop sync) to test it.");
-            return;
-        }
-
-        if (TestingDevice is { } other && other != device)
-        {
-            other.ClearRuntime(IsSyncing ? other.StatusText : "Not syncing");
-        }
-
-        await Host.Tests.RunAsync(device.Model.Clone(), pattern);
-        TestingDevice = device;
-        TestDescription = Describe(pattern);
-        _testStatusTimer.Start();
-        UpdateTestStatus();
     }
 
     public async Task StopTestAsync()
     {
-        _testStatusTimer.Stop();
+        await _testGate.WaitAsync();
+        try
+        {
+            await StopTestCoreAsync();
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Drives a single light with a calibrated solid reference colour during Guided Calibration.
+    /// Applies global <see cref="ColorSettings"/> and the light's <see cref="DeviceConfig.ColorAdjust"/> live.
+    /// </summary>
+    public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor)
+    {
+        if (IsSyncing)
+        {
+            await StopSyncAsync();
+        }
+
+        await _testGate.WaitAsync();
+        try
+        {
+            await StopTestCoreAsync();
+            _calibrationDevice = device;
+            _calibrationReferenceColor = referenceColor;
+
+            if (string.IsNullOrWhiteSpace(device.Address))
+            {
+                await DisposeCalibrationOutputAsync();
+                device.ApplyRuntime(OutputState.Unavailable, "Enter the light's address first.");
+                return;
+            }
+
+            var key = device.Id + "|" + LightOutputFactory.ConnectionKey(device.Model);
+            try
+            {
+                if (_calibrationOutput is null || _calibrationKey != key)
+                {
+                    await DisposeCalibrationOutputAsync();
+                    var output = Host.Factory.Create(device.Model.Clone());
+                    output.Start();
+                    _calibrationOutput = output;
+                    _calibrationKey = key;
+                }
+                else
+                {
+                    _calibrationOutput.UpdateSettings(device.Model.Clone());
+                }
+
+                SubmitCalibrationColor(device, referenceColor);
+                _testStatusTimer.Start();
+                UpdateTestStatus();
+            }
+            catch (Exception ex)
+            {
+                Host.Log.Error(Source, $"Couldn't start calibration output on {device.Title}", ex);
+                device.ApplyRuntime(OutputState.Unavailable, $"Calibration output failed: {ex.Message}");
+            }
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
+    public async Task StopCalibrationAsync()
+    {
+        await _testGate.WaitAsync();
+        try
+        {
+            await StopCalibrationCoreAsync();
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
+    private async Task StopTestCoreAsync()
+    {
+        _testUpdateTimer.Stop();
+        if (_calibrationOutput is null)
+        {
+            _testStatusTimer.Stop();
+        }
+
         if (IsSyncing && TestingDevice is { } device)
         {
             Host.Engine.SetTestPattern(device.Id, null);
@@ -458,6 +617,58 @@ public sealed partial class MainViewModel : ObservableObject
 
         TestingDevice = null;
         TestDescription = null;
+    }
+
+    private async Task StopCalibrationCoreAsync()
+    {
+        var previous = _calibrationDevice;
+        _calibrationDevice = null;
+        _calibrationReferenceColor = null;
+        await DisposeCalibrationOutputAsync();
+        if (TestingDevice is null)
+        {
+            _testStatusTimer.Stop();
+        }
+
+        if (previous is not null && !IsSyncing)
+        {
+            previous.ClearRuntime("Not syncing");
+        }
+    }
+
+    private async Task DisposeCalibrationOutputAsync()
+    {
+        var output = _calibrationOutput;
+        _calibrationOutput = null;
+        _calibrationKey = null;
+        if (output is not null)
+        {
+            try
+            {
+                await output.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                Host.Log.Warn(Source, "Error stopping calibration output", ex);
+            }
+        }
+    }
+
+    private void SubmitCalibrationColor(DeviceViewModel device, Rgb referenceColor)
+    {
+        if (_calibrationOutput is not { } output)
+        {
+            return;
+        }
+
+        ReadOnlySpan<Rgb> input = [referenceColor];
+        Span<Rgb> processed = stackalloc Rgb[1];
+        _calibrationProcessor.Reset();
+        _calibrationProcessor.Process(input, processed, Host.Config.Color, device.Model.ColorAdjust, 0);
+
+        var buffer = new Rgb[device.Model.EffectiveSegmentCount];
+        Array.Fill(buffer, processed[0]);
+        output.Submit(buffer);
     }
 
     public DeviceViewModel AddDevice(DeviceConfig device)
@@ -476,6 +687,11 @@ public sealed partial class MainViewModel : ObservableObject
             await StopTestAsync();
         }
 
+        if (_calibrationDevice == device)
+        {
+            await StopCalibrationAsync();
+        }
+
         Host.Config.Devices.Remove(device.Model);
         Devices.Remove(device);
         ConfigChanged();
@@ -484,10 +700,20 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Call after any settings edit: applies it to the running sync shortly and saves.</summary>
     public void ConfigChanged()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         _applyTimer.Stop();
         _applyTimer.Start();
         _saveTimer.Stop();
         _saveTimer.Start();
+        if (_calibrationDevice is { } calDev && _calibrationReferenceColor is { } refColor)
+        {
+            SubmitCalibrationColor(calDev, refColor);
+        }
+
         RebuildLayers();
     }
 
@@ -495,6 +721,35 @@ public sealed partial class MainViewModel : ObservableObject
     {
         _saveTimer.Stop();
         Host.SaveConfig();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _applyTimer.Stop();
+        _applyTimer.Tick -= OnApplyTick;
+        _saveTimer.Stop();
+        _saveTimer.Tick -= OnSaveTick;
+        _testStatusTimer.Stop();
+        _testStatusTimer.Tick -= OnTestStatusTick;
+        _testUpdateTimer.Stop();
+        _testUpdateTimer.Tick -= OnTestUpdateTick;
+        Host.Engine.SnapshotReady -= OnSnapshot;
+        Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
+        LightsPage.Dispose();
+        LogPage.Dispose();
+        if (_calibrationOutput is { } calOutput)
+        {
+            _calibrationOutput = null;
+            _calibrationDevice = null;
+            _calibrationReferenceColor = null;
+            _ = calOutput.DisposeAsync();
+        }
     }
 
     /// <summary>Colours to draw for a light's zones, matched to segments (single-colour lights repeat one colour).</summary>
@@ -600,28 +855,94 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    private void OnApplyTick(object? sender, EventArgs e)
+    {
+        _applyTimer.Stop();
+        if (IsSyncing && !_disposed)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+        }
+    }
+
+    private void OnSaveTick(object? sender, EventArgs e)
+    {
+        if (!_disposed)
+        {
+            FlushSave();
+        }
+    }
+
+    private void OnTestStatusTick(object? sender, EventArgs e) => UpdateTestStatus();
+
+    private void OnTestUpdateTick(object? sender, EventArgs e)
+    {
+        _testUpdateTimer.Stop();
+        if (!_disposed && TestingDevice is { } device && !IsSyncing)
+        {
+            _ = RefreshActiveTestAsync(device);
+        }
+    }
+
+    private async Task RefreshActiveTestAsync(DeviceViewModel device)
+    {
+        await _testGate.WaitAsync();
+        try
+        {
+            if (_disposed || TestingDevice != device || IsSyncing)
+            {
+                return;
+            }
+
+            await Host.Tests.RunAsync(device.Model.Clone(), Host.Tests.Pattern);
+        }
+        catch (Exception ex)
+        {
+            Host.Log.Error(Source, $"Couldn't update active test on {device.Title}", ex);
+            device.ApplyRuntime(OutputState.Unavailable, $"Test failed: {ex.Message}");
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
     private void OnDeviceChanged(DeviceViewModel device)
     {
         _zones.Remove(device.Id);
         ConfigChanged();
         if (TestingDevice == device && !IsSyncing)
         {
-            _ = Host.Tests.RunAsync(device.Model.Clone(), Host.Tests.Pattern);
+            _testUpdateTimer.Stop();
+            _testUpdateTimer.Start();
         }
     }
 
     private void UpdateTestStatus()
     {
-        if (IsSyncing || TestingDevice is not { } device || Host.Tests.Output is not { } output)
+        if (IsSyncing)
         {
             return;
         }
 
-        device.ApplyRuntime(output.State, output.Status);
+        if (TestingDevice is { } device && Host.Tests.Output is { } output)
+        {
+            device.ApplyRuntime(output.State, output.Status);
+            return;
+        }
+
+        if (_calibrationDevice is { } calDevice && _calibrationOutput is { } calOutput)
+        {
+            calDevice.ApplyRuntime(calOutput.State, calOutput.Status);
+        }
     }
 
     private void OnSnapshot(EngineSnapshot snapshot)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         Volatile.Write(ref _latest, snapshot);
         if (Interlocked.Exchange(ref _snapshotPosted, 1) == 0)
         {
@@ -633,7 +954,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         Interlocked.Exchange(ref _snapshotPosted, 0);
         var snapshot = Interlocked.Exchange(ref _latest, null);
-        if (snapshot is null || !IsSyncing)
+        if (snapshot is null || !IsSyncing || _disposed)
         {
             return;
         }
@@ -645,6 +966,12 @@ public sealed partial class MainViewModel : ObservableObject
             _lastStatusUpdate = now;
         }
 
+        var showPreview = IsPreviewPageVisible;
+        if (!statusDue && !showPreview)
+        {
+            return;
+        }
+
         var byId = snapshot.Devices.ToDictionary(d => d.DeviceId);
         foreach (var device in Devices)
         {
@@ -652,9 +979,9 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 if (statusDue)
                 {
-                    device.ApplyRuntime(state);
+                    device.ApplyRuntime(state, updateColors: showPreview);
                 }
-                else
+                else if (showPreview)
                 {
                     device.ApplyColors(state.Colors);
                 }
@@ -677,7 +1004,7 @@ public sealed partial class MainViewModel : ObservableObject
             UpdateSyncSummary();
         }
 
-        if (IsWindowVisible)
+        if (showPreview)
         {
             // Frames only come while a preview is on screen; keep the last one rather than blanking it.
             if (snapshot.Frame is not null || snapshot.CaptureError is not null)
@@ -715,9 +1042,11 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(SyncSummary));
     }
 
+    private bool IsPreviewPageVisible => IsWindowVisible && CurrentPage is AppPage.Sync or AppPage.Layout;
+
     /// <summary>Screen copies are only made for the pages that show them (Sync and Layout) while the window is open.</summary>
     private void UpdatePreviewDemand() =>
-        Host.Engine.PreviewFrames = IsWindowVisible && CurrentPage is AppPage.Sync or AppPage.Layout;
+        Host.Engine.PreviewFrames = IsPreviewPageVisible;
 
     private void RebuildLayers(IReadOnlyDictionary<string, DeviceSnapshot>? runtime = null)
     {

@@ -34,6 +34,8 @@ public static partial class ModelCatalog
             "Single colour; needs ~700 ms after enabling razer mode (OpenRGB).", 700),
         ["H6199"] = new("H6199", "DreamView T1 TV Backlight", 15, LanStreamMode.Razer, BleStreamMode.Segments,
             "Bluetooth uses the segment colour command (Beshelmek/govee_ble_lights)."),
+        ["H617C"] = new("H617C", "RGBIC LED Strip (10m)", 15, null, BleStreamMode.Segments,
+            "Bluetooth-only 15-segment RGBIC strip."),
         ["H6053"] = new("H6053", "RGBIC strip", 15, null, BleStreamMode.Segments, "Segmented Bluetooth model (Beshelmek)."),
         ["H6072"] = new("H6072", "RGBICWW Floor Lamp", 15, LanStreamMode.Razer, BleStreamMode.Segments, "Segmented Bluetooth model (Beshelmek)."),
         ["H6102"] = new("H6102", "RGBIC strip", 15, null, BleStreamMode.Segments, "Segmented Bluetooth model (Beshelmek)."),
@@ -95,6 +97,6 @@ public static partial class ModelCatalog
         device.RazerStartDelayMs = info.RazerStartDelayMs;
     }
 
-    [GeneratedRegex(@"H[0-9A-F]{4}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"H[0-9][0-9A-Z]{3,4}(?![0-9A-Z])", RegexOptions.IgnoreCase)]
     private static partial Regex SkuPattern();
 }

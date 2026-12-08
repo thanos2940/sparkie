@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -48,10 +49,15 @@ public sealed class GoveeLanClient : IDisposable
     private readonly ConcurrentDictionary<IPAddress, DatagramPacer> _pacers = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly object _startGate = new();
+    private readonly object _scanGate = new();
     private Socket? _command;
     private Socket? _listen;
     private long _nextWaiterId;
+    private long _lastCoalescedScan;
+    private int _scanCount;
     private bool _started;
+    private bool _networkSubscribed;
+    private volatile bool _disposed;
     private volatile IPAddress[] _extraScanTargets = [];
 
     public GoveeLanClient(ILog log, GoveeLanOptions? options = null)
@@ -80,10 +86,13 @@ public sealed class GoveeLanClient : IDisposable
         set => _extraScanTargets = [.. value ?? []];
     }
 
+    internal int ScanCount => Volatile.Read(ref _scanCount);
+
     public void Start()
     {
         lock (_startGate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_started)
             {
                 return;
@@ -101,39 +110,41 @@ public sealed class GoveeLanClient : IDisposable
                 listen.ExclusiveAddressUse = false;
                 listen.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
-                var joined = 0;
-                foreach (var (address, _) in LocalInterfaces())
-                {
-                    try
-                    {
-                        listen.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(GoveeLan.MulticastGroup, address));
-                        joined++;
-                    }
-                    catch (SocketException)
-                    {
-                        // Adapter without multicast support (VPNs, some virtual adapters).
-                    }
-                }
-
-                if (joined == 0)
-                {
-                    try
-                    {
-                        listen.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(GoveeLan.MulticastGroup));
-                    }
-                    catch (SocketException)
-                    {
-                    }
-                }
+                JoinMulticastGroups(listen);
 
                 _listen = listen;
                 _ = ReceiveLoopAsync(listen, _cts.Token);
+                NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+                _networkSubscribed = true;
             }
             catch (SocketException ex)
             {
                 _log.Warn(Source, $"Could not listen on UDP {_options.ListenPort}; is Govee Desktop or another Govee tool running? " +
                     "Discovery may miss lights, but lights added by IP still work.", ex);
             }
+        }
+    }
+
+    /// <summary>Re-joins the Govee multicast group on all active adapters (e.g. after Wi-Fi reconnect or sleep/resume).</summary>
+    public void RefreshMulticast()
+    {
+        Socket? listen;
+        lock (_startGate)
+        {
+            if (_disposed || _listen is null)
+            {
+                return;
+            }
+
+            listen = _listen;
+        }
+
+        try
+        {
+            JoinMulticastGroups(listen);
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -144,6 +155,7 @@ public sealed class GoveeLanClient : IDisposable
     public void Scan(IEnumerable<IPAddress>? directTargets = null)
     {
         Start();
+        Interlocked.Increment(ref _scanCount);
         var scan = GoveeLan.Scan();
         foreach (var (address, broadcast) in LocalInterfaces())
         {
@@ -220,7 +232,7 @@ public sealed class GoveeLanClient : IDisposable
                 info => string.Equals(info.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase),
                 _ =>
                 {
-                    Scan();
+                    ScanCoalesced(TimeSpan.FromMilliseconds(900));
                     return ValueTask.CompletedTask;
                 },
                 timeout,
@@ -253,9 +265,45 @@ public sealed class GoveeLanClient : IDisposable
 
     public void Dispose()
     {
-        _cts.Cancel();
-        _command?.Dispose();
-        _listen?.Dispose();
+        lock (_startGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (_networkSubscribed)
+            {
+                NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+                _networkSubscribed = false;
+            }
+
+            _cts.Cancel();
+            _command?.Dispose();
+            _command = null;
+            _listen?.Dispose();
+            _listen = null;
+        }
+
+        foreach (var (_, waiter) in _waiters)
+        {
+            waiter.Completion.TrySetCanceled();
+        }
+
+        _waiters.Clear();
+        foreach (var (_, waiter) in _scanWaiters)
+        {
+            waiter.Completion.TrySetCanceled();
+        }
+
+        _scanWaiters.Clear();
+        foreach (var (_, pacer) in _pacers)
+        {
+            pacer.Dispose();
+        }
+
+        _pacers.Clear();
         _cts.Dispose();
     }
 
@@ -341,6 +389,14 @@ public sealed class GoveeLanClient : IDisposable
         {
             return null;
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
         finally
         {
             _waiters.TryRemove(id, out _);
@@ -375,6 +431,10 @@ public sealed class GoveeLanClient : IDisposable
         {
             return null;
         }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
         finally
         {
             _scanWaiters.TryRemove(id, out _);
@@ -399,10 +459,21 @@ public sealed class GoveeLanClient : IDisposable
 
     private bool TrySend(IPAddress address, int port, byte[] payload)
     {
+        if (_disposed)
+        {
+            return false;
+        }
+
         Start();
+        var command = _command;
+        if (command is null)
+        {
+            return false;
+        }
+
         try
         {
-            _command!.SendTo(payload, new IPEndPoint(address, port));
+            command.SendTo(payload, new IPEndPoint(address, port));
             return true;
         }
         catch (SocketException ex)
@@ -413,6 +484,52 @@ public sealed class GoveeLanClient : IDisposable
         catch (ObjectDisposedException)
         {
             return false;
+        }
+    }
+
+    private void ScanCoalesced(TimeSpan minInterval)
+    {
+        lock (_scanGate)
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (_lastCoalescedScan != 0 && Stopwatch.GetElapsedTime(_lastCoalescedScan, now) < minInterval)
+            {
+                return;
+            }
+
+            _lastCoalescedScan = now;
+        }
+
+        Scan();
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) => RefreshMulticast();
+
+    private static void JoinMulticastGroups(Socket listen)
+    {
+        var joined = 0;
+        foreach (var (address, _) in LocalInterfaces())
+        {
+            try
+            {
+                listen.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(GoveeLan.MulticastGroup, address));
+                joined++;
+            }
+            catch (SocketException)
+            {
+                // Adapter without multicast support (VPNs, some virtual adapters) or already joined.
+            }
+        }
+
+        if (joined == 0)
+        {
+            try
+            {
+                listen.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(GoveeLan.MulticastGroup));
+            }
+            catch (SocketException)
+            {
+            }
         }
     }
 
@@ -463,8 +580,21 @@ public sealed class GoveeLanClient : IDisposable
             }
             catch (SocketException ex)
             {
+                if (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 _log.Debug(Source, $"Receive failed: {ex.SocketErrorCode}");
-                await Task.Delay(200, CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(200, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
                 continue;
             }
 

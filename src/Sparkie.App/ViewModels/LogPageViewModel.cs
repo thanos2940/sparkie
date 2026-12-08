@@ -25,24 +25,29 @@ public sealed record LogLine(string Time, string Level, string Source, string Me
 }
 
 /// <summary>Recent log messages; entries arrive from any thread and are added in batches.</summary>
-public sealed partial class LogPageViewModel : ObservableObject
+public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 {
     private const int MaxLines = 1500;
 
     private readonly MemoryLog _log;
     private readonly ConcurrentQueue<LogEntry> _incoming = new();
     private readonly DispatcherTimer _flush;
+    private readonly string _logFolder;
+    private bool _disposed;
 
-    public LogPageViewModel(MemoryLog log)
+    public LogPageViewModel(MemoryLog log, string? logFolder = null)
     {
         _log = log;
+        _logFolder = !string.IsNullOrWhiteSpace(logFolder)
+            ? logFolder
+            : Path.GetDirectoryName(Sparkie.Core.Config.ConfigStore.DefaultPath) ?? string.Empty;
         foreach (var entry in log.Snapshot().TakeLast(MaxLines))
         {
             Lines.Add(LogLine.From(entry));
         }
 
         _flush = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-        _flush.Tick += (_, _) => Flush();
+        _flush.Tick += OnFlushTick;
         _flush.Start();
         log.EntryAdded += _incoming.Enqueue;
     }
@@ -59,7 +64,7 @@ public sealed partial class LogPageViewModel : ObservableObject
         }
     }
 
-    public string LogFolder => Path.GetDirectoryName(Sparkie.Core.Config.ConfigStore.DefaultPath) ?? string.Empty;
+    public string LogFolder => _logFolder;
 
     public string AllText() => string.Join(Environment.NewLine, Lines);
 
@@ -68,6 +73,21 @@ public sealed partial class LogPageViewModel : ObservableObject
 
     [RelayCommand]
     private void OpenFolder() => ShellLauncher.Open(LogFolder);
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _flush.Stop();
+        _flush.Tick -= OnFlushTick;
+        _log.EntryAdded -= _incoming.Enqueue;
+    }
+
+    private void OnFlushTick(object? sender, EventArgs e) => Flush();
 
     internal void Flush()
     {

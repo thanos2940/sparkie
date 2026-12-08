@@ -1,0 +1,161 @@
+using System.Collections.ObjectModel;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Color;
+
+namespace Sparkie.App.ViewModels;
+
+/// <summary>One clickable reference colour swatch pill within a guided calibration step.</summary>
+public sealed class CalibrationSwatchViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public CalibrationSwatchViewModel(CalibrationSwatch model, Action<CalibrationSwatchViewModel> select)
+    {
+        Model = model;
+        SwatchBrush = new ImmutableSolidColorBrush(Color.FromRgb(model.Color.R, model.Color.G, model.Color.B));
+        SelectCommand = new RelayCommand(() => select(this));
+    }
+
+    public CalibrationSwatch Model { get; }
+
+    public string Label => Model.Label;
+
+    public Rgb Rgb => Model.Color;
+
+    public IBrush SwatchBrush { get; }
+
+    public IRelayCommand SelectCommand { get; }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
+
+/// <summary>
+/// Inline 5-step guided per-light colour calibration flow backed by <see cref="CalibrationPresets.Steps"/>.
+/// Drives the selected light live with each step's reference colour through the colour pipeline so tuning
+/// Colour Temperature, Brightness, Gamma, and R/G/B gains is immediately visible on the wall.
+/// </summary>
+public sealed partial class GuidedCalibrationViewModel : ObservableObject
+{
+    private readonly MainViewModel _main;
+    private readonly Func<Task> _onDone;
+    private int _stepIndex;
+    private CalibrationSwatchViewModel _selectedSwatch;
+
+    public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<Task> onDone)
+    {
+        _main = main;
+        Device = device;
+        _onDone = onDone;
+        _selectedSwatch = BuildSwatches(0);
+    }
+
+    public DeviceViewModel Device { get; }
+
+    public ObservableCollection<CalibrationSwatchViewModel> Swatches { get; } = [];
+
+    public int StepIndex
+    {
+        get => _stepIndex;
+        private set
+        {
+            if (SetProperty(ref _stepIndex, value))
+            {
+                OnPropertyChanged(nameof(CurrentStep));
+                OnPropertyChanged(nameof(StepHeader));
+                OnPropertyChanged(nameof(Guidance));
+                OnPropertyChanged(nameof(TargetControlHint));
+                OnPropertyChanged(nameof(CanGoPrevious));
+                OnPropertyChanged(nameof(CanGoNext));
+            }
+        }
+    }
+
+    public CalibrationStep CurrentStep => CalibrationPresets.Steps[StepIndex];
+
+    public string StepHeader => $"Step {CurrentStep.StepNumber} of {CalibrationPresets.Steps.Count}: {CurrentStep.Title}";
+
+    public string Guidance => CurrentStep.Guidance;
+
+    public string TargetControlHint => CurrentStep.TargetControlHint;
+
+    public bool HasMultipleSwatches => Swatches.Count > 1;
+
+    public bool CanGoPrevious => StepIndex > 0;
+
+    public bool CanGoNext => StepIndex < CalibrationPresets.Steps.Count - 1;
+
+    public CalibrationSwatchViewModel SelectedSwatch
+    {
+        get => _selectedSwatch;
+        private set
+        {
+            if (SetProperty(ref _selectedSwatch, value))
+            {
+                OnPropertyChanged(nameof(ReferenceSwatchBrush));
+                OnPropertyChanged(nameof(ReferenceSwatchLabel));
+                OnPropertyChanged(nameof(ReferenceSwatchHex));
+            }
+        }
+    }
+
+    public IBrush ReferenceSwatchBrush => SelectedSwatch.SwatchBrush;
+
+    public string ReferenceSwatchLabel => SelectedSwatch.Label;
+
+    public string ReferenceSwatchHex => $"#{SelectedSwatch.Rgb.R:X2}{SelectedSwatch.Rgb.G:X2}{SelectedSwatch.Rgb.B:X2}";
+
+    public Task StartAsync() => _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb);
+
+    [RelayCommand]
+    public Task PreviousStepAsync() => StepIndex > 0 ? GoToStepAsync(StepIndex - 1) : Task.CompletedTask;
+
+    [RelayCommand]
+    public Task NextStepAsync() => StepIndex < CalibrationPresets.Steps.Count - 1 ? GoToStepAsync(StepIndex + 1) : Task.CompletedTask;
+
+    [RelayCommand]
+    public void ResetToDefaults() => Device.ResetColorCalibration();
+
+    [RelayCommand]
+    public Task DoneAsync() => _onDone();
+
+    public Task GoToStepAsync(int index)
+    {
+        var clamped = Math.Clamp(index, 0, CalibrationPresets.Steps.Count - 1);
+        StepIndex = clamped;
+        SelectedSwatch = BuildSwatches(clamped);
+        return _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb);
+    }
+
+    private CalibrationSwatchViewModel BuildSwatches(int stepIndex)
+    {
+        Swatches.Clear();
+        var step = CalibrationPresets.Steps[stepIndex];
+        foreach (var swatch in step.Swatches)
+        {
+            Swatches.Add(new CalibrationSwatchViewModel(swatch, OnSwatchSelected));
+        }
+
+        var first = Swatches[0];
+        first.IsSelected = true;
+        OnPropertyChanged(nameof(HasMultipleSwatches));
+        return first;
+    }
+
+    private void OnSwatchSelected(CalibrationSwatchViewModel swatch)
+    {
+        foreach (var item in Swatches)
+        {
+            item.IsSelected = ReferenceEquals(item, swatch);
+        }
+
+        SelectedSwatch = swatch;
+        _ = _main.RunCalibrationColorAsync(Device, swatch.Rgb);
+    }
+}

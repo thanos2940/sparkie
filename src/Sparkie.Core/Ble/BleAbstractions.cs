@@ -26,6 +26,8 @@ public interface IBleLink : IAsyncDisposable
 public interface IBleLinkFactory
 {
     IBleLink Create(string address);
+
+    IBleLink Create(string address, bool highThroughput) => Create(address);
 }
 
 public sealed record BleAdvertisement(string Address, string Name, short Rssi, string? Sku, bool LooksLikeGovee);

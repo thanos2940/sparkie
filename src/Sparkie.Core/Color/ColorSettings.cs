@@ -12,11 +12,17 @@ public sealed class ColorSettings
     /// <summary>Global brightness multiplier, 0..1.</summary>
     public double Brightness { get; set; } = 1.0;
 
-    /// <summary>Zones whose brightest channel is below this (0..255) are treated as black.</summary>
+    /// <summary>Zones whose brightest channel is below this (0..255) are treated as black, with a soft-knee ramp above it.</summary>
     public int BlackThreshold { get; set; } = 10;
 
-    /// <summary>Exponential smoothing time constant in milliseconds; 0 disables smoothing.</summary>
+    /// <summary>Optional minimum ambient backlight floor (0.0..0.25); 0 turns black zones completely off.</summary>
+    public float MinBrightness { get; set; } = 0.0f;
+
+    /// <summary>Smoothing time constant in milliseconds; 0 disables smoothing.</summary>
     public double SmoothingMs { get; set; } = 90;
+
+    /// <summary>When true, uses a vector-coupled One-Euro adaptive filter; when false, uses fixed-tau EMA.</summary>
+    public bool AdaptiveSmoothing { get; set; } = true;
 
     /// <summary>Changes larger than this (0..255, max channel) skip smoothing so cuts and flashes stay snappy.</summary>
     public int FastChangeThreshold { get; set; } = 110;

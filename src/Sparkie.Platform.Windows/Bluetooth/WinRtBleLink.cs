@@ -20,10 +20,10 @@ namespace Sparkie.Platform.Windows.Bluetooth;
 internal sealed class WinRtBleLink : IBleLink
 {
     private const string Source = "Bluetooth";
-    private static readonly TimeSpan AdvertisementWait = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan AdvertisementWait = TimeSpan.FromSeconds(5);
 
     /// <summary>How long Windows may take to bring the connection up once the session asks for it.</summary>
-    private static readonly TimeSpan SessionActiveTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SessionActiveTimeout = TimeSpan.FromSeconds(6);
 
     /// <summary>A weak link can drop a moment after connecting (homebridge-govee checks after 500 ms); check before streaming.</summary>
     private static readonly TimeSpan SettleTime = TimeSpan.FromMilliseconds(300);
@@ -40,6 +40,7 @@ internal sealed class WinRtBleLink : IBleLink
     private static int s_fastLinks;
 
     private readonly ILog _log;
+    private readonly bool _preferHighThroughput;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private BluetoothLEDevice? _device;
     private GattSession? _session;
@@ -56,15 +57,35 @@ internal sealed class WinRtBleLink : IBleLink
     private int _disconnectRaised;
     private bool _disposed;
 
-    public WinRtBleLink(string address, ILog log)
+    public WinRtBleLink(string address, ILog log, bool preferHighThroughput = false)
     {
         Address = address;
         _log = log;
+        _preferHighThroughput = preferHighThroughput;
     }
 
     public string Address { get; }
 
-    public int MaxWriteLength => _session is { } session ? Math.Max(20, session.MaxPduSize - 3) : 20;
+    public int MaxWriteLength
+    {
+        get
+        {
+            var session = _session;
+            if (session is null || _disposed)
+            {
+                return 20;
+            }
+
+            try
+            {
+                return Math.Max(20, session.MaxPduSize - 3);
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or COMException or InvalidOperationException)
+            {
+                return 20;
+            }
+        }
+    }
 
     public event Action<byte[]>? Notification;
 
@@ -125,6 +146,8 @@ internal sealed class WinRtBleLink : IBleLink
         var fresh = !maintained || NeedsFreshServices.ContainsKey(address);
         BluetoothCacheMode cacheMode;
         (_service, cacheMode) = await FindServiceAsync(_device, fresh, ct).ConfigureAwait(false);
+        _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached;
+
         _write = await FindCharacteristicAsync(_service, GoveeBle.WriteCharacteristicUuid, cacheMode, ct).ConfigureAwait(false)
             ?? throw new IOException("The light has no Govee write characteristic.");
         _notify = await FindCharacteristicAsync(_service, GoveeBle.NotifyCharacteristicUuid, cacheMode, ct).ConfigureAwait(false);
@@ -140,8 +163,6 @@ internal sealed class WinRtBleLink : IBleLink
             await WaitForActiveSessionAsync(_session, ct).ConfigureAwait(false);
         }
 
-        _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached;
-
         if (_notify is not null)
         {
             await SubscribeAsync(_notify, ct).ConfigureAwait(false);
@@ -150,12 +171,12 @@ internal sealed class WinRtBleLink : IBleLink
         RequestFastConnection();
 
         await Task.Delay(SettleTime, ct).ConfigureAwait(false);
+        _connected = true;
         if (_device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
         {
+            _connected = false;
             throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
         }
-
-        _connected = true;
         if (cacheMode == BluetoothCacheMode.Uncached)
         {
             NeedsFreshServices.TryRemove(address, out _);
@@ -248,7 +269,7 @@ internal sealed class WinRtBleLink : IBleLink
 
     private static async Task<BluetoothAddressType?> WaitForAdvertisementAsync(ulong address, TimeSpan timeout, CancellationToken ct)
     {
-        var found = new TaskCompletionSource<BluetoothAddressType>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var found = new TaskCompletionSource<BluetoothAddressType?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
         void OnReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
         {
@@ -258,7 +279,20 @@ internal sealed class WinRtBleLink : IBleLink
             }
         }
 
+        void OnStopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args)
+        {
+            if (args.Error != BluetoothError.Success)
+            {
+                found.TrySetException(new IOException($"Bluetooth scan stopped ({args.Error}). Check that Bluetooth is turned on."));
+            }
+            else
+            {
+                found.TrySetResult(null);
+            }
+        }
+
         watcher.Received += OnReceived;
+        watcher.Stopped += OnStopped;
         try
         {
             watcher.Start();
@@ -271,6 +305,7 @@ internal sealed class WinRtBleLink : IBleLink
         finally
         {
             watcher.Received -= OnReceived;
+            watcher.Stopped -= OnStopped;
             TryRun(watcher.Stop);
         }
     }
@@ -365,14 +400,17 @@ internal sealed class WinRtBleLink : IBleLink
         var status = await characteristic.WriteClientCharacteristicConfigurationDescriptorAsync(value).AsTask(ct).ConfigureAwait(false);
         if (status != GattCommunicationStatus.Success)
         {
-            _log.Warn(Source, $"{Address}: couldn't subscribe to notifications ({status}); encrypted lights won't connect.");
+            characteristic.ValueChanged -= OnValueChanged;
+            _log.Warn(Source, $"{Address}: couldn't subscribe to notifications ({status}); retrying with fresh GATT services.");
+            throw new IOException(DescribeFailure("Notification subscribe", status, null));
         }
     }
 
     private void RequestFastConnection()
     {
         // Windows 11 lets apps ask for a short connection interval, so more writes get through each second.
-        if (_device is null || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        // Reserve the limited high-throughput slots for multi-segment strips rather than single-colour bulbs.
+        if (_device is null || !_preferHighThroughput || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
             return;
         }

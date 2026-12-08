@@ -198,7 +198,7 @@ public static partial class GoveeNameMatcher
     }
 
     /// <summary>Names Govee lights advertise over Bluetooth: ihoment_H6008_E14F, Govee_H617C_6B18, GBK_H6127_1A2B.</summary>
-    [GeneratedRegex(@"^(ihoment|govee|gbk|minger|gvh)[_ -]?h?[0-9a-f]{4,5}[_ -](?<tail>[0-9a-f]{4})$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(ihoment|govee|gbk|minger|gvh)[_ -]?h?[0-9][0-9a-z]{3,4}[_ -](?<tail>[0-9a-f]{4})$", RegexOptions.IgnoreCase)]
     private static partial Regex BluetoothName();
 
     /// <summary>Names Sparkie gives lights added by hand.</summary>

@@ -50,7 +50,7 @@
             <TextBlock Classes="h2" Text="Colour" VerticalAlignment="Center" />
             <Button Grid.Column="1" Content="Reset" Command="{Binding ResetColorCommand}" />
           </Grid>
-          <Grid ColumnDefinitions="170,*,64" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
+          <Grid ColumnDefinitions="170,*,64" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
             <TextBlock Grid.Row="0" Text="Saturation" VerticalAlignment="Center" />
             <Slider Grid.Row="0" Grid.Column="1" Minimum="0.5" Maximum="2" Value="{Binding Saturation}" />
             <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Saturation, Converter={x:Static c:Converters.Decimal2}}" />
@@ -63,14 +63,20 @@
             <TextBlock Grid.Row="3" Text="Black level" VerticalAlignment="Center" />
             <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" />
             <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding BlackThreshold, Converter={x:Static c:Converters.Whole}}" />
-            <TextBlock Grid.Row="4" Text="Smoothing" VerticalAlignment="Center" />
-            <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="500" Value="{Binding SmoothingMs}" />
-            <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
-            <TextBlock Grid.Row="5" Text="Snap on scene change" VerticalAlignment="Center" />
-            <Slider Grid.Row="5" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" />
-            <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
+            <TextBlock Grid.Row="4" Text="Minimum brightness" VerticalAlignment="Center" />
+            <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" />
+            <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+            <TextBlock Grid.Row="5" Text="Smoothing" VerticalAlignment="Center" />
+            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="500" Value="{Binding SmoothingMs}" />
+            <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
+            <TextBlock Grid.Row="6" Text="Snap on scene change" VerticalAlignment="Center" />
+            <Slider Grid.Row="6" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" />
+            <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
           </Grid>
-          <TextBlock Classes="caption" Text="Black level turns very dark colours off instead of a dim glow. Smoothing softens small flickers; a change bigger than the snap value (out of 255) skips it, so scene cuts show at once at any smoothing. Bluetooth carries a few dozen messages a second, so lights with many segments can trail a little: combining segments on the Layout page helps." />
+          <ToggleSwitch IsChecked="{Binding AdaptiveSmoothing}"
+                        OnContent="Adaptive smoothing (One-Euro): smooth on slow gradients, instant on fast motion"
+                        OffContent="Adaptive smoothing (One-Euro): off (fixed exponential smoothing)" />
+          <TextBlock Classes="caption" Text="Black level smoothly fades very dark colours to off (or to Minimum brightness for a gentle ambient floor). Adaptive smoothing keeps slow scenes flicker-free while tracking fast motion and scene cuts without lag. If Bluetooth lights trail the screen, combine segments on the Layout page." />
         </StackPanel>
       </Border>
 

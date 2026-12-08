@@ -25,7 +25,7 @@ public sealed class UiHarness : IAsyncDisposable
     private UiHarness(AppConfig config)
     {
         Logger.Sink = Sink;
-        Sink.Errors.Clear();
+        Sink.Clear();
         Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(Directory);
         ConfigPath = Path.Combine(Directory, "config.json");
@@ -78,7 +78,7 @@ public sealed class UiHarness : IAsyncDisposable
 
     public MainWindow Window { get; }
 
-    public IReadOnlyList<string> BindingErrors => [.. Sink.Errors];
+    public IReadOnlyList<string> BindingErrors => Sink.Snapshot();
 
     public static UiHarness Create(AppConfig config) => new(config);
 
@@ -148,6 +148,8 @@ public sealed class UiHarness : IAsyncDisposable
     {
         await Main.StopSyncAsync();
         await Main.StopTestAsync();
+        await Main.StopCalibrationAsync();
+        Main.Dispose();
         Window.Close();
         await Host.DisposeAsync();
         Light.Dispose();
@@ -170,7 +172,23 @@ public sealed class UiHarness : IAsyncDisposable
     /// <summary>Collects binding failures, which compiled bindings can't catch for $parent casts and paths through nulls.</summary>
     private sealed class BindingErrorSink : ILogSink
     {
-        public List<string> Errors { get; } = [];
+        private readonly List<string> _errors = [];
+
+        public void Clear()
+        {
+            lock (_errors)
+            {
+                _errors.Clear();
+            }
+        }
+
+        public IReadOnlyList<string> Snapshot()
+        {
+            lock (_errors)
+            {
+                return [.. _errors];
+            }
+        }
 
         public bool IsEnabled(LogEventLevel level, string area) => level >= LogEventLevel.Warning && area == LogArea.Binding;
 
@@ -181,9 +199,9 @@ public sealed class UiHarness : IAsyncDisposable
         {
             if (IsEnabled(level, area))
             {
-                lock (Errors)
+                lock (_errors)
                 {
-                    Errors.Add($"{messageTemplate} :: {string.Join(" | ", propertyValues)} (source: {source})");
+                    _errors.Add($"{messageTemplate} :: {string.Join(" | ", propertyValues)} (source: {source})");
                 }
             }
         }

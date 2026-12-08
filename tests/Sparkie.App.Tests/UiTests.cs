@@ -164,7 +164,7 @@ public sealed class UiTests
         await search;
 
         // Without names, lights of one model are told apart by the end of their address, as in their Bluetooth names.
-        Assert.Equal(["Govee H617C", "Smart LED Bulb (4613)", "Smart LED Bulb (9C21)"], page.Discovered.Select(d => d.Title).Order());
+        Assert.Equal(["RGBIC LED Strip (10m)", "Smart LED Bulb (4613)", "Smart LED Bulb (9C21)"], page.Discovered.Select(d => d.Title).Order());
 
         // A wrong key is explained, and kept so it can be corrected.
         ui.Cloud.Respond = _ => (HttpStatusCode.Unauthorized, "");
@@ -193,7 +193,7 @@ public sealed class UiTests
         // The light still called by its Bluetooth name gets its Govee Home name; one named here keeps its name.
         Assert.Equal("Kitchen", ui.Main.Devices[0].Name);
         Assert.Equal("Desk bulb", ui.Main.Devices[1].Name);
-        Assert.Equal(["Bedroom", "Govee H617C", "Smart LED Bulb"], page.Discovered.Select(d => d.Title).Order());
+        Assert.Equal(["Bedroom", "RGBIC LED Strip (10m)", "Smart LED Bulb"], page.Discovered.Select(d => d.Title).Order());
         Assert.Equal(
             "Read 3 names from the Govee Home app. Renamed 1 light. 1 light you named here kept its name. 2 lights aren't in " +
             "Govee's list (often lights that only have Bluetooth): type their names under Name.",
@@ -391,6 +391,82 @@ public sealed class UiTests
         Assert.Null(problem);
         Assert.Equal("192.168.1.77", saved.Devices[0].Address);
         Assert.Equal(id, saved.Devices[0].LanDeviceId);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_steps_through_presets_and_drives_light_live()
+    {
+        var config = DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Lights);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        page.SelectedDevice = device;
+        UiHarness.Pump();
+
+        Assert.Equal(6500, device.ColorTemperatureK);
+        Assert.Equal("6500 K (Neutral)", device.ColorTemperatureText);
+        Assert.Equal(1.0, device.Gamma);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        Assert.True(page.IsCalibrating);
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        Assert.Equal("Step 1 of 5: White Balance", cal.StepHeader);
+        Assert.False(cal.CanGoPrevious);
+        Assert.True(cal.CanGoNext);
+        Assert.True(await UiHarness.WaitUntilAsync(() =>
+            ui.Light.RazerFrames.Any(f => f.Length == 12 && f.All(c => c == Rgb.White)), Timeout));
+
+        // Warming colour temperature shifts the live white output warmer (red > blue).
+        device.ColorTemperatureK = 4000;
+        Assert.Equal("4000 K (Warm)", device.ColorTemperatureText);
+        Assert.True(await UiHarness.WaitUntilAsync(() =>
+            ui.Light.RazerFrames.Any(f => f.Length == 12 && f[0].R > f[0].B + 20), Timeout));
+
+        // Step 2: Mid-Grey & Gamma
+        await cal.NextStepCommand.ExecuteAsync(null);
+        Assert.Equal("Step 2 of 5: Mid-Grey & Gamma", cal.StepHeader);
+        Assert.True(cal.CanGoPrevious);
+        Assert.True(cal.HasMultipleSwatches);
+        device.Gamma = 1.6;
+        Assert.Equal(1.6f, device.Model.Gamma);
+
+        // Step 4: Primaries & Saturation (multi-swatch pills) — capture calibration screenshot here.
+        await cal.GoToStepAsync(3);
+        Assert.Equal("Step 4 of 5: Primaries & Saturation", cal.StepHeader);
+        Assert.Equal(4, cal.Swatches.Count);
+        cal.Swatches[3].SelectCommand.Execute(null); // Pure Yellow
+        Assert.Equal("Pure Yellow", cal.ReferenceSwatchLabel);
+        UiHarness.Pump();
+        ui.Screenshot("calibration");
+
+        // Stepping back and resetting restores defaults.
+        await cal.PreviousStepCommand.ExecuteAsync(null);
+        Assert.Equal("Step 3 of 5: Dark Scene & Black Level", cal.StepHeader);
+        cal.ResetToDefaultsCommand.Execute(null);
+        Assert.Equal(6500, device.ColorTemperatureK);
+        Assert.Equal(1.0, device.Gamma);
+
+        // New global settings also round-trip cleanly.
+        ui.Main.SettingsPage.AdaptiveSmoothing = false;
+        ui.Main.SettingsPage.MinBrightnessPercent = 12;
+        device.ColorTemperatureK = 5200;
+        device.Gamma = 1.25;
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.False(saved.Color.AdaptiveSmoothing);
+        Assert.Equal(0.12f, saved.Color.MinBrightness, 3);
+        Assert.Equal(5200, saved.Devices[0].ColorTemperatureK);
+        Assert.Equal(1.25f, saved.Devices[0].Gamma, 3);
+
+        // Exiting calibration stops the live output cleanly.
+        await cal.DoneCommand.ExecuteAsync(null);
+        Assert.False(page.IsCalibrating);
+        Assert.Null(page.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerDisables > 0, Timeout));
         AssertNoBindingErrors(ui);
     }
 

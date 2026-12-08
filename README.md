@@ -14,7 +14,7 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
   - **Bluetooth-only lights, and Wi-Fi lights without LAN Control:** Bluetooth LE segment colour commands. Each message sets one colour on any number of segments, so Sparkie first sends a colour that suits most of the light, then corrects the segments that are furthest off. Newer lights that encrypt their Bluetooth traffic are detected and handled automatically.
 - Lights are listed by model name (*Smart LED Bulb (E14F)*) instead of Bluetooth names like *ihoment_H6008_E14F*, or by the names you gave them in the Govee Home app (see [Light names](#light-names)).
 - Keeps every light connected and in step (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)).
-- Colour tuning: smoothing with instant scene cuts, saturation, gamma, black level and letterbox (black bar) detection. Each light also has its own brightness and colour balance.
+- Colour calibration and smoothing: adaptive One-Euro smoothing (smooth on slow gradients, near-zero lag on fast motion, with brightness-normalized scene-cut snap), linear-light saturation and white balance, soft-knee black level, optional minimum brightness floor, and letterbox (black bar) detection. Each light has its own brightness, colour temperature (Kelvin), per-light gamma, R/G/B gains, and a 5-step **Guided Calibration** flow on the Lights page.
 - A live dashboard: the captured screen with each light's zones on top and the light they cast glowing around it, which lights are connected, and quick brightness, saturation and smoothing controls. Select a light's card to open its settings.
 - Built-in tests: solid colours, rainbow, and a **segment walk** to count segments and find where a strip starts.
 - Tray icon, start with Windows, and start sync on launch.
@@ -31,12 +31,12 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 
 Limits worth knowing:
 
-- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie asks for a faster Bluetooth connection for up to two lights; Microsoft warns that the faster setting reduces how many lights one adapter can hold.
+- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie requests a faster Bluetooth connection (`ThroughputOptimized`) for up to two lights, prioritizing multi-segment strips over single-colour bulbs; Microsoft warns that the faster setting reduces how many lights one adapter can hold.
 - **One Bluetooth connection per light.** A Govee light talks to one device at a time. While syncing, close the Govee Home app on your phone, or turn off the phone's Bluetooth.
 - **Windows can hold a limited number of Bluetooth LE connections at once**, typically around 7 to 10 depending on the adapter.
 - **Protected video** (some streaming apps and browsers) shows as black in every screen capture. In a browser, turning off hardware acceleration often helps. The Sync page tells you when this is happening.
 - **HDR:** ordinary content matches the screen. HDR highlights brighter than Windows' *SDR content brightness* all show at the lights' full brightness, keeping their hue. Rotated (portrait) displays are captured with GDI, which doesn't do the HDR conversion.
-- **Segment counts and order vary by model** and aren't documented by Govee. Sparkie suggests values for some models; use the segment walk test to confirm them.
+- **Segment counts and order vary by model** and aren't documented by Govee. Sparkie suggests values for known models (including strips like H6199 and H617C); use the segment walk test to confirm them.
 
 ## Getting started
 
@@ -67,7 +67,7 @@ Over Bluetooth, Govee lights only give a code such as *ihoment_H6008_E14F*: the 
 The names you gave your lights in the Govee Home app are only kept in Govee's cloud. Sparkie can read them once with a Govee API key:
 
 1. In the **Govee Home** app, open **Profile**, then **Settings** (the gear), then **Apply for API Key**. Govee emails you the key.
-2. In Sparkie, select **Lights → Find lights**. Under **Names from Govee Home**, select **Get names**, paste the key and select **Read names**.
+2. In Sparkie, open **Lights**. Under the **Names from Govee Home** card, select **Get names** (or **Update**), paste the key and select **Read names**.
 
 Lights still called by a Bluetooth name or their model's name take their Govee Home names, and lights you find later are added under them. Names you typed in Sparkie are kept. Sparkie saves the names but not the key, and never sends colours through the cloud. Govee's list is meant for lights that connect to Wi-Fi, so **lights that only have Bluetooth are often missing** and keep their model names: type a name for them under **Name** on the Lights page.
 
@@ -95,7 +95,7 @@ A light that ignores streaming can use *Single colour: official LAN command*, Go
 
 **DreamView streaming over Bluetooth (experimental).** This Bluetooth mode sends the Wi-Fi streaming frames over Bluetooth instead. It isn't known which lights accept them. A 20-byte message has room for 4 colours, so Sparkie mixes neighbouring segments down to 4, or to more if Windows and the light agree on bigger messages. Use *Segments* unless you want to experiment.
 
-**Smoothing and speed.** The *Smoothing* slider only softens small changes, to hide flicker. A change bigger than *Snap on scene change* (on the Settings page) skips smoothing, so scene cuts show at once at any smoothing setting. If a Bluetooth light still trails the screen, the limit is Bluetooth's message rate: combine segments, or use fewer segments.
+**Smoothing and speed.** Adaptive smoothing (a vector-coupled One-Euro filter) softens slow gradients and flicker while keeping R/G/B phase-aligned and tracking fast motion with minimal lag. A change bigger than *Snap on scene change* (on the Settings page, normalized by effective brightness so it works at any brightness level) skips smoothing, so scene cuts show at once. You can switch back to fixed exponential smoothing in Settings if preferred. If a Bluetooth light still trails the screen, the limit is Bluetooth's message rate: combine segments, or use fewer segments.
 
 ## How Sparkie keeps lights in sync
 
@@ -108,12 +108,12 @@ These come from how other Govee and lighting projects solved the same problems (
 - Every 5 seconds Sparkie asks the light whether it is still streaming and switches streaming back on if it isn't (for example after someone picks a scene in the Govee app). Lights that don't answer that question get streaming switched on again every 10 seconds instead.
 - A light's status says when it isn't answering (*light hasn't replied* or *light stopped replying*). Sparkie keeps sending meanwhile, asks the light again every 2 seconds, and clears the message as soon as it answers.
 - Sparkie remembers each Wi-Fi light's device ID. If a light stops answering, for example because the router gave it a new IP address, Sparkie searches the network for that ID, carries on at the new address and saves it. Lights added by IP address have their ID filled in automatically.
-- Searches go out as multicast, as broadcasts on every network adapter, and directly to any addresses under *Settings → Network*, because mesh Wi-Fi and access points often drop multicast.
+- Searches go out as multicast, as broadcasts on every network adapter, and directly to any addresses under *Settings → Network*, because mesh Wi-Fi and access points often drop multicast. Multicast membership refreshes automatically when network interfaces change.
 
 **Bluetooth lights**
 
 - Messages are spaced evenly at the light's *Bluetooth messages per second*, and each one carries the newest colours. Bursts would queue up inside Windows and arrive late.
-- Lights connect one at a time. A Bluetooth adapter only sets up one connection at a time anyway, and this way one light's setup and encryption handshake doesn't compete with another's. A light that doesn't answer holds up the others for at most 6 seconds.
+- Lights connect one at a time via a serialized connection queue (no simultaneous connection stampede when driving many lights). A Bluetooth adapter only sets up one connection at a time anyway, and this way one light's setup and encryption handshake doesn't compete with another's. Multi-segment strips are prioritized for Windows 11's faster connection slots over single-colour bulbs.
 - Sparkie uses Windows' cached list of the light's Bluetooth services, which skips a slow lookup, and asks the light again only if that list turns out to be out of date. A light counts as connected only once Windows reports the link is up and it is still up a moment later. A connection attempt gives up after 20 seconds, and a message that doesn't go through after 5.
 
 **On every light**
@@ -134,7 +134,8 @@ These come from how other Govee and lighting projects solved the same problems (
 - **Averaging the way light mixes.** Screens store colours gamma-encoded, so averaging the stored numbers makes mixed areas too dark: half black and half white averages to 128, a dim grey, though the area gives off half as much light as white, which is 188. Sparkie averages in linear light, both on the graphics card (the downscale uses an sRGB texture) and in its own zone sums.
 - **Zones keep their exact size.** Each zone counts the pixels it covers, including partly covered ones by the fraction covered. Narrow zones don't snap to whole pixels, so neighbouring segments stay even and colours move smoothly as things move on screen. A summed-area table built once per frame makes every zone cost the same few lookups, whatever its size.
 - **Single-colour lights** mix all of their zones' light together, weighted by area.
-- **HDR.** With HDR on, Windows composes the desktop in 16-bit floating point, where SDR content sits at the *SDR content brightness* level (*Settings → System → Display → HDR*). Older capture code asks for 8-bit pixels, so Windows clips everything brighter than 80 nits and the picture turns washed out. Sparkie asks for the 16-bit desktop, divides by the monitor's SDR white level (read from Windows every 2 seconds, so moving the slider applies while syncing), and scales brighter highlights down without changing their hue. The Sync page shows *HDR* and the SDR white level it is using.
+- **Linear-light colour calibration.** White balance (per-light Kelvin colour temperature and R/G/B gains) and saturation are applied in linear light before output gamma encoding (global × per-light gamma) so shifting warmth or boosting saturation preserves hue accuracy without dark-mudding. Black level uses a smooth soft-knee ramp to avoid abrupt dark-scene popping, with an optional *Minimum brightness* ambient floor. On the **Lights** page, **Calibrate colours** walks through 5 reference steps (White Balance, Mid-Grey & Gamma, Dark Scene & Black Level, Primaries & Saturation, and Skin Tones) while driving the selected light live.
+- **HDR and automatic capture recovery.** With HDR on, Windows composes the desktop in 16-bit floating point, where SDR content sits at the *SDR content brightness* level (*Settings → System → Display → HDR*). Older capture code asks for 8-bit pixels, so Windows clips everything brighter than 80 nits and the picture turns washed out. Sparkie asks for the 16-bit desktop, divides by the monitor's SDR white level (read from Windows every 2 seconds, so moving the slider applies while syncing), and scales brighter highlights down without changing their hue. The Sync page shows *HDR* and the SDR white level it is using. In *Automatic* mode, transient DXGI interruptions (UAC prompts, lock screen, fullscreen transitions, display mode switches, or sleep/resume) temporarily fall back to GDI and automatically upgrade back to DXGI HDR as soon as it becomes available again.
 - **Capture keeps up without wasting time.** Desktop Duplication only delivers a new picture when the screen changes, the mouse pointer is ignored, and frames reuse their memory instead of allocating new buffers. The preview copy is made only while the Sync or Layout page is visible.
 
 ## Troubleshooting
@@ -188,7 +189,7 @@ On Linux and macOS the app builds without screen capture and Bluetooth: it runs 
   - against a simulated UDP light: packet spacing, the repeated streaming commands, and following a light to a new address;
   - against a simulated Bluetooth light: even message spacing, one-at-a-time connections, reconnects and encryption;
   - of settings that change during a sync without reconnecting, and of still screens not being re-sent.
-- `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync, discovery, light names, tests, layout tools and combined segments. Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
+- `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync, discovery, light names, tests, guided colour calibration, layout tools and combined segments. Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
 
 ## Protocol notes and credits
 

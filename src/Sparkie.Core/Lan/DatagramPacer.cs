@@ -8,13 +8,14 @@ namespace Sparkie.Core.Lan;
 /// second command, 5 ms is enough), so a status query or a re-arm sent next to a colour frame would
 /// otherwise cost one of them.
 /// </summary>
-public sealed class DatagramPacer
+public sealed class DatagramPacer : IDisposable
 {
     private static readonly TimeSpan OneMillisecond = TimeSpan.FromMilliseconds(1);
 
     private readonly SemaphoreSlim _turn = new(1, 1);
     private long _lastSend;
     private bool _sent;
+    private volatile bool _disposed;
 
     public DatagramPacer(TimeSpan spacing)
     {
@@ -26,6 +27,7 @@ public sealed class DatagramPacer
     /// <summary>Runs <paramref name="send"/> once the previous send is at least <see cref="Spacing"/> ago. Sends run in call order.</summary>
     public async ValueTask<T> SendAsync<T>(Func<T> send, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         await _turn.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -47,7 +49,24 @@ public sealed class DatagramPacer
         }
         finally
         {
-            _turn.Release();
+            try
+            {
+                _turn.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _turn.Dispose();
     }
 }

@@ -178,6 +178,10 @@ public sealed class GoveeCloudClient(HttpClient http)
             {
                 throw new GoveeCloudException($"Govee's reply was cut off ({ex.Message}). Try again.", ex);
             }
+            catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new GoveeCloudException("Govee didn't answer in time. Try again in a moment.", ex);
+            }
 
             return Parse(body);
         }

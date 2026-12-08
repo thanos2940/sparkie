@@ -134,6 +134,44 @@ public sealed class DeviceViewModel : ObservableObject
         set => Set(Model.BlueGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.BlueGain = v);
     }
 
+    public double ColorTemperatureK
+    {
+        get => Model.ColorTemperatureK;
+        set => Set(
+            Model.ColorTemperatureK,
+            (int)Math.Clamp(Math.Round(value), ColorTemperature.MinKelvin, ColorTemperature.MaxKelvin),
+            v => Model.ColorTemperatureK = v,
+            [nameof(ColorTemperatureText)]);
+    }
+
+    public string ColorTemperatureText => Model.ColorTemperatureK switch
+    {
+        <= 3200 => $"{Model.ColorTemperatureK} K (Very warm)",
+        <= 5000 => $"{Model.ColorTemperatureK} K (Warm)",
+        <= 6000 => $"{Model.ColorTemperatureK} K (Soft)",
+        <= 7000 => $"{Model.ColorTemperatureK} K (Neutral)",
+        <= 8500 => $"{Model.ColorTemperatureK} K (Cool)",
+        _ => $"{Model.ColorTemperatureK} K (Daylight)",
+    };
+
+    public double Gamma
+    {
+        get => Math.Round(Model.Gamma, 2);
+        set => Set(Model.Gamma, (float)Math.Clamp(Math.Round(value, 2), 0.5, 3.0), v => Model.Gamma = v);
+    }
+
+    public void ResetColorCalibration()
+    {
+        Model.Brightness = 1.0;
+        Model.RedGain = 1.0;
+        Model.GreenGain = 1.0;
+        Model.BlueGain = 1.0;
+        Model.ColorTemperatureK = ColorTemperature.NeutralKelvin;
+        Model.Gamma = 1.0f;
+        Refresh();
+        _changed(this);
+    }
+
     public IReadOnlyList<Choice<TransportKind>> TransportChoices => Choices.Transports;
 
     public IReadOnlyList<Choice<LanStreamMode>> LanModeChoices => Choices.LanModes;
@@ -227,7 +265,7 @@ public sealed class DeviceViewModel : ObservableObject
     /// <summary>Re-reads every property (after the model was changed in code, e.g. model defaults applied).</summary>
     public void Refresh() => OnPropertyChanged(string.Empty);
 
-    public void ApplyRuntime(DeviceSnapshot snapshot)
+    public void ApplyRuntime(DeviceSnapshot snapshot, bool updateColors = true)
     {
         var now = Environment.TickCount64;
         if (snapshot.State == OutputState.Running && State != OutputState.Running)
@@ -244,7 +282,10 @@ public sealed class DeviceViewModel : ObservableObject
             // Rates need a second to settle after connecting, so say nothing until then.
             : now - _runningSince >= 2000 ? "Up to date: nothing new to send"
             : string.Empty;
-        Colors = snapshot.Colors;
+        if (updateColors)
+        {
+            Colors = snapshot.Colors;
+        }
     }
 
     /// <summary>Just the colours, for updates between status refreshes.</summary>

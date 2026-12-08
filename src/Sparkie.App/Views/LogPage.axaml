@@ -11,7 +11,7 @@
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
         <CheckBox Content="Show details" IsChecked="{Binding ShowDebug}" />
-        <Button Content="Copy" Click="OnCopy" />
+        <Button x:Name="CopyButton" Content="Copy" Click="OnCopy" />
         <Button Content="Clear" Command="{Binding ClearCommand}" />
         <Button Content="Open folder" Command="{Binding OpenFolderCommand}" />
       </StackPanel>

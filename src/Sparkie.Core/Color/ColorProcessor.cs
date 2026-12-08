@@ -2,25 +2,34 @@ using System.Numerics;
 
 namespace Sparkie.Core.Color;
 
-/// <summary>Per-device colour correction (white balance, brightness, gain).</summary>
-public readonly record struct DeviceColorAdjust(double Brightness, double RedGain, double GreenGain, double BlueGain)
+/// <summary>Per-device colour correction (brightness, RGB white-balance gains, Kelvin colour temperature, per-light gamma).</summary>
+public readonly record struct DeviceColorAdjust(
+    double Brightness,
+    double RedGain,
+    double GreenGain,
+    double BlueGain,
+    int ColorTemperatureK = ColorTemperature.NeutralKelvin,
+    float Gamma = 1.0f)
 {
-    public static DeviceColorAdjust Neutral => new(1, 1, 1, 1);
+    public static DeviceColorAdjust Neutral => new(1, 1, 1, 1, ColorTemperature.NeutralKelvin, 1.0f);
 }
 
 /// <summary>
-/// Turns raw zone averages into the colours sent to one device: black cut-off, saturation,
-/// gamma, brightness/white balance and temporal smoothing. Keeps per-segment smoothing state,
-/// so use one instance per device.
+/// Turns raw zone averages into the colours sent to one device: soft-knee black level,
+/// linear-light saturation and white balance (Kelvin + RGB gains), global + per-light output gamma,
+/// brightness / minimum backlight floor, and temporal smoothing (vector-coupled One-Euro or EMA).
+/// Keeps per-segment smoothing state, so use one instance per device.
 /// </summary>
 public sealed class ColorProcessor
 {
     private Vector3[] _state = [];
+    private Vector3[] _dxState = [];
     private bool[] _hasState = [];
 
     public void Reset()
     {
         Array.Clear(_hasState);
+        Array.Clear(_dxState);
     }
 
     public void Process(ReadOnlySpan<Rgb> input, Span<Rgb> output, ColorSettings settings, DeviceColorAdjust adjust, double dtSeconds)
@@ -28,32 +37,95 @@ public sealed class ColorProcessor
         if (_state.Length != input.Length)
         {
             _state = new Vector3[input.Length];
+            _dxState = new Vector3[input.Length];
             _hasState = new bool[input.Length];
         }
 
-        var gamma = (float)Math.Clamp(settings.Gamma, 0.2, 5.0);
-        var saturation = (float)Math.Clamp(settings.Saturation, 0.0, 4.0);
-        var brightness = (float)Math.Clamp(settings.Brightness * adjust.Brightness, 0.0, 1.0);
-        var gains = new Vector3((float)adjust.RedGain, (float)adjust.GreenGain, (float)adjust.BlueGain);
-        var tau = settings.SmoothingMs / 1000.0;
-        var alpha = tau <= 0 || dtSeconds <= 0 ? 1f : (float)(1 - Math.Exp(-dtSeconds / tau));
+        var globalGamma = double.IsFinite(settings.Gamma) ? Math.Clamp(settings.Gamma, 0.2, 5.0) : 1.0;
+        var deviceGamma = float.IsFinite(adjust.Gamma) && adjust.Gamma > 0f ? Math.Clamp(adjust.Gamma, 0.5f, 3.0f) : 1.0f;
+        var effectiveGamma = (float)Math.Clamp(globalGamma * deviceGamma, 0.2, 6.0);
+
+        var saturation = (float)(double.IsFinite(settings.Saturation) ? Math.Clamp(settings.Saturation, 0.0, 4.0) : 1.0);
+        var rawBrightness = settings.Brightness * adjust.Brightness;
+        var brightness = (float)(double.IsFinite(rawBrightness) ? Math.Clamp(rawBrightness, 0.0, 1.0) : 1.0);
+        var minBrightness = float.IsFinite(settings.MinBrightness) ? Math.Clamp(settings.MinBrightness, 0f, 0.25f) : 0f;
+        var effectiveFloor = brightness > 0f ? MathF.Min(minBrightness, brightness) : 0f;
+
+        var kelvin = adjust.ColorTemperatureK > 0
+            ? Math.Clamp(adjust.ColorTemperatureK, ColorTemperature.MinKelvin, ColorTemperature.MaxKelvin)
+            : ColorTemperature.NeutralKelvin;
+        var kelvinGains = ColorTemperature.ToRgbGains(kelvin);
+
+        var wbSrgb = new Vector3(
+            kelvinGains.X * SanitizeGain(adjust.RedGain),
+            kelvinGains.Y * SanitizeGain(adjust.GreenGain),
+            kelvinGains.Z * SanitizeGain(adjust.BlueGain));
+
+        var wbLinear = new Vector3(
+            (float)Srgb.ToLinearUnit(wbSrgb.X),
+            (float)Srgb.ToLinearUnit(wbSrgb.Y),
+            (float)Srgb.ToLinearUnit(wbSrgb.Z));
+
+        var floorTint = Vector3.Clamp(wbSrgb, Vector3.Zero, Vector3.One) * effectiveFloor;
+
+        // Per-channel maximum reachable output scale, used to normalize fast-change detection at low brightness.
+        var scaleX = MathF.Min(brightness * wbSrgb.X, 1f);
+        var scaleY = MathF.Min(brightness * wbSrgb.Y, 1f);
+        var scaleZ = MathF.Min(brightness * wbSrgb.Z, 1f);
+
+        var tau = double.IsFinite(settings.SmoothingMs) ? settings.SmoothingMs / 1000.0 : 0.0;
+        var smoothingEnabled = tau > 0 && dtSeconds > 0 && double.IsFinite(dtSeconds);
+        var emaAlpha = smoothingEnabled ? (float)(1.0 - Math.Exp(-dtSeconds / tau)) : 1f;
+        var minCutoffHz = smoothingEnabled ? OneEuroFilter.MinCutoffFromTau((float)tau) : float.PositiveInfinity;
+        var velocityScale = brightness > 1e-4f ? 1f / brightness : 1f;
         var fastThreshold = Math.Clamp(settings.FastChangeThreshold, 1, 256) / 255f;
 
         for (var i = 0; i < input.Length; i++)
         {
-            var target = Correct(input[i], settings.BlackThreshold, saturation, gamma) * brightness * gains;
+            var corrected = Correct(input[i], settings.BlackThreshold, saturation, effectiveGamma, wbLinear);
+            var target = corrected * brightness;
+
+            if (effectiveFloor > 0f)
+            {
+                target = ApplyMinimumFloor(target, effectiveFloor, floorTint);
+            }
+
             target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
 
-            if (!_hasState[i])
+            if (!_hasState[i] || !smoothingEnabled)
             {
                 _state[i] = target;
+                _dxState[i] = Vector3.Zero;
                 _hasState[i] = true;
             }
             else
             {
                 var delta = target - _state[i];
-                var maxDelta = MathF.Max(MathF.Abs(delta.X), MathF.Max(MathF.Abs(delta.Y), MathF.Abs(delta.Z)));
-                _state[i] = maxDelta >= fastThreshold ? target : _state[i] + delta * alpha;
+                var normDeltaX = scaleX > 1e-4f ? MathF.Abs(delta.X) / scaleX : 0f;
+                var normDeltaY = scaleY > 1e-4f ? MathF.Abs(delta.Y) / scaleY : 0f;
+                var normDeltaZ = scaleZ > 1e-4f ? MathF.Abs(delta.Z) / scaleZ : 0f;
+                var maxNormDelta = MathF.Max(normDeltaX, MathF.Max(normDeltaY, normDeltaZ));
+
+                if (maxNormDelta >= fastThreshold)
+                {
+                    _state[i] = target;
+                    _dxState[i] = Vector3.Zero;
+                }
+                else if (settings.AdaptiveSmoothing)
+                {
+                    OneEuroFilter.Step(
+                        ref _state[i],
+                        ref _dxState[i],
+                        target,
+                        (float)dtSeconds,
+                        minCutoffHz,
+                        velocityScale: velocityScale);
+                }
+                else
+                {
+                    _state[i] += delta * emaAlpha;
+                    _dxState[i] = Vector3.Zero;
+                }
             }
 
             var s = _state[i];
@@ -61,20 +133,46 @@ public sealed class ColorProcessor
         }
     }
 
-    /// <summary>Stateless part of the pipeline (exposed for tests and previews).</summary>
-    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma)
+    /// <summary>Stateless part of the pipeline with neutral white balance (exposed for tests and previews).</summary>
+    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma) =>
+        Correct(color, blackThreshold, saturation, gamma, Vector3.One);
+
+    /// <summary>
+    /// Stateless colour correction pipeline: soft-knee black level, linear-light saturation and white balance,
+    /// sRGB re-encoding, and output gamma.
+    /// </summary>
+    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma, Vector3 whiteBalanceLinear)
     {
-        if (color.Max < blackThreshold)
+        var blackScale = SoftKneeBlackScale(color.Max, blackThreshold);
+        if (blackScale <= 0.0)
         {
             return Vector3.Zero;
         }
 
-        var c = new Vector3(color.R, color.G, color.B) / 255f;
+        // Convert to linear light for physically accurate saturation and white balance.
+        var r = Srgb.ToLinear(color.R) * blackScale;
+        var g = Srgb.ToLinear(color.G) * blackScale;
+        var b = Srgb.ToLinear(color.B) * blackScale;
 
-        // Saturation around Rec.709 luma; preserves perceived brightness.
-        var luma = (0.2126f * c.X) + (0.7152f * c.Y) + (0.0722f * c.Z);
-        c = new Vector3(luma) + ((c - new Vector3(luma)) * saturation);
-        c = Vector3.Clamp(c, Vector3.Zero, Vector3.One);
+        // Saturation around Rec.709 luminance in linear light; preserves perceived brightness and greys.
+        if (MathF.Abs(saturation - 1f) > 1e-5f)
+        {
+            var luma = (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+            r = Math.Clamp(luma + ((r - luma) * saturation), 0.0, 1.0);
+            g = Math.Clamp(luma + ((g - luma) * saturation), 0.0, 1.0);
+            b = Math.Clamp(luma + ((b - luma) * saturation), 0.0, 1.0);
+        }
+
+        // Linear-light white balance (Kelvin temperature * per-device RGB gains).
+        r = Math.Clamp(r * whiteBalanceLinear.X, 0.0, 1.0);
+        g = Math.Clamp(g * whiteBalanceLinear.Y, 0.0, 1.0);
+        b = Math.Clamp(b * whiteBalanceLinear.Z, 0.0, 1.0);
+
+        // Encode back to sRGB unit space before applying output gamma.
+        var c = new Vector3(
+            (float)Srgb.FromLinearUnit(r),
+            (float)Srgb.FromLinearUnit(g),
+            (float)Srgb.FromLinearUnit(b));
 
         if (MathF.Abs(gamma - 1f) > 0.001f)
         {
@@ -83,4 +181,52 @@ public sealed class ColorProcessor
 
         return c;
     }
+
+    /// <summary>
+    /// Smooth Hermite soft-knee attenuation for dark zones: returns 0 below <paramref name="blackThreshold"/>,
+    /// smoothly ramps from 0 to 1 over the knee width above it, and returns 1 above the knee.
+    /// </summary>
+    public static double SoftKneeBlackScale(int maxChannel, int blackThreshold)
+    {
+        if (blackThreshold <= 0)
+        {
+            return 1.0;
+        }
+
+        if (maxChannel < blackThreshold)
+        {
+            return 0.0;
+        }
+
+        var kneeWidth = Math.Max(blackThreshold, 12);
+        if (maxChannel >= blackThreshold + kneeWidth)
+        {
+            return 1.0;
+        }
+
+        var t = (maxChannel - (blackThreshold - 1)) / (double)(kneeWidth + 1);
+        return t * t * (3.0 - (2.0 * t));
+    }
+
+    private static Vector3 ApplyMinimumFloor(Vector3 target, float floor, Vector3 floorTint)
+    {
+        var maxC = MathF.Max(target.X, MathF.Max(target.Y, target.Z));
+        if (maxC >= floor)
+        {
+            return target;
+        }
+
+        if (maxC <= 1e-6f)
+        {
+            return floorTint;
+        }
+
+        // Smoothly transition from white-balanced ambient floor at black to the actual dark colour at maxC == floor.
+        var t = maxC / floor;
+        var lifted = target * (floor / maxC);
+        return Vector3.Lerp(floorTint, lifted, t);
+    }
+
+    private static float SanitizeGain(double gain) =>
+        double.IsFinite(gain) ? (float)Math.Clamp(gain, 0.0, 4.0) : 1f;
 }

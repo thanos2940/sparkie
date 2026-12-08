@@ -27,25 +27,47 @@ public sealed class DeviceTestRunner : IAsyncDisposable
     public async Task RunAsync(DeviceConfig device, TestPattern pattern)
     {
         var key = device.Id + "|" + LightOutputFactory.ConnectionKey(device);
-        if (_output is not null && _key == key)
+        lock (_gate)
         {
-            _pattern = (int)pattern;
-            return;
+            if (_output is not null && _key == key)
+            {
+                _pattern = (int)pattern;
+                var segments = device.EffectiveSegmentCount;
+                if (_buffer.Length != segments)
+                {
+                    _buffer = new Rgb[segments];
+                }
+
+                _output.UpdateSettings(device.Clone());
+                return;
+            }
         }
 
         await StopAsync().ConfigureAwait(false);
         var output = _factory.Create(device.Clone());
+        ILightOutput? replaced = null;
         lock (_gate)
         {
+            if (_output is not null)
+            {
+                _timer?.Dispose();
+                _timer = null;
+                replaced = _output;
+            }
+
             _output = output;
             _key = key;
             _pattern = (int)pattern;
             _buffer = new Rgb[device.EffectiveSegmentCount];
             _clock.Restart();
+            output.Start();
+            _timer = new Timer(_ => Tick(), null, 0, 50);
         }
 
-        output.Start();
-        _timer = new Timer(_ => Tick(), null, 0, 50);
+        if (replaced is not null)
+        {
+            await replaced.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     public async Task StopAsync()
@@ -62,7 +84,7 @@ public sealed class DeviceTestRunner : IAsyncDisposable
 
         if (output is not null)
         {
-            await output.StopAsync().ConfigureAwait(false);
+            await output.DisposeAsync().ConfigureAwait(false);
         }
     }
 

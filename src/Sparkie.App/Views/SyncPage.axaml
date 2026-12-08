@@ -5,7 +5,7 @@
              x:Class="Sparkie.App.Views.SyncPage"
              x:DataType="vm:SyncPageViewModel">
   <ScrollViewer>
-    <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
+    <StackPanel Margin="32,20,32,24" Spacing="14" MaxWidth="1240">
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Spacing="4">
           <TextBlock Classes="h1" Text="Screen sync" />
@@ -20,14 +20,14 @@
         </Border>
       </Grid>
 
-      <Border Classes="card" Padding="20,16,20,18">
-        <StackPanel Spacing="10">
+      <Border Classes="card" Padding="20,14,20,14">
+        <StackPanel Spacing="8">
           <Grid ColumnDefinitions="Auto,*,Auto">
             <TextBlock Classes="h2" Text="Live preview" VerticalAlignment="Center" />
             <ToggleSwitch Grid.Column="2" IsChecked="{Binding Main.ShowZones}" OnContent="Zones" OffContent="Zones"
                           VerticalAlignment="Center" ToolTip.Tip="Show where each light takes its colours from, or just the captured picture" />
           </Grid>
-          <c:ScreenPreview MaxHeight="500" ShowGlow="True" ShowZones="{Binding Main.ShowZones}"
+          <c:ScreenPreview MaxHeight="400" ShowGlow="True" ShowZones="{Binding Main.ShowZones}"
                            Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
                            Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" />
           <ItemsControl ItemsSource="{Binding Main.CaptureFacts}" IsVisible="{Binding Main.IsSyncing}">

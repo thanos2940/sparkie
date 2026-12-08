@@ -100,6 +100,7 @@ public abstract class LightOutputBase : ILightOutput
     private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
 
+    private readonly object _lifecycleGate = new();
     private readonly object _frameGate = new();
     private readonly SemaphoreSlim _frameSignal = new(0, 1);
     private readonly RateCounter _frames = new();
@@ -109,6 +110,7 @@ public abstract class LightOutputBase : ILightOutput
     private bool _hasPending;
     private CancellationTokenSource? _cts;
     private Task? _run;
+    private bool _disposed;
     private volatile OutputState _state = OutputState.Stopped;
     private volatile string _status = "Stopped";
     private volatile DeviceConfig _device;
@@ -142,20 +144,28 @@ public abstract class LightOutputBase : ILightOutput
 
     public void Start()
     {
-        if (_run is not null)
+        lock (_lifecycleGate)
         {
-            return;
-        }
+            if (_disposed || _run is not null)
+            {
+                return;
+            }
 
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        _run = Task.Run(() => RunWithRetriesAsync(token));
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            _run = Task.Run(() => RunWithRetriesAsync(token));
+        }
     }
 
     public void Submit(ReadOnlySpan<Rgb> colors)
     {
         lock (_frameGate)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             if (_pending.Length != colors.Length)
             {
                 _pending = new Rgb[colors.Length];
@@ -163,17 +173,21 @@ public abstract class LightOutputBase : ILightOutput
 
             colors.CopyTo(_pending);
             _hasPending = true;
-        }
 
-        if (_frameSignal.CurrentCount == 0)
-        {
-            try
+            if (_frameSignal.CurrentCount == 0)
             {
-                _frameSignal.Release();
-            }
-            catch (SemaphoreFullException)
-            {
-                // Already signalled.
+                try
+                {
+                    _frameSignal.Release();
+                }
+                catch (SemaphoreFullException)
+                {
+                    // Already signalled.
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Disposed concurrently.
+                }
             }
         }
     }
@@ -182,13 +196,22 @@ public abstract class LightOutputBase : ILightOutput
 
     public async Task StopAsync()
     {
-        var run = _run;
+        Task? run;
+        CancellationTokenSource? cts;
+        lock (_lifecycleGate)
+        {
+            run = _run;
+            cts = _cts;
+            _run = null;
+            _cts = null;
+        }
+
         if (run is null)
         {
             return;
         }
 
-        _cts!.Cancel();
+        cts!.Cancel();
         try
         {
             await run.WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(false);
@@ -201,16 +224,28 @@ public abstract class LightOutputBase : ILightOutput
         {
         }
 
-        _cts.Dispose();
-        _cts = null;
-        _run = null;
+        cts.Dispose();
         SetState(OutputState.Stopped, "Stopped");
     }
 
     public async ValueTask DisposeAsync()
     {
+        lock (_lifecycleGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+        }
+
         await StopAsync().ConfigureAwait(false);
-        _frameSignal.Dispose();
+        lock (_frameGate)
+        {
+            _frameSignal.Dispose();
+        }
+
         GC.SuppressFinalize(this);
     }
 

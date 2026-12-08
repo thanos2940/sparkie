@@ -30,36 +30,58 @@ internal sealed class WinRtBleScanner : IBleScanner
     {
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             _seen.Clear();
-        }
+            if (_watcher.Status == BluetoothLEAdvertisementWatcherStatus.Started)
+            {
+                return;
+            }
 
-        _watcher.Start();
+            _watcher.Start();
+        }
     }
 
     public void Stop()
     {
-        if (_watcher.Status is BluetoothLEAdvertisementWatcherStatus.Started or BluetoothLEAdvertisementWatcherStatus.Created)
+        lock (_gate)
         {
-            _watcher.Stop();
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_watcher.Status is BluetoothLEAdvertisementWatcherStatus.Started or BluetoothLEAdvertisementWatcherStatus.Created)
+            {
+                try
+                {
+                    _watcher.Stop();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                {
+                }
+            }
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        _watcher.Received -= OnReceived;
-        _watcher.Stopped -= OnStopped;
-        try
-        {
-            _watcher.Stop();
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
-        {
+            _disposed = true;
+            _watcher.Received -= OnReceived;
+            _watcher.Stopped -= OnStopped;
+            try
+            {
+                _watcher.Stop();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+            }
         }
     }
 

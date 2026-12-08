@@ -88,10 +88,22 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         set => Set(Color.BlackThreshold, (int)Math.Round(value), v => Color.BlackThreshold = v);
     }
 
+    public double MinBrightnessPercent
+    {
+        get => Math.Round(Color.MinBrightness * 100);
+        set => Set(Color.MinBrightness, (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.25), v => Color.MinBrightness = v);
+    }
+
     public double SmoothingMs
     {
         get => Color.SmoothingMs;
         set => Set(Color.SmoothingMs, Math.Round(value / 10) * 10, v => Color.SmoothingMs = v);
+    }
+
+    public bool AdaptiveSmoothing
+    {
+        get => Color.AdaptiveSmoothing;
+        set => Set(Color.AdaptiveSmoothing, value, v => Color.AdaptiveSmoothing = v);
     }
 
     public double FastChangeThreshold
