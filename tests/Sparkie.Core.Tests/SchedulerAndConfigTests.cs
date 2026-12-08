@@ -24,6 +24,21 @@ public class SegmentSchedulerTests
     }
 
     [Fact]
+    public void EqualChoices_AlwaysGoToTheFirstSegment()
+    {
+        // Red first or blue first help exactly as much. Gains are sums of floating-point terms added in different
+        // orders, so without care the winner flips with the clock; it must not.
+        for (var step = 1; step <= 400; step++)
+        {
+            var now = step * 0.0137;
+            var s = new SegmentScheduler(4);
+            var updates = new SegmentUpdate[1];
+            Assert.Equal(1, s.Plan([Red, Red, Blue, Blue], 1, now, updates));
+            Assert.Equal(new SegmentUpdate(Red, 0b1111), updates[0]);
+        }
+    }
+
+    [Fact]
     public void SceneChange_RepaintsTheWholeLightWithinTwoPackets()
     {
         var s = new SegmentScheduler(12);

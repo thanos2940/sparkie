@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Sparkie.Core.Ble;
@@ -103,8 +104,23 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(await PumpUntil(output, colors, () => _light.PtRealFrames.Count >= 2));
         var frames = _light.PtRealFrames.ToArray();
         Assert.All(frames, f => Assert.True(GoveeBle.IsValidFrame(f)));
-        Assert.Contains(frames, f => f[4] == 255 && (f[12] & 0b0011) == 0b0011);
-        Assert.Contains(frames, f => f[6] == 255 && f[12] == 0b1100);
+
+        // The first command paints every segment; with the second, the light shows each segment's colour.
+        Assert.Equal(0b1111u, BinaryPrimitives.ReadUInt32LittleEndian(frames[0].AsSpan(12, 4)));
+        var shown = new Rgb[4];
+        foreach (var frame in frames.Take(2))
+        {
+            var mask = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(12, 4));
+            for (var i = 0; i < shown.Length; i++)
+            {
+                if ((mask & (1u << i)) != 0)
+                {
+                    shown[i] = new Rgb(frame[4], frame[5], frame[6]);
+                }
+            }
+        }
+
+        Assert.Equal(colors, shown);
     }
 
     [Fact]

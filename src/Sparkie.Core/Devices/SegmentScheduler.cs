@@ -100,13 +100,13 @@ public sealed class SegmentScheduler
                 if (mean != color)
                 {
                     var (meanMask, meanGain) = Evaluate(targets, mean);
-                    if (meanGain > gain)
+                    if (Better(meanGain, gain))
                     {
                         (color, mask, gain) = (mean, meanMask, meanGain);
                     }
                 }
 
-                if (gain > bestGain)
+                if (Better(gain, bestGain))
                 {
                     (bestGain, bestColor, bestMask) = (gain, color, mask);
                 }
@@ -196,6 +196,13 @@ public sealed class SegmentScheduler
     }
 
     private int Visible(int error) => error > ChangeThreshold ? error : 0;
+
+    /// <summary>
+    /// Whether <paramref name="gain"/> clearly beats <paramref name="than"/>. Gains are sums of floating-point terms, so
+    /// two equally good choices can differ in the last bit, one way or the other depending on the clock; only a real
+    /// difference counts, so ties always go to the first segment's colour.
+    /// </summary>
+    private static bool Better(double gain, double than) => gain > than + (Math.Abs(than) * 1e-9) + 1e-9;
 
     private Rgb Mean(ReadOnlySpan<Rgb> targets, uint mask)
     {
