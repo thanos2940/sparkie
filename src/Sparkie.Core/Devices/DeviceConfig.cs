@@ -107,12 +107,15 @@ public sealed class DeviceConfig
     /// <summary>Per-light output gamma multiplier applied on top of global ColorSettings.Gamma (0.5..3.0; 1.0 = neutral).</summary>
     public float Gamma { get; set; } = 1.0f;
 
+    /// <summary>Per-light relative brightness boost combined with global ColorSettings.RelativeBrightness (0.0..1.0; 0.0 = neutral).</summary>
+    public float RelativeBrightness { get; set; } = 0.0f;
+
     public List<SegmentRun> Runs { get; set; } = [];
 
     /// <summary>Segments that act as one: each group shows a single colour from all of its segments' areas.</summary>
     public List<SegmentGroup> Groups { get; set; } = [];
 
-    public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma);
+    public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma, RelativeBrightness);
 
     public DeviceConfig Clone()
     {

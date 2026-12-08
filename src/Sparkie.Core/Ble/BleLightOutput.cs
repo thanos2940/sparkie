@@ -21,8 +21,14 @@ public sealed class BleLightOutput : LightOutputBase
     /// <summary>Longest wait for new colours before checking for refreshes and keep-alives.</summary>
     private static readonly TimeSpan IdleWait = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Finding the light, GATT discovery and the encryption handshake must finish within this so an offline light releases the connect gate promptly.</summary>
-    private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(7);
+    /// <summary>Longest time allowed to locate an unpaired light's advertisement before acquiring the connect gate.</summary>
+    private static readonly TimeSpan DefaultPrepareTimeout = TimeSpan.FromSeconds(8);
+
+    /// <summary>Low-level GATT connection and characteristic discovery must finish within this so a stuck light releases the connect gate promptly.</summary>
+    private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(9);
+
+    /// <summary>Version lookup and encryption handshake (runs after the connect gate is released).</summary>
+    private static readonly TimeSpan DefaultNegotiateTimeout = TimeSpan.FromSeconds(8);
 
     /// <summary>A write still pending after this long means the link is stuck (homebridge-govee also gives writes 5 s).</summary>
     private static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(5);
@@ -40,7 +46,11 @@ public sealed class BleLightOutput : LightOutputBase
         _connectGate = connectGate;
     }
 
+    internal TimeSpan PrepareTimeout { get; init; } = DefaultPrepareTimeout;
+
     internal TimeSpan ConnectTimeout { get; init; } = DefaultConnectTimeout;
+
+    internal TimeSpan NegotiateTimeout { get; init; } = DefaultNegotiateTimeout;
 
     internal TimeSpan WriteTimeout { get; init; } = DefaultWriteTimeout;
 
@@ -52,7 +62,15 @@ public sealed class BleLightOutput : LightOutputBase
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         link.Disconnected += () => lost.TrySetResult();
 
-        var (session, encryptionOverhead) = await ConnectAsync(link, lost.Task, ct).ConfigureAwait(false);
+        // 1. Pre-connect discovery (e.g. passive advertisement wait) runs OUTSIDE the connect gate so
+        //    offline or phone-held lights never block healthy lights.
+        await PrepareLinkAsync(link, ct).ConfigureAwait(false);
+
+        // 2. Low-level GATT connect & characteristic discovery runs INSIDE the connect gate.
+        await ConnectGattAsync(link, ct).ConfigureAwait(false);
+
+        // 3. Version lookup and encryption handshake run OUTSIDE the connect gate on the established link.
+        var (session, encryptionOverhead) = await NegotiateWithTimeoutAsync(link, lost.Task, ct).ConfigureAwait(false);
         using var ownedSession = session;
         var mode = Device.BleMode;
         var nextSlot = Clock.Elapsed;
@@ -81,14 +99,26 @@ public sealed class BleLightOutput : LightOutputBase
             CountPackets();
         }
 
+        async Task WritePaced(byte[] frame)
+        {
+            await DelayUntilAsync(nextSlot, lost.Task, ct).ConfigureAwait(false);
+            await Write(frame).ConfigureAwait(false);
+        }
+
         if (Device.TurnOnWhenSyncStarts)
         {
-            await Write(GoveeBle.Power(true)).ConfigureAwait(false);
+            await WritePaced(GoveeBle.Power(true)).ConfigureAwait(false);
+
+            // Raise hardware brightness to 100% so lights previously dimmed in the Govee Home app don't
+            // stay dim during screen sync. Govee BLE firmware uses either 0..100 (0x64) or 0..255 (0xFF);
+            // sending 0x64 then 0xFF reaches 100% on both (0..100 models clamp or ignore values > 0x64).
+            await WritePaced(GoveeBle.Brightness(100)).ConfigureAwait(false);
+            await WritePaced(GoveeBle.Brightness(byte.MaxValue)).ConfigureAwait(false);
         }
 
         if (mode == BleStreamMode.RazerExperimental)
         {
-            await Write(GoveeRazer.Enable.ToArray()).ConfigureAwait(false);
+            await WritePaced(GoveeRazer.Enable.ToArray()).ConfigureAwait(false);
         }
 
         SetState(OutputState.Running, session is null ? Describe(mode) : Describe(mode) + " (encrypted)");
@@ -268,8 +298,30 @@ public sealed class BleLightOutput : LightOutputBase
         _ => "Bluetooth razer (experimental)",
     };
 
-    /// <summary>Connects (one light at a time when a gate is shared) and negotiates encryption if the light wants it.</summary>
-    private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> ConnectAsync(IBleLink link, Task lost, CancellationToken ct)
+    /// <summary>Runs pre-connection discovery outside the connect gate so offline lights don't block other lights.</summary>
+    private async Task PrepareLinkAsync(IBleLink link, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(PrepareTimeout);
+        try
+        {
+            var prepare = link.PrepareAsync(timeout.Token);
+            if (!prepare.IsCompleted)
+            {
+                SetState(OutputState.Connecting, "Looking for Bluetooth light...");
+            }
+
+            await prepare.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Looking for the light took longer than {PrepareTimeout.TotalSeconds:0} s. The light may be off, out of range, or connected to a phone.");
+        }
+    }
+
+    /// <summary>Establishes the low-level GATT connection (one light at a time when a gate is shared).</summary>
+    private async Task ConnectGattAsync(IBleLink link, CancellationToken ct)
     {
         var gate = _connectGate;
         var holding = false;
@@ -292,7 +344,6 @@ public sealed class BleLightOutput : LightOutputBase
             try
             {
                 await link.ConnectAsync(timeout.Token).ConfigureAwait(false);
-                return await NegotiateAsync(link, lost, timeout.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -306,6 +357,21 @@ public sealed class BleLightOutput : LightOutputBase
             {
                 gate!.Release();
             }
+        }
+    }
+
+    private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateWithTimeoutAsync(IBleLink link, Task lost, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(NegotiateTimeout);
+        try
+        {
+            return await NegotiateAsync(link, lost, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Bluetooth handshake took longer than {NegotiateTimeout.TotalSeconds:0} s. The light may be out of range or busy.");
         }
     }
 

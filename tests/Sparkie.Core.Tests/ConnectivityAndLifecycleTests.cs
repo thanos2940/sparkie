@@ -170,6 +170,80 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public async Task BleConnectGate_PrepareAsyncRunsOutsideGate_SoOfflineLightNeverBlocksHealthyLight()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new SemaphoreSlim(1, 1);
+        var prepareStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offline = new SlowPrepareBleLink(prepareStarted);
+        var healthy = new FakeBleLink();
+
+        await using var offlineOutput = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:51", TurnOnWhenSyncStarts = false },
+            offline,
+            NullLog.Instance,
+            gate);
+        await using var healthyOutput = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:52", TurnOnWhenSyncStarts = false },
+            healthy,
+            NullLog.Instance,
+            gate);
+
+        var sawWaiting = false;
+        healthyOutput.StatusChanged += (_, _) =>
+        {
+            if (healthyOutput.Status.StartsWith("Waiting for another", StringComparison.Ordinal))
+            {
+                sawWaiting = true;
+            }
+        };
+
+        offlineOutput.Start();
+        await prepareStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Offline light is waiting for an advertisement in PrepareAsync, so the connect gate must stay free.
+        Assert.Equal(1, gate.CurrentCount);
+
+        healthyOutput.Start();
+        Assert.True(SpinWait.SpinUntil(() => healthy.Connects == 1, 2000), healthyOutput.Status);
+        Assert.False(sawWaiting);
+        Assert.Equal(0, offline.Connects);
+    }
+
+    [Fact]
+    public async Task BleConnectGate_ReleasesBeforeNegotiateAsync_SoHandshakeDoesNotBlockNextLight()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new SemaphoreSlim(1, 1);
+        var negotiateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseNegotiate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var negotiating = new SlowNegotiateBleLink(negotiateStarted, releaseNegotiate.Task);
+        var second = new FakeBleLink();
+
+        await using var firstOutput = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:61", BleEncryption = BleEncryptionMode.Auto, TurnOnWhenSyncStarts = false },
+            negotiating,
+            NullLog.Instance,
+            gate);
+        await using var secondOutput = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:62", TurnOnWhenSyncStarts = false },
+            second,
+            NullLog.Instance,
+            gate);
+
+        firstOutput.Start();
+        await negotiateStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Once GATT ConnectAsync is done and firstOutput is reading version / negotiating, the gate is already released.
+        Assert.Equal(1, gate.CurrentCount);
+
+        secondOutput.Start();
+        Assert.True(SpinWait.SpinUntil(() => second.Connects == 1, 2000), secondOutput.Status);
+
+        releaseNegotiate.TrySetResult();
+    }
+
+    [Fact]
     public async Task BleLightOutput_PrioritizesHighThroughputForMultiSegmentLightsOnly()
     {
         var recorded = new ConcurrentDictionary<string, bool>();
@@ -558,6 +632,89 @@ public class ConnectivityAndLifecycleTests
             });
             return Task.CompletedTask;
         }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SlowPrepareBleLink(TaskCompletionSource prepareStarted) : IBleLink, IBleLinkFactory
+    {
+        public string Address { get; private set; } = string.Empty;
+
+        public int MaxWriteLength => 20;
+
+        public int Connects;
+
+        public event Action<byte[]>? Notification
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public IBleLink Create(string address)
+        {
+            Address = address;
+            return this;
+        }
+
+        public async Task PrepareAsync(CancellationToken ct)
+        {
+            prepareStarted.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        }
+
+        public Task ConnectAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref Connects);
+            return Task.CompletedTask;
+        }
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
+
+        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SlowNegotiateBleLink(TaskCompletionSource negotiateStarted, Task releaseNegotiate) : IBleLink, IBleLinkFactory
+    {
+        public string Address { get; private set; } = string.Empty;
+
+        public int MaxWriteLength => 20;
+
+        public event Action<byte[]>? Notification
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public IBleLink Create(string address)
+        {
+            Address = address;
+            return this;
+        }
+
+        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
+
+        public async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        {
+            negotiateStarted.TrySetResult();
+            await releaseNegotiate.WaitAsync(ct);
+            return null;
+        }
+
+        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

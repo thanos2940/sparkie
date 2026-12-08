@@ -470,6 +470,81 @@ public sealed class UiTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Relative_brightness_persists_clamps_resets_and_discovery_prioritizes_wifi()
+    {
+        await using var ui = UiHarness.Create(DemoConfig());
+        var settings = ui.Main.SettingsPage;
+        var device = ui.Main.Devices[0];
+
+        Assert.Equal(0, settings.RelativeBrightnessPercent);
+        Assert.Equal(0, device.RelativeBrightnessPercent);
+
+        // Global and per-light sliders update config, clamp bounds, and reset cleanly.
+        settings.RelativeBrightnessPercent = 45;
+        Assert.Equal(0.45f, ui.Host.Config.Color.RelativeBrightness, 3);
+        settings.RelativeBrightnessPercent = 180;
+        Assert.Equal(1.0f, ui.Host.Config.Color.RelativeBrightness, 3);
+        settings.RelativeBrightnessPercent = -20;
+        Assert.Equal(0.0f, ui.Host.Config.Color.RelativeBrightness, 3);
+        settings.RelativeBrightnessPercent = 40;
+
+        device.RelativeBrightnessPercent = 35;
+        Assert.Equal(0.35f, device.Model.RelativeBrightness, 3);
+        device.RelativeBrightnessPercent = 150;
+        Assert.Equal(1.0f, device.Model.RelativeBrightness, 3);
+        device.RelativeBrightnessPercent = -10;
+        Assert.Equal(0.0f, device.Model.RelativeBrightness, 3);
+        device.RelativeBrightnessPercent = 25;
+
+        // Round-trip through disk persistence.
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.Equal(0.40f, saved.Color.RelativeBrightness, 3);
+        Assert.Equal(0.25f, saved.Devices[0].RelativeBrightness, 3);
+
+        // ConfigStore.Load clamps out-of-range persisted values to 0..1.
+        saved.Color.RelativeBrightness = 2.5f;
+        saved.Devices[0].RelativeBrightness = -0.5f;
+        ConfigStore.Save(saved, ui.ConfigPath);
+        var normalized = ConfigStore.Load(ui.ConfigPath, out var normProblem);
+        Assert.Null(normProblem);
+        Assert.Equal(1.0f, normalized.Color.RelativeBrightness, 3);
+        Assert.Equal(0.0f, normalized.Devices[0].RelativeBrightness, 3);
+
+        // Reset commands restore defaults to 0.
+        settings.ResetColorCommand.Execute(null);
+        Assert.Equal(0, settings.RelativeBrightnessPercent);
+        Assert.Equal(0.0f, ui.Host.Config.Color.RelativeBrightness, 3);
+
+        device.ResetColorCalibration();
+        Assert.Equal(0, device.RelativeBrightnessPercent);
+        Assert.Equal(0.0f, device.Model.RelativeBrightness, 3);
+
+        // All three pages expose the Relative brightness control without binding errors.
+        ui.ShowPage(AppPage.Sync);
+        Assert.Contains("Relative brightness", ui.VisibleTexts());
+        ui.ShowPage(AppPage.Settings);
+        Assert.Contains("Relative brightness", ui.VisibleTexts());
+        ui.ShowPage(AppPage.Lights);
+        Assert.Contains("Relative brightness", ui.VisibleTexts());
+
+        // Discovery sorts Wi-Fi (LAN) lights ahead of Bluetooth even when BLE is seen first.
+        var lightsPage = ui.Main.LightsPage;
+        lightsPage.ShowDiscovery = true;
+        lightsPage.OnBleFound(new BleAdvertisement("A4:C1:38:00:11:22", "ihoment_H6199_1A2B", -42, "H6199", true));
+        lightsPage.OnLanDevice(new LanDeviceInfo(IPAddress.Parse("192.168.1.99"), "AA:BB:CC:DD:EE:FF:00:11", "H6056", "", "", "", ""));
+        UiHarness.Pump();
+
+        Assert.Equal(2, lightsPage.Discovered.Count);
+        Assert.Equal(TransportKind.Lan, lightsPage.Discovered[0].Transport);
+        Assert.True(lightsPage.Discovered[0].IsLan);
+        Assert.Equal(TransportKind.Ble, lightsPage.Discovered[1].Transport);
+        Assert.False(lightsPage.Discovered[1].IsLan);
+        AssertNoBindingErrors(ui);
+    }
+
     internal static AppConfig DemoConfig()
     {
         var bars = new DeviceConfig

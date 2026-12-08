@@ -265,7 +265,7 @@ public class BleConnectionTests
         var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 2, BlePacketsPerSecond = 40 };
         await using var output = new BleLightOutput(device, link, NullLog.Instance);
         output.Start();
-        Assert.True(await LanTransportTests.PumpUntil(output, [new Rgb(1, 0, 0), new Rgb(0, 1, 0)], () => link.Frames.Count >= 2));
+        Assert.True(await LanTransportTests.PumpUntil(output, [new Rgb(1, 0, 0), new Rgb(0, 1, 0)], () => link.Frames.Count >= 4));
 
         var slower = device.Clone();
         slower.BlePacketsPerSecond = 5;

@@ -13,6 +13,13 @@ public interface IBleLink : IAsyncDisposable
 
     event Action? Disconnected;
 
+    /// <summary>
+    /// Optional pre-connection discovery/preparation that does not need exclusive GATT access
+    /// (for example, passively waiting for an unpaired light's advertisement). Runs outside the
+    /// shared connect gate so offline or phone-held lights do not block other lights.
+    /// </summary>
+    Task PrepareAsync(CancellationToken ct) => Task.CompletedTask;
+
     /// <summary>Connects, finds the Govee service and subscribes to notifications.</summary>
     Task ConnectAsync(CancellationToken ct);
 

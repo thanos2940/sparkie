@@ -37,6 +37,12 @@ internal sealed class WinRtBleLink : IBleLink
     /// <summary>Lights whose cached GATT services may be stale (a connection or write failed): look them up over the air next time.</summary>
     private static readonly ConcurrentDictionary<ulong, byte> NeedsFreshServices = new();
 
+    /// <summary>
+    /// Lights whose last connect attempt failed or timed out: verify they are advertising passively outside the
+    /// connect gate before taking the gate again, so offline or phone-held lights never starve healthy ones.
+    /// </summary>
+    private static readonly ConcurrentDictionary<ulong, byte> NeedsAdvertisementCheck = new();
+
     private static int s_fastLinks;
 
     private readonly ILog _log;
@@ -51,6 +57,7 @@ internal sealed class WinRtBleLink : IBleLink
     private GattWriteOption _writeOption = GattWriteOption.WriteWithoutResponse;
     private BluetoothLEPreferredConnectionParametersRequest? _connectionRequest;
     private ulong _address;
+    private bool _prepared;
     private bool _reachedWithCachedServices;
     private bool _holdsFastLink;
     private volatile bool _connected;
@@ -91,7 +98,7 @@ internal sealed class WinRtBleLink : IBleLink
 
     public event Action? Disconnected;
 
-    public async Task ConnectAsync(CancellationToken ct)
+    public async Task PrepareAsync(CancellationToken ct)
     {
         if (!BleAddress.TryParse(Address, out var address))
         {
@@ -99,27 +106,25 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         _address = address;
-        try
-        {
-            await ConnectCoreAsync(address, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (_reachedWithCachedServices && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
-        {
-            // The light was there but setting up with Windows' cached copy of its services failed; that copy may be
-            // out of date (e.g. after a firmware update), so ask the light itself next time.
-            NeedsFreshServices[address] = 0;
-            throw;
-        }
-    }
-
-    private async Task ConnectCoreAsync(ulong address, CancellationToken ct)
-    {
         _device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct).ConfigureAwait(false);
-        if (_device is null)
+
+        var alreadyConnected = _device?.ConnectionStatus == BluetoothConnectionStatus.Connected;
+        var mustHearAdvertisement = _device is null || (!alreadyConnected && NeedsAdvertisementCheck.ContainsKey(address));
+        if (mustHearAdvertisement)
         {
-            // Windows only knows unpaired lights it has heard advertising recently, so listen for it first.
-            var addressType = await WaitForAdvertisementAsync(address, AdvertisementWait, ct).ConfigureAwait(false);
-            if (addressType is { } type)
+            // Listen passively outside the connect gate: Windows only knows unpaired lights it has heard
+            // advertising recently, and an offline or phone-held light won't advertise at all.
+            var addressType = await SharedAdvertisementWatcher.WaitForAsync(address, AdvertisementWait, ct).ConfigureAwait(false);
+            if (addressType is not { } type)
+            {
+                TryRun(() => _device?.Dispose());
+                _device = null;
+                throw new IOException(
+                    "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
+            }
+
+            NeedsAdvertisementCheck.TryRemove(address, out _);
+            if (_device is null)
             {
                 _device = await BluetoothLEDevice.FromBluetoothAddressAsync(address, type).AsTask(ct).ConfigureAwait(false);
             }
@@ -131,8 +136,46 @@ internal sealed class WinRtBleLink : IBleLink
                 "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
         }
 
-        _device.ConnectionStatusChanged += OnConnectionStatusChanged;
-        _session = await GattSession.FromDeviceIdAsync(_device.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
+        _prepared = true;
+    }
+
+    public async Task ConnectAsync(CancellationToken ct)
+    {
+        if (!_prepared)
+        {
+            await PrepareAsync(ct).ConfigureAwait(false);
+        }
+
+        var address = _address;
+        try
+        {
+            await ConnectCoreAsync(address, ct).ConfigureAwait(false);
+            NeedsAdvertisementCheck.TryRemove(address, out _);
+        }
+        catch (Exception ex) when (ex is not ArgumentException)
+        {
+            // Require a passive advertisement check (outside the connect gate) before retrying, so an offline
+            // or phone-held light cannot repeatedly hold the connect gate and block healthy lights.
+            NeedsAdvertisementCheck[address] = 0;
+
+            if (_reachedWithCachedServices && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
+            {
+                // The light was there but setting up with Windows' cached copy of its services failed; that copy may be
+                // out of date (e.g. after a firmware update), so ask the light itself next time.
+                NeedsFreshServices[address] = 0;
+            }
+
+            throw;
+        }
+    }
+
+    private async Task ConnectCoreAsync(ulong address, CancellationToken ct)
+    {
+        var device = _device ?? throw new IOException(
+            "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
+
+        device.ConnectionStatusChanged += OnConnectionStatusChanged;
+        _session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
         _session.SessionStatusChanged += OnSessionStatusChanged;
         var maintained = _session.CanMaintainConnection;
         if (maintained)
@@ -145,13 +188,13 @@ internal sealed class WinRtBleLink : IBleLink
         // Without a maintained session nothing else makes Windows connect, so then the light is asked directly.
         var fresh = !maintained || NeedsFreshServices.ContainsKey(address);
         BluetoothCacheMode cacheMode;
-        (_service, cacheMode) = await FindServiceAsync(_device, fresh, ct).ConfigureAwait(false);
-        _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached;
+        (_service, cacheMode) = await FindServiceAsync(device, fresh, ct).ConfigureAwait(false);
 
-        _write = await FindCharacteristicAsync(_service, GoveeBle.WriteCharacteristicUuid, cacheMode, ct).ConfigureAwait(false)
-            ?? throw new IOException("The light has no Govee write characteristic.");
-        _notify = await FindCharacteristicAsync(_service, GoveeBle.NotifyCharacteristicUuid, cacheMode, ct).ConfigureAwait(false);
-        _version = await FindCharacteristicAsync(_service, GoveeBle.VersionCharacteristicUuid, cacheMode, ct).ConfigureAwait(false);
+        // Fetch all characteristics of the Govee service in one call; otherwise looking up an optional
+        // characteristic (like 2b12 version on older/non-encrypted lights) would force an uncached GATT round trip.
+        BluetoothCacheMode charCacheMode;
+        (_write, _notify, _version, charCacheMode) = await FindCharacteristicsAsync(_service, cacheMode, ct).ConfigureAwait(false);
+        _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached && charCacheMode == BluetoothCacheMode.Cached;
 
         _writeOption = _write.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse)
             ? GattWriteOption.WriteWithoutResponse
@@ -172,12 +215,13 @@ internal sealed class WinRtBleLink : IBleLink
 
         await Task.Delay(SettleTime, ct).ConfigureAwait(false);
         _connected = true;
-        if (_device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
+        if (device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
         {
             _connected = false;
             throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
         }
-        if (cacheMode == BluetoothCacheMode.Uncached)
+
+        if (cacheMode == BluetoothCacheMode.Uncached || charCacheMode == BluetoothCacheMode.Uncached)
         {
             NeedsFreshServices.TryRemove(address, out _);
         }
@@ -267,46 +311,124 @@ internal sealed class WinRtBleLink : IBleLink
         // _writeLock is left undisposed: a write abandoned after its timeout may still finish and release it.
     }
 
-    private static async Task<BluetoothAddressType?> WaitForAdvertisementAsync(ulong address, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// One shared, ref-counted passive advertisement watcher for all lights waiting to be seen. Passive scanning
+    /// receives ADV_IND (with BluetoothAddress and BluetoothAddressType) without sending SCAN_REQ packets, so it
+    /// interferes far less with other lights connecting or streaming, and sharing one watcher avoids ResourceInUse.
+    /// </summary>
+    private static class SharedAdvertisementWatcher
     {
-        var found = new TaskCompletionSource<BluetoothAddressType?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
-        void OnReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
+        private static readonly object Gate = new();
+        private static readonly List<Waiter> Waiters = [];
+        private static BluetoothLEAdvertisementWatcher? s_watcher;
+
+        public static async Task<BluetoothAddressType?> WaitForAsync(ulong address, TimeSpan timeout, CancellationToken ct)
         {
-            if (args.BluetoothAddress == address)
+            var waiter = new Waiter(address);
+            lock (Gate)
             {
-                found.TrySetResult(args.BluetoothAddressType);
+                Waiters.Add(waiter);
+                if (s_watcher is null)
+                {
+                    var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Passive };
+                    watcher.Received += OnReceived;
+                    watcher.Stopped += OnStopped;
+                    try
+                    {
+                        watcher.Start();
+                        s_watcher = watcher;
+                    }
+                    catch
+                    {
+                        watcher.Received -= OnReceived;
+                        watcher.Stopped -= OnStopped;
+                        Waiters.Remove(waiter);
+                        throw;
+                    }
+                }
+            }
+
+            try
+            {
+                return await waiter.Found.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return null;
+            }
+            finally
+            {
+                lock (Gate)
+                {
+                    Waiters.Remove(waiter);
+                    if (Waiters.Count == 0 && s_watcher is not null)
+                    {
+                        var watcher = s_watcher;
+                        s_watcher = null;
+                        watcher.Received -= OnReceived;
+                        watcher.Stopped -= OnStopped;
+                        TryRun(watcher.Stop);
+                    }
+                }
             }
         }
 
-        void OnStopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args)
+        private static void OnReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
         {
-            if (args.Error != BluetoothError.Success)
+            List<TaskCompletionSource<BluetoothAddressType?>>? matched = null;
+            lock (Gate)
             {
-                found.TrySetException(new IOException($"Bluetooth scan stopped ({args.Error}). Check that Bluetooth is turned on."));
+                foreach (var waiter in Waiters)
+                {
+                    if (waiter.Address == args.BluetoothAddress)
+                    {
+                        (matched ??= []).Add(waiter.Found);
+                    }
+                }
             }
-            else
+
+            if (matched is not null)
             {
-                found.TrySetResult(null);
+                foreach (var tcs in matched)
+                {
+                    tcs.TrySetResult(args.BluetoothAddressType);
+                }
             }
         }
 
-        watcher.Received += OnReceived;
-        watcher.Stopped += OnStopped;
-        try
+        private static void OnStopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args)
         {
-            watcher.Start();
-            return await found.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+            List<Waiter> pending;
+            lock (Gate)
+            {
+                if (ReferenceEquals(s_watcher, sender))
+                {
+                    s_watcher = null;
+                    sender.Received -= OnReceived;
+                    sender.Stopped -= OnStopped;
+                }
+
+                pending = [.. Waiters];
+            }
+
+            foreach (var waiter in pending)
+            {
+                if (args.Error != BluetoothError.Success)
+                {
+                    waiter.Found.TrySetException(new IOException($"Bluetooth scan stopped ({args.Error}). Check that Bluetooth is turned on."));
+                }
+                else
+                {
+                    waiter.Found.TrySetResult(null);
+                }
+            }
         }
-        catch (TimeoutException)
+
+        private sealed class Waiter(ulong address)
         {
-            return null;
-        }
-        finally
-        {
-            watcher.Received -= OnReceived;
-            watcher.Stopped -= OnStopped;
-            TryRun(watcher.Stop);
+            public ulong Address { get; } = address;
+
+            public TaskCompletionSource<BluetoothAddressType?> Found { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
@@ -368,19 +490,49 @@ internal sealed class WinRtBleLink : IBleLink
         throw new IOException(DescribeFailure("Connect", last!.Status, last.ProtocolError));
     }
 
-    private static async Task<GattCharacteristic?> FindCharacteristicAsync(GattDeviceService service, Guid uuid, BluetoothCacheMode mode, CancellationToken ct)
+    private static async Task<(GattCharacteristic Write, GattCharacteristic? Notify, GattCharacteristic? Version, BluetoothCacheMode Mode)>
+        FindCharacteristicsAsync(GattDeviceService service, BluetoothCacheMode mode, CancellationToken ct)
     {
-        // Try the other mode too: a stale cache can lack a characteristic, and a busy light can fail a live lookup.
-        foreach (var attempt in new[] { mode, mode == BluetoothCacheMode.Cached ? BluetoothCacheMode.Uncached : BluetoothCacheMode.Cached })
+        // Try the primary cache mode first; only fall back to the other mode if the required write
+        // characteristic is missing (so absent optional characteristics like 2b12 never force an uncached round trip).
+        BluetoothCacheMode[] attempts = mode == BluetoothCacheMode.Cached
+            ? [BluetoothCacheMode.Cached, BluetoothCacheMode.Uncached]
+            : [BluetoothCacheMode.Uncached, BluetoothCacheMode.Cached];
+
+        foreach (var attempt in attempts)
         {
-            var result = await service.GetCharacteristicsForUuidAsync(uuid, attempt).AsTask(ct).ConfigureAwait(false);
-            if (result.Status == GattCommunicationStatus.Success && result.Characteristics.Count > 0)
+            var result = await service.GetCharacteristicsAsync(attempt).AsTask(ct).ConfigureAwait(false);
+            if (result.Status != GattCommunicationStatus.Success || result.Characteristics.Count == 0)
             {
-                return result.Characteristics[0];
+                continue;
+            }
+
+            GattCharacteristic? write = null;
+            GattCharacteristic? notify = null;
+            GattCharacteristic? version = null;
+            foreach (var characteristic in result.Characteristics)
+            {
+                if (characteristic.Uuid == GoveeBle.WriteCharacteristicUuid)
+                {
+                    write ??= characteristic;
+                }
+                else if (characteristic.Uuid == GoveeBle.NotifyCharacteristicUuid)
+                {
+                    notify ??= characteristic;
+                }
+                else if (characteristic.Uuid == GoveeBle.VersionCharacteristicUuid)
+                {
+                    version ??= characteristic;
+                }
+            }
+
+            if (write is not null)
+            {
+                return (write, notify, version, attempt);
             }
         }
 
-        return null;
+        throw new IOException("The light has no Govee write characteristic.");
     }
 
     private async Task SubscribeAsync(GattCharacteristic characteristic, CancellationToken ct)

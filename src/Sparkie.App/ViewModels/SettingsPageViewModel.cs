@@ -82,6 +82,16 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         set => Set(Color.Brightness, Math.Clamp(Math.Round(value) / 100, 0.05, 1), v => Color.Brightness = v);
     }
 
+    public double RelativeBrightnessPercent
+    {
+        get => Math.Round(Color.RelativeBrightness * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            Set(Color.RelativeBrightness, clamped, v => Color.RelativeBrightness = v);
+        }
+    }
+
     public double BlackThreshold
     {
         get => Color.BlackThreshold;

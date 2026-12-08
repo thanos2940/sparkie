@@ -56,8 +56,8 @@
       </Border>
 
       <Border Classes="card" Padding="20,14,20,10">
-        <Grid ColumnDefinitions="*,24,*,24,*" RowDefinitions="Auto,Auto,Auto">
-          <Grid Grid.ColumnSpan="5" ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+        <Grid ColumnDefinitions="*,18,*,18,*,18,*" RowDefinitions="Auto,Auto,Auto">
+          <Grid Grid.ColumnSpan="7" ColumnDefinitions="*,Auto" Margin="0,0,0,2">
             <TextBlock Classes="h2" Text="Quick adjustments" VerticalAlignment="Center" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="14">
               <ToggleSwitch IsChecked="{Binding Main.SettingsPage.LetterboxDetection}" OnContent="Ignore black bars" OffContent="Ignore black bars"
@@ -68,28 +68,36 @@
           </Grid>
           <StackPanel Grid.Row="1" Grid.Column="0">
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Classes="label" Text="Brightness" />
-              <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+              <TextBlock Classes="label" Text="Brightness" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Classes="label" Margin="6,0,0,5" Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
             </Grid>
             <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}" />
           </StackPanel>
           <StackPanel Grid.Row="1" Grid.Column="2">
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Classes="label" Text="Saturation" />
-              <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.Saturation, Converter={x:Static c:Converters.Decimal2}}" />
+              <TextBlock Classes="label" Text="Relative brightness" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Classes="label" Margin="6,0,0,5" Text="{Binding Main.SettingsPage.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
             </Grid>
-            <Slider Minimum="0.5" Maximum="2" Value="{Binding Main.SettingsPage.Saturation}" />
+            <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.RelativeBrightnessPercent}"
+                    ToolTip.Tip="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness)." />
           </StackPanel>
           <StackPanel Grid.Row="1" Grid.Column="4">
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Classes="label" Text="Smoothing" />
-              <TextBlock Grid.Column="1" Classes="label" Text="{Binding Main.SettingsPage.SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
+              <TextBlock Classes="label" Text="Saturation" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Classes="label" Margin="6,0,0,5" Text="{Binding Main.SettingsPage.Saturation, Converter={x:Static c:Converters.Decimal2}}" />
+            </Grid>
+            <Slider Minimum="0.5" Maximum="2" Value="{Binding Main.SettingsPage.Saturation}" />
+          </StackPanel>
+          <StackPanel Grid.Row="1" Grid.Column="6">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="label" Text="Smoothing" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Classes="label" Margin="6,0,0,5" Text="{Binding Main.SettingsPage.SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
             </Grid>
             <Slider Minimum="0" Maximum="500" Value="{Binding Main.SettingsPage.SmoothingMs}"
                     ToolTip.Tip="Softens small flickers. Big changes such as scene cuts show at once at any setting." />
           </StackPanel>
-          <TextBlock Grid.Row="2" Grid.ColumnSpan="5" Classes="caption" Margin="0,0,0,4"
-                     Text="Smoothing only softens small flickers: scene cuts show at once at any setting. If Bluetooth lights trail the screen, combine segments on the Layout page so there are fewer colours to send." />
+          <TextBlock Grid.Row="2" Grid.ColumnSpan="7" Classes="caption" Margin="0,0,0,4"
+                     Text="Relative brightness boosts dim and mid-tone colours while keeping black off. Smoothing only softens small flickers: scene cuts show at once at any setting." />
         </Grid>
       </Border>
 
@@ -122,7 +130,7 @@
                   <Ellipse Width="9" Height="9" Margin="0,0,9,0" VerticalAlignment="Center"
                            Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
                   <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                  <Border Grid.Column="2" Classes="badge" Margin="8,0,0,0">
+                  <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Margin="8,0,0,0">
                     <TextBlock Text="{Binding TransportBadge}" />
                   </Border>
                 </Grid>

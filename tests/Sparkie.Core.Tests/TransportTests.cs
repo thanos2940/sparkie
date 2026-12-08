@@ -67,6 +67,7 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(frame);
         Assert.True(_light.RazerEnables >= 1);
         Assert.Contains("turn", _light.Commands);
+        Assert.Contains("brightness", _light.Commands);
         Assert.Equal(OutputState.Running, output.State);
 
         await output.StopAsync();
@@ -92,6 +93,29 @@ public sealed class LanTransportTests : IDisposable
         output.Start();
         Assert.True(await PumpUntil(output, [new Rgb(200, 0, 0)], () => _light.Commands.Contains("colorwc")));
         Assert.DoesNotContain("razer", _light.Commands);
+        Assert.DoesNotContain("turn", _light.Commands);
+        Assert.DoesNotContain("brightness", _light.Commands);
+    }
+
+    [Fact]
+    public void Start_DetectsContestedListenPortAndReportsWarning()
+    {
+        var port = FreeUdpPort();
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, port));
+
+        using var contestedClient = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+        contestedClient.Start();
+
+        Assert.True(contestedClient.IsListenPortContested);
+        Assert.False(contestedClient.ListeningForBroadcasts);
+        Assert.False(string.IsNullOrWhiteSpace(contestedClient.ListenWarning));
     }
 
     [Fact]
@@ -168,19 +192,21 @@ public sealed class LanTransportTests : IDisposable
 public class BleTransportTests
 {
     [Fact]
-    public async Task Segments_PlainLight_ReceivesPowerAndMaskedColours()
+    public async Task Segments_PlainLight_ReceivesPowerBrightnessAndMaskedColours()
     {
         var link = new FakeBleLink();
         var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 4, BleMode = BleStreamMode.Segments };
         await using var output = new BleLightOutput(device, link, NullLog.Instance);
         output.Start();
         Rgb[] colors = [new(255, 0, 0), new(255, 0, 0), new(0, 255, 0), new(0, 0, 255)];
-        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 4));
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 6));
         var frames = link.Frames.ToArray();
         Assert.Equal(GoveeBle.Power(true), frames[0]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[1]);
+        Assert.Equal(GoveeBle.Brightness(byte.MaxValue), frames[2]);
 
         // The first colour covers every segment (nothing is known about the light yet), then the others follow.
-        Assert.Equal(GoveeBle.SegmentColor(new Rgb(255, 0, 0), 0b1111), frames[1]);
+        Assert.Equal(GoveeBle.SegmentColor(new Rgb(255, 0, 0), 0b1111), frames[3]);
         Assert.Contains(frames, f => f[2] == 0x15 && f[5] == 255 && f[12] == 0b0100);
         Assert.Contains(frames, f => f[2] == 0x15 && f[6] == 255 && f[12] == 0b1000);
     }
@@ -226,10 +252,12 @@ public class BleTransportTests
         await using var output = new BleLightOutput(device, link, NullLog.Instance);
         output.Start();
         Rgb[] colors = [new(1, 2, 3), new(1, 2, 3)];
-        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 2, TimeSpan.FromSeconds(10)));
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 4, TimeSpan.FromSeconds(10)));
         var frames = link.Frames.ToArray();
         Assert.Equal(GoveeBle.Power(true), frames[0]);
-        Assert.Equal(GoveeBle.SegmentColor(new Rgb(1, 2, 3), 0b11), frames[1]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[1]);
+        Assert.Equal(GoveeBle.Brightness(byte.MaxValue), frames[2]);
+        Assert.Equal(GoveeBle.SegmentColor(new Rgb(1, 2, 3), 0b11), frames[3]);
         Assert.EndsWith("(encrypted)", output.Status);
     }
 

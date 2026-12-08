@@ -113,6 +113,7 @@ public static class ConfigStore
         config.Color.SmoothingMs = FiniteOr(config.Color.SmoothingMs, 90, 0, 2000);
         config.Color.BlackThreshold = Math.Clamp(config.Color.BlackThreshold, 0, 255);
         config.Color.MinBrightness = float.IsFinite(config.Color.MinBrightness) ? Math.Clamp(config.Color.MinBrightness, 0f, 0.25f) : 0f;
+        config.Color.RelativeBrightness = float.IsFinite(config.Color.RelativeBrightness) ? Math.Clamp(config.Color.RelativeBrightness, 0f, 1f) : 0f;
         config.Color.FastChangeThreshold = Math.Clamp(config.Color.FastChangeThreshold, 0, 255);
 
         config.Devices ??= [];
@@ -141,6 +142,7 @@ public static class ConfigStore
             device.BlueGain = FiniteOr(device.BlueGain, 1.0, 0, 2);
             device.ColorTemperatureK = Math.Clamp(device.ColorTemperatureK, 2000, 10000);
             device.Gamma = float.IsFinite(device.Gamma) ? Math.Clamp(device.Gamma, 0.5f, 3.0f) : 1.0f;
+            device.RelativeBrightness = float.IsFinite(device.RelativeBrightness) ? Math.Clamp(device.RelativeBrightness, 0f, 1f) : 0f;
             if (string.IsNullOrWhiteSpace(device.Id))
             {
                 device.Id = Guid.NewGuid().ToString("N");

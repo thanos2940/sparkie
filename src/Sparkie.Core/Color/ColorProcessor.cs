@@ -2,26 +2,33 @@ using System.Numerics;
 
 namespace Sparkie.Core.Color;
 
-/// <summary>Per-device colour correction (brightness, RGB white-balance gains, Kelvin colour temperature, per-light gamma).</summary>
+/// <summary>Per-device colour correction (brightness, RGB white-balance gains, Kelvin colour temperature, per-light gamma, relative brightness boost).</summary>
 public readonly record struct DeviceColorAdjust(
     double Brightness,
     double RedGain,
     double GreenGain,
     double BlueGain,
     int ColorTemperatureK = ColorTemperature.NeutralKelvin,
-    float Gamma = 1.0f)
+    float Gamma = 1.0f,
+    float RelativeBrightness = 0.0f)
 {
-    public static DeviceColorAdjust Neutral => new(1, 1, 1, 1, ColorTemperature.NeutralKelvin, 1.0f);
+    public static DeviceColorAdjust Neutral => new(1, 1, 1, 1, ColorTemperature.NeutralKelvin, 1.0f, 0.0f);
 }
 
 /// <summary>
 /// Turns raw zone averages into the colours sent to one device: soft-knee black level,
 /// linear-light saturation and white balance (Kelvin + RGB gains), global + per-light output gamma,
-/// brightness / minimum backlight floor, and temporal smoothing (vector-coupled One-Euro or EMA).
-/// Keeps per-segment smoothing state, so use one instance per device.
+/// Govee-style relative brightness boost, brightness / minimum backlight floor, and temporal smoothing
+/// (vector-coupled One-Euro or EMA). Keeps per-segment smoothing state, so use one instance per device.
 /// </summary>
 public sealed class ColorProcessor
 {
+    // Pre-gamma perceptual brightness where relative-brightness rolloff reaches full strength (~41/255 sRGB).
+    private const float RelativeBrightnessKnee = 0.16f;
+
+    // Power exponent defining the full-strength vivid target (srgb^0.15) so scene dynamics stay ordered.
+    private const float RelativeBrightnessVividExponent = 0.15f;
+
     private Vector3[] _state = [];
     private Vector3[] _dxState = [];
     private bool[] _hasState = [];
@@ -50,6 +57,7 @@ public sealed class ColorProcessor
         var brightness = (float)(double.IsFinite(rawBrightness) ? Math.Clamp(rawBrightness, 0.0, 1.0) : 1.0);
         var minBrightness = float.IsFinite(settings.MinBrightness) ? Math.Clamp(settings.MinBrightness, 0f, 0.25f) : 0f;
         var effectiveFloor = brightness > 0f ? MathF.Min(minBrightness, brightness) : 0f;
+        var effectiveRelativeBrightness = CombineRelativeBrightness(settings.RelativeBrightness, adjust.RelativeBrightness);
 
         var kelvin = adjust.ColorTemperatureK > 0
             ? Math.Clamp(adjust.ColorTemperatureK, ColorTemperature.MinKelvin, ColorTemperature.MaxKelvin)
@@ -82,7 +90,7 @@ public sealed class ColorProcessor
 
         for (var i = 0; i < input.Length; i++)
         {
-            var corrected = Correct(input[i], settings.BlackThreshold, saturation, effectiveGamma, wbLinear);
+            var corrected = Correct(input[i], settings.BlackThreshold, saturation, effectiveGamma, wbLinear, effectiveRelativeBrightness);
             var target = corrected * brightness;
 
             if (effectiveFloor > 0f)
@@ -133,15 +141,39 @@ public sealed class ColorProcessor
         }
     }
 
+    /// <summary>
+    /// Combines global and per-device relative brightness boosts (each clamped to 0..1) via screen blend
+    /// <c>1 - (1 - g) * (1 - d)</c> so either being 0 acts as an identity and both smoothly approach 1.
+    /// </summary>
+    public static float CombineRelativeBrightness(float global, float device)
+    {
+        var g = float.IsFinite(global) ? Math.Clamp(global, 0f, 1f) : 0f;
+        var d = float.IsFinite(device) ? Math.Clamp(device, 0f, 1f) : 0f;
+        return 1f - ((1f - g) * (1f - d));
+    }
+
     /// <summary>Stateless part of the pipeline with neutral white balance (exposed for tests and previews).</summary>
     public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma) =>
-        Correct(color, blackThreshold, saturation, gamma, Vector3.One);
+        Correct(color, blackThreshold, saturation, gamma, Vector3.One, 0f);
 
     /// <summary>
     /// Stateless colour correction pipeline: soft-knee black level, linear-light saturation and white balance,
     /// sRGB re-encoding, and output gamma.
     /// </summary>
-    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma, Vector3 whiteBalanceLinear)
+    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma, Vector3 whiteBalanceLinear) =>
+        Correct(color, blackThreshold, saturation, gamma, whiteBalanceLinear, 0f);
+
+    /// <summary>
+    /// Stateless colour correction pipeline: soft-knee black level, linear-light saturation and white balance,
+    /// sRGB re-encoding, output gamma, and optional hue-preserving Govee-style relative brightness boost.
+    /// </summary>
+    public static Vector3 Correct(
+        Rgb color,
+        int blackThreshold,
+        float saturation,
+        float gamma,
+        Vector3 whiteBalanceLinear,
+        float relativeBrightness)
     {
         var blackScale = SoftKneeBlackScale(color.Max, blackThreshold);
         if (blackScale <= 0.0)
@@ -163,6 +195,9 @@ public sealed class ColorProcessor
             b = Math.Clamp(luma + ((b - luma) * saturation), 0.0, 1.0);
         }
 
+        // Pre-white-balance linear peak, used so relative brightness lifts dim scenes without undoing white-balance calibration.
+        var maxLinearPreWb = Math.Max(r, Math.Max(g, b));
+
         // Linear-light white balance (Kelvin temperature * per-device RGB gains).
         r = Math.Clamp(r * whiteBalanceLinear.X, 0.0, 1.0);
         g = Math.Clamp(g * whiteBalanceLinear.Y, 0.0, 1.0);
@@ -177,6 +212,33 @@ public sealed class ColorProcessor
         if (MathF.Abs(gamma - 1f) > 0.001f)
         {
             c = new Vector3(MathF.Pow(c.X, gamma), MathF.Pow(c.Y, gamma), MathF.Pow(c.Z, gamma));
+        }
+
+        var boost = float.IsFinite(relativeBrightness) ? Math.Clamp(relativeBrightness, 0f, 1f) : 0f;
+        if (boost > 0f && maxLinearPreWb > 1e-7)
+        {
+            var curMax = MathF.Max(c.X, MathF.Max(c.Y, c.Z));
+            if (curMax > 1e-6f)
+            {
+                var srgbPre = (float)Srgb.FromLinearUnit(maxLinearPreWb);
+                var vPost = MathF.Abs(gamma - 1f) > 0.001f ? MathF.Pow(srgbPre, gamma) : srgbPre;
+                if (vPost > 1e-6f)
+                {
+                    // Smooth Hermite rolloff near black keeps fades and compression noise from popping,
+                    // while scaling RGB uniformly preserves exact hue and saturation.
+                    var t = Math.Clamp(srgbPre / RelativeBrightnessKnee, 0f, 1f);
+                    var rolloff = t * t * (3f - (2f * t));
+                    var vVivid = MathF.Pow(srgbPre, RelativeBrightnessVividExponent);
+                    var vTarget = vPost + (boost * rolloff * (MathF.Max(vVivid, vPost) - vPost));
+                    var gain = vTarget / vPost;
+                    if (curMax * gain > 1f)
+                    {
+                        gain = 1f / curMax;
+                    }
+
+                    c = Vector3.Clamp(c * gain, Vector3.Zero, Vector3.One);
+                }
+            }
         }
 
         return c;

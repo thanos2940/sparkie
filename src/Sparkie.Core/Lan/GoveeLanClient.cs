@@ -50,13 +50,18 @@ public sealed class GoveeLanClient : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly object _startGate = new();
     private readonly object _scanGate = new();
+    private readonly object _scanSendGate = new();
     private Socket? _command;
     private Socket? _listen;
     private long _nextWaiterId;
     private long _lastCoalescedScan;
     private int _scanCount;
+    private int _lastScanInterfaceCount;
+    private int _loggedNoInterfaces;
     private bool _started;
     private bool _networkSubscribed;
+    private volatile bool _portContested;
+    private volatile string? _listenWarning;
     private volatile bool _disposed;
     private volatile IPAddress[] _extraScanTargets = [];
 
@@ -73,8 +78,17 @@ public sealed class GoveeLanClient : IDisposable
 
     public IReadOnlyCollection<LanDeviceInfo> KnownDevices => _devices.Values.ToArray();
 
-    /// <summary>False if UDP port 4002 couldn't be opened (another app holds it); discovery then relies on direct replies.</summary>
-    public bool ListeningForBroadcasts => _listen is not null;
+    /// <summary>False if UDP port 4002 couldn't be opened exclusively (another app holds it); discovery may miss replies.</summary>
+    public bool ListeningForBroadcasts => _listen is not null && !_portContested;
+
+    /// <summary>True when UDP port 4002 was already held by another process (e.g. Govee Desktop, SignalRGB, OpenRGB).</summary>
+    public bool IsListenPortContested => _portContested;
+
+    /// <summary>Human-readable diagnostic when the discovery listen port could not be opened cleanly; null when healthy.</summary>
+    public string? ListenWarning => _listenWarning;
+
+    /// <summary>Number of active IPv4 interfaces scanned on the most recent <see cref="Scan"/> call.</summary>
+    public int LastScanInterfaceCount => Volatile.Read(ref _lastScanInterfaceCount);
 
     /// <summary>
     /// Addresses every scan also goes to directly: lights on another subnet or VLAN, or behind access points
@@ -104,23 +118,65 @@ public sealed class GoveeLanClient : IDisposable
             _command.Bind(new IPEndPoint(IPAddress.Any, 0));
             _ = ReceiveLoopAsync(_command, _cts.Token);
 
+            Socket? listen = null;
+            var contested = false;
             try
             {
-                var listen = CreateUdpSocket();
-                listen.ExclusiveAddressUse = false;
-                listen.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                // Bind exclusively first so another app already holding UDP 4002 (Govee Desktop, SignalRGB,
+                // OpenRGB) is detected immediately instead of silently intercepting unicast scan replies.
+                listen = CreateUdpSocket();
+                if (OperatingSystem.IsWindows())
+                {
+                    listen.ExclusiveAddressUse = true;
+                }
+
                 listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+            }
+            catch (SocketException ex)
+            {
+                listen?.Dispose();
+                listen = null;
+                contested = true;
+                _portContested = true;
+                _listenWarning = $"UDP port {_options.ListenPort} is already in use by another app (such as Govee Desktop, SignalRGB, or OpenRGB). " +
+                    "Wi-Fi discovery replies may be intercepted by that app; close it for reliable Wi-Fi discovery, or add lights by IP.";
+                _log.Warn(Source, _listenWarning, ex);
+            }
+
+            if (listen is null && contested)
+            {
+                // Best-effort shared fallback: multicast replies may still arrive, though Windows delivers
+                // unicast replies to only one listener.
+                try
+                {
+                    var shared = CreateUdpSocket();
+                    shared.ExclusiveAddressUse = false;
+                    shared.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    shared.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+                    listen = shared;
+                }
+                catch (SocketException ex)
+                {
+                    _log.Debug(Source, $"Shared fallback bind on UDP {_options.ListenPort} also failed: {ex.SocketErrorCode}");
+                }
+            }
+
+            if (listen is not null)
+            {
+                try
+                {
+                    listen.EnableBroadcast = true;
+                }
+                catch (SocketException)
+                {
+                }
+
                 JoinMulticastGroups(listen);
 
                 _listen = listen;
                 _ = ReceiveLoopAsync(listen, _cts.Token);
                 NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
                 _networkSubscribed = true;
-            }
-            catch (SocketException ex)
-            {
-                _log.Warn(Source, $"Could not listen on UDP {_options.ListenPort}; is Govee Desktop or another Govee tool running? " +
-                    "Discovery may miss lights, but lights added by IP still work.", ex);
             }
         }
     }
@@ -157,11 +213,53 @@ public sealed class GoveeLanClient : IDisposable
         Start();
         Interlocked.Increment(ref _scanCount);
         var scan = GoveeLan.Scan();
-        foreach (var (address, broadcast) in LocalInterfaces())
+        var interfaces = (_options.UseMulticast || _options.UseBroadcast)
+            ? LocalInterfaces().ToArray()
+            : [];
+        Volatile.Write(ref _lastScanInterfaceCount, interfaces.Length);
+
+        var targets = _extraScanTargets.Concat(directTargets ?? []).Distinct().ToArray();
+        if (interfaces.Length == 0 && targets.Length == 0 && (_options.UseMulticast || _options.UseBroadcast) &&
+            Interlocked.Exchange(ref _loggedNoInterfaces, 1) == 0)
         {
-            if (!_options.UseMulticast && !_options.UseBroadcast)
+            _log.Warn(Source, "No active IPv4 network adapter was found for Wi-Fi light discovery.");
+        }
+
+        foreach (var (address, broadcast) in interfaces)
+        {
+            var sentMulticastFromListen = false;
+            var sentSubnetFromListen = false;
+
+            // Send multicast and subnet broadcast from the port-4002 listen socket when available:
+            // this punches Windows Firewall's stateful UDP filter for replies to port 4002 and also
+            // catches firmware that replies to the scan packet's source port instead of hardcoded 4002.
+            lock (_scanSendGate)
             {
-                break;
+                var listen = _listen;
+                if (listen is not null && !_disposed)
+                {
+                    if (_options.UseMulticast)
+                    {
+                        sentMulticastFromListen = TrySendScan(listen, address, GoveeLan.MulticastGroup, scan, s =>
+                        {
+                            s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, address.GetAddressBytes());
+                            s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 2);
+                        });
+                    }
+
+                    if (_options.UseBroadcast && broadcast is not null)
+                    {
+                        sentSubnetFromListen = TrySendScan(listen, address, broadcast, scan, s => s.EnableBroadcast = true);
+                    }
+                }
+            }
+
+            var needPerInterface =
+                (_options.UseMulticast && !sentMulticastFromListen) ||
+                _options.UseBroadcast;
+            if (!needPerInterface)
+            {
+                continue;
             }
 
             Socket socket;
@@ -179,7 +277,7 @@ public sealed class GoveeLanClient : IDisposable
             using (socket)
             {
                 // Each way is tried on its own: an adapter that refuses one may still carry the others.
-                if (_options.UseMulticast)
+                if (_options.UseMulticast && !sentMulticastFromListen)
                 {
                     TrySendScan(socket, address, GoveeLan.MulticastGroup, scan, s =>
                     {
@@ -190,19 +288,20 @@ public sealed class GoveeLanClient : IDisposable
 
                 if (_options.UseBroadcast)
                 {
-                    if (broadcast is not null)
+                    if (broadcast is not null && !sentSubnetFromListen)
                     {
                         TrySendScan(socket, address, broadcast, scan, s => s.EnableBroadcast = true);
                     }
 
+                    // Limited broadcast (255.255.255.255) needs an interface-bound socket so every adapter transmits it.
                     TrySendScan(socket, address, IPAddress.Broadcast, scan, s => s.EnableBroadcast = true);
                 }
             }
         }
 
-        foreach (var target in _extraScanTargets.Concat(directTargets ?? []).Distinct())
+        foreach (var target in targets)
         {
-            TrySend(target, _options.ScanPort, scan);
+            TrySendScanDirect(target, scan);
         }
     }
 
@@ -217,7 +316,7 @@ public sealed class GoveeLanClient : IDisposable
     public Task<LanDeviceInfo?> ProbeAsync(IPAddress address, TimeSpan timeout, CancellationToken ct = default) =>
         WaitForScanReplyAsync(
             info => info.Address.Equals(address),
-            async token => await PacerFor(address).SendAsync(() => TrySend(address, _options.ScanPort, GoveeLan.Scan()), token).ConfigureAwait(false),
+            async token => await PacerFor(address).SendAsync(() => TrySendScanDirect(address, GoveeLan.Scan()), token).ConfigureAwait(false),
             timeout,
             ct);
 
@@ -441,16 +540,53 @@ public sealed class GoveeLanClient : IDisposable
         }
     }
 
-    private void TrySendScan(Socket socket, IPAddress via, IPAddress destination, byte[] scan, Action<Socket> prepare)
+    private bool TrySendScan(Socket socket, IPAddress via, IPAddress destination, byte[] scan, Action<Socket> prepare)
     {
         try
         {
             prepare(socket);
             socket.SendTo(scan, new IPEndPoint(destination, _options.ScanPort));
+            return true;
         }
         catch (SocketException ex)
         {
             _log.Debug(Source, $"Scan to {destination} via {via} failed: {ex.Message}");
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Sends a direct scan packet from the port-4002 listen socket when available (falling back to the command socket).</summary>
+    private bool TrySendScanDirect(IPAddress address, byte[] payload)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        Start();
+        var socket = _listen ?? _command;
+        if (socket is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            socket.SendTo(payload, new IPEndPoint(address, _options.ScanPort));
+            return true;
+        }
+        catch (SocketException ex)
+        {
+            _log.Debug(Source, $"Direct scan to {address}:{_options.ScanPort} failed: {ex.SocketErrorCode}");
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
         }
     }
 

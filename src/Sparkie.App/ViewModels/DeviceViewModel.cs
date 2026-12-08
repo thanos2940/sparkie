@@ -116,6 +116,16 @@ public sealed class DeviceViewModel : ObservableObject
         set => Set(Model.Brightness, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.Brightness = v);
     }
 
+    public double RelativeBrightnessPercent
+    {
+        get => Math.Round(Model.RelativeBrightness * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            Set(Model.RelativeBrightness, clamped, v => Model.RelativeBrightness = v);
+        }
+    }
+
     public double RedGainPercent
     {
         get => Math.Round(Model.RedGain * 100);
@@ -163,6 +173,7 @@ public sealed class DeviceViewModel : ObservableObject
     public void ResetColorCalibration()
     {
         Model.Brightness = 1.0;
+        Model.RelativeBrightness = 0.0f;
         Model.RedGain = 1.0;
         Model.GreenGain = 1.0;
         Model.BlueGain = 1.0;

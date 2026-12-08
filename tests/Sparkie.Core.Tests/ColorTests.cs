@@ -353,3 +353,250 @@ public class CalibrationPresetsTests
         Assert.True(steps[4].PrimaryColor.R > steps[4].PrimaryColor.G && steps[4].PrimaryColor.G > steps[4].PrimaryColor.B);
     }
 }
+
+public class RelativeBrightnessTests
+{
+    private static ColorSettings CreateNeutral() => new()
+    {
+        Saturation = 1.0,
+        Gamma = 1.0,
+        Brightness = 1.0,
+        BlackThreshold = 0,
+        MinBrightness = 0.0f,
+        RelativeBrightness = 0.0f,
+        SmoothingMs = 0,
+        AdaptiveSmoothing = true,
+        FastChangeThreshold = 110,
+    };
+
+    [Fact]
+    public void ZeroIsExactIdentity_AndDefaultsAreBackwardsCompatible()
+    {
+        var defaults = new ColorSettings();
+        Assert.Equal(0.0f, defaults.RelativeBrightness);
+
+        defaults.RelativeBrightness = 0.45f;
+        Assert.Equal(0.45f, defaults.Clone().RelativeBrightness);
+
+        var legacy = JsonSerializer.Deserialize<ColorSettings>("{\"Saturation\":1.4}")!;
+        Assert.Equal(0.0f, legacy.RelativeBrightness);
+        Assert.Equal(1.4, legacy.Saturation, 4);
+
+        Rgb[] samples = [Rgb.Black, new Rgb(40, 25, 15), new Rgb(80, 50, 30), new Rgb(128, 80, 40), new Rgb(180, 120, 60), Rgb.White];
+        var output = new Rgb[samples.Length];
+        new ColorProcessor().Process(samples, output, CreateNeutral(), DeviceColorAdjust.Neutral, 0.033);
+        for (var i = 0; i < samples.Length; i++)
+        {
+            Assert.Equal(samples[i], output[i]);
+            Assert.Equal(
+                ColorProcessor.Correct(samples[i], 10, 1.25f, 1.2f, Vector3.One),
+                ColorProcessor.Correct(samples[i], 10, 1.25f, 1.2f, Vector3.One, 0.0f));
+        }
+    }
+
+    [Fact]
+    public void BoostsDimAndMidtones_WhilePreservingHueRatios()
+    {
+        Rgb[] samples = [new Rgb(40, 25, 15), new Rgb(80, 50, 30), new Rgb(128, 80, 40), new Rgb(20, 40, 80)];
+
+        foreach (var rb in new[] { 0.5f, 1.0f })
+        {
+            var settings = CreateNeutral();
+            settings.RelativeBrightness = rb;
+            var output = new Rgb[samples.Length];
+            new ColorProcessor().Process(samples, output, settings, DeviceColorAdjust.Neutral, 0.033);
+
+            for (var i = 0; i < samples.Length; i++)
+            {
+                var input = samples[i];
+                var boosted = output[i];
+
+                Assert.True(boosted.Max > input.Max, $"Expected {input} to brighten at rb={rb}, got {boosted}");
+                if (input.Max <= 80)
+                {
+                    Assert.True(boosted.Max >= (int)(input.Max * 1.7), $"Expected strong dim lift for {input} at rb={rb}, got {boosted}");
+                }
+
+                // Hue ratios (R:G and G:B) must remain proportional within 8-bit quantization tolerance.
+                var inRg = input.R / (double)input.G;
+                var inGb = input.G / (double)input.B;
+                var outRg = boosted.R / (double)boosted.G;
+                var outGb = boosted.G / (double)boosted.B;
+                Assert.InRange(Math.Abs(outRg - inRg), 0.0, 0.06);
+                Assert.InRange(Math.Abs(outGb - inGb), 0.0, 0.06);
+            }
+        }
+
+        // Verify substantial real-world lift under Sparkie's default colour curve (Sat=1.25, Gamma=1.2, BlackThreshold=10).
+        var baseline = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 0.0f };
+        var medium = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 0.5f };
+        var full = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 1.0f };
+        Rgb[] moody = [new Rgb(40, 25, 15), new Rgb(80, 50, 30)];
+        var baseOut = new Rgb[2];
+        var medOut = new Rgb[2];
+        var fullOut = new Rgb[2];
+
+        new ColorProcessor().Process(moody, baseOut, baseline, DeviceColorAdjust.Neutral, 0.033);
+        new ColorProcessor().Process(moody, medOut, medium, DeviceColorAdjust.Neutral, 0.033);
+        new ColorProcessor().Process(moody, fullOut, full, DeviceColorAdjust.Neutral, 0.033);
+
+        Assert.InRange(baseOut[0].R, 28, 32);
+        Assert.InRange(medOut[0].R, 105, 120);
+        Assert.InRange(fullOut[0].R, 185, 205);
+
+        Assert.InRange(baseOut[1].R, 65, 71);
+        Assert.InRange(medOut[1].R, 135, 150);
+        Assert.InRange(fullOut[1].R, 208, 224);
+    }
+
+    [Fact]
+    public void KeepsPureBlackAndBelowThresholdOff_WithSmoothDarkRolloff()
+    {
+        var neutralFull = CreateNeutral();
+        neutralFull.RelativeBrightness = 1.0f;
+        var outNeutral = new Rgb[1];
+        new ColorProcessor().Process([Rgb.Black], outNeutral, neutralFull, DeviceColorAdjust.Neutral, 0.033);
+        Assert.Equal(Rgb.Black, outNeutral[0]);
+
+        var defaultFull = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 1.0f };
+        var darkOut = new Rgb[4];
+        new ColorProcessor().Process(
+            [Rgb.Black, new Rgb(9, 6, 4), new Rgb(12, 8, 5), new Rgb(15, 10, 5)],
+            darkOut,
+            defaultFull,
+            DeviceColorAdjust.Neutral,
+            0.033);
+
+        Assert.Equal(Rgb.Black, darkOut[0]);
+        Assert.Equal(Rgb.Black, darkOut[1]); // Below BlackThreshold=10 stays completely off.
+        Assert.InRange(darkOut[2].Max, 0, 5); // Near-threshold noise does not pop to bright output.
+        Assert.InRange(darkOut[3].Max, 5, 25); // Dark fade lifts gently instead of jumping.
+    }
+
+    [Fact]
+    public void IsMonotonicInStrengthAndInput_AndSanitizesInvalidValues()
+    {
+        // Monotonic in RelativeBrightness strength.
+        Rgb[] probes = [new Rgb(40, 25, 15), new Rgb(80, 50, 30), new Rgb(128, 80, 40)];
+        foreach (var probe in probes)
+        {
+            var prevMax = 0;
+            var firstMax = 0;
+            for (var step = 0; step <= 10; step++)
+            {
+                var settings = new ColorSettings { SmoothingMs = 0, RelativeBrightness = step / 10f };
+                var output = new Rgb[1];
+                new ColorProcessor().Process([probe], output, settings, DeviceColorAdjust.Neutral, 0.033);
+                if (step == 0)
+                {
+                    firstMax = output[0].Max;
+                }
+                else
+                {
+                    Assert.True(output[0].Max >= prevMax, $"Expected monotonic rise for {probe} at step {step}: {output[0].Max} < {prevMax}");
+                }
+
+                prevMax = output[0].Max;
+            }
+
+            Assert.True(prevMax > firstMax, $"Expected strict lift for {probe} from rb=0 to rb=1");
+        }
+
+        // Monotonic across all 0..255 input levels for neutral and default settings.
+        foreach (var (bt, gamma) in new[] { (0, 1.0), (10, 1.2) })
+        {
+            foreach (var rb in new[] { 0.5f, 1.0f })
+            {
+                var settings = CreateNeutral();
+                settings.BlackThreshold = bt;
+                settings.Gamma = gamma;
+                settings.RelativeBrightness = rb;
+                var processor = new ColorProcessor();
+                var output = new Rgb[1];
+                byte prev = 0;
+                for (var v = 0; v <= 255; v++)
+                {
+                    processor.Process([new Rgb((byte)v, (byte)v, (byte)v)], output, settings, DeviceColorAdjust.Neutral, 0.033);
+                    Assert.True(output[0].R >= prev, $"Non-monotonic at v={v} (bt={bt}, gamma={gamma}, rb={rb}): {output[0].R} < {prev}");
+                    prev = output[0].R;
+                }
+
+                Assert.Equal(255, prev);
+            }
+        }
+
+        // Invalid values (NaN, Infinity, negative, >1) are safely clamped/sanitized.
+        var sample = new Rgb(80, 50, 30);
+        var zero = ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, 0f);
+        var one = ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, 1f);
+        Assert.Equal(zero, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, float.NaN));
+        Assert.Equal(zero, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, float.PositiveInfinity));
+        Assert.Equal(zero, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, -0.5f));
+        Assert.Equal(one, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, 2.5f));
+    }
+
+    [Fact]
+    public void RespectsWhiteBalanceAndMasterBrightnessCeiling()
+    {
+        // Master brightness stays a strict ceiling even at RelativeBrightness = 1.0.
+        var capped = CreateNeutral();
+        capped.Brightness = 0.5;
+        capped.RelativeBrightness = 1.0f;
+        var capOut = new Rgb[2];
+        new ColorProcessor().Process([new Rgb(80, 50, 30), Rgb.White], capOut, capped, DeviceColorAdjust.Neutral, 0.033);
+        Assert.InRange(capOut[0].Max, 100, 128);
+        Assert.Equal(new Rgb(128, 128, 128), capOut[1]);
+
+        // White-balance gain calibration on a full-brightness primary is NOT undone by RelativeBrightness.
+        var fullBoost = CreateNeutral();
+        fullBoost.RelativeBrightness = 1.0f;
+        var blueGainAdjust = new DeviceColorAdjust(1, 1, 1, 0.5);
+        var wbOut = new Rgb[2];
+        new ColorProcessor().Process([new Rgb(0, 0, 255), new Rgb(0, 0, 80)], wbOut, fullBoost, blueGainAdjust, 0.033);
+        Assert.Equal(new Rgb(0, 0, 128), wbOut[0]);
+        Assert.InRange(wbOut[1].B, 85, 115); // Dim blue boosted proportionally (~95) without breaking BlueGain.
+
+        // Warm Kelvin white balance stays warm when lifting dim grey.
+        var warmSettings = CreateNeutral();
+        warmSettings.RelativeBrightness = 0.75f;
+        var warmOut = new Rgb[1];
+        new ColorProcessor().Process([new Rgb(80, 80, 80)], warmOut, warmSettings, new DeviceColorAdjust(1, 1, 1, 1, 3500, 1.0f), 0.033);
+        Assert.True(warmOut[0].R > 150);
+        Assert.True(warmOut[0].R > warmOut[0].G && warmOut[0].G > warmOut[0].B);
+    }
+
+    [Fact]
+    public void PerDeviceRelativeBrightness_CombinesWithGlobal_AndBackwardsCompatibleJson()
+    {
+        var cfg = new DeviceConfig();
+        Assert.Equal(0.0f, cfg.RelativeBrightness);
+        Assert.Equal(0.0f, cfg.ColorAdjust.RelativeBrightness);
+
+        cfg.RelativeBrightness = 0.6f;
+        var clone = cfg.Clone();
+        Assert.Equal(0.6f, clone.RelativeBrightness);
+        Assert.Equal(0.6f, clone.ColorAdjust.RelativeBrightness);
+
+        var legacy = JsonSerializer.Deserialize<DeviceConfig>("{\"Name\":\"Bar\",\"Brightness\":0.9}")!;
+        Assert.Equal(0.0f, legacy.RelativeBrightness);
+
+        Assert.Equal(0.0f, ColorProcessor.CombineRelativeBrightness(0f, 0f), 5);
+        Assert.Equal(0.5f, ColorProcessor.CombineRelativeBrightness(0.5f, 0f), 5);
+        Assert.Equal(0.5f, ColorProcessor.CombineRelativeBrightness(0f, 0.5f), 5);
+        Assert.Equal(0.75f, ColorProcessor.CombineRelativeBrightness(0.5f, 0.5f), 5);
+        Assert.Equal(1.0f, ColorProcessor.CombineRelativeBrightness(1.0f, 0.5f), 5);
+        Assert.Equal(0.4f, ColorProcessor.CombineRelativeBrightness(float.NaN, 0.4f), 5);
+
+        // End-to-end equivalence: global 0.5 + device 0.5 == global 0.75 + device 0.0.
+        var probe = new Rgb(60, 40, 20);
+        var sHalf = CreateNeutral();
+        sHalf.RelativeBrightness = 0.5f;
+        var sThreeQuarter = CreateNeutral();
+        sThreeQuarter.RelativeBrightness = 0.75f;
+        var outCombined = new Rgb[1];
+        var outGlobalOnly = new Rgb[1];
+        new ColorProcessor().Process([probe], outCombined, sHalf, new DeviceColorAdjust(1, 1, 1, 1, 6500, 1.0f, 0.5f), 0.033);
+        new ColorProcessor().Process([probe], outGlobalOnly, sThreeQuarter, DeviceColorAdjust.Neutral, 0.033);
+        Assert.Equal(outGlobalOnly[0], outCombined[0]);
+    }
+}

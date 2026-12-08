@@ -144,7 +144,9 @@ public sealed class DiscoveredDeviceViewModel(TransportKind transport, string ad
 
     public bool CanAdd => !IsAdded;
 
-    public string TransportLabel => Transport == TransportKind.Lan ? "Wi-Fi" : "Bluetooth";
+    public bool IsLan => Transport == TransportKind.Lan;
+
+    public string TransportLabel => IsLan ? "Wi-Fi" : "Bluetooth";
 
     /// <summary>
     /// The name from the Govee Home app, else the model's name ("Smart LED Bulb"), else "Govee H617C" for models Sparkie

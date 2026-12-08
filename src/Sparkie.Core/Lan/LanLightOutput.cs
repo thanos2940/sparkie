@@ -360,12 +360,16 @@ public sealed class LanLightOutput : LightOutputBase
         _ => "Wi-Fi segment commands",
     };
 
-    /// <summary>Optionally turns the light on, then asks for its state. Null if it doesn't answer.</summary>
+    /// <summary>Optionally turns the light on at full hardware brightness, then asks for its state. Null if it doesn't answer.</summary>
     private async Task<LanDeviceStatus?> StartAsync(IPAddress ip, CancellationToken ct)
     {
         if (Device.TurnOnWhenSyncStarts)
         {
             await _lan.SendAsync(ip, GoveeLan.Turn(true), ct).ConfigureAwait(false);
+
+            // Raise hardware brightness to 100% so lights previously dimmed in the Govee Home app don't
+            // stay dim during screen sync. Sent before arming Razer mode so it never kicks the light out of streaming.
+            await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
         }
 
         return await _lan.QueryStatusAsync(ip, StartReplyTimeout, ct).ConfigureAwait(false);

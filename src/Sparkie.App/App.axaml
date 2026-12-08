@@ -116,6 +116,12 @@
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="#B7BDC9" />
     </Style>
+    <Style Selector="Border.badge.wifi">
+      <Setter Property="Background" Value="#2B2317" />
+    </Style>
+    <Style Selector="Border.badge.wifi > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+    </Style>
 
     <Style Selector="Border.pill">
       <Setter Property="Background" Value="#1A1E26" />

@@ -589,7 +589,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         ApplyNames();
         var visible = _found.Values
             .Where(f => f.Transport == TransportKind.Lan || ShowAllBluetooth || f.LooksLikeGovee)
-            .OrderBy(f => f.Transport)
+            .OrderBy(f => f.Transport == TransportKind.Lan ? 0 : 1)
             .ThenByDescending(f => f.SortRssi is short r ? (int)r : int.MinValue)
             .ThenBy(f => f.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
