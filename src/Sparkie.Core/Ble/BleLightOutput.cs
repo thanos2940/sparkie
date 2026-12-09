@@ -219,12 +219,10 @@ public sealed class BleLightOutput : LightOutputBase
         {
             await WritePaced(GoveeBle.Power(true)).ConfigureAwait(false);
 
-            // Raise hardware brightness to 100% so lights previously dimmed in the Govee Home app don't
-            // stay dim during screen sync. Govee BLE firmware uses either 0..100 (0x64) or 0..254 (0xFE);
-            // sending 0x64 then 0xFE reaches 100% on both (0..100 models ignore > 0x64, while 0..254 models
-            // reject 0xFF as out-of-range).
+            // Raise hardware brightness to 100% (0x64) so lights previously dimmed in the Govee Home app don't
+            // stay dim during screen sync. Verified on real H6008, H6199, and H6054 hardware: 0x64 is true 100%,
+            // whereas 0xFE/0xFF actively dims them.
             await WritePaced(GoveeBle.Brightness(100)).ConfigureAwait(false);
-            await WritePaced(GoveeBle.Brightness(GoveeBle.MaxBrightness254)).ConfigureAwait(false);
         }
 
         if (mode == BleStreamMode.RazerExperimental)
@@ -433,7 +431,6 @@ public sealed class BleLightOutput : LightOutputBase
                         // Some Govee bulbs (e.g. H6008) ignore brightness commands sent before entering
                         // colour mode or while still waking from Power(true); re-send once after the first colour.
                         await WritePaced(GoveeBle.Brightness(100)).ConfigureAwait(false);
-                        await WritePaced(GoveeBle.Brightness(GoveeBle.MaxBrightness254)).ConfigureAwait(false);
                         lastWrite = Clock.Elapsed;
                     }
 
