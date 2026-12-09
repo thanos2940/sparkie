@@ -59,17 +59,30 @@ public static class GoveeBle
         return x;
     }
 
-    /// <summary>Pads <paramref name="payload"/> (max 19 bytes) to a full 20-byte frame with checksum.</summary>
-    public static byte[] Frame(params ReadOnlySpan<byte> payload)
+    /// <summary>Pads <paramref name="payload"/> (max 19 bytes) into <paramref name="destination"/> as a 20-byte frame with checksum.</summary>
+    public static void WriteFrame(Span<byte> destination, params ReadOnlySpan<byte> payload)
     {
+        if (destination.Length < FrameLength)
+        {
+            throw new ArgumentException($"Destination must be at least {FrameLength} bytes.", nameof(destination));
+        }
+
         if (payload.Length > FrameLength - 1)
         {
             throw new ArgumentException("A Govee BLE frame carries at most 19 bytes of payload.", nameof(payload));
         }
 
-        var frame = new byte[FrameLength];
+        var frame = destination[..FrameLength];
         payload.CopyTo(frame);
-        frame[FrameLength - 1] = Checksum(frame.AsSpan(0, FrameLength - 1));
+        frame[payload.Length..(FrameLength - 1)].Clear();
+        frame[FrameLength - 1] = Checksum(frame[..(FrameLength - 1)]);
+    }
+
+    /// <summary>Pads <paramref name="payload"/> (max 19 bytes) to a full 20-byte frame with checksum.</summary>
+    public static byte[] Frame(params ReadOnlySpan<byte> payload)
+    {
+        var frame = new byte[FrameLength];
+        WriteFrame(frame, payload);
         return frame;
     }
 
@@ -81,31 +94,69 @@ public static class GoveeBle
     /// <summary>Community-reported keep-alive (AA 01 ... AB), sent every ~1.5-2 s by the official app.</summary>
     public static byte[] KeepAlive() => Frame(HeadQuery, CmdKeepAlive);
 
+    /// <summary>Writes whole-light colour (33 05 [mode] R G B) into <paramref name="destination"/>.</summary>
+    public static void WriteManualColor(Span<byte> destination, Rgb color, byte mode = ModeManual)
+    {
+        if (destination.Length < FrameLength)
+        {
+            throw new ArgumentException($"Destination must be at least {FrameLength} bytes.", nameof(destination));
+        }
+
+        var frame = destination[..FrameLength];
+        frame.Clear();
+        frame[0] = Command;
+        frame[1] = CmdColor;
+        frame[2] = mode;
+        frame[3] = color.R;
+        frame[4] = color.G;
+        frame[5] = color.B;
+        frame[FrameLength - 1] = Checksum(frame[..(FrameLength - 1)]);
+    }
+
     /// <summary>Whole-light colour: 33 05 [mode] R G B.</summary>
-    public static byte[] ManualColor(Rgb color, byte mode = ModeManual) =>
-        Frame(Command, CmdColor, mode, color.R, color.G, color.B);
+    public static byte[] ManualColor(Rgb color, byte mode = ModeManual)
+    {
+        var frame = new byte[FrameLength];
+        WriteManualColor(frame, color, mode);
+        return frame;
+    }
+
+    /// <summary>
+    /// Writes segment colour (33 05 15 01 R G B 00 00 00 00 00 [mask, 4 bytes little-endian]) into <paramref name="destination"/>.
+    /// </summary>
+    public static void WriteSegmentColor(Span<byte> destination, Rgb color, uint mask)
+    {
+        if (destination.Length < FrameLength)
+        {
+            throw new ArgumentException($"Destination must be at least {FrameLength} bytes.", nameof(destination));
+        }
+
+        var frame = destination[..FrameLength];
+        frame.Clear();
+        frame[0] = Command;
+        frame[1] = CmdColor;
+        frame[2] = ModeSegments;
+        frame[3] = 0x01;
+        frame[4] = color.R;
+        frame[5] = color.G;
+        frame[6] = color.B;
+        frame[12] = (byte)mask;
+        frame[13] = (byte)(mask >> 8);
+        frame[14] = (byte)(mask >> 16);
+        frame[15] = (byte)(mask >> 24);
+        frame[FrameLength - 1] = Checksum(frame[..(FrameLength - 1)]);
+    }
 
     /// <summary>
     /// Colour for the segments selected by <paramref name="mask"/> (bit n = segment n):
     /// 33 05 15 01 R G B 00 00 00 00 00 [mask, 4 bytes little-endian].
     /// </summary>
-    public static byte[] SegmentColor(Rgb color, uint mask) => Frame(
-        Command,
-        CmdColor,
-        ModeSegments,
-        0x01,
-        color.R,
-        color.G,
-        color.B,
-        0,
-        0,
-        0,
-        0,
-        0,
-        (byte)mask,
-        (byte)(mask >> 8),
-        (byte)(mask >> 16),
-        (byte)(mask >> 24));
+    public static byte[] SegmentColor(Rgb color, uint mask)
+    {
+        var frame = new byte[FrameLength];
+        WriteSegmentColor(frame, color, mask);
+        return frame;
+    }
 
     public static uint AllSegmentsMask(int count) =>
         count >= MaxMaskSegments ? uint.MaxValue : count <= 0 ? 0u : (1u << count) - 1;

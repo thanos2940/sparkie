@@ -1,6 +1,6 @@
-using System.Globalization;
+using System.Buffers;
+using System.Buffers.Text;
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using Sparkie.Core.Color;
 
@@ -19,45 +19,195 @@ public static class GoveeLan
 
     public static readonly IPAddress MulticastGroup = IPAddress.Parse("239.255.255.250");
 
-    public static byte[] Scan() => Utf8("""{"msg":{"cmd":"scan","data":{"account_topic":"reserve"}}}""");
+    private static ReadOnlySpan<byte> TurnOnJson => "{\"msg\":{\"cmd\":\"turn\",\"data\":{\"value\":1}}}"u8;
+    private static ReadOnlySpan<byte> TurnOffJson => "{\"msg\":{\"cmd\":\"turn\",\"data\":{\"value\":0}}}"u8;
+    private static ReadOnlySpan<byte> BrightnessPrefix => "{\"msg\":{\"cmd\":\"brightness\",\"data\":{\"value\":"u8;
+    private static ReadOnlySpan<byte> BrightnessSuffix => "}}}"u8;
+    private static ReadOnlySpan<byte> ColorWcPrefix => "{\"msg\":{\"cmd\":\"colorwc\",\"data\":{\"color\":{\"r\":"u8;
+    private static ReadOnlySpan<byte> ColorWcG => ",\"g\":"u8;
+    private static ReadOnlySpan<byte> ColorWcB => ",\"b\":"u8;
+    private static ReadOnlySpan<byte> ColorWcKelvin => "},\"colorTemInKelvin\":"u8;
+    private static ReadOnlySpan<byte> ColorWcSuffix => "}}}"u8;
+    private static ReadOnlySpan<byte> RazerPrefix => "{\"msg\":{\"cmd\":\"razer\",\"data\":{\"pt\":\""u8;
+    private static ReadOnlySpan<byte> RazerSuffix => "\"}}}"u8;
+    private static ReadOnlySpan<byte> PtRealPrefix => "{\"msg\":{\"cmd\":\"ptReal\",\"data\":{\"command\":["u8;
+    private static ReadOnlySpan<byte> PtRealSuffix => "]}}}"u8;
 
-    public static byte[] Turn(bool on) => Utf8("{\"msg\":{\"cmd\":\"turn\",\"data\":{\"value\":" + (on ? "1" : "0") + "}}}");
+    public static byte[] Scan() => """{"msg":{"cmd":"scan","data":{"account_topic":"reserve"}}}"""u8.ToArray();
+
+    public static byte[] Turn(bool on) => (on ? TurnOnJson : TurnOffJson).ToArray();
 
     /// <summary>Brightness in percent, 1..100.</summary>
-    public static byte[] Brightness(int percent) =>
-        Utf8("{\"msg\":{\"cmd\":\"brightness\",\"data\":{\"value\":" + Math.Clamp(percent, 1, 100).ToString(CultureInfo.InvariantCulture) + "}}}");
+    public static byte[] Brightness(int percent)
+    {
+        Span<byte> buf = stackalloc byte[64];
+        var pos = 0;
+        BrightnessPrefix.CopyTo(buf);
+        pos += BrightnessPrefix.Length;
+        Utf8Formatter.TryFormat(Math.Clamp(percent, 1, 100), buf[pos..], out var written);
+        pos += written;
+        BrightnessSuffix.CopyTo(buf[pos..]);
+        pos += BrightnessSuffix.Length;
+        return buf[..pos].ToArray();
+    }
 
-    public static byte[] ColorWc(Rgb color, int kelvin = 0) =>
-        Utf8(string.Create(
-            CultureInfo.InvariantCulture,
-            $"{{\"msg\":{{\"cmd\":\"colorwc\",\"data\":{{\"color\":{{\"r\":{color.R},\"g\":{color.G},\"b\":{color.B}}},\"colorTemInKelvin\":{kelvin}}}}}}}"));
+    public static byte[] ColorWc(Rgb color, int kelvin = 0)
+    {
+        Span<byte> buf = stackalloc byte[128];
+        var pos = 0;
+        ColorWcPrefix.CopyTo(buf);
+        pos += ColorWcPrefix.Length;
+        Utf8Formatter.TryFormat(color.R, buf[pos..], out var written);
+        pos += written;
+        ColorWcG.CopyTo(buf[pos..]);
+        pos += ColorWcG.Length;
+        Utf8Formatter.TryFormat(color.G, buf[pos..], out written);
+        pos += written;
+        ColorWcB.CopyTo(buf[pos..]);
+        pos += ColorWcB.Length;
+        Utf8Formatter.TryFormat(color.B, buf[pos..], out written);
+        pos += written;
+        ColorWcKelvin.CopyTo(buf[pos..]);
+        pos += ColorWcKelvin.Length;
+        Utf8Formatter.TryFormat(kelvin, buf[pos..], out written);
+        pos += written;
+        ColorWcSuffix.CopyTo(buf[pos..]);
+        pos += ColorWcSuffix.Length;
+        return buf[..pos].ToArray();
+    }
 
-    public static byte[] DevStatus() => Utf8("""{"msg":{"cmd":"devStatus","data":{}}}""");
+    public static byte[] DevStatus() => """{"msg":{"cmd":"devStatus","data":{}}}"""u8.ToArray();
 
     /// <summary>Asks whether razer streaming is armed; reply pt decodes to BB 00 01 B2 [0/1] [xor].</summary>
-    public static byte[] RazerStatus() => Utf8("""{"msg":{"cmd":"status","data":{}}}""");
+    public static byte[] RazerStatus() => """{"msg":{"cmd":"status","data":{}}}"""u8.ToArray();
 
-    public static byte[] Razer(ReadOnlySpan<byte> packet) =>
-        Utf8("{\"msg\":{\"cmd\":\"razer\",\"data\":{\"pt\":\"" + Convert.ToBase64String(packet) + "\"}}}");
+    public static byte[] Razer(ReadOnlySpan<byte> packet)
+    {
+        var base64Len = ((packet.Length + 2) / 3) * 4;
+        var result = new byte[RazerPrefix.Length + base64Len + RazerSuffix.Length];
+        RazerPrefix.CopyTo(result);
+        Base64.EncodeToUtf8(packet, result.AsSpan(RazerPrefix.Length, base64Len), out _, out var written);
+        RazerSuffix.CopyTo(result.AsSpan(RazerPrefix.Length + written));
+        var total = RazerPrefix.Length + written + RazerSuffix.Length;
+        if (total != result.Length)
+        {
+            Array.Resize(ref result, total);
+        }
+
+        return result;
+    }
+
+    /// <summary>Encodes a razer colour frame directly to the LAN JSON UTF-8 payload without an intermediate packet array.</summary>
+    public static byte[] Razer(ReadOnlySpan<Rgb> colors, bool gradient)
+    {
+        if (colors.IsEmpty)
+        {
+            throw new ArgumentException("A razer frame needs at least one colour.", nameof(colors));
+        }
+
+        var size = GoveeRazer.FrameSize(colors.Length);
+        byte[]? rented = null;
+        Span<byte> buffer = size <= 256
+            ? stackalloc byte[256]
+            : (rented = ArrayPool<byte>.Shared.Rent(size));
+        try
+        {
+            var written = GoveeRazer.WriteFrame(buffer, colors, gradient);
+            return Razer(buffer[..written]);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+    }
 
     /// <summary>Tunnels 20-byte BLE frames over Wi-Fi.</summary>
     public static byte[] PtReal(IEnumerable<byte[]> frames)
     {
-        var sb = new StringBuilder("""{"msg":{"cmd":"ptReal","data":{"command":[""");
+        var list = frames as IReadOnlyCollection<byte[]> ?? frames.ToArray();
+        if (list.Count == 0)
+        {
+            var empty = new byte[PtRealPrefix.Length + PtRealSuffix.Length];
+            PtRealPrefix.CopyTo(empty);
+            PtRealSuffix.CopyTo(empty.AsSpan(PtRealPrefix.Length));
+            return empty;
+        }
+
+        var totalBytes = PtRealPrefix.Length + PtRealSuffix.Length + Math.Max(0, list.Count - 1);
+        foreach (var frame in list)
+        {
+            totalBytes += 2 + (((frame.Length + 2) / 3) * 4);
+        }
+
+        var result = new byte[totalBytes];
+        PtRealPrefix.CopyTo(result);
+        var pos = PtRealPrefix.Length;
         var first = true;
-        foreach (var frame in frames)
+        foreach (var frame in list)
         {
             if (!first)
             {
-                sb.Append(',');
+                result[pos++] = (byte)',';
             }
 
-            sb.Append('"').Append(Convert.ToBase64String(frame)).Append('"');
+            result[pos++] = (byte)'"';
+            var maxLen = ((frame.Length + 2) / 3) * 4;
+            Base64.EncodeToUtf8(frame, result.AsSpan(pos, maxLen), out _, out var written);
+            pos += written;
+            result[pos++] = (byte)'"';
             first = false;
         }
 
-        sb.Append("]}}}");
-        return Utf8(sb.ToString());
+        PtRealSuffix.CopyTo(result.AsSpan(pos));
+        return result;
+    }
+
+    /// <summary>
+    /// Tunnels packed fixed-size BLE frames (each <paramref name="frameLength"/> bytes, e.g. 20 bytes)
+    /// over Wi-Fi without per-frame array or string allocations.
+    /// </summary>
+    public static byte[] PtRealPacked(ReadOnlySpan<byte> packedFrames, int frameLength = GoveeBle.FrameLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(frameLength, 1);
+        if (packedFrames.Length % frameLength != 0)
+        {
+            throw new ArgumentException($"Packed buffer length must be a multiple of {frameLength}.", nameof(packedFrames));
+        }
+
+        var count = packedFrames.Length / frameLength;
+        if (count == 0)
+        {
+            var empty = new byte[PtRealPrefix.Length + PtRealSuffix.Length];
+            PtRealPrefix.CopyTo(empty);
+            PtRealSuffix.CopyTo(empty.AsSpan(PtRealPrefix.Length));
+            return empty;
+        }
+
+        var encodedFrameLen = ((frameLength + 2) / 3) * 4;
+        var totalBytes = PtRealPrefix.Length + PtRealSuffix.Length + (count * (encodedFrameLen + 2)) + (count - 1);
+        var result = new byte[totalBytes];
+        PtRealPrefix.CopyTo(result);
+        var pos = PtRealPrefix.Length;
+
+        for (var i = 0; i < count; i++)
+        {
+            if (i > 0)
+            {
+                result[pos++] = (byte)',';
+            }
+
+            result[pos++] = (byte)'"';
+            var slice = packedFrames.Slice(i * frameLength, frameLength);
+            Base64.EncodeToUtf8(slice, result.AsSpan(pos, encodedFrameLen), out _, out var written);
+            pos += written;
+            result[pos++] = (byte)'"';
+        }
+
+        PtRealSuffix.CopyTo(result.AsSpan(pos));
+        return result;
     }
 
     /// <summary>Parses {"msg":{"cmd":...,"data":{...}}}. The returned data element is detached from the buffer.</summary>
@@ -136,8 +286,6 @@ public static class GoveeLan
 
         return new LanDeviceStatus(Int(data, "onOff") == 1, Int(data, "brightness"), color, Int(data, "colorTemInKelvin"));
     }
-
-    private static byte[] Utf8(string s) => Encoding.UTF8.GetBytes(s);
 
     private static string Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? string.Empty : string.Empty;

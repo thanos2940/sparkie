@@ -13,7 +13,11 @@ public sealed record DeviceSnapshot(
     OutputState State,
     string Status,
     double FramesPerSecond,
-    double PacketsPerSecond);
+    double PacketsPerSecond,
+    IReadOnlyList<Rgb>? VisualColors = null)
+{
+    public IReadOnlyList<Rgb> VisualColors { get; init; } = VisualColors ?? Colors;
+}
 
 /// <summary>What the engine is doing, published many times per second for previews.</summary>
 /// <param name="Frame">A copy of the newest frame, or null when there is none or nobody is watching the preview.</param>

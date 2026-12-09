@@ -32,11 +32,19 @@ public sealed class ColorProcessor
     private Vector3[] _state = [];
     private Vector3[] _dxState = [];
     private bool[] _hasState = [];
+    private bool _isSettled;
+
+    /// <summary>
+    /// True once all channels have been processed and temporal smoothing has converged to the latest targets
+    /// (or smoothing is disabled). Reset whenever state is cleared or channel count changes.
+    /// </summary>
+    public bool IsSettled => _isSettled;
 
     public void Reset()
     {
         Array.Clear(_hasState);
         Array.Clear(_dxState);
+        _isSettled = false;
     }
 
     public void Process(ReadOnlySpan<Rgb> input, Span<Rgb> output, ColorSettings settings, DeviceColorAdjust adjust, double dtSeconds)
@@ -46,6 +54,7 @@ public sealed class ColorProcessor
             _state = new Vector3[input.Length];
             _dxState = new Vector3[input.Length];
             _hasState = new bool[input.Length];
+            _isSettled = false;
         }
 
         var globalGamma = double.IsFinite(settings.Gamma) ? Math.Clamp(settings.Gamma, 0.2, 5.0) : 1.0;
@@ -87,6 +96,7 @@ public sealed class ColorProcessor
         var minCutoffHz = smoothingEnabled ? OneEuroFilter.MinCutoffFromTau((float)tau) : float.PositiveInfinity;
         var velocityScale = brightness > 1e-4f ? 1f / brightness : 1f;
         var fastThreshold = Math.Clamp(settings.FastChangeThreshold, 1, 256) / 255f;
+        var allSettled = true;
 
         for (var i = 0; i < input.Length; i++)
         {
@@ -100,11 +110,13 @@ public sealed class ColorProcessor
 
             target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
 
+            var snapped = false;
             if (!_hasState[i] || !smoothingEnabled)
             {
                 _state[i] = target;
                 _dxState[i] = Vector3.Zero;
                 _hasState[i] = true;
+                snapped = true;
             }
             else
             {
@@ -118,6 +130,7 @@ public sealed class ColorProcessor
                 {
                     _state[i] = target;
                     _dxState[i] = Vector3.Zero;
+                    snapped = true;
                 }
                 else if (settings.AdaptiveSmoothing)
                 {
@@ -137,8 +150,24 @@ public sealed class ColorProcessor
             }
 
             var s = _state[i];
-            output[i] = Rgb.FromUnit(s.X, s.Y, s.Z);
+            var quantized = Rgb.FromUnit(s.X, s.Y, s.Z);
+            output[i] = quantized;
+
+            if (!snapped && allSettled)
+            {
+                var rem = target - s;
+                var dx = _dxState[i];
+                var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
+                                (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
+                                (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
+                if (!converged || quantized != Rgb.FromUnit(target.X, target.Y, target.Z))
+                {
+                    allSettled = false;
+                }
+            }
         }
+
+        _isSettled = allSettled;
     }
 
     /// <summary>

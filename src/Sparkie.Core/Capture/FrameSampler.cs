@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 
@@ -50,22 +52,33 @@ public sealed class FrameSampler
         var table = _table;
         var decode = Srgb.LinearTable;
         var pixels = frame.Bgra;
+        if (pixels.Length < width * height * 4 || decode.Length < 256 || table.Length < size)
+        {
+            throw new ArgumentException("Frame or table buffer is smaller than expected.");
+        }
+
         Array.Clear(table, 0, rowLength);
+        ref var tableRef = ref MemoryMarshal.GetArrayDataReference(table);
+        ref var decodeRef = ref MemoryMarshal.GetReference(decode);
+        ref var pixelRef = ref MemoryMarshal.GetArrayDataReference(pixels);
+
         for (var y = 0; y < height; y++)
         {
             var above = y * rowLength;
             var row = above + rowLength;
-            table[row] = table[row + 1] = table[row + 2] = 0;
+            Unsafe.Add(ref tableRef, row) = 0;
+            Unsafe.Add(ref tableRef, row + 1) = 0;
+            Unsafe.Add(ref tableRef, row + 2) = 0;
             double r = 0, g = 0, b = 0;
             var p = y * width * 4;
             for (var x = 3; x < rowLength; x += 3, p += 4)
             {
-                b += decode[pixels[p]];
-                g += decode[pixels[p + 1]];
-                r += decode[pixels[p + 2]];
-                table[row + x] = table[above + x] + r;
-                table[row + x + 1] = table[above + x + 1] + g;
-                table[row + x + 2] = table[above + x + 2] + b;
+                b += Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p));
+                g += Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 1));
+                r += Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 2));
+                Unsafe.Add(ref tableRef, row + x) = Unsafe.Add(ref tableRef, above + x) + r;
+                Unsafe.Add(ref tableRef, row + x + 1) = Unsafe.Add(ref tableRef, above + x + 1) + g;
+                Unsafe.Add(ref tableRef, row + x + 2) = Unsafe.Add(ref tableRef, above + x + 2) + b;
             }
         }
 
@@ -136,10 +149,10 @@ public sealed class FrameSampler
         var rowLength = (_width + 1) * 3;
         var i00 = (iy * rowLength) + (ix * 3);
         var i01 = i00 + rowLength;
-        var t = _table;
+        ref var t = ref MemoryMarshal.GetArrayDataReference(_table);
         return (
-            (t[i00] * w00) + (t[i00 + 3] * w10) + (t[i01] * w01) + (t[i01 + 3] * w11),
-            (t[i00 + 1] * w00) + (t[i00 + 4] * w10) + (t[i01 + 1] * w01) + (t[i01 + 4] * w11),
-            (t[i00 + 2] * w00) + (t[i00 + 5] * w10) + (t[i01 + 2] * w01) + (t[i01 + 5] * w11));
+            (Unsafe.Add(ref t, i00) * w00) + (Unsafe.Add(ref t, i00 + 3) * w10) + (Unsafe.Add(ref t, i01) * w01) + (Unsafe.Add(ref t, i01 + 3) * w11),
+            (Unsafe.Add(ref t, i00 + 1) * w00) + (Unsafe.Add(ref t, i00 + 4) * w10) + (Unsafe.Add(ref t, i01 + 1) * w01) + (Unsafe.Add(ref t, i01 + 4) * w11),
+            (Unsafe.Add(ref t, i00 + 2) * w00) + (Unsafe.Add(ref t, i00 + 5) * w10) + (Unsafe.Add(ref t, i01 + 2) * w01) + (Unsafe.Add(ref t, i01 + 5) * w11));
     }
 }

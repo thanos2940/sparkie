@@ -441,12 +441,19 @@ public sealed class SyncEngine : IAsyncDisposable
 
         private readonly ColorProcessor _processor = new();
         private volatile SlotConfig _config;
-        private Rgb[] _raw = [];
+        private Rgb[] _visualRaw = [];
         private LightSum[] _zoneLight = [];
-        private Rgb[] _output = [];
+        private Rgb[] _visualOutput = [];
+        private Rgb[] _hardwareOutput = [];
         private Rgb[] _submitted = [];
         private int _repeats;
-        private volatile Rgb[] _lastColors = [];
+        private volatile PublishedColors _published = PublishedColors.Empty;
+        private ScreenFrame? _lastFrame;
+        private long _lastFrameSequence = -1;
+        private RectN _lastContent;
+        private ColorSettings? _lastColorSettings;
+        private SlotConfig? _lastSlotConfig;
+        private bool _wasTest;
 
         private string? _movedKey;
 
@@ -497,17 +504,24 @@ public sealed class SyncEngine : IAsyncDisposable
             var config = _config;
             var device = config.Device;
             var channels = device.EffectiveSegmentCount;
-            if (_output.Length != channels)
+            if (_visualOutput.Length != channels)
             {
-                _output = new Rgb[channels];
-                _raw = new Rgb[channels];
+                _visualOutput = new Rgb[channels];
+                _visualRaw = new Rgb[channels];
+                _hardwareOutput = new Rgb[channels];
                 _processor.Reset();
+                _lastFrame = null;
+                _lastFrameSequence = -1;
             }
 
             if (test is TestPattern pattern)
             {
-                TestPatterns.Fill(pattern, _output, seconds);
-                Submit();
+                _wasTest = true;
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+                TestPatterns.Fill(pattern, _visualOutput, seconds);
+                var testHardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
+                Submit(_visualOutput, testHardware, config.IsIdentityMapping);
                 return;
             }
 
@@ -515,6 +529,22 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 return;
             }
+
+            if (!_wasTest &&
+                frame.Frame is { } f &&
+                ReferenceEquals(f, _lastFrame) &&
+                f.Sequence == _lastFrameSequence &&
+                content == _lastContent &&
+                ReferenceEquals(color, _lastColorSettings) &&
+                ReferenceEquals(config, _lastSlotConfig) &&
+                _processor.IsSettled)
+            {
+                var cachedHardware = config.IsIdentityMapping ? _visualOutput : _hardwareOutput;
+                Submit(_visualOutput, cachedHardware, config.IsIdentityMapping);
+                return;
+            }
+
+            _wasTest = false;
 
             var zones = config.Zones;
             if (_zoneLight.Length != zones.Length)
@@ -556,17 +586,17 @@ public sealed class SyncEngine : IAsyncDisposable
                     total += light;
                 }
 
-                _raw[0] = total.Average;
+                _visualRaw[0] = total.Average;
             }
             else
             {
                 for (var i = 0; i < channels; i++)
                 {
-                    _raw[i] = i < _zoneLight.Length ? _zoneLight[i].Average : Rgb.Black;
+                    _visualRaw[i] = i < _zoneLight.Length ? _zoneLight[i].Average : Rgb.Black;
                 }
             }
 
-            _processor.Process(_raw, _output, color, device.ColorAdjust, dt);
+            _processor.Process(_visualRaw, _visualOutput, color, device.ColorAdjust, dt);
             if (config.Leaders is { } groupLeaders && channels > 1)
             {
                 // Smoothing keeps state per segment; a newly made group must not show its old differences.
@@ -574,17 +604,58 @@ public sealed class SyncEngine : IAsyncDisposable
                 {
                     if (groupLeaders[i] != i)
                     {
-                        _output[i] = _output[groupLeaders[i]];
+                        _visualOutput[i] = _visualOutput[groupLeaders[i]];
                     }
                 }
             }
 
-            Submit();
+            _lastFrame = frame.Frame;
+            _lastFrameSequence = frame.Frame?.Sequence ?? -1;
+            _lastContent = content;
+            _lastColorSettings = color;
+            _lastSlotConfig = config;
+
+            var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
+            Submit(_visualOutput, hardware, config.IsIdentityMapping);
         }
 
-        private void Submit()
+        private static Rgb[] MapToHardware(SlotConfig config, Rgb[] visual, Rgb[] hardware, int channels)
         {
-            if (_output.AsSpan().SequenceEqual(_submitted))
+            if (config.IsIdentityMapping || config.VisualToHardware.Length != channels)
+            {
+                return visual;
+            }
+
+            var v2h = config.VisualToHardware;
+            for (var v = 0; v < channels; v++)
+            {
+                hardware[v2h[v]] = visual[v];
+            }
+
+            return hardware;
+        }
+
+        private void Submit(Rgb[] visual, Rgb[] hardware, bool isIdentity)
+        {
+            var hardwareSame = hardware.AsSpan().SequenceEqual(_submitted);
+            var published = _published;
+            var visualSame = isIdentity
+                ? ReferenceEquals(published.Hardware, published.Visual) && hardwareSame
+                : !ReferenceEquals(published.Hardware, published.Visual) && visual.AsSpan().SequenceEqual(published.Visual);
+
+            if (!hardwareSame || !visualSame)
+            {
+                if (!hardwareSame)
+                {
+                    _submitted = (Rgb[])hardware.Clone();
+                }
+
+                // A new immutable array each time, so snapshots taken on other threads never see a mutated buffer.
+                var visualSnapshot = isIdentity ? _submitted : (Rgb[])visual.Clone();
+                _published = new PublishedColors(_submitted, visualSnapshot);
+            }
+
+            if (hardwareSame)
             {
                 if (_repeats >= UnchangedRepeats)
                 {
@@ -596,36 +667,58 @@ public sealed class SyncEngine : IAsyncDisposable
             else
             {
                 _repeats = 0;
-                _submitted = (Rgb[])_output.Clone();
-
-                // A new array each time, so snapshots taken on other threads never see a half-written one.
-                _lastColors = _submitted;
             }
 
-            Output.Submit(_output);
+            Output.Submit(hardware);
         }
 
         public DeviceSnapshot Snapshot()
         {
             var config = _config;
+            var published = _published;
             return new DeviceSnapshot(
                 config.Device.Id,
                 config.Device.Name,
                 config.Zones,
-                _lastColors,
+                published.Hardware,
                 Output.State,
                 Output.Status,
                 Output.FramesPerSecond,
-                Output.PacketsPerSecond);
+                Output.PacketsPerSecond,
+                published.Visual);
+        }
+
+        private sealed record PublishedColors(Rgb[] Hardware, Rgb[] Visual)
+        {
+            public static readonly PublishedColors Empty = new([], []);
         }
 
         /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
-        private sealed record SlotConfig(DeviceConfig Device, RectN?[] Zones, int[]? Leaders)
+        private sealed record SlotConfig(
+            DeviceConfig Device,
+            RectN?[] Zones,
+            int[]? Leaders,
+            int[] VisualToHardware,
+            bool IsIdentityMapping)
         {
-            public static SlotConfig For(DeviceConfig device) => new(
-                device,
-                LayoutBuilder.BuildZones(device.SegmentCount, device.Runs),
-                SegmentGroups.Leaders(device.SegmentCount, device.Groups));
+            public static SlotConfig For(DeviceConfig device)
+            {
+                var zones = LayoutBuilder.ResolveVisualZones(device);
+                var leaders = SegmentGroups.Leaders(device.SegmentCount, device.Groups);
+                var layout = DeviceGeometryBuilder.Build(device);
+                var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
+                var isIdentity = true;
+                for (var i = 0; i < v2h.Length; i++)
+                {
+                    if (v2h[i] != i)
+                    {
+                        isIdentity = false;
+                        break;
+                    }
+                }
+
+                return new SlotConfig(device, zones, leaders, v2h, isIdentity);
+            }
         }
     }
 }

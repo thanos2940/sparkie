@@ -1,11 +1,14 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using Avalonia.Platform;
+using Avalonia.Rendering;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
@@ -30,7 +33,7 @@ public sealed record PreviewLayer(
 /// spill around the monitor like the lights behind it. With <see cref="HighlightId"/> set, that light is drawn
 /// with segment numbers and the others are dimmed.
 /// </summary>
-public sealed class ScreenPreview : Control
+public sealed class ScreenPreview : Control, ICustomHitTest
 {
     public static readonly StyledProperty<ScreenFrame?> FrameProperty =
         AvaloniaProperty.Register<ScreenPreview, ScreenFrame?>(nameof(Frame));
@@ -56,11 +59,23 @@ public sealed class ScreenPreview : Control
     public static readonly StyledProperty<bool> ShowGlowProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(ShowGlow));
 
+    public static readonly StyledProperty<bool> AllowRegionSelectionProperty =
+        AvaloniaProperty.Register<ScreenPreview, bool>(nameof(AllowRegionSelection));
+
+    public static readonly StyledProperty<IReadOnlyList<int>?> SelectedSegmentsProperty =
+        AvaloniaProperty.Register<ScreenPreview, IReadOnlyList<int>?>(nameof(SelectedSegments));
+
+    public static readonly StyledProperty<ICommand?> RegionCommittedCommandProperty =
+        AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RegionCommittedCommand));
+
     /// <summary>Room left around the monitor for the glow.</summary>
     private const double GlowMargin = 40;
 
     /// <summary>Room left around the monitor for its bezel.</summary>
     private const double BezelMargin = 4;
+
+    private const double MinDragPixels = 4.0;
+    private const double MinDragNormalized = 0.02;
 
     private static readonly IBrush BezelBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0B, 0x0C, 0x10));
     private static readonly IBrush EmptyScreenBrush = new ImmutableLinearGradientBrush(
@@ -72,6 +87,10 @@ public sealed class ScreenPreview : Control
     private static readonly IPen ZonePen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.Black, 0.55), 1);
     private static readonly IPen LiveZonePen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.28), 1);
     private static readonly IPen FirstZonePen = new ImmutablePen(Brushes.White, 2);
+    private static readonly IPen SelectedZonePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.5);
+    private static readonly IBrush SelectedZoneFill = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.14);
+    private static readonly IBrush DragRegionFill = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.20);
+    private static readonly IPen DragRegionPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2, new ImmutableDashStyle([5, 3], 0));
     private static readonly IPen ContentPen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.35), 1, new ImmutableDashStyle([4, 4], 0));
     private static readonly IBrush LabelBrush = Brushes.White;
     private static readonly IBrush LabelShadowBrush = new ImmutableSolidColorBrush(Colors.Black, 0.7);
@@ -81,14 +100,30 @@ public sealed class ScreenPreview : Control
     private readonly List<Rect> _groupBuffer = [];
     private readonly List<GlowEdge> _glowEdges = [];
     private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
+    private bool _isDrawingRegion;
+    private Point _dragStartPoint;
+    private Point _dragCurrentPoint;
+    private Point _dragStartNorm;
+    private Point _dragCurrentNorm;
 
     private readonly record struct GlowEdge(int Edge, Rect Source, Rgb Color);
 
     static ScreenPreview()
     {
-        AffectsRender<ScreenPreview>(FrameProperty, ContentAreaProperty, LayersProperty, HighlightIdProperty, ShowLabelsProperty, ShowZonesProperty, ShowGlowProperty);
+        AffectsRender<ScreenPreview>(
+            FrameProperty,
+            ContentAreaProperty,
+            LayersProperty,
+            HighlightIdProperty,
+            ShowLabelsProperty,
+            ShowZonesProperty,
+            ShowGlowProperty,
+            AllowRegionSelectionProperty,
+            SelectedSegmentsProperty);
         AffectsMeasure<ScreenPreview>(AspectRatioProperty, ShowGlowProperty);
     }
+
+    public event EventHandler<RectN>? RegionCommitted;
 
     public ScreenFrame? Frame
     {
@@ -140,6 +175,163 @@ public sealed class ScreenPreview : Control
         set => SetValue(ShowGlowProperty, value);
     }
 
+    /// <summary>When true, dragging across the screen draws and commits a normalized sampling <see cref="RectN"/>.</summary>
+    public bool AllowRegionSelection
+    {
+        get => GetValue(AllowRegionSelectionProperty);
+        set => SetValue(AllowRegionSelectionProperty, value);
+    }
+
+    /// <summary>Visual segment indices highlighted on the currently highlighted layer.</summary>
+    public IReadOnlyList<int>? SelectedSegments
+    {
+        get => GetValue(SelectedSegmentsProperty);
+        set => SetValue(SelectedSegmentsProperty, value);
+    }
+
+    public ICommand? RegionCommittedCommand
+    {
+        get => GetValue(RegionCommittedCommandProperty);
+        set => SetValue(RegionCommittedCommandProperty, value);
+    }
+
+    public bool HitTest(Point point) => AllowRegionSelection && IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
+
+    /// <summary>Gets the rendered screen and content rectangles in control coordinates.</summary>
+    public bool TryGetScreenRect(out Rect screen, out Rect content)
+    {
+        var ratio = AspectRatio > 0.1 ? AspectRatio : 16.0 / 9.0;
+        var size = Bounds.Size;
+        var margin = ShowGlow ? GlowMargin : BezelMargin;
+        if (size.Width < (2 * margin) + 8 || size.Height < (2 * margin) + 8)
+        {
+            screen = default;
+            content = default;
+            return false;
+        }
+
+        var width = Math.Min(size.Width - (2 * margin), (size.Height - (2 * margin)) * ratio);
+        var height = width / ratio;
+        screen = new Rect((size.Width - width) / 2, (size.Height - height) / 2, width, height);
+        content = Map(ContentArea, screen);
+        return true;
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        if (!AllowRegionSelection || !TryGetScreenRect(out var screen, out var content))
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        var pos = point.Position;
+        if (!screen.Contains(pos) && !content.Contains(pos))
+        {
+            return;
+        }
+
+        _isDrawingRegion = true;
+        _dragStartPoint = pos;
+        _dragCurrentPoint = pos;
+        _dragStartNorm = NormalizePoint(pos, content);
+        _dragCurrentNorm = _dragStartNorm;
+        e.Pointer.Capture(this);
+        e.Handled = true;
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (!_isDrawingRegion || !AllowRegionSelection || !TryGetScreenRect(out _, out var content))
+        {
+            return;
+        }
+
+        var pos = e.GetPosition(this);
+        _dragCurrentPoint = pos;
+        _dragCurrentNorm = NormalizePoint(pos, content);
+        InvalidateVisual();
+        e.Handled = true;
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (!_isDrawingRegion)
+        {
+            return;
+        }
+
+        var pos = e.GetPosition(this);
+        var hasRect = TryGetScreenRect(out _, out var content);
+        var endNorm = hasRect ? NormalizePoint(pos, content) : _dragCurrentNorm;
+
+        _isDrawingRegion = false;
+        if (ReferenceEquals(e.Pointer.Captured, this))
+        {
+            e.Pointer.Capture(null);
+        }
+
+        InvalidateVisual();
+        e.Handled = true;
+
+        if (!AllowRegionSelection || !hasRect)
+        {
+            return;
+        }
+
+        var dx = pos.X - _dragStartPoint.X;
+        var dy = pos.Y - _dragStartPoint.Y;
+        var pxDist = Math.Sqrt((dx * dx) + (dy * dy));
+        var normX = Math.Min(_dragStartNorm.X, endNorm.X);
+        var normY = Math.Min(_dragStartNorm.Y, endNorm.Y);
+        var normW = Math.Abs(endNorm.X - _dragStartNorm.X);
+        var normH = Math.Abs(endNorm.Y - _dragStartNorm.Y);
+
+        if (pxDist < MinDragPixels && normW < MinDragNormalized && normH < MinDragNormalized)
+        {
+            return;
+        }
+
+        var committed = new RectN(
+            normX,
+            normY,
+            Math.Max(MinDragNormalized, normW),
+            Math.Max(MinDragNormalized, normH)).Clamped();
+
+        RegionCommitted?.Invoke(this, committed);
+        if (RegionCommittedCommand?.CanExecute(committed) == true)
+        {
+            RegionCommittedCommand.Execute(committed);
+        }
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        _isDrawingRegion = false;
+        InvalidateVisual();
+    }
+
+    private static Point NormalizePoint(Point pos, Rect content)
+    {
+        if (content.Width <= 0 || content.Height <= 0)
+        {
+            return default;
+        }
+
+        var nx = Math.Clamp((pos.X - content.X) / content.Width, 0, 1);
+        var ny = Math.Clamp((pos.Y - content.Y) / content.Height, 0, 1);
+        return new Point(nx, ny);
+    }
+
     /// <summary>Colour for segment <paramref name="index"/> of <paramref name="count"/> when no live colour is known: a rainbow from red at the first segment.</summary>
     public static Rgb PlaceholderColor(int index, int count) =>
         Rgb.FromHsv(count <= 1 ? 0.08 : index / (double)count * 0.8, 0.75, 0.95);
@@ -177,19 +369,12 @@ public sealed class ScreenPreview : Control
 
     public override void Render(DrawingContext context)
     {
-        var ratio = AspectRatio > 0.1 ? AspectRatio : 16.0 / 9.0;
-        var size = Bounds.Size;
-        var margin = ShowGlow ? GlowMargin : BezelMargin;
-        if (size.Width < (2 * margin) + 8 || size.Height < (2 * margin) + 8)
+        if (!TryGetScreenRect(out var screen, out var contentRect))
         {
             return;
         }
 
-        var width = Math.Min(size.Width - (2 * margin), (size.Height - (2 * margin)) * ratio);
-        var height = width / ratio;
-        var screen = new Rect((size.Width - width) / 2, (size.Height - height) / 2, width, height);
         var content = ContentArea;
-        var contentRect = Map(content, screen);
         var layers = Layers;
         if (ShowGlow && layers is not null)
         {
@@ -219,49 +404,62 @@ public sealed class ScreenPreview : Control
                 context.DrawRectangle(ContentPen, contentRect);
             }
 
-            if (layers is null || !ShowZones)
+            if (layers is not null && ShowZones)
             {
-                return;
-            }
-
-            var highlight = HighlightId;
-            if (highlight is null)
-            {
-                for (var i = 0; i < layers.Count; i++)
+                var highlight = HighlightId;
+                if (highlight is null)
                 {
-                    var layer = layers[i];
-                    var opacity = layer.Enabled ? 1.0 : 0.45;
-                    using (context.PushOpacity(opacity))
+                    for (var i = 0; i < layers.Count; i++)
                     {
-                        DrawLayer(context, layer, contentRect, ShowLabels, live);
+                        var layer = layers[i];
+                        var opacity = layer.Enabled ? 1.0 : 0.45;
+                        using (context.PushOpacity(opacity))
+                        {
+                            DrawLayer(context, layer, contentRect, ShowLabels, live, isHighlightedLayer: false);
+                        }
+                    }
+                }
+                else
+                {
+                    PreviewLayer? highlighted = null;
+                    for (var i = 0; i < layers.Count; i++)
+                    {
+                        var layer = layers[i];
+                        if (layer.Id == highlight)
+                        {
+                            highlighted = layer;
+                            continue;
+                        }
+
+                        using (context.PushOpacity(0.22))
+                        {
+                            DrawLayer(context, layer, contentRect, false, live, isHighlightedLayer: false);
+                        }
+                    }
+
+                    if (highlighted is not null)
+                    {
+                        var opacity = highlighted.Enabled ? 1.0 : 0.45;
+                        using (context.PushOpacity(opacity))
+                        {
+                            DrawLayer(context, highlighted, contentRect, ShowLabels, live, isHighlightedLayer: true);
+                        }
                     }
                 }
             }
-            else
+
+            if (_isDrawingRegion && AllowRegionSelection)
             {
-                PreviewLayer? highlighted = null;
-                for (var i = 0; i < layers.Count; i++)
+                var dx = _dragCurrentPoint.X - _dragStartPoint.X;
+                var dy = _dragCurrentPoint.Y - _dragStartPoint.Y;
+                if (Math.Sqrt((dx * dx) + (dy * dy)) >= MinDragPixels)
                 {
-                    var layer = layers[i];
-                    if (layer.Id == highlight)
-                    {
-                        highlighted = layer;
-                        continue;
-                    }
-
-                    using (context.PushOpacity(0.22))
-                    {
-                        DrawLayer(context, layer, contentRect, false, live);
-                    }
-                }
-
-                if (highlighted is not null)
-                {
-                    var opacity = highlighted.Enabled ? 1.0 : 0.45;
-                    using (context.PushOpacity(opacity))
-                    {
-                        DrawLayer(context, highlighted, contentRect, ShowLabels, live);
-                    }
+                    var previewRect = new RectN(
+                        Math.Min(_dragStartNorm.X, _dragCurrentNorm.X),
+                        Math.Min(_dragStartNorm.Y, _dragCurrentNorm.Y),
+                        Math.Max(MinDragNormalized, Math.Abs(_dragCurrentNorm.X - _dragStartNorm.X)),
+                        Math.Max(MinDragNormalized, Math.Abs(_dragCurrentNorm.Y - _dragStartNorm.Y))).Clamped();
+                    context.DrawRectangle(DragRegionFill, DragRegionPen, Map(previewRect, contentRect), 3, 3);
                 }
             }
         }
@@ -402,7 +600,7 @@ public sealed class ScreenPreview : Control
         return brush;
     }
 
-    private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live)
+    private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live, bool isHighlightedLayer)
     {
         // Over a live picture the zones are see-through, so you can see what each one is looking at.
         var alpha = live ? (byte)0x8C : (byte)0xE6;
@@ -466,6 +664,18 @@ public sealed class ScreenPreview : Control
             if (buffer.Count > 0)
             {
                 DrawGroupOutline(context, buffer, FirstZonePen);
+            }
+        }
+
+        if (isHighlightedLayer && SelectedSegments is { Count: > 0 } selected)
+        {
+            foreach (var index in selected)
+            {
+                if ((uint)index < (uint)zones.Count && zones[index] is RectN z)
+                {
+                    var box = Map(z, content).Deflate(0.5);
+                    context.DrawRectangle(SelectedZoneFill, SelectedZonePen, box, 2, 2);
+                }
             }
         }
     }

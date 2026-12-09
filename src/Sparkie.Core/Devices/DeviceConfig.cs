@@ -115,6 +115,12 @@ public sealed class DeviceConfig
     /// <summary>Segments that act as one: each group shows a single colour from all of its segments' areas.</summary>
     public List<SegmentGroup> Groups { get; set; } = [];
 
+    /// <summary>Physical orientation, flip, and per-segment visual-to-hardware index mapping.</summary>
+    public SegmentCalibration Calibration { get; set; } = new();
+
+    /// <summary>Per-segment screen sampling overrides keyed by visual segment index.</summary>
+    public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
+
     public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma, RelativeBrightness);
 
     public DeviceConfig Clone()
@@ -122,6 +128,8 @@ public sealed class DeviceConfig
         var copy = (DeviceConfig)MemberwiseClone();
         copy.Runs = Runs.Select(r => r.Clone()).ToList();
         copy.Groups = Groups.Select(g => g.Clone()).ToList();
+        copy.Calibration = Calibration?.Clone() ?? new SegmentCalibration();
+        copy.SegmentRegions = SegmentRegions?.Select(r => r.Clone()).ToList() ?? [];
         return copy;
     }
 

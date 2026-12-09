@@ -15,6 +15,7 @@ public sealed class DeviceTestRunner : IAsyncDisposable
     private Timer? _timer;
     private Rgb[] _buffer = [];
     private volatile int _pattern;
+    private bool _isStaticFrame;
 
     public DeviceTestRunner(LightOutputFactory factory) => _factory = factory;
 
@@ -26,11 +27,13 @@ public sealed class DeviceTestRunner : IAsyncDisposable
 
     public async Task RunAsync(DeviceConfig device, TestPattern pattern)
     {
+        ArgumentNullException.ThrowIfNull(device);
         var key = device.Id + "|" + LightOutputFactory.ConnectionKey(device);
         lock (_gate)
         {
             if (_output is not null && _key == key)
             {
+                _isStaticFrame = false;
                 _pattern = (int)pattern;
                 var segments = device.EffectiveSegmentCount;
                 if (_buffer.Length != segments)
@@ -39,6 +42,8 @@ public sealed class DeviceTestRunner : IAsyncDisposable
                 }
 
                 _output.UpdateSettings(device.Clone());
+                TestPatterns.Fill(pattern, _buffer, _clock.Elapsed.TotalSeconds);
+                _output.Submit(_buffer);
                 return;
             }
         }
@@ -57,9 +62,65 @@ public sealed class DeviceTestRunner : IAsyncDisposable
 
             _output = output;
             _key = key;
+            _isStaticFrame = false;
             _pattern = (int)pattern;
             _buffer = new Rgb[device.EffectiveSegmentCount];
             _clock.Restart();
+            output.Start();
+            _timer = new Timer(_ => Tick(), null, 0, 50);
+        }
+
+        if (replaced is not null)
+        {
+            await replaced.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Drives raw hardware segment colours at 20 Hz without applying <see cref="DeviceConfig.Calibration"/>
+    /// remapping, so interactive segment calibration lights raw hardware segment <c>k</c>.
+    /// </summary>
+    public async Task RunStaticFrameAsync(DeviceConfig device, ReadOnlyMemory<Rgb> hardwareColors)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        var key = device.Id + "|" + LightOutputFactory.ConnectionKey(device);
+        lock (_gate)
+        {
+            if (_output is not null && _key == key)
+            {
+                _isStaticFrame = true;
+                var segments = device.EffectiveSegmentCount;
+                if (_buffer.Length != segments)
+                {
+                    _buffer = new Rgb[segments];
+                }
+
+                CopyStaticFrame(hardwareColors.Span, _buffer);
+                _output.UpdateSettings(device.Clone());
+                _output.Submit(_buffer);
+                return;
+            }
+        }
+
+        await StopAsync().ConfigureAwait(false);
+        var output = _factory.Create(device.Clone());
+        ILightOutput? replaced = null;
+        lock (_gate)
+        {
+            if (_output is not null)
+            {
+                _timer?.Dispose();
+                _timer = null;
+                replaced = _output;
+            }
+
+            _output = output;
+            _key = key;
+            _isStaticFrame = true;
+            _buffer = new Rgb[device.EffectiveSegmentCount];
+            CopyStaticFrame(hardwareColors.Span, _buffer);
+            _clock.Restart();
+            output.Submit(_buffer);
             output.Start();
             _timer = new Timer(_ => Tick(), null, 0, 50);
         }
@@ -80,6 +141,7 @@ public sealed class DeviceTestRunner : IAsyncDisposable
             output = _output;
             _output = null;
             _key = null;
+            _isStaticFrame = false;
         }
 
         if (output is not null)
@@ -90,6 +152,16 @@ public sealed class DeviceTestRunner : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
 
+    private static void CopyStaticFrame(ReadOnlySpan<Rgb> source, Span<Rgb> destination)
+    {
+        destination.Clear();
+        var count = Math.Min(source.Length, destination.Length);
+        if (count > 0)
+        {
+            source[..count].CopyTo(destination);
+        }
+    }
+
     private void Tick()
     {
         lock (_gate)
@@ -99,7 +171,11 @@ public sealed class DeviceTestRunner : IAsyncDisposable
                 return;
             }
 
-            TestPatterns.Fill((TestPattern)_pattern, _buffer, _clock.Elapsed.TotalSeconds);
+            if (!_isStaticFrame)
+            {
+                TestPatterns.Fill((TestPattern)_pattern, _buffer, _clock.Elapsed.TotalSeconds);
+            }
+
             _output.Submit(_buffer);
         }
     }

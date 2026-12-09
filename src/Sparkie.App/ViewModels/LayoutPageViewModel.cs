@@ -1,11 +1,12 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 
 namespace Sparkie.App.ViewModels;
 
-/// <summary>The Layout page: where each light's segments sit relative to the screen.</summary>
+/// <summary>The Layout page: natural-shape segment visualization, interactive calibration, and screen-region mapping.</summary>
 public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 {
     private readonly MainViewModel _main;
@@ -22,6 +23,18 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private string _mappingSummary = string.Empty;
     private bool _hasMappingWarning;
 
+    private DevicePhysicalLayout? _deviceLayout;
+    private int[] _visualToHardware = [];
+    private IReadOnlyList<int> _selectedSegments = [];
+    private RegionSpreadAxis _spreadMode = RegionSpreadAxis.Auto;
+    private double _regionXPercent;
+    private double _regionYPercent;
+    private double _regionWPercent = 100;
+    private double _regionHPercent = 100;
+    private bool _updatingRegionSliders;
+    private SegmentCalibrationViewModel? _segmentCalibration;
+    private Task? _pendingCancelTask;
+
     public LayoutPageViewModel(MainViewModel main)
     {
         _main = main;
@@ -35,6 +48,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
         };
+        main.VisualColorsChanged += OnVisualColorsChanged;
         SelectedDevice = main.Devices.FirstOrDefault();
     }
 
@@ -90,14 +104,26 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             if (SetProperty(ref _selectedDevice, value))
             {
+                if (SegmentCalibration is not null && SegmentCalibration.Device != value)
+                {
+                    _ = CancelSegmentCalibrationAsync();
+                }
+
+                _selectedSegments = [];
+                OnPropertyChanged(nameof(SelectedSegments));
+                OnPropertyChanged(nameof(HasSelectedSegments));
+                OnPropertyChanged(nameof(SelectionSummary));
                 OnPropertyChanged(nameof(HasSelection));
                 OnPropertyChanged(nameof(SelectedDeviceId));
+                OnPropertyChanged(nameof(SelectedDeviceVisualColors));
                 if (value is not null)
                 {
                     SeedPerimeter(value.Model.SegmentCount);
                 }
 
                 RebuildRuns();
+                RebuildDeviceGeometry();
+                SyncRegionSlidersFromSelection();
             }
         }
     }
@@ -105,6 +131,230 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public bool HasSelection => SelectedDevice is not null;
 
     public string? SelectedDeviceId => SelectedDevice?.Id;
+
+    public DevicePhysicalLayout? DeviceLayout
+    {
+        get => _deviceLayout;
+        private set
+        {
+            if (SetProperty(ref _deviceLayout, value))
+            {
+                OnPropertyChanged(nameof(PartHeaders));
+                OnPropertyChanged(nameof(HasMultiplePartHeaders));
+                OnPropertyChanged(nameof(SupportsOrientationToggle));
+                OnPropertyChanged(nameof(IsOrientationVertical));
+                OnPropertyChanged(nameof(IsOrientationHorizontal));
+            }
+        }
+    }
+
+    public int[] VisualToHardware
+    {
+        get => _visualToHardware;
+        private set => SetProperty(ref _visualToHardware, value);
+    }
+
+    public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
+
+    public IReadOnlyList<string> PartHeaders => DeviceLayout?.PartHeaders ?? [];
+
+    public bool HasMultiplePartHeaders => PartHeaders.Count > 1;
+
+    public IReadOnlyList<int> SelectedSegments
+    {
+        get => _selectedSegments;
+        set
+        {
+            var normalized = NormalizeSelection(value);
+            if (!normalized.SequenceEqual(_selectedSegments))
+            {
+                _selectedSegments = normalized;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasSelectedSegments));
+                OnPropertyChanged(nameof(SelectionSummary));
+                SyncRegionSlidersFromSelection();
+            }
+        }
+    }
+
+    public bool HasSelectedSegments => SelectedSegments.Count > 0;
+
+    public string SelectionSummary
+    {
+        get
+        {
+            if (SelectedDevice is null)
+            {
+                return string.Empty;
+            }
+
+            var total = DeviceLayout?.Nodes.Count ?? SelectedDevice.Model.EffectiveSegmentCount;
+            if (SelectedSegments.Count == 0)
+            {
+                return $"No segments selected (click or drag on the shape above to pick from 1–{total}).";
+            }
+
+            return $"Selected: {Ranges(SelectedSegments)} ({SelectedSegments.Count} of {total})";
+        }
+    }
+
+    public SegmentCalibrationViewModel? SegmentCalibration
+    {
+        get => _segmentCalibration;
+        private set
+        {
+            if (SetProperty(ref _segmentCalibration, value))
+            {
+                OnPropertyChanged(nameof(IsSegmentCalibrationActive));
+                OnPropertyChanged(nameof(CanUseQuickCalibration));
+            }
+        }
+    }
+
+    public bool IsSegmentCalibrationActive => SegmentCalibration is not null;
+
+    public bool CanUseQuickCalibration => HasSelection && !IsSegmentCalibrationActive;
+
+    public bool SupportsOrientationToggle => DeviceLayout?.Shape is
+        DeviceShapeKind.DualLightBars or DeviceShapeKind.LedStrip or DeviceShapeKind.CurtainGrid or DeviceShapeKind.PanelCluster or DeviceShapeKind.SingleZoneBar;
+
+    public bool IsOrientationVertical
+    {
+        get
+        {
+            if (SelectedDevice is null || DeviceLayout is null)
+            {
+                return false;
+            }
+
+            var o = SelectedDevice.Model.Calibration.Orientation;
+            return DeviceLayout.Shape is DeviceShapeKind.LedStrip or DeviceShapeKind.SingleZoneBar
+                ? o is DeviceOrientation.Vertical or DeviceOrientation.Rotated90 or DeviceOrientation.Rotated270
+                : o is DeviceOrientation.Default or DeviceOrientation.Vertical or DeviceOrientation.Rotated180;
+        }
+    }
+
+    public bool IsOrientationHorizontal => SupportsOrientationToggle && !IsOrientationVertical;
+
+    public string CalibrationSummary
+    {
+        get
+        {
+            if (SelectedDevice is null)
+            {
+                return string.Empty;
+            }
+
+            var cal = SelectedDevice.Model.Calibration;
+            var parts = new List<string>();
+            if (cal.Orientation != DeviceOrientation.Default)
+            {
+                parts.Add(cal.Orientation switch
+                {
+                    DeviceOrientation.Vertical => "Vertical",
+                    DeviceOrientation.Horizontal => "Horizontal",
+                    DeviceOrientation.Rotated90 => "Rotated 90°",
+                    DeviceOrientation.Rotated180 => "Rotated 180°",
+                    DeviceOrientation.Rotated270 => "Rotated 270°",
+                    _ => cal.Orientation.ToString(),
+                });
+            }
+
+            if (cal.VisualToHardware is not null)
+            {
+                parts.Add("Custom segment order");
+            }
+            else
+            {
+                if (cal.FlipHorizontal) parts.Add("Flipped L↔R");
+                if (cal.FlipVertical) parts.Add("Flipped T↕B");
+                if (cal.Reversed) parts.Add("Reversed");
+            }
+
+            return parts.Count == 0 ? "Default orientation & order" : string.Join(" · ", parts);
+        }
+    }
+
+    public RegionSpreadAxis SpreadMode
+    {
+        get => _spreadMode;
+        set
+        {
+            if (SetProperty(ref _spreadMode, value))
+            {
+                OnPropertyChanged(nameof(IsSpreadAuto));
+                OnPropertyChanged(nameof(IsSpreadHorizontal));
+                OnPropertyChanged(nameof(IsSpreadVertical));
+                OnPropertyChanged(nameof(IsSpreadShared));
+                OnPropertyChanged(nameof(IsSameAreaMode));
+            }
+        }
+    }
+
+    public bool IsSpreadAuto => SpreadMode == RegionSpreadAxis.Auto;
+    public bool IsSpreadHorizontal => SpreadMode == RegionSpreadAxis.Horizontal;
+    public bool IsSpreadVertical => SpreadMode == RegionSpreadAxis.Vertical;
+    public bool IsSpreadShared => SpreadMode == RegionSpreadAxis.Shared;
+
+    public bool IsSameAreaMode
+    {
+        get => SpreadMode == RegionSpreadAxis.Shared;
+        set => SpreadMode = value ? RegionSpreadAxis.Shared : RegionSpreadAxis.Auto;
+    }
+
+    public bool HasCustomRegions => SelectedDevice?.Model.SegmentRegions.Count > 0;
+
+    public double RegionXPercent
+    {
+        get => _regionXPercent;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), 0, 99);
+            if (SetProperty(ref _regionXPercent, clamped) && !_updatingRegionSliders)
+            {
+                ApplyRegionFromSliders();
+            }
+        }
+    }
+
+    public double RegionYPercent
+    {
+        get => _regionYPercent;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), 0, 99);
+            if (SetProperty(ref _regionYPercent, clamped) && !_updatingRegionSliders)
+            {
+                ApplyRegionFromSliders();
+            }
+        }
+    }
+
+    public double RegionWPercent
+    {
+        get => _regionWPercent;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), 1, 100);
+            if (SetProperty(ref _regionWPercent, clamped) && !_updatingRegionSliders)
+            {
+                ApplyRegionFromSliders();
+            }
+        }
+    }
+
+    public double RegionHPercent
+    {
+        get => _regionHPercent;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), 1, 100);
+            if (SetProperty(ref _regionHPercent, clamped) && !_updatingRegionSliders)
+            {
+                ApplyRegionFromSliders();
+            }
+        }
+    }
 
     public string MappingSummary
     {
@@ -168,6 +418,314 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     }
 
     [RelayCommand]
+    private void SelectAllSegments()
+    {
+        var count = DeviceLayout?.Nodes.Count ?? 0;
+        if (count > 0)
+        {
+            SelectedSegments = Enumerable.Range(0, count).ToArray();
+        }
+    }
+
+    [RelayCommand]
+    private void ClearSegmentSelection() => SelectedSegments = [];
+
+    [RelayCommand]
+    private void InvertSegmentSelection()
+    {
+        var count = DeviceLayout?.Nodes.Count ?? 0;
+        if (count == 0)
+        {
+            return;
+        }
+
+        var current = new HashSet<int>(SelectedSegments);
+        SelectedSegments = Enumerable.Range(0, count).Where(i => !current.Contains(i)).ToArray();
+    }
+
+    [RelayCommand]
+    private void SelectPart(string? partHeader)
+    {
+        if (DeviceLayout is null || string.IsNullOrWhiteSpace(partHeader))
+        {
+            return;
+        }
+
+        SelectedSegments = DeviceLayout.Nodes
+            .Where(n => string.Equals(n.PartLabel, partHeader, StringComparison.OrdinalIgnoreCase))
+            .Select(n => n.VisualIndex)
+            .OrderBy(i => i)
+            .ToArray();
+    }
+
+    [RelayCommand]
+    private void SetVertical()
+    {
+        if (SelectedDevice is not { } device || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.Orientation = DeviceOrientation.Vertical;
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void SetHorizontal()
+    {
+        if (SelectedDevice is not { } device || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.Orientation = DeviceOrientation.Horizontal;
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void Rotate90()
+    {
+        if (SelectedDevice is not { } device || DeviceLayout is null || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.ApplyRotate90(DeviceLayout);
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void FlipHorizontal()
+    {
+        if (SelectedDevice is not { } device || DeviceLayout is null || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.ApplyFlipHorizontal(DeviceLayout);
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void FlipVertical()
+    {
+        if (SelectedDevice is not { } device || DeviceLayout is null || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.ApplyFlipVertical(DeviceLayout);
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void ReverseOrder()
+    {
+        if (SelectedDevice is not { } device || DeviceLayout is null || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.ApplyReverse(DeviceLayout);
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void ResetCalibration()
+    {
+        if (SelectedDevice is not { } device || IsSegmentCalibrationActive)
+        {
+            return;
+        }
+
+        device.Model.Calibration.Reset();
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private async Task StartSegmentCalibrationAsync()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        if (SegmentCalibration is not null && SegmentCalibration.Device == device)
+        {
+            return;
+        }
+
+        if (_pendingCancelTask is { IsCompleted: false } pending)
+        {
+            await pending;
+        }
+
+        if (SegmentCalibration is not null)
+        {
+            await CancelSegmentCalibrationAsync();
+        }
+
+        if (SelectedDevice != device)
+        {
+            return;
+        }
+
+        var session = new SegmentCalibrationViewModel(_main, device, OnSegmentCalibrationClosedAsync);
+        SegmentCalibration = session;
+        await session.StartAsync();
+    }
+
+    public async Task CancelSegmentCalibrationAsync()
+    {
+        if (SegmentCalibration is not { } session)
+        {
+            if (_pendingCancelTask is { IsCompleted: false } pending)
+            {
+                await pending;
+            }
+
+            return;
+        }
+
+        SegmentCalibration = null;
+        session.AbortAndRestoreSnapshot();
+        var stopTask = _main.StopTestAsync();
+        _pendingCancelTask = stopTask;
+        try
+        {
+            await stopTask;
+        }
+        finally
+        {
+            if (ReferenceEquals(_pendingCancelTask, stopTask))
+            {
+                _pendingCancelTask = null;
+            }
+        }
+    }
+
+    private async Task OnSegmentCalibrationClosedAsync(bool saved)
+    {
+        SegmentCalibration = null;
+        RebuildDeviceGeometry();
+        await _main.StopTestAsync();
+    }
+
+    [RelayCommand]
+    private void SetSpreadMode(string? mode)
+    {
+        if (Enum.TryParse<RegionSpreadAxis>(mode, out var parsed))
+        {
+            SpreadMode = parsed;
+        }
+    }
+
+    [RelayCommand]
+    private void ApplyDrawnRegion(RectN region) => AssignRegionToSelection(region);
+
+    [RelayCommand]
+    private void ApplyRegionPreset(string? preset)
+    {
+        var rect = preset switch
+        {
+            "LeftEdge" => new RectN(0, 0, 0.2, 1.0),
+            "RightEdge" => new RectN(0.8, 0, 0.2, 1.0),
+            "TopEdge" => new RectN(0, 0, 1.0, 0.2),
+            "BottomEdge" => new RectN(0, 0.8, 1.0, 0.2),
+            "FullScreen" => RectN.Full,
+            "Center" => new RectN(0.25, 0.25, 0.5, 0.5),
+            "TopLeft" => new RectN(0, 0, 0.5, 0.5),
+            "TopRight" => new RectN(0.5, 0, 0.5, 0.5),
+            "BottomLeft" => new RectN(0, 0.5, 0.5, 0.5),
+            "BottomRight" => new RectN(0.5, 0.5, 0.5, 0.5),
+            _ => (RectN?)null,
+        };
+
+        if (rect is RectN target)
+        {
+            AssignRegionToSelection(target);
+        }
+    }
+
+    [RelayCommand]
+    private void ClearCustomRegions()
+    {
+        if (SelectedDevice is not { } device || device.Model.SegmentRegions.Count == 0)
+        {
+            return;
+        }
+
+        device.Model.SegmentRegions.Clear();
+        OnPropertyChanged(nameof(HasCustomRegions));
+        UpdateSummary();
+        SyncRegionSlidersFromSelection();
+        _main.NotifyDeviceChanged(device);
+    }
+
+    /// <summary>
+    /// Binds <paramref name="region"/> to all currently selected visual segments in sorted visual order,
+    /// using <see cref="SpreadMode"/> (either <see cref="RegionSpreadAxis.Shared"/> or even splitting along
+    /// <see cref="RegionSpreadAxis.Auto"/> / <see cref="RegionSpreadAxis.Horizontal"/> / <see cref="RegionSpreadAxis.Vertical"/>).
+    /// </summary>
+    public void AssignRegionToSelection(RectN region)
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var maxSegments = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var sorted = SelectedSegments
+            .Where(i => i >= 0 && i < maxSegments)
+            .Distinct()
+            .OrderBy(i => i)
+            .ToList();
+        if (sorted.Count == 0)
+        {
+            return;
+        }
+
+        var clamped = region.Clamped();
+        var w = Math.Max(0.01, clamped.W);
+        var h = Math.Max(0.01, clamped.H);
+        clamped = new RectN(Math.Min(clamped.X, 1.0 - w), Math.Min(clamped.Y, 1.0 - h), w, h).Clamped();
+
+        var selectedSet = new HashSet<int>(sorted);
+        device.Model.SegmentRegions.RemoveAll(m => m is null || selectedSet.Contains(m.SegmentIndex));
+
+        if (sorted.Count == 1 || SpreadMode == RegionSpreadAxis.Shared)
+        {
+            foreach (var seg in sorted)
+            {
+                device.Model.SegmentRegions.Add(new SegmentRegionMapping { SegmentIndex = seg, Area = clamped });
+            }
+        }
+        else
+        {
+            var horizontal = SpreadMode == RegionSpreadAxis.Horizontal ||
+                             (SpreadMode == RegionSpreadAxis.Auto && clamped.W >= clamped.H);
+            var count = sorted.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var slice = horizontal
+                    ? new RectN(clamped.X + (i * (clamped.W / count)), clamped.Y, clamped.W / count, clamped.H)
+                    : new RectN(clamped.X, clamped.Y + (i * (clamped.H / count)), clamped.W, clamped.H / count);
+                device.Model.SegmentRegions.Add(new SegmentRegionMapping
+                {
+                    SegmentIndex = sorted[i],
+                    Area = slice.Clamped(),
+                });
+            }
+        }
+
+        device.Model.SegmentRegions.Sort((a, b) => a.SegmentIndex.CompareTo(b.SegmentIndex));
+        OnPropertyChanged(nameof(HasCustomRegions));
+        UpdateSummary();
+        SyncRegionSlidersFromSelection();
+        _main.NotifyDeviceChanged(device);
+    }
+
+    [RelayCommand]
     private void ApplyEdge(string? edge)
     {
         if (SelectedDevice is not { } device || !Enum.TryParse<EdgePreset>(edge, out var preset))
@@ -226,7 +784,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var start = Math.Min(next, Math.Max(0, device.Model.SegmentCount - 1));
         var count = Math.Max(1, device.Model.SegmentCount - start);
         device.Model.Runs.Add(new SegmentRun { Start = start, Count = count, Edge = EdgePreset.Bottom });
+        ClearConflictingSegmentRegions(device, start, count);
         RebuildRuns();
+        RebuildDeviceGeometry();
         _main.NotifyDeviceChanged(device);
     }
 
@@ -239,7 +799,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         device.Model.Runs.Remove(run.Model);
+        ClearConflictingSegmentRegions(device, run.Model.Start, run.Model.Count);
         RebuildRuns();
+        RebuildDeviceGeometry();
         _main.NotifyDeviceChanged(device);
     }
 
@@ -267,7 +829,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         device.Model.Groups.RemoveAll(g => g.Start < 0 || g.Start + g.Count > total);
         device.Model.Groups.Sort((a, b) => a.Start.CompareTo(b.Start));
+        device.Model.SegmentRegions.Clear();
         RebuildRuns();
+        RebuildDeviceGeometry();
         _main.NotifyDeviceChanged(device);
     }
 
@@ -303,8 +867,24 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnGroupsChanged(device);
     }
 
-    /// <summary>Re-reads the selected light's runs (after they were changed elsewhere).</summary>
-    public void Refresh() => RebuildRuns();
+    /// <summary>Re-reads the selected light's runs and physical geometry (after they were changed elsewhere).</summary>
+    public void Refresh()
+    {
+        RebuildRuns();
+        RebuildDeviceGeometry();
+        SyncRegionSlidersFromSelection();
+    }
+
+    internal void OnDeviceModelChanged(DeviceViewModel device)
+    {
+        if (device == SelectedDevice)
+        {
+            RebuildDeviceGeometry();
+            UpdateSummary();
+            SyncRegionSlidersFromSelection();
+            OnPropertyChanged(nameof(HasCustomRegions));
+        }
+    }
 
     bool IRunGrouping.IsGrouped(int start, int count) =>
         SelectedDevice?.Model.Groups.Any(g => g.Start == start && g.Count == count) ?? false;
@@ -327,6 +907,112 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         GroupStatus = string.Empty;
         OnGroupsChanged(device);
+    }
+
+    private void OnVisualColorsChanged() => OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+
+    private void CommitCalibrationChange(DeviceViewModel device)
+    {
+        RebuildDeviceGeometry();
+        _main.NotifyDeviceChanged(device);
+    }
+
+    private void RebuildDeviceGeometry()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            DeviceLayout = null;
+            VisualToHardware = [];
+            OnPropertyChanged(nameof(CalibrationSummary));
+            OnPropertyChanged(nameof(SelectionSummary));
+            return;
+        }
+
+        var layout = DeviceGeometryBuilder.Build(device.Model);
+        DeviceLayout = layout;
+        VisualToHardware = device.Model.Calibration.ResolveVisualToHardware(layout);
+        _selectedSegments = NormalizeSelection(_selectedSegments);
+        OnPropertyChanged(nameof(SelectedSegments));
+        OnPropertyChanged(nameof(HasSelectedSegments));
+        OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(CalibrationSummary));
+        OnPropertyChanged(nameof(SupportsOrientationToggle));
+        OnPropertyChanged(nameof(IsOrientationVertical));
+        OnPropertyChanged(nameof(IsOrientationHorizontal));
+        OnPropertyChanged(nameof(HasCustomRegions));
+    }
+
+    private IReadOnlyList<int> NormalizeSelection(IReadOnlyList<int>? raw)
+    {
+        if (raw is null || raw.Count == 0 || SelectedDevice is null)
+        {
+            return [];
+        }
+
+        var count = DeviceLayout?.Nodes.Count ?? SelectedDevice.Model.EffectiveSegmentCount;
+        return raw.Where(i => i >= 0 && i < count).Distinct().OrderBy(i => i).ToArray();
+    }
+
+    private void SyncRegionSlidersFromSelection()
+    {
+        _updatingRegionSliders = true;
+        try
+        {
+            if (SelectedDevice is null || SelectedSegments.Count == 0)
+            {
+                _regionXPercent = 0;
+                _regionYPercent = 0;
+                _regionWPercent = 100;
+                _regionHPercent = 100;
+            }
+            else
+            {
+                var zones = LayoutBuilder.ResolveVisualZones(SelectedDevice.Model);
+                RectN? union = null;
+                foreach (var seg in SelectedSegments)
+                {
+                    if ((uint)seg < (uint)zones.Length && zones[seg] is RectN r)
+                    {
+                        union = union is null
+                            ? r
+                            : new RectN(
+                                Math.Min(union.Value.X, r.X),
+                                Math.Min(union.Value.Y, r.Y),
+                                Math.Max(union.Value.Right, r.Right) - Math.Min(union.Value.X, r.X),
+                                Math.Max(union.Value.Bottom, r.Bottom) - Math.Min(union.Value.Y, r.Y));
+                    }
+                }
+
+                var target = (union ?? RectN.Full).Clamped();
+                _regionXPercent = Math.Round(target.X * 100);
+                _regionYPercent = Math.Round(target.Y * 100);
+                _regionWPercent = Math.Max(1, Math.Round(target.W * 100));
+                _regionHPercent = Math.Max(1, Math.Round(target.H * 100));
+            }
+
+            OnPropertyChanged(nameof(RegionXPercent));
+            OnPropertyChanged(nameof(RegionYPercent));
+            OnPropertyChanged(nameof(RegionWPercent));
+            OnPropertyChanged(nameof(RegionHPercent));
+        }
+        finally
+        {
+            _updatingRegionSliders = false;
+        }
+    }
+
+    private void ApplyRegionFromSliders()
+    {
+        if (SelectedDevice is null || SelectedSegments.Count == 0)
+        {
+            return;
+        }
+
+        var x = Math.Clamp(_regionXPercent / 100.0, 0, 0.99);
+        var y = Math.Clamp(_regionYPercent / 100.0, 0, 0.99);
+        var w = Math.Clamp(_regionWPercent / 100.0, 0.01, 1.0 - x);
+        var h = Math.Clamp(_regionHPercent / 100.0, 0.01, 1.0 - y);
+        AssignRegionToSelection(new RectN(x, y, w, h).Clamped());
     }
 
     private void Separate(GroupViewModel group)
@@ -370,8 +1056,22 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         device.Model.Runs = runs;
         device.Model.Groups.Clear();
+        device.Model.SegmentRegions.Clear();
         RebuildRuns();
+        RebuildDeviceGeometry();
+        SyncRegionSlidersFromSelection();
         _main.NotifyDeviceChanged(device);
+    }
+
+    private static void ClearConflictingSegmentRegions(DeviceViewModel device, int start, int count)
+    {
+        if (device.Model.SegmentRegions.Count == 0 || count <= 0)
+        {
+            return;
+        }
+
+        var end = start + count;
+        device.Model.SegmentRegions.RemoveAll(r => r is null || (r.SegmentIndex >= start && r.SegmentIndex < end));
     }
 
     private void SeedPerimeter(int total)
@@ -424,12 +1124,21 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         RebuildGroups();
         GroupStatus = string.Empty;
         UpdateSummary();
+        OnPropertyChanged(nameof(HasCustomRegions));
         OnPropertyChanged(nameof(PerimeterTotalText));
     }
 
     private void OnRunChanged(DeviceViewModel device)
     {
+        foreach (var run in device.Model.Runs)
+        {
+            ClearConflictingSegmentRegions(device, run.Start, run.Count);
+        }
+
         UpdateSummary();
+        RebuildDeviceGeometry();
+        SyncRegionSlidersFromSelection();
+        OnPropertyChanged(nameof(HasCustomRegions));
         _main.NotifyDeviceChanged(device);
     }
 
@@ -442,7 +1151,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             return;
         }
 
-        var count = device.Model.SegmentCount;
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
         var covered = new int[count];
         foreach (var run in device.Model.Runs)
         {
@@ -456,9 +1165,17 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             }
         }
 
-        var unmapped = Ranges(Enumerable.Range(0, count).Where(i => covered[i] == 0));
-        var overlapping = Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1));
-        var beyond = device.Model.Runs.Any(r => r.Start + r.Count > count);
+        var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
+        var customSet = device.Model.SegmentRegions
+            .Where(r => r is not null && r.SegmentIndex >= 0 && r.SegmentIndex < count)
+            .Select(r => r.SegmentIndex)
+            .ToHashSet();
+
+        var unmapped = count == 1
+            ? (resolvedZones.Any(z => z is not null) ? string.Empty : "1")
+            : Ranges(Enumerable.Range(0, count).Where(i => i >= resolvedZones.Length || resolvedZones[i] is null));
+        var overlapping = Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1 && !customSet.Contains(i)));
+        var beyond = device.Model.Runs.Any(r => r.Start + r.Count > device.Model.SegmentCount);
         var problems = new List<string>();
         if (unmapped.Length > 0)
         {

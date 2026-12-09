@@ -1,3 +1,4 @@
+using System.Numerics;
 using Sparkie.Core.Color;
 
 namespace Sparkie.Core.Devices;
@@ -73,6 +74,7 @@ public sealed class SegmentScheduler
         }
 
         budget = Math.Min(budget, output.Length);
+        Span<Rgb> seenColors = stackalloc Rgb[SegmentCount];
         var planned = 0;
         while (planned < budget)
         {
@@ -83,10 +85,12 @@ public sealed class SegmentScheduler
             }
 
             // Every segment that is visibly off proposes its own target; the members' average is tried as well,
-            // since it can suit a group better than any one member's colour.
+            // since it can suit a group better than any one member's colour. Identical target colours are skipped
+            // because Evaluate + Mean depend only on the colour value and the current _error/_weight snapshot.
             var bestGain = 0.0;
             var bestColor = default(Rgb);
             uint bestMask = 0;
+            var seenCount = 0;
             for (var j = 0; j < SegmentCount; j++)
             {
                 if (_error[j] <= ChangeThreshold)
@@ -95,6 +99,12 @@ public sealed class SegmentScheduler
                 }
 
                 var color = targets[j];
+                if (seenColors[..seenCount].Contains(color))
+                {
+                    continue;
+                }
+
+                seenColors[seenCount++] = color;
                 var (mask, gain) = Evaluate(targets, color);
                 var mean = Mean(targets, mask);
                 if (mean != color)
@@ -122,14 +132,14 @@ public sealed class SegmentScheduler
                 }
             }
 
-            for (var i = 0; i < SegmentCount; i++)
+            var updated = bestMask;
+            while (updated != 0)
             {
-                if ((bestMask & (1u << i)) != 0)
-                {
-                    _shown[i] = bestColor;
-                    _known[i] = true;
-                    _lastSent[i] = nowSeconds;
-                }
+                var i = BitOperations.TrailingZeroCount(updated);
+                updated &= updated - 1;
+                _shown[i] = bestColor;
+                _known[i] = true;
+                _lastSent[i] = nowSeconds;
             }
 
             output[planned++] = new SegmentUpdate(bestColor, bestMask);
@@ -204,18 +214,19 @@ public sealed class SegmentScheduler
     /// </summary>
     private static bool Better(double gain, double than) => gain > than + (Math.Abs(than) * 1e-9) + 1e-9;
 
-    private Rgb Mean(ReadOnlySpan<Rgb> targets, uint mask)
+    private static Rgb Mean(ReadOnlySpan<Rgb> targets, uint mask)
     {
         int r = 0, g = 0, b = 0, n = 0;
-        for (var i = 0; i < SegmentCount; i++)
+        var m = mask;
+        while (m != 0)
         {
-            if ((mask & (1u << i)) != 0)
-            {
-                r += targets[i].R;
-                g += targets[i].G;
-                b += targets[i].B;
-                n++;
-            }
+            var i = BitOperations.TrailingZeroCount(m);
+            m &= m - 1;
+            var c = targets[i];
+            r += c.R;
+            g += c.G;
+            b += c.B;
+            n++;
         }
 
         return n == 0 ? default : new Rgb((byte)((r + (n / 2)) / n), (byte)((g + (n / 2)) / n), (byte)((b + (n / 2)) / n));

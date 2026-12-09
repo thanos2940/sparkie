@@ -27,6 +27,45 @@ public static class GoveeRazer
     public static int FrameSize(int colorCount) => 7 + (3 * Math.Min(colorCount, MaxColors));
 
     /// <summary>
+    /// Writes BB [len hi] [len lo] B0 [gradient] [count] (R G B)*count [xor] into <paramref name="destination"/>
+    /// and returns the number of bytes written.
+    /// </summary>
+    public static int WriteFrame(Span<byte> destination, ReadOnlySpan<Rgb> colors, bool gradient)
+    {
+        if (colors.IsEmpty)
+        {
+            throw new ArgumentException("A razer frame needs at least one colour.", nameof(colors));
+        }
+
+        var count = Math.Min(colors.Length, MaxColors);
+        var size = FrameSize(count);
+        if (destination.Length < size)
+        {
+            throw new ArgumentException($"Destination must be at least {size} bytes.", nameof(destination));
+        }
+
+        var payloadLength = 2 + (3 * count);
+        var packet = destination[..size];
+        packet[0] = Header;
+        packet[1] = (byte)(payloadLength >> 8);
+        packet[2] = (byte)payloadLength;
+        packet[3] = CmdFrame;
+        packet[4] = (byte)(gradient ? 1 : 0);
+        packet[5] = (byte)count;
+        var o = 6;
+        for (var i = 0; i < count; i++)
+        {
+            var c = colors[i];
+            packet[o++] = c.R;
+            packet[o++] = c.G;
+            packet[o++] = c.B;
+        }
+
+        packet[o] = GoveeBle.Checksum(packet[..o]);
+        return size;
+    }
+
+    /// <summary>
     /// BB [len hi] [len lo] B0 [gradient] [count] (R G B)*count [xor], where len = 2 + 3*count.
     /// With gradient on, the light blends between the given colours instead of showing hard segments.
     /// </summary>
@@ -37,24 +76,8 @@ public static class GoveeRazer
             throw new ArgumentException("A razer frame needs at least one colour.", nameof(colors));
         }
 
-        var count = Math.Min(colors.Length, MaxColors);
-        var payloadLength = 2 + (3 * count);
-        var packet = new byte[FrameSize(count)];
-        packet[0] = Header;
-        packet[1] = (byte)(payloadLength >> 8);
-        packet[2] = (byte)payloadLength;
-        packet[3] = CmdFrame;
-        packet[4] = (byte)(gradient ? 1 : 0);
-        packet[5] = (byte)count;
-        var o = 6;
-        for (var i = 0; i < count; i++)
-        {
-            packet[o++] = colors[i].R;
-            packet[o++] = colors[i].G;
-            packet[o++] = colors[i].B;
-        }
-
-        packet[o] = GoveeBle.Checksum(packet.AsSpan(0, o));
+        var packet = new byte[FrameSize(colors.Length)];
+        WriteFrame(packet, colors, gradient);
         return packet;
     }
 

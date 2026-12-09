@@ -4,6 +4,7 @@ using Sparkie.Core.Capture;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
 
 namespace Sparkie.Core.Config;
 
@@ -133,6 +134,31 @@ public static class ConfigStore
             device.Address ??= string.Empty;
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
+            device.Calibration ??= new SegmentCalibration();
+            if (!SegmentCalibration.IsValidBijection(device.Calibration.VisualToHardware, device.EffectiveSegmentCount))
+            {
+                device.Calibration.VisualToHardware = null;
+            }
+
+            var maxRegions = Math.Max(1, device.EffectiveSegmentCount);
+            device.SegmentRegions ??= [];
+            if (device.SegmentRegions.Count > 0)
+            {
+                var deduped = new Dictionary<int, SegmentRegionMapping>(device.SegmentRegions.Count);
+                foreach (var mapping in device.SegmentRegions)
+                {
+                    if (mapping is null || mapping.SegmentIndex < 0 || mapping.SegmentIndex >= maxRegions)
+                    {
+                        continue;
+                    }
+
+                    mapping.Area = mapping.Area.Clamped();
+                    deduped[mapping.SegmentIndex] = mapping;
+                }
+
+                device.SegmentRegions = deduped.Values.OrderBy(r => r.SegmentIndex).ToList();
+            }
+
             device.MaxFps = Math.Clamp(device.MaxFps, 1, 120);
             device.BlePacketsPerSecond = Math.Clamp(device.BlePacketsPerSecond, 1, 200);
             device.RazerStartDelayMs = Math.Clamp(device.RazerStartDelayMs, 0, 5000);

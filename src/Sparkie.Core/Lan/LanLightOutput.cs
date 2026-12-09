@@ -108,6 +108,7 @@ public sealed class LanLightOutput : LightOutputBase
         var lastRelocate = answering ? TimeSpan.Zero : Clock.Elapsed;
         SegmentScheduler? scheduler = null;
         var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
+        var packedPtRealBuffer = new byte[16 * GoveeBle.FrameLength];
         var keepAlive = mode == LanStreamMode.Razer ? RazerKeepAlive : SlowKeepAlive;
         bool? statusSupported = null;
         var unansweredPolls = 0;
@@ -288,7 +289,7 @@ public sealed class LanLightOutput : LightOutputBase
                         lastArm = now;
                     }
 
-                    await _lan.SendAsync(ip, GoveeLan.Razer(GoveeRazer.Frame(frame, device.RazerGradient)), ct).ConfigureAwait(false);
+                    await _lan.SendAsync(ip, GoveeLan.Razer(frame, device.RazerGradient), ct).ConfigureAwait(false);
                     CountPackets();
                 }
                 else if (mode == LanStreamMode.ColorWc)
@@ -316,7 +317,7 @@ public sealed class LanLightOutput : LightOutputBase
                         continue;
                     }
 
-                    var budget = Math.Max(1, device.BlePacketsPerSecond / Math.Max(1, device.MaxFps));
+                    var budget = Math.Clamp(segments, 1, 16);
                     var count = scheduler.Plan(frame.AsSpan(0, segments), budget, now.TotalSeconds, updates);
                     if (count == 0)
                     {
@@ -324,13 +325,16 @@ public sealed class LanLightOutput : LightOutputBase
                         continue;
                     }
 
-                    var frames = new byte[count][];
+                    var packed = packedPtRealBuffer.AsSpan(0, count * GoveeBle.FrameLength);
                     for (var i = 0; i < count; i++)
                     {
-                        frames[i] = GoveeBle.SegmentColor(updates[i].Color, updates[i].Mask);
+                        GoveeBle.WriteSegmentColor(
+                            packed.Slice(i * GoveeBle.FrameLength, GoveeBle.FrameLength),
+                            updates[i].Color,
+                            updates[i].Mask);
                     }
 
-                    await _lan.SendAsync(ip, GoveeLan.PtReal(frames), ct).ConfigureAwait(false);
+                    await _lan.SendAsync(ip, GoveeLan.PtRealPacked(packed), ct).ConfigureAwait(false);
                     CountPackets(count);
                 }
 

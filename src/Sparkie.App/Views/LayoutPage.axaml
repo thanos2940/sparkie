@@ -9,7 +9,7 @@
       <StackPanel Margin="32,26,24,32" Spacing="16">
         <StackPanel Spacing="4">
           <TextBlock Classes="h1" Text="Layout" />
-          <TextBlock Classes="muted" Text="Tell Sparkie where each light sits around your screen. Each segment copies the colours of its box." />
+          <TextBlock Classes="muted" Text="Pick segments from the physical device shape, calibrate their physical orientation and order, and map them to screen regions." />
         </StackPanel>
 
         <StackPanel Spacing="6" IsVisible="{Binding HasDevices}">
@@ -25,10 +25,124 @@
 
         <Border Classes="card">
           <StackPanel Spacing="12">
-            <c:ScreenPreview MaxHeight="520" ShowLabels="True" Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
-                             Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" HighlightId="{Binding SelectedDeviceId}" />
+            <c:ScreenPreview x:Name="PreviewControl"
+                             MaxHeight="320"
+                             ShowLabels="True"
+                             AllowRegionSelection="True"
+                             Frame="{Binding Main.Preview.Frame}"
+                             ContentArea="{Binding Main.Preview.Content}"
+                             Layers="{Binding Main.Preview.Layers}"
+                             AspectRatio="{Binding Main.Preview.AspectRatio}"
+                             HighlightId="{Binding SelectedDeviceId}"
+                             SelectedSegments="{Binding SelectedSegments}"
+                             RegionCommittedCommand="{Binding ApplyDrawnRegionCommand}" />
             <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
-            <TextBlock Classes="caption" TextWrapping="Wrap" Text="Numbers are segment numbers; segment 1 has a white outline, and segments that act as one share a box. Other lights are dimmed. While syncing the boxes show the colours being sent; otherwise they run red to purple from the first segment to the last." />
+            <TextBlock Classes="caption" TextWrapping="Wrap"
+                       Text="Drag across the screen preview to assign a custom sampling area to the selected segments. Segment 1 has a white outline; selected segments are outlined in orange." />
+          </StackPanel>
+        </Border>
+
+        <!-- Physical device visualization & interactive calibration -->
+        <Border Classes="card" IsVisible="{Binding HasSelection}">
+          <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="h2" Text="Physical device shape" />
+                <TextBlock Classes="caption" Text="{Binding CalibrationSummary}" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="accent" Content="Identify segments"
+                      IsEnabled="{Binding CanUseQuickCalibration}"
+                      Command="{Binding StartSegmentCalibrationCommand}" />
+            </Grid>
+
+            <!-- Quick Orientation & Transform Toolbar (always accessible) -->
+            <WrapPanel IsEnabled="{Binding CanUseQuickCalibration}">
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Vertical"
+                      IsVisible="{Binding SupportsOrientationToggle}"
+                      Classes.accent="{Binding IsOrientationVertical}"
+                      Command="{Binding SetVerticalCommand}" />
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Horizontal"
+                      IsVisible="{Binding SupportsOrientationToggle}"
+                      Classes.accent="{Binding IsOrientationHorizontal}"
+                      Command="{Binding SetHorizontalCommand}" />
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Rotate 90°"
+                      Command="{Binding Rotate90Command}" />
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Flip L↔R"
+                      Command="{Binding FlipHorizontalCommand}" />
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Flip T↕B"
+                      Command="{Binding FlipVerticalCommand}" />
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Reverse order"
+                      Command="{Binding ReverseOrderCommand}" />
+              <Button Margin="0,0,6,6" Padding="10,5" Content="Reset calibration"
+                      Command="{Binding ResetCalibrationCommand}" />
+            </WrapPanel>
+
+            <!-- Interactive step-by-step segment calibration wizard -->
+            <ContentControl Content="{Binding SegmentCalibration}" IsVisible="{Binding IsSegmentCalibrationActive}">
+              <ContentControl.ContentTemplate>
+                <DataTemplate x:DataType="vm:SegmentCalibrationViewModel">
+                  <Border Background="#12151C" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="10" Padding="14">
+                    <StackPanel Spacing="12">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="{Binding PromptText}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Classes="caption" Margin="12,0,0,0" VerticalAlignment="Center" Text="{Binding ProgressText}" />
+                      </Grid>
+                      <TextBlock Classes="caption" Classes.error="{Binding IsHintError}"
+                                 Text="{Binding StatusHint}" IsVisible="{Binding HasStatusHint}" />
+                      <Border Background="#0D0F14" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+                        <c:DeviceShapeView MaxHeight="260"
+                                           IsCalibrationTargetMode="True"
+                                           Layout="{Binding Layout}"
+                                           CalibrationAssignments="{Binding AssignedVisualToHardware}"
+                                           HighlightedVisualIndex="{Binding HighlightedVisualIndex}"
+                                           NodeClickedCommand="{Binding AssignVisualNodeCommand}" />
+                      </Border>
+                      <WrapPanel>
+                        <Button Margin="0,0,8,6" Content="Back" IsEnabled="{Binding CanStepBack}" Command="{Binding StepBackCommand}" />
+                        <Button Margin="0,0,8,6" Content="Auto-complete remaining" IsEnabled="{Binding CanAutoComplete}" Command="{Binding AutoCompleteRemainingCommand}" />
+                        <Button Margin="0,0,8,6" Content="Verify sweep" IsEnabled="{Binding CanVerifySweep}" Command="{Binding VerifySweepCommand}" />
+                        <Button Margin="0,0,8,6" Classes="accent" Content="Save" IsEnabled="{Binding CanSave}" Command="{Binding SaveCommand}" />
+                        <Button Margin="0,0,8,6" Content="Cancel" Command="{Binding CancelCommand}" />
+                      </WrapPanel>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ContentControl.ContentTemplate>
+            </ContentControl>
+
+            <!-- Normal physical selection shape view -->
+            <StackPanel Spacing="10" IsVisible="{Binding !IsSegmentCalibrationActive}">
+              <WrapPanel>
+                <Button Margin="0,0,6,6" Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" />
+                <Button Margin="0,0,6,6" Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" />
+                <Button Margin="0,0,6,6" Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
+                <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <WrapPanel />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding}"
+                              Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
+                              CommandParameter="{Binding}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </WrapPanel>
+
+              <Border Background="#0E1016" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+                <c:DeviceShapeView x:Name="ShapeView"
+                                   MaxHeight="280"
+                                   Layout="{Binding DeviceLayout}"
+                                   Colors="{Binding SelectedDeviceVisualColors}"
+                                   VisualToHardware="{Binding VisualToHardware}"
+                                   SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}" />
+              </Border>
+
+              <TextBlock Classes="caption" Text="{Binding SelectionSummary}" />
+            </StackPanel>
           </StackPanel>
         </Border>
 
@@ -41,6 +155,67 @@
     <Border Grid.Column="1" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Background="#0E1015">
       <ScrollViewer>
         <StackPanel Margin="20,26,20,32" Spacing="14" IsEnabled="{Binding HasSelection}">
+          <TextBlock Classes="h2" Text="Screen region for selection" />
+          <TextBlock Classes="caption" Text="{Binding SelectionSummary}" />
+
+          <StackPanel Spacing="10" IsEnabled="{Binding HasSelectedSegments}">
+            <StackPanel Spacing="4">
+              <TextBlock Classes="label" Text="When multiple segments are selected" />
+              <WrapPanel>
+                <Button Margin="0,0,6,6" Padding="9,4" Content="Auto spread"
+                        Classes.accent="{Binding IsSpreadAuto}"
+                        Command="{Binding SetSpreadModeCommand}" CommandParameter="Auto" />
+                <Button Margin="0,0,6,6" Padding="9,4" Content="Horizontal"
+                        Classes.accent="{Binding IsSpreadHorizontal}"
+                        Command="{Binding SetSpreadModeCommand}" CommandParameter="Horizontal" />
+                <Button Margin="0,0,6,6" Padding="9,4" Content="Vertical"
+                        Classes.accent="{Binding IsSpreadVertical}"
+                        Command="{Binding SetSpreadModeCommand}" CommandParameter="Vertical" />
+                <Button Margin="0,0,6,6" Padding="9,4" Content="Same area"
+                        Classes.accent="{Binding IsSpreadShared}"
+                        Command="{Binding SetSpreadModeCommand}" CommandParameter="Shared" />
+              </WrapPanel>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Classes="label" Text="Quick region presets" />
+              <WrapPanel>
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Left edge" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="LeftEdge" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Right edge" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="RightEdge" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Top edge" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="TopEdge" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Bottom edge" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="BottomEdge" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Full screen" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="FullScreen" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Center" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="Center" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Top-Left" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="TopLeft" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Top-Right" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="TopRight" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Bottom-Left" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="BottomLeft" />
+                <Button Margin="0,0,6,6" Padding="8,4" Content="Bottom-Right" Command="{Binding ApplyRegionPresetCommand}" CommandParameter="BottomRight" />
+              </WrapPanel>
+            </StackPanel>
+
+            <Grid ColumnDefinitions="48,*,44" RowDefinitions="Auto,Auto,Auto,Auto">
+              <TextBlock Grid.Row="0" Classes="caption" Text="X" VerticalAlignment="Center" />
+              <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionXPercent}" />
+              <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding RegionXPercent, Converter={x:Static c:Converters.Percent}}" />
+
+              <TextBlock Grid.Row="1" Classes="caption" Text="Y" VerticalAlignment="Center" />
+              <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionYPercent}" />
+              <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding RegionYPercent, Converter={x:Static c:Converters.Percent}}" />
+
+              <TextBlock Grid.Row="2" Classes="caption" Text="W" VerticalAlignment="Center" />
+              <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionWPercent}" />
+              <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RegionWPercent, Converter={x:Static c:Converters.Percent}}" />
+
+              <TextBlock Grid.Row="3" Classes="caption" Text="H" VerticalAlignment="Center" />
+              <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionHPercent}" />
+              <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RegionHPercent, Converter={x:Static c:Converters.Percent}}" />
+            </Grid>
+          </StackPanel>
+
+          <Button Content="Clear custom regions" IsEnabled="{Binding HasCustomRegions}" Command="{Binding ClearCustomRegionsCommand}" />
+
+          <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,4" />
+
           <TextBlock Classes="h2" Text="Quick setup" />
           <TextBlock Classes="caption" Text="Run the segment walk test on the Lights page first, so you know where segment 1 is." />
           <WrapPanel>

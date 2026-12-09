@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Cloud;
+using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Protocol;
@@ -41,6 +42,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private bool _isNamesError;
     private bool _showNameImport;
     private bool _isFetchingNames;
+    private DevicePhysicalLayout? _selectedDeviceLayout;
+    private int[] _selectedDeviceVisualToHardware = [];
 
     public DevicesPageViewModel(MainViewModel main)
     {
@@ -65,6 +68,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         };
         main.Host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
         main.Devices.CollectionChanged += _devicesChanged;
+        main.VisualColorsChanged += OnVisualColorsChanged;
+        RefreshSelectedGeometry();
     }
 
     public MainViewModel Main => _main;
@@ -92,9 +97,25 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
+                OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+                RefreshSelectedGeometry();
             }
         }
     }
+
+    public DevicePhysicalLayout? SelectedDeviceLayout
+    {
+        get => _selectedDeviceLayout;
+        private set => SetProperty(ref _selectedDeviceLayout, value);
+    }
+
+    public int[] SelectedDeviceVisualToHardware
+    {
+        get => _selectedDeviceVisualToHardware;
+        private set => SetProperty(ref _selectedDeviceVisualToHardware, value);
+    }
+
+    public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
 
     public bool HasSelection => SelectedDevice is not null;
 
@@ -458,6 +479,43 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         _main.CurrentPage = AppPage.Layout;
     }
 
+    [RelayCommand]
+    private async Task CalibrateSegmentsAsync()
+    {
+        if (SelectedDevice is null)
+        {
+            return;
+        }
+
+        _main.LayoutPage.SelectedDevice = SelectedDevice;
+        _main.CurrentPage = AppPage.Layout;
+        await _main.LayoutPage.StartSegmentCalibrationCommand.ExecuteAsync(null);
+    }
+
+    internal void OnDeviceModelChanged(DeviceViewModel device)
+    {
+        if (device == SelectedDevice)
+        {
+            RefreshSelectedGeometry();
+        }
+    }
+
+    private void OnVisualColorsChanged() => OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+
+    private void RefreshSelectedGeometry()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            SelectedDeviceLayout = null;
+            SelectedDeviceVisualToHardware = [];
+            return;
+        }
+
+        var layout = DeviceGeometryBuilder.Build(device.Model);
+        SelectedDeviceLayout = layout;
+        SelectedDeviceVisualToHardware = device.Model.Calibration.ResolveVisualToHardware(layout);
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -471,6 +529,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         _bleFlushTimer.Tick -= OnBleFlushTick;
         _main.Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         _main.Devices.CollectionChanged -= _devicesChanged;
+        _main.VisualColorsChanged -= OnVisualColorsChanged;
     }
 
     internal void OnLanDevice(LanDeviceInfo info)

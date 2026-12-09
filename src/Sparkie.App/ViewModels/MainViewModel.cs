@@ -43,6 +43,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly SemaphoreSlim _testGate = new(1, 1);
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
+    private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
     private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
@@ -131,8 +132,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         get => _currentPage;
         set
         {
+            var previous = _currentPage;
             if (SetProperty(ref _currentPage, value))
             {
+                if (previous == AppPage.Layout && value != AppPage.Layout)
+                {
+                    _ = LayoutPage.CancelSegmentCalibrationAsync();
+                }
+
                 if (value == AppPage.Layout)
                 {
                     // Segment counts or runs may have been changed on the Lights page.
@@ -317,6 +324,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public event Action? SyncStateChanged;
 
+    public event Action? VisualColorsChanged;
+
+    public IReadOnlyList<Rgb>? GetVisualColors(string? deviceId) =>
+        deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
+
     [RelayCommand]
     private Task ToggleSyncAsync() => IsSyncing ? StopSyncAsync() : StartSyncAsync();
 
@@ -358,6 +370,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IsBusy = true;
             try
             {
+                await LayoutPage.CancelSegmentCalibrationAsync();
+                await LightsPage.CloseCalibrationAsync();
                 await StopTestAsync();
                 await StopCalibrationAsync();
                 if (_stopPending || _disposed)
@@ -430,6 +444,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 RateText = string.Empty;
                 CaptureError = null;
                 CaptureNotice = null;
+                _visualColors.Clear();
                 Preview.Frame = null;
                 Preview.Content = RectN.Full;
                 foreach (var device in Devices)
@@ -437,6 +452,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     device.ClearRuntime("Not syncing");
                 }
 
+                VisualColorsChanged?.Invoke();
                 RebuildLayers();
                 UpdateSyncSummary();
             }
@@ -452,6 +468,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
     public async Task RunTestAsync(DeviceViewModel device, TestPattern pattern)
     {
+        await LayoutPage.CancelSegmentCalibrationAsync();
+        await LightsPage.CloseCalibrationAsync();
         await _testGate.WaitAsync();
         try
         {
@@ -527,11 +545,76 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// Drives raw hardware segment colours at 20 Hz without applying calibration remapping,
+    /// used by interactive segment orientation &amp; order calibration.
+    /// </summary>
+    public async Task RunStaticFrameAsync(DeviceViewModel device, ReadOnlyMemory<Rgb> hardwareColors, CancellationToken ct = default)
+    {
+        await LightsPage.CloseCalibrationAsync();
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (IsSyncing)
+        {
+            await StopSyncAsync();
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await _testGate.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (ct.IsCancellationRequested || LayoutPage.SegmentCalibration?.Device != device)
+            {
+                return;
+            }
+
+            await StopCalibrationCoreAsync();
+
+            if (string.IsNullOrWhiteSpace(device.Address))
+            {
+                await StopTestCoreAsync();
+                device.ApplyRuntime(OutputState.Unavailable, "Enter the light's address first.");
+                return;
+            }
+
+            if (TestingDevice is { } other && other != device)
+            {
+                other.ClearRuntime("Not syncing");
+            }
+
+            try
+            {
+                await Host.Tests.RunStaticFrameAsync(device.Model.Clone(), hardwareColors);
+                TestingDevice = device;
+                TestDescription = "Identifying physical segments.";
+                _testStatusTimer.Start();
+                UpdateTestStatus();
+            }
+            catch (Exception ex)
+            {
+                Host.Log.Error(Source, $"Couldn't run segment calibration frame on {device.Title}", ex);
+                device.ApplyRuntime(OutputState.Unavailable, $"Test failed: {ex.Message}");
+            }
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
+    /// <summary>
     /// Drives a single light with a calibrated solid reference colour during Guided Calibration.
     /// Applies global <see cref="ColorSettings"/> and the light's <see cref="DeviceConfig.ColorAdjust"/> live.
     /// </summary>
     public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor)
     {
+        await LayoutPage.CancelSegmentCalibrationAsync();
         if (IsSyncing)
         {
             await StopSyncAsync();
@@ -682,6 +765,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task RemoveDeviceAsync(DeviceViewModel device)
     {
+        if (LayoutPage.SegmentCalibration?.Device == device)
+        {
+            await LayoutPage.CancelSegmentCalibrationAsync();
+        }
+
+        if (LightsPage.Calibration?.Device == device)
+        {
+            await LightsPage.CloseCalibrationAsync();
+        }
+
         if (TestingDevice == device)
         {
             await StopTestAsync();
@@ -692,6 +785,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             await StopCalibrationAsync();
         }
 
+        _visualColors.Remove(device.Id);
         Host.Config.Devices.Remove(device.Model);
         Devices.Remove(device);
         ConfigChanged();
@@ -910,7 +1004,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _zones.Remove(device.Id);
         ConfigChanged();
-        if (TestingDevice == device && !IsSyncing)
+        LayoutPage.OnDeviceModelChanged(device);
+        LightsPage.OnDeviceModelChanged(device);
+        if (TestingDevice == device && !IsSyncing && LayoutPage.SegmentCalibration is null)
         {
             _testUpdateTimer.Stop();
             _testUpdateTimer.Start();
@@ -967,7 +1063,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         var showPreview = IsPreviewPageVisible;
-        if (!statusDue && !showPreview)
+        var needVisualColors = showPreview || statusDue || CurrentPage == AppPage.Lights;
+        if (!statusDue && !needVisualColors)
         {
             return;
         }
@@ -977,6 +1074,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (byId.TryGetValue(device.Id, out var state))
             {
+                _visualColors[device.Id] = state.VisualColors;
                 if (statusDue)
                 {
                     device.ApplyRuntime(state, updateColors: showPreview);
@@ -987,6 +1085,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
             }
         }
+
+        VisualColorsChanged?.Invoke();
 
         if (statusDue)
         {
@@ -1055,7 +1155,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (!_zones.TryGetValue(device.Id, out var placed))
             {
-                placed = (LayoutBuilder.BuildZones(device.Model.SegmentCount, device.Model.Runs),
+                placed = (LayoutBuilder.ResolveVisualZones(device.Model),
                     SegmentGroups.Leaders(device.Model.SegmentCount, device.Model.Groups));
                 _zones[device.Id] = placed;
             }
@@ -1063,7 +1163,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IReadOnlyList<Rgb>? colors = null;
             if (runtime is not null && runtime.TryGetValue(device.Id, out var state))
             {
-                colors = ColorsForZones(state.Colors, placed.Zones.Length);
+                colors = ColorsForZones(state.VisualColors, placed.Zones.Length);
             }
 
             layers.Add(new PreviewLayer(device.Id, device.Title, placed.Zones, colors, device.Enabled, placed.Leaders));

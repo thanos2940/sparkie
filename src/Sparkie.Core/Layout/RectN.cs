@@ -14,8 +14,15 @@ public readonly record struct RectN(double X, double Y, double W, double H)
 
     public RectN Clamped()
     {
-        var x = Math.Clamp(X, 0, 1);
-        var y = Math.Clamp(Y, 0, 1);
-        return new RectN(x, y, Math.Clamp(W, 0, 1 - x), Math.Clamp(H, 0, 1 - y));
+        var x = Clamp01(X);
+        var y = Clamp01(Y);
+        var w = Clamp01(W);
+        var h = Clamp01(H);
+        return new RectN(x, y, Math.Min(w, 1.0 - x), Math.Min(h, 1.0 - y));
     }
+
+    private static double Clamp01(double value) =>
+        !double.IsFinite(value)
+            ? (double.IsPositiveInfinity(value) ? 1.0 : 0.0)
+            : Math.Clamp(value, 0.0, 1.0);
 }

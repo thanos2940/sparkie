@@ -1,3 +1,5 @@
+using Sparkie.Core.Devices;
+
 namespace Sparkie.Core.Layout;
 
 public static class LayoutBuilder
@@ -17,6 +19,52 @@ public static class LayoutBuilder
                 if (segment >= 0 && segment < zones.Length)
                 {
                     zones[segment] = run.ZoneAt(i);
+                }
+            }
+        }
+
+        return zones;
+    }
+
+    /// <summary>
+    /// Resolves screen-sampling zones indexed by visual segment <c>v</c>: starts from <see cref="BuildZones"/>
+    /// over <see cref="DeviceConfig.Runs"/> and overlays any per-segment <see cref="DeviceConfig.SegmentRegions"/> overrides.
+    /// </summary>
+    public static RectN?[] ResolveVisualZones(DeviceConfig device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+
+        var effectiveCount = Math.Max(1, device.EffectiveSegmentCount);
+        if (effectiveCount == 1)
+        {
+            if (device.SegmentRegions is { Count: > 0 })
+            {
+                RectN? singleOverride = null;
+                foreach (var mapping in device.SegmentRegions)
+                {
+                    if (mapping is { SegmentIndex: 0 })
+                    {
+                        singleOverride = mapping.Area.Clamped();
+                    }
+                }
+
+                if (singleOverride is RectN area)
+                {
+                    return [area];
+                }
+            }
+
+            return BuildZones(device.SegmentCount, device.Runs);
+        }
+
+        var zones = BuildZones(effectiveCount, device.Runs);
+        if (device.SegmentRegions is { Count: > 0 })
+        {
+            foreach (var mapping in device.SegmentRegions)
+            {
+                if (mapping is not null && mapping.SegmentIndex >= 0 && mapping.SegmentIndex < effectiveCount)
+                {
+                    zones[mapping.SegmentIndex] = mapping.Area.Clamped();
                 }
             }
         }

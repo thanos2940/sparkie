@@ -302,14 +302,27 @@
                 <Border Classes="card">
                   <StackPanel Spacing="12">
                     <TextBlock Classes="h2" Text="Segments" />
-                    <Grid ColumnDefinitions="180,*">
-                      <StackPanel>
-                        <TextBlock Classes="label" Text="Number of segments" />
-                        <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0" />
-                      </StackPanel>
-                      <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Bottom" Spacing="6">
-                        <TextBlock Classes="caption" Text="{Binding Device.ChannelSummary}" />
-                        <Button Content="Edit where the segments are" Command="{Binding Page.EditLayoutCommand}" />
+                    <Grid ColumnDefinitions="Auto,16,*">
+                      <Border Width="136" Height="112" Background="#101218" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+                        <c:DeviceShapeView Compact="True" Interactive="False"
+                                           Layout="{Binding Page.SelectedDeviceLayout}"
+                                           Colors="{Binding Page.SelectedDeviceVisualColors}"
+                                           VisualToHardware="{Binding Page.SelectedDeviceVisualToHardware}" />
+                      </Border>
+                      <StackPanel Grid.Column="2" Spacing="10" VerticalAlignment="Center">
+                        <Grid ColumnDefinitions="180,*">
+                          <StackPanel>
+                            <TextBlock Classes="label" Text="Number of segments" />
+                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0" />
+                          </StackPanel>
+                          <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Bottom">
+                            <TextBlock Classes="caption" Text="{Binding Device.ChannelSummary}" />
+                          </StackPanel>
+                        </Grid>
+                        <WrapPanel>
+                          <Button Margin="0,0,8,0" Content="Edit where the segments are" Command="{Binding Page.EditLayoutCommand}" />
+                          <Button Classes="accent" Content="Identify &amp; calibrate segments" Command="{Binding Page.CalibrateSegmentsCommand}" />
+                        </WrapPanel>
                       </StackPanel>
                     </Grid>
                   </StackPanel>
