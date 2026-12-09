@@ -14,9 +14,17 @@ namespace Sparkie.Core.Ble;
 /// </summary>
 public sealed class BleLightOutput : LightOutputBase
 {
-    private static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan DefaultEchoDrainThreshold = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan DefaultEchoRecoveryThreshold = TimeSpan.FromMilliseconds(70);
+    private static readonly TimeSpan DefaultEchoFenceDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DefaultEchoFenceMaxWait = TimeSpan.FromMilliseconds(1200);
+    private static readonly TimeSpan BackpressureWriteThreshold = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan SingleColorRefresh = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RazerRefresh = TimeSpan.FromSeconds(1);
+    private const double MaxEchoDrainMs = 1200.0;
+    private const double MinAdaptivePpsFactor = 0.35;
+    private const double SiblingConnectingMaxPps = 4.0;
 
     /// <summary>Longest wait for new colours before checking for refreshes and keep-alives.</summary>
     private static readonly TimeSpan IdleWait = TimeSpan.FromMilliseconds(250);
@@ -56,6 +64,14 @@ public sealed class BleLightOutput : LightOutputBase
 
     internal TimeSpan KeepAliveInterval { get; init; } = DefaultKeepAliveInterval;
 
+    internal TimeSpan EchoDrainThreshold { get; init; } = DefaultEchoDrainThreshold;
+
+    internal TimeSpan EchoRecoveryThreshold { get; init; } = DefaultEchoRecoveryThreshold;
+
+    internal TimeSpan EchoFenceDelay { get; init; } = DefaultEchoFenceDelay;
+
+    internal TimeSpan EchoFenceMaxWait { get; init; } = DefaultEchoFenceMaxWait;
+
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
         await using var link = _links.Create(Device.Address.Trim(), Device.EffectiveSegmentCount > 1);
@@ -77,6 +93,90 @@ public sealed class BleLightOutput : LightOutputBase
         var mode = Device.BleMode;
         var nextSlot = Clock.Elapsed;
 
+        var echoGate = new object();
+        var pendingKeepAlives = new Queue<TimeSpan>(4);
+        var hasKeepAliveEcho = false;
+        var awaitingKeepAliveEcho = false;
+        var keepAliveSentAt = TimeSpan.Zero;
+        var drainUntil = TimeSpan.Zero;
+        var drainTriggered = false;
+        var adaptivePpsFactor = 1.0;
+        var echoSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        double ReadAdaptivePpsFactor()
+        {
+            lock (echoGate)
+            {
+                return adaptivePpsFactor;
+            }
+        }
+
+        void OnStreamingNotification(byte[] data)
+        {
+            if (!IsKeepAliveEcho(data, session))
+            {
+                return;
+            }
+
+            var arrivedAt = Clock.Elapsed;
+            TaskCompletionSource? signalToWake = null;
+            TimeSpan? drainLoggedRtt = null;
+            var drainDuration = TimeSpan.Zero;
+
+            lock (echoGate)
+            {
+                hasKeepAliveEcho = true;
+                while (pendingKeepAlives.Count > 0 && arrivedAt - pendingKeepAlives.Peek() > TimeSpan.FromSeconds(4))
+                {
+                    pendingKeepAlives.Dequeue();
+                }
+
+                if (!pendingKeepAlives.TryDequeue(out var sentAt))
+                {
+                    awaitingKeepAliveEcho = false;
+                    return;
+                }
+
+                signalToWake = echoSignal;
+                if (pendingKeepAlives.TryPeek(out var nextOldest))
+                {
+                    keepAliveSentAt = nextOldest;
+                    awaitingKeepAliveEcho = true;
+                }
+                else
+                {
+                    awaitingKeepAliveEcho = false;
+                }
+
+                var rtt = arrivedAt - sentAt;
+                if (rtt > EchoDrainThreshold)
+                {
+                    drainDuration = TimeSpan.FromMilliseconds(Math.Min(rtt.TotalMilliseconds * 0.85, MaxEchoDrainMs));
+                    var candidate = arrivedAt + drainDuration;
+                    if (candidate > drainUntil)
+                    {
+                        drainUntil = candidate;
+                    }
+
+                    adaptivePpsFactor = Math.Max(MinAdaptivePpsFactor, adaptivePpsFactor * 0.85);
+                    drainTriggered = true;
+                    drainLoggedRtt = rtt;
+                }
+                else if (rtt < EchoRecoveryThreshold)
+                {
+                    adaptivePpsFactor = Math.Min(1.0, adaptivePpsFactor + 0.05);
+                }
+            }
+
+            signalToWake?.TrySetResult();
+            if (drainLoggedRtt is { } highRtt)
+            {
+                Log.Debug(
+                    Source,
+                    $"Bluetooth queue buildup detected (keep-alive RTT {highRtt.TotalMilliseconds:0} ms); pausing {drainDuration.TotalMilliseconds:0} ms to drain stale packets.");
+            }
+        }
+
         async Task Write(byte[] frame)
         {
             if (lost.Task.IsCompleted)
@@ -84,9 +184,7 @@ public sealed class BleLightOutput : LightOutputBase
                 throw new IOException("Bluetooth connection lost");
             }
 
-            // Book the next slot from when this write starts, so slow writes don't lower the rate further.
             var start = Clock.Elapsed;
-            nextSlot = (nextSlot > start ? nextSlot : start) + Slot(Device);
             using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             writeTimeout.CancelAfter(WriteTimeout);
             try
@@ -97,6 +195,16 @@ public sealed class BleLightOutput : LightOutputBase
             {
                 throw new IOException($"A Bluetooth write didn't complete within {WriteTimeout.TotalSeconds:0} s");
             }
+
+            // Book the next slot AFTER WriteAsync finishes, adding extra breathing room when WinRT / HCI signalling
+            // backpressure slows a write down so we never burst back-to-back with 0 ms delay.
+            var end = Clock.Elapsed;
+            var writeDuration = end - start;
+            var effectiveSlot = EffectiveSlot(Device, link, ReadAdaptivePpsFactor());
+            var spacing = writeDuration > BackpressureWriteThreshold
+                ? TimeSpan.FromTicks(Math.Max(effectiveSlot.Ticks, (long)(writeDuration.Ticks * 1.5)))
+                : effectiveSlot;
+            nextSlot = end + spacing;
 
             CountPackets();
         }
@@ -136,6 +244,7 @@ public sealed class BleLightOutput : LightOutputBase
         TimeSpan? lastTake = null;
         var unsent = false;
 
+        link.Notification += OnStreamingNotification;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -149,12 +258,80 @@ public sealed class BleLightOutput : LightOutputBase
                 var now = Clock.Elapsed;
 
                 // Govee BLE firmware drops connections after ~10-55 s without periodic AA 01 keep-alives,
-                // even while colour frames are actively streaming.
+                // even while colour frames are actively streaming. Also serves as an end-to-end RTT / queue-depth probe.
                 if (now - lastKeepAlive >= KeepAliveInterval)
                 {
+                    var probeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lock (echoGate)
+                    {
+                        var probeSentAt = Clock.Elapsed;
+                        while (pendingKeepAlives.Count > 0 && (pendingKeepAlives.Count >= 3 || probeSentAt - pendingKeepAlives.Peek() > TimeSpan.FromSeconds(4)))
+                        {
+                            pendingKeepAlives.Dequeue();
+                        }
+
+                        pendingKeepAlives.Enqueue(probeSentAt);
+                        keepAliveSentAt = pendingKeepAlives.Peek();
+                        awaitingKeepAliveEcho = true;
+                        echoSignal = probeSignal;
+                    }
+
                     await Write(GoveeBle.KeepAlive()).ConfigureAwait(false);
-                    lastKeepAlive = now;
-                    lastWrite = now;
+                    var sentAt = Clock.Elapsed;
+                    lastKeepAlive = sentAt;
+                    lastWrite = sentAt;
+                    continue;
+                }
+
+                // Check queue-drain deadline (from high echo RTT) and hard echo fence (caps buffered lag to < ~250 ms).
+                TimeSpan activeDrainUntil;
+                var resetTakeAfterDrain = false;
+                Task? fenceSignalTask = null;
+                var fenceUntil = TimeSpan.Zero;
+                lock (echoGate)
+                {
+                    activeDrainUntil = drainUntil;
+                    if (drainTriggered && now >= activeDrainUntil)
+                    {
+                        drainTriggered = false;
+                        resetTakeAfterDrain = true;
+                    }
+
+                    if (hasKeepAliveEcho && awaitingKeepAliveEcho)
+                    {
+                        var awaitingFor = now - keepAliveSentAt;
+                        if (awaitingFor >= EchoFenceMaxWait)
+                        {
+                            awaitingKeepAliveEcho = false;
+                            pendingKeepAlives.Clear();
+                        }
+                        else if (awaitingFor >= EchoFenceDelay)
+                        {
+                            fenceSignalTask = echoSignal.Task;
+                            fenceUntil = keepAliveSentAt + EchoFenceMaxWait;
+                        }
+                    }
+                }
+
+                if (resetTakeAfterDrain)
+                {
+                    lastTake = null;
+                }
+
+                if (now < activeDrainUntil)
+                {
+                    var nextKeepAlive = lastKeepAlive + KeepAliveInterval;
+                    var wakeAt = activeDrainUntil < nextKeepAlive ? activeDrainUntil : nextKeepAlive;
+                    await DelayUntilAsync(wakeAt, lost.Task, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (fenceSignalTask is not null)
+                {
+                    var nextKeepAlive = lastKeepAlive + KeepAliveInterval;
+                    var wakeAt = fenceUntil < nextKeepAlive ? fenceUntil : nextKeepAlive;
+                    await DelayUntilOrSignalAsync(wakeAt, fenceSignalTask, lost.Task, ct).ConfigureAwait(false);
+                    lastTake = null;
                     continue;
                 }
 
@@ -257,6 +434,7 @@ public sealed class BleLightOutput : LightOutputBase
         }
         finally
         {
+            link.Notification -= OnStreamingNotification;
             if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
             {
                 try
@@ -272,7 +450,53 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
-    private static TimeSpan Slot(DeviceConfig device) => TimeSpan.FromSeconds(1.0 / Math.Clamp(device.BlePacketsPerSecond, 1, 200));
+    private TimeSpan EffectiveSlot(DeviceConfig device, IBleLink link, double adaptivePpsFactor)
+    {
+        var pps = Math.Clamp(device.BlePacketsPerSecond, 1, 200) * adaptivePpsFactor;
+
+        if (link.ConnectionIntervalMs is { } intervalMs and > 0)
+        {
+            var maxByInterval = Math.Max(5.0, 1000.0 / Math.Max(intervalMs * 0.75, 10.0));
+            pps = Math.Min(pps, maxByInterval);
+        }
+
+        // While another BLE light is actively establishing a GATT connection on the shared adapter,
+        // throttle streaming lights so they don't pile stale WriteWithoutResponse frames into Windows' buffer.
+        if (link.IsRadioConnecting || _connectGate is { CurrentCount: 0 })
+        {
+            pps = Math.Min(pps, SiblingConnectingMaxPps);
+        }
+
+        return TimeSpan.FromSeconds(1.0 / Math.Clamp(pps, 1.0, 200.0));
+    }
+
+    private static bool IsKeepAliveEcho(byte[] data, GoveeBleSession? session)
+    {
+        if (data is null || data.Length < 2)
+        {
+            return false;
+        }
+
+        if (data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+        {
+            return true;
+        }
+
+        if (session is not null)
+        {
+            try
+            {
+                var plain = session.Open(data);
+                return plain.Length >= 2 && plain[0] == GoveeBle.HeadQuery && plain[1] == GoveeBle.CmdKeepAlive;
+            }
+            catch (Exception)
+            {
+                // Ignore non-session, malformed, or unauthenticated notifications.
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Waits until <see cref="LightOutputBase.Clock"/> reaches <paramref name="due"/>; throws if the link drops first.</summary>
     private async Task DelayUntilAsync(TimeSpan due, Task lost, CancellationToken ct)
@@ -285,6 +509,32 @@ public sealed class BleLightOutput : LightOutputBase
             if (await Task.WhenAny(timer, lost).ConfigureAwait(false) == lost)
             {
                 throw new IOException("Bluetooth connection lost");
+            }
+
+            await timer.ConfigureAwait(false);
+        }
+
+        if (lost.IsCompleted)
+        {
+            throw new IOException("Bluetooth connection lost");
+        }
+    }
+
+    private async Task DelayUntilOrSignalAsync(TimeSpan due, Task signal, Task lost, CancellationToken ct)
+    {
+        TimeSpan wait;
+        while (!signal.IsCompleted && (wait = due - Clock.Elapsed) > TimeSpan.Zero)
+        {
+            var timer = Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), ct);
+            var completed = await Task.WhenAny(timer, signal, lost).ConfigureAwait(false);
+            if (completed == lost)
+            {
+                throw new IOException("Bluetooth connection lost");
+            }
+
+            if (completed == signal)
+            {
+                break;
             }
 
             await timer.ConfigureAwait(false);

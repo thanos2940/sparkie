@@ -27,6 +27,8 @@ public static class GoveeBle
     public static readonly Guid VersionCharacteristicUuid = new("00010203-0405-0607-0809-0a0b0c0d2b12");
 
     public const byte Command = 0x33;
+    public const byte HeadQuery = 0xAA;
+    public const byte CmdKeepAlive = 0x01;
     public const byte CmdPower = 0x01;
     public const byte CmdBrightness = 0x04;
     public const byte CmdColor = 0x05;
@@ -73,8 +75,8 @@ public static class GoveeBle
     /// <summary>Brightness 0..255 (most lights accept the full byte range).</summary>
     public static byte[] Brightness(byte value) => Frame(Command, CmdBrightness, value);
 
-    /// <summary>Community-reported keep-alive (AA 01 ... AB), sent every ~2 s by the official app.</summary>
-    public static byte[] KeepAlive() => Frame(0xAA, 0x01);
+    /// <summary>Community-reported keep-alive (AA 01 ... AB), sent every ~1.5-2 s by the official app.</summary>
+    public static byte[] KeepAlive() => Frame(HeadQuery, CmdKeepAlive);
 
     /// <summary>Whole-light colour: 33 05 [mode] R G B.</summary>
     public static byte[] ManualColor(Rgb color, byte mode = ModeManual) =>

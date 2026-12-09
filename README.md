@@ -31,7 +31,7 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 
 Limits worth knowing:
 
-- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie requests a faster Bluetooth connection (`ThroughputOptimized`) for up to two lights, prioritizing multi-segment strips over single-colour bulbs; Microsoft warns that the faster setting reduces how many lights one adapter can hold.
+- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, fast scenes lag slightly. On Windows 11, Sparkie requests a faster Bluetooth connection (`ThroughputOptimized`) for up to two lights, prioritizing multi-segment strips over single-colour bulbs, and switches all active Bluetooth lights to `Balanced` scheduling when three or more share the adapter so faster strips don't starve other lights.
 - **One Bluetooth connection per light.** A Govee light talks to one device at a time. While syncing, close the Govee Home app on your phone, or turn off the phone's Bluetooth.
 - **Windows can hold a limited number of Bluetooth LE connections at once**, typically around 7 to 10 depending on the adapter.
 - **Protected video** (some streaming apps and browsers) shows as black in every screen capture. In a browser, turning off hardware acceleration often helps. The Sync page tells you when this is happening.
@@ -113,8 +113,8 @@ These come from how other Govee and lighting projects solved the same problems (
 
 **Bluetooth lights**
 
-- Messages are spaced evenly at the light's *Bluetooth messages per second*, and each one carries the newest colours. Bursts would queue up inside Windows and arrive late.
-- Low-level GATT connections run one at a time via a serialized connection queue (no simultaneous connection stampede when driving many lights), while passive shared advertisement discovery and encryption handshakes run outside the queue so an offline or phone-held light doesn't stall other lights. Multi-segment strips are prioritized for Windows 11's faster connection slots over single-colour bulbs.
+- Messages are spaced evenly after each write completes (adding backpressure breathing room when a write slows down, respecting Windows 11's negotiated connection interval, and throttling while another Bluetooth light is connecting), and each one carries the newest colours. Periodic `AA 01` keep-alive echoes measure over-the-air queue latency so Sparkie fences buffered lag and pauses briefly to drain stale packets from Windows' Bluetooth stack before sending the latest screen colours.
+- Low-level GATT connections run one at a time via a serialized connection queue (no simultaneous connection stampede when driving many lights), while passive shared advertisement discovery and encryption handshakes run outside the queue so an offline or phone-held light doesn't stall other lights. Multi-segment strips are prioritized for Windows 11's faster connection slots when one or two Bluetooth lights are connected, switching all active links to `Balanced` parameters when three or more share the radio.
 - Sparkie reads the light's GATT characteristics in a single Windows cached lookup, falling back to an uncached query only if the write characteristic is missing. A light counts as connected only once Windows reports the link is up and it is still up a moment later.
 
 **On every light**

@@ -549,6 +549,259 @@ public class ConnectivityAndLifecycleTests
         await Assert.ThrowsAsync<GoveeCloudException>(() => client.GetNamesAsync("valid-key", TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task BleLightOutput_HighKeepAliveEchoRtt_PausesToDrainQueueAndSendsNewestFrameOnly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var link = new EchoControllableBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:71",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            BlePacketsPerSecond = 40,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            KeepAliveInterval = TimeSpan.FromMilliseconds(550),
+            EchoDrainThreshold = TimeSpan.FromMilliseconds(120),
+        };
+
+        var keepAliveSignal = link.PrepareNextKeepAliveSignal();
+        output.Start();
+        output.Submit([new Rgb(10, 0, 0)]);
+
+        // Wait for the first AA 01 keep-alive probe to go out.
+        await keepAliveSignal.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Simulate 260 ms of queued packets inside the OS BLE stack before the AA 01 echo returns (> 120 ms threshold).
+        await Task.Delay(260, ct);
+        var colorCountBeforeDrain = link.ColorFrames.Count;
+        var drainStartedAt = Stopwatch.GetTimestamp();
+        link.RaiseKeepAliveEcho();
+
+        // While the ~221 ms (260 * 0.85) drain pause is active, submit intermediate stale frames followed by newest.
+        Rgb stale1 = new(20, 0, 0), stale2 = new(30, 0, 0), stale3 = new(40, 0, 0), newest = new(99, 200, 50);
+        output.Submit([stale1]);
+        await Task.Delay(25, ct);
+        output.Submit([stale2]);
+        await Task.Delay(25, ct);
+        output.Submit([stale3]);
+        await Task.Delay(25, ct);
+        output.Submit([newest]);
+
+        // Still inside the ~221 ms drain window (~75 ms elapsed): no colour packet may have leaked out yet.
+        Assert.Equal(colorCountBeforeDrain, link.ColorFrames.Count);
+
+        // Once the drain deadline passes, the newest colour frame must go out immediately without any stale intermediate frames.
+        Assert.True(
+            SpinWait.SpinUntil(() => link.ColorFrames.Any(c => c.Color == newest), 2500),
+            "expected newest frame after queue drain completed");
+
+        var sentNewest = link.ColorFrames.First(c => c.Color == newest);
+        var drainObserved = Stopwatch.GetElapsedTime(drainStartedAt, sentNewest.Timestamp);
+        Assert.True(drainObserved >= TimeSpan.FromMilliseconds(160), $"expected >= 160 ms drain pause, got {drainObserved.TotalMilliseconds:0.0} ms");
+        Assert.DoesNotContain(link.ColorFrames, c => c.Color == stale1 || c.Color == stale2 || c.Color == stale3);
+    }
+
+    [Fact]
+    public async Task BleLightOutput_MissingKeepAliveEchoAfterPriorEcho_FencesWritesBrieflyAndRecoversCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var link = new EchoControllableBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:72",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            BlePacketsPerSecond = 40,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            KeepAliveInterval = TimeSpan.FromMilliseconds(550),
+            EchoFenceDelay = TimeSpan.FromMilliseconds(100),
+            EchoFenceMaxWait = TimeSpan.FromMilliseconds(360),
+        };
+
+        var firstKeepAlive = link.PrepareNextKeepAliveSignal();
+        output.Start();
+        output.Submit([new Rgb(15, 15, 15)]);
+
+        // Echo the first AA 01 immediately (< 70 ms RTT) so BleLightOutput learns this light supports AA 01 echoes.
+        await firstKeepAlive.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        var secondKeepAlive = link.PrepareNextKeepAliveSignal();
+        link.RaiseKeepAliveEcho();
+
+        // Wait for the second AA 01 and drop its notification completely.
+        await secondKeepAlive.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Wait past EchoFenceDelay (100 ms) so the hard hardware queue fence activates.
+        await Task.Delay(140, ct);
+        var countAtFence = link.ColorFrames.Count;
+        var fencedColor = new Rgb(77, 144, 211);
+        output.Submit([fencedColor]);
+
+        // While inside [100 ms .. 360 ms], colour writes must remain paused waiting for the echo.
+        await Task.Delay(100, ct);
+        Assert.Equal(countAtFence, link.ColorFrames.Count);
+
+        // Once EchoFenceMaxWait (360 ms) expires, awaitingKeepAliveEcho clears so a dropped notification never stalls sync.
+        Assert.True(
+            SpinWait.SpinUntil(() => link.ColorFrames.Any(c => c.Color == fencedColor), 2000),
+            "expected streaming to recover cleanly after EchoFenceMaxWait");
+        Assert.Equal(OutputState.Running, output.State);
+        Assert.Equal(1, link.Connects);
+    }
+
+    [Fact]
+    public async Task BleLightOutput_SiblingConnectingOnSharedGate_ThrottlesPacketRateUntilConnected()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new SemaphoreSlim(1, 1);
+        var streamingLink = new FakeBleLink();
+        var connectingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseConnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectingLink = new ControlledConnectBleLink(connectingStarted, releaseConnect.Task);
+
+        var streamingDevice = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:73",
+            SegmentCount = 4,
+            BleMode = BleStreamMode.Segments,
+            BlePacketsPerSecond = 40,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+        var connectingDevice = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:74",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var streamingOutput = new BleLightOutput(streamingDevice, streamingLink, NullLog.Instance, gate);
+        await using var connectingOutput = new BleLightOutput(connectingDevice, connectingLink, NullLog.Instance, gate);
+
+        streamingOutput.Start();
+        Assert.True(SpinWait.SpinUntil(() => streamingOutput.State == OutputState.Running, 3000));
+
+        // Sibling enters ConnectGattAsync and holds the shared connect gate (gate.CurrentCount == 0).
+        connectingOutput.Start();
+        await connectingStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(0, gate.CurrentCount);
+
+        // Let any already-scheduled 25 ms slot complete before measuring the throttled window.
+        await Task.Delay(60, ct);
+        var beforeThrottled = streamingLink.Frames.Count;
+        var step = 0;
+        var throttledEnd = DateTime.UtcNow + TimeSpan.FromMilliseconds(650);
+        while (DateTime.UtcNow < throttledEnd)
+        {
+            step++;
+            var b = (byte)(step * 31 % 256);
+            streamingOutput.Submit([new Rgb(b, 0, 0), new Rgb(0, b, 0), new Rgb(0, 0, b), new Rgb(b, b, 0)]);
+            await Task.Delay(20, ct);
+        }
+
+        var writesWhileConnecting = streamingLink.Frames.Count - beforeThrottled;
+        // At 4 pkt/s (250 ms slot), 650 ms allows at most ~4 packets (vs ~26 packets unthrottled at 40 pkt/s).
+        Assert.InRange(writesWhileConnecting, 1, 5);
+
+        // Release the sibling's GATT connect so the gate opens again, and verify full throughput resumes.
+        releaseConnect.TrySetResult();
+        Assert.True(SpinWait.SpinUntil(() => gate.CurrentCount == 1, 2000));
+
+        var beforeResumed = streamingLink.Frames.Count;
+        var resumedEnd = DateTime.UtcNow + TimeSpan.FromMilliseconds(450);
+        while (DateTime.UtcNow < resumedEnd)
+        {
+            step++;
+            var b = (byte)(step * 37 % 256);
+            streamingOutput.Submit([new Rgb(b, 10, 0), new Rgb(0, b, 10), new Rgb(10, 0, b), new Rgb(b, b, 10)]);
+            await Task.Delay(15, ct);
+        }
+
+        var writesAfterConnected = streamingLink.Frames.Count - beforeResumed;
+        Assert.True(writesAfterConnected >= 8, $"expected high packet rate to resume after sibling connected, got {writesAfterConnected}");
+    }
+
+    [Fact]
+    public async Task BleLightOutput_SlowWriteBackpressureAndConnectionInterval_SpaceNextSlotAfterWriteCompletes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var slowLink = new SlowWriteBleLink(writeDelay: TimeSpan.FromMilliseconds(50));
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:75",
+            SegmentCount = 2,
+            BleMode = BleStreamMode.Segments,
+            BlePacketsPerSecond = 50, // 20 ms nominal slot (< 50 ms write duration!)
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, slowLink, NullLog.Instance);
+        output.Start();
+
+        var step = 0;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (DateTime.UtcNow < deadline && slowLink.WriteSpans.Count < 4)
+        {
+            step++;
+            var b = (byte)(step * 43 % 256);
+            output.Submit([new Rgb(b, 0, 0), new Rgb(0, b, 0)]);
+            await Task.Delay(15, ct);
+        }
+
+        var spans = slowLink.WriteSpans.ToArray();
+        Assert.True(spans.Length >= 4, $"expected >= 4 slow writes, got {spans.Length}");
+
+        // Post-write backpressure spacing (writeDuration > 20 ms -> Max(slot, writeDuration * 1.5) = ~75+ ms AFTER end of write),
+        // rather than bursting with 0 ms delay because pre-booked nextSlot was already in the past.
+        for (var i = 1; i < spans.Length; i++)
+        {
+            var postWriteGap = Stopwatch.GetElapsedTime(spans[i - 1].End, spans[i].Start);
+            Assert.True(
+                postWriteGap >= TimeSpan.FromMilliseconds(60),
+                $"expected post-write backpressure gap >= 60 ms after slow write, got {postWriteGap.TotalMilliseconds:0.0} ms");
+        }
+
+        // Also verify negotiated ConnectionIntervalMs caps effective packet rate conservatively.
+        var intervalLink = new SlowWriteBleLink(writeDelay: TimeSpan.Zero) { ConnectionIntervalMs = 80.0 };
+        await using var intervalOutput = new BleLightOutput(device, intervalLink, NullLog.Instance);
+        intervalOutput.Start();
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (DateTime.UtcNow < deadline && intervalLink.WriteSpans.Count < 5)
+        {
+            step++;
+            var b = (byte)(step * 29 % 256);
+            intervalOutput.Submit([new Rgb(b, 20, 0), new Rgb(0, 20, b)]);
+            await Task.Delay(15, ct);
+        }
+
+        var intervalSpans = intervalLink.WriteSpans.ToArray();
+        Assert.True(intervalSpans.Length >= 5, $"expected >= 5 interval-capped writes, got {intervalSpans.Length}");
+        for (var i = 1; i < intervalSpans.Length; i++)
+        {
+            // 80 ms * 0.75 = 60 ms minimum slot (~16.7 pkt/s cap vs configured 50 pkt/s).
+            var gap = Stopwatch.GetElapsedTime(intervalSpans[i - 1].End, intervalSpans[i].Start);
+            Assert.True(gap >= TimeSpan.FromMilliseconds(50), $"expected >= 50 ms interval-capped gap, got {gap.TotalMilliseconds:0.0} ms");
+        }
+    }
+
     private sealed class CountingOutput(DeviceConfig device) : LightOutputBase(device, NullLog.Instance)
     {
         private int _sessionsStarted;
@@ -792,5 +1045,159 @@ public class ConnectivityAndLifecycleTests
                 return false;
             }
         }
+    }
+
+    private sealed class EchoControllableBleLink : IBleLink, IBleLinkFactory
+    {
+        private readonly object _gate = new();
+        private TaskCompletionSource? _nextKeepAlive;
+
+        public string Address { get; private set; } = string.Empty;
+
+        public int MaxWriteLength => 20;
+
+        public int Connects;
+
+        public ConcurrentQueue<(Rgb Color, long Timestamp)> ColorFrames { get; } = new();
+
+        public event Action<byte[]>? Notification;
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public IBleLink Create(string address)
+        {
+            Address = address;
+            return this;
+        }
+
+        public Task PrepareNextKeepAliveSignal()
+        {
+            lock (_gate)
+            {
+                _nextKeepAlive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                return _nextKeepAlive.Task;
+            }
+        }
+
+        public void RaiseKeepAliveEcho() => Notification?.Invoke(GoveeBle.KeepAlive());
+
+        public Task ConnectAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref Connects);
+            return Task.CompletedTask;
+        }
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
+
+        public Task WriteAsync(byte[] data, CancellationToken ct)
+        {
+            if (data.Length >= 2 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+            {
+                TaskCompletionSource? tcs;
+                lock (_gate)
+                {
+                    tcs = _nextKeepAlive;
+                    _nextKeepAlive = null;
+                }
+
+                tcs?.TrySetResult();
+            }
+            else if (data.Length >= 6 && data[0] == GoveeBle.Command && data[1] == GoveeBle.CmdColor)
+            {
+                ColorFrames.Enqueue((new Rgb(data[3], data[4], data[5]), Stopwatch.GetTimestamp()));
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class ControlledConnectBleLink(TaskCompletionSource connectingStarted, Task releaseConnect) : IBleLink, IBleLinkFactory
+    {
+        public string Address { get; private set; } = string.Empty;
+
+        public int MaxWriteLength => 20;
+
+        public event Action<byte[]>? Notification
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public IBleLink Create(string address)
+        {
+            Address = address;
+            return this;
+        }
+
+        public async Task ConnectAsync(CancellationToken ct)
+        {
+            connectingStarted.TrySetResult();
+            await releaseConnect.WaitAsync(ct);
+        }
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
+
+        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SlowWriteBleLink(TimeSpan writeDelay) : IBleLink, IBleLinkFactory
+    {
+        public string Address { get; private set; } = string.Empty;
+
+        public int MaxWriteLength => 20;
+
+        public double? ConnectionIntervalMs { get; init; }
+
+        public ConcurrentQueue<(long Start, long End)> WriteSpans { get; } = new();
+
+        public event Action<byte[]>? Notification
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public IBleLink Create(string address)
+        {
+            Address = address;
+            return this;
+        }
+
+        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
+
+        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        {
+            var start = Stopwatch.GetTimestamp();
+            if (writeDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(writeDelay, ct);
+            }
+
+            var end = Stopwatch.GetTimestamp();
+            WriteSpans.Enqueue((start, end));
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

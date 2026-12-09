@@ -29,10 +29,18 @@ internal sealed class WinRtBleLink : IBleLink
     private static readonly TimeSpan SettleTime = TimeSpan.FromMilliseconds(300);
 
     /// <summary>
-    /// Lights that get throughput-optimised connection parameters. Microsoft warns those parameters reduce how many
-    /// connections the radio can hold at once, so the rest keep the defaults.
+    /// Maximum active BLE lights before switching all links to <see cref="BluetoothLEPreferredConnectionParameters.Balanced"/>.
+    /// Microsoft warns <see cref="BluetoothLEPreferredConnectionParameters.ThroughputOptimized"/> reduces how many connections
+    /// the radio can hold at once; with 3+ lights, two fast strips otherwise starve the remaining link into disconnects.
     /// </summary>
     private const int MaxFastLinks = 2;
+
+    private enum PreferredMode
+    {
+        None,
+        Balanced,
+        ThroughputOptimized,
+    }
 
     /// <summary>Lights whose cached GATT services may be stale (a connection or write failed): look them up over the air next time.</summary>
     private static readonly ConcurrentDictionary<ulong, byte> NeedsFreshServices = new();
@@ -43,11 +51,15 @@ internal sealed class WinRtBleLink : IBleLink
     /// </summary>
     private static readonly ConcurrentDictionary<ulong, byte> NeedsAdvertisementCheck = new();
 
-    private static int s_fastLinks;
+    private static readonly object ActiveLinksGate = new();
+    private static readonly HashSet<WinRtBleLink> ActiveLinks = [];
+    private static long s_rebalanceGeneration;
+    private static int s_connectingLinks;
 
     private readonly ILog _log;
     private readonly bool _preferHighThroughput;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly object _paramGate = new();
     private BluetoothLEDevice? _device;
     private GattSession? _session;
     private GattDeviceService? _service;
@@ -56,10 +68,12 @@ internal sealed class WinRtBleLink : IBleLink
     private GattCharacteristic? _version;
     private GattWriteOption _writeOption = GattWriteOption.WriteWithoutResponse;
     private BluetoothLEPreferredConnectionParametersRequest? _connectionRequest;
+    private PreferredMode _appliedMode;
+    private long _appliedGeneration;
+    private double _connectionIntervalMs;
     private ulong _address;
     private bool _prepared;
     private bool _reachedWithCachedServices;
-    private bool _holdsFastLink;
     private volatile bool _connected;
     private int _disconnectRaised;
     private bool _disposed;
@@ -72,6 +86,10 @@ internal sealed class WinRtBleLink : IBleLink
     }
 
     public string Address { get; }
+
+    public double? ConnectionIntervalMs => Volatile.Read(ref _connectionIntervalMs) is > 0 and var ms ? ms : null;
+
+    public bool IsRadioConnecting => Volatile.Read(ref s_connectingLinks) > 0;
 
     public int MaxWriteLength
     {
@@ -174,59 +192,81 @@ internal sealed class WinRtBleLink : IBleLink
         var device = _device ?? throw new IOException(
             "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
 
-        device.ConnectionStatusChanged += OnConnectionStatusChanged;
-        _session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
-        _session.SessionStatusChanged += OnSessionStatusChanged;
-        var maintained = _session.CanMaintainConnection;
-        if (maintained)
+        Interlocked.Increment(ref s_connectingLinks);
+        try
         {
-            // Makes Windows connect now and stay connected (it otherwise drops idle links after a few seconds).
-            _session.MaintainConnection = true;
+            device.ConnectionStatusChanged += OnConnectionStatusChanged;
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            {
+                device.ConnectionParametersChanged += OnConnectionParametersChanged;
+            }
+
+            _session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
+            _session.SessionStatusChanged += OnSessionStatusChanged;
+            var maintained = _session.CanMaintainConnection;
+            if (maintained)
+            {
+                // Makes Windows connect now and stay connected (it otherwise drops idle links after a few seconds).
+                _session.MaintainConnection = true;
+            }
+
+            // Cached services skip a GATT discovery round trip; fall back to asking the light when there are none.
+            // Without a maintained session nothing else makes Windows connect, so then the light is asked directly.
+            var fresh = !maintained || NeedsFreshServices.ContainsKey(address);
+            BluetoothCacheMode cacheMode;
+            (_service, cacheMode) = await FindServiceAsync(device, fresh, ct).ConfigureAwait(false);
+
+            // Fetch all characteristics of the Govee service in one call; otherwise looking up an optional
+            // characteristic (like 2b12 version on older/non-encrypted lights) would force an uncached GATT round trip.
+            BluetoothCacheMode charCacheMode;
+            (_write, _notify, _version, charCacheMode) = await FindCharacteristicsAsync(_service, cacheMode, ct).ConfigureAwait(false);
+            _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached && charCacheMode == BluetoothCacheMode.Cached;
+
+            _writeOption = _write.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse)
+                ? GattWriteOption.WriteWithoutResponse
+                : GattWriteOption.WriteWithResponse;
+
+            // Services from the cache don't prove the light is reachable; the session going active does.
+            if (maintained)
+            {
+                await WaitForActiveSessionAsync(_session, ct).ConfigureAwait(false);
+            }
+
+            if (_notify is not null)
+            {
+                await SubscribeAsync(_notify, ct).ConfigureAwait(false);
+            }
+
+            RegisterActiveLinkAndRebalance();
+            try
+            {
+                await Task.Delay(SettleTime, ct).ConfigureAwait(false);
+                _connected = true;
+                if (device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
+                {
+                    _connected = false;
+                    throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
+                }
+            }
+            catch
+            {
+                UnregisterActiveLinkAndRebalance();
+                throw;
+            }
+
+            if (cacheMode == BluetoothCacheMode.Uncached || charCacheMode == BluetoothCacheMode.Uncached)
+            {
+                NeedsFreshServices.TryRemove(address, out _);
+            }
+
+            RefreshConnectionParameters(device, logAlways: true);
+            var intervalNote = ConnectionIntervalMs is { } intervalMs ? $", interval {intervalMs:0.##} ms" : string.Empty;
+            _log.Debug(Source, $"{Address}: connected ({cacheMode} services), ATT MTU {_session.MaxPduSize}, {_writeOption}{intervalNote}.");
         }
-
-        // Cached services skip a GATT discovery round trip; fall back to asking the light when there are none.
-        // Without a maintained session nothing else makes Windows connect, so then the light is asked directly.
-        var fresh = !maintained || NeedsFreshServices.ContainsKey(address);
-        BluetoothCacheMode cacheMode;
-        (_service, cacheMode) = await FindServiceAsync(device, fresh, ct).ConfigureAwait(false);
-
-        // Fetch all characteristics of the Govee service in one call; otherwise looking up an optional
-        // characteristic (like 2b12 version on older/non-encrypted lights) would force an uncached GATT round trip.
-        BluetoothCacheMode charCacheMode;
-        (_write, _notify, _version, charCacheMode) = await FindCharacteristicsAsync(_service, cacheMode, ct).ConfigureAwait(false);
-        _reachedWithCachedServices = cacheMode == BluetoothCacheMode.Cached && charCacheMode == BluetoothCacheMode.Cached;
-
-        _writeOption = _write.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse)
-            ? GattWriteOption.WriteWithoutResponse
-            : GattWriteOption.WriteWithResponse;
-
-        // Services from the cache don't prove the light is reachable; the session going active does.
-        if (maintained)
+        finally
         {
-            await WaitForActiveSessionAsync(_session, ct).ConfigureAwait(false);
+            Interlocked.Decrement(ref s_connectingLinks);
         }
-
-        if (_notify is not null)
-        {
-            await SubscribeAsync(_notify, ct).ConfigureAwait(false);
-        }
-
-        RequestFastConnection();
-
-        await Task.Delay(SettleTime, ct).ConfigureAwait(false);
-        _connected = true;
-        if (device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
-        {
-            _connected = false;
-            throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
-        }
-
-        if (cacheMode == BluetoothCacheMode.Uncached || charCacheMode == BluetoothCacheMode.Uncached)
-        {
-            NeedsFreshServices.TryRemove(address, out _);
-        }
-
-        _log.Debug(Source, $"{Address}: connected ({cacheMode} services), ATT MTU {_session.MaxPduSize}, {_writeOption}.");
     }
 
     public async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
@@ -246,16 +286,32 @@ internal sealed class WinRtBleLink : IBleLink
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var result = await characteristic.WriteValueWithResultAsync(data.AsBuffer(), _writeOption).AsTask(ct).ConfigureAwait(false);
-            if (result.Status != GattCommunicationStatus.Success)
+            if (_writeOption == GattWriteOption.WriteWithoutResponse)
             {
-                if (result.Status == GattCommunicationStatus.ProtocolError)
+                var status = await characteristic.WriteValueAsync(data.AsBuffer(), GattWriteOption.WriteWithoutResponse).AsTask(ct).ConfigureAwait(false);
+                if (status != GattCommunicationStatus.Success)
                 {
-                    // e.g. an invalid handle from stale cached services.
-                    NeedsFreshServices[_address] = 0;
-                }
+                    if (status == GattCommunicationStatus.ProtocolError)
+                    {
+                        NeedsFreshServices[_address] = 0;
+                    }
 
-                throw new IOException(DescribeFailure("Write", result.Status, result.ProtocolError));
+                    throw new IOException(DescribeFailure("Write", status, null));
+                }
+            }
+            else
+            {
+                var result = await characteristic.WriteValueWithResultAsync(data.AsBuffer(), _writeOption).AsTask(ct).ConfigureAwait(false);
+                if (result.Status != GattCommunicationStatus.Success)
+                {
+                    if (result.Status == GattCommunicationStatus.ProtocolError)
+                    {
+                        // e.g. an invalid handle from stale cached services.
+                        NeedsFreshServices[_address] = 0;
+                    }
+
+                    throw new IOException(DescribeFailure("Write", result.Status, result.ProtocolError));
+                }
             }
         }
         finally
@@ -293,6 +349,10 @@ internal sealed class WinRtBleLink : IBleLink
         if (_device is not null)
         {
             _device.ConnectionStatusChanged -= OnConnectionStatusChanged;
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            {
+                _device.ConnectionParametersChanged -= OnConnectionParametersChanged;
+            }
         }
 
         if (_session is not null)
@@ -302,8 +362,7 @@ internal sealed class WinRtBleLink : IBleLink
             TryRun(_session.Dispose);
         }
 
-        TryRun(() => _connectionRequest?.Dispose());
-        ReleaseFastLink();
+        UnregisterActiveLinkAndRebalance();
 
         TryRun(() => _service?.Dispose());
         TryRun(() => _device?.Dispose());
@@ -558,47 +617,158 @@ internal sealed class WinRtBleLink : IBleLink
         }
     }
 
-    private void RequestFastConnection()
+    private void RegisterActiveLinkAndRebalance()
     {
-        // Windows 11 lets apps ask for a short connection interval, so more writes get through each second.
-        // Reserve the limited high-throughput slots for multi-segment strips rather than single-colour bulbs.
-        if (_device is null || !_preferHighThroughput || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        WinRtBleLink[] snapshot;
+        int activeCount;
+        long generation;
+        lock (ActiveLinksGate)
         {
-            return;
+            ActiveLinks.Add(this);
+            activeCount = ActiveLinks.Count;
+            generation = ++s_rebalanceGeneration;
+            snapshot = [.. ActiveLinks];
         }
 
-        if (Interlocked.Increment(ref s_fastLinks) > MaxFastLinks)
-        {
-            Interlocked.Decrement(ref s_fastLinks);
-            _log.Debug(Source, $"{Address}: keeping default connection parameters ({MaxFastLinks} lights already use faster ones).");
-            return;
-        }
+        RebalanceLinks(snapshot, activeCount, generation);
+    }
 
-        _holdsFastLink = true;
-        try
+    private void UnregisterActiveLinkAndRebalance()
+    {
+        WinRtBleLink[]? snapshot = null;
+        var activeCount = 0;
+        long generation = 0;
+        lock (ActiveLinksGate)
         {
-            _connectionRequest = _device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
-            _log.Debug(Source, $"{Address}: throughput-optimised connection parameters {_connectionRequest.Status}.");
-            if (_connectionRequest.Status != BluetoothLEPreferredConnectionParametersRequestStatus.Success)
+            if (ActiveLinks.Remove(this))
             {
-                TryRun(_connectionRequest.Dispose);
-                _connectionRequest = null;
-                ReleaseFastLink();
+                activeCount = ActiveLinks.Count;
+                generation = ++s_rebalanceGeneration;
+                snapshot = [.. ActiveLinks];
             }
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or TypeLoadException or MissingMethodException)
+
+        ReleasePreferredParameters();
+        if (snapshot is { Length: > 0 })
         {
-            _log.Debug(Source, $"{Address}: couldn't request faster connection parameters: {ex.Message}");
-            ReleaseFastLink();
+            RebalanceLinks(snapshot, activeCount, generation);
         }
     }
 
-    private void ReleaseFastLink()
+    private static void RebalanceLinks(WinRtBleLink[] links, int activeCount, long generation)
     {
-        if (_holdsFastLink)
+        // With <= 2 active BLE lights, multi-segment strips get ThroughputOptimized; with 3+ active lights on one
+        // adapter, move every link to Balanced so two fast strips don't starve a third light into supervision timeouts.
+        var allowFast = activeCount <= MaxFastLinks;
+        foreach (var link in links)
         {
-            _holdsFastLink = false;
-            Interlocked.Decrement(ref s_fastLinks);
+            var target = !allowFast
+                ? PreferredMode.Balanced
+                : link._preferHighThroughput
+                    ? PreferredMode.ThroughputOptimized
+                    : PreferredMode.None;
+            link.ApplyPreferredParameters(target, activeCount, generation);
+        }
+    }
+
+    private void ApplyPreferredParameters(PreferredMode target, int activeCount, long generation)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        {
+            return;
+        }
+
+        lock (_paramGate)
+        {
+            if (_disposed || _device is null || generation < _appliedGeneration)
+            {
+                return;
+            }
+
+            _appliedGeneration = generation;
+            if (_appliedMode == target)
+            {
+                return;
+            }
+
+            if (_connectionRequest is not null)
+            {
+                TryRun(_connectionRequest.Dispose);
+                _connectionRequest = null;
+            }
+
+            _appliedMode = PreferredMode.None;
+            if (target == PreferredMode.None)
+            {
+                return;
+            }
+
+            try
+            {
+                var parameters = target == PreferredMode.ThroughputOptimized
+                    ? BluetoothLEPreferredConnectionParameters.ThroughputOptimized
+                    : BluetoothLEPreferredConnectionParameters.Balanced;
+                var request = _device.RequestPreferredConnectionParameters(parameters);
+                _log.Debug(Source, $"{Address}: {target} connection parameters {request.Status} ({activeCount} active Bluetooth light(s)).");
+                if (request.Status == BluetoothLEPreferredConnectionParametersRequestStatus.Success)
+                {
+                    _connectionRequest = request;
+                    _appliedMode = target;
+                }
+                else
+                {
+                    TryRun(request.Dispose);
+                }
+            }
+            catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or TypeLoadException or MissingMethodException)
+            {
+                _log.Debug(Source, $"{Address}: couldn't request {target} connection parameters: {ex.Message}");
+            }
+        }
+    }
+
+    private void ReleasePreferredParameters()
+    {
+        lock (_paramGate)
+        {
+            if (_connectionRequest is not null)
+            {
+                TryRun(_connectionRequest.Dispose);
+                _connectionRequest = null;
+            }
+
+            _appliedMode = PreferredMode.None;
+        }
+    }
+
+    private void OnConnectionParametersChanged(BluetoothLEDevice sender, object args) =>
+        RefreshConnectionParameters(sender, logAlways: false);
+
+    private void RefreshConnectionParameters(BluetoothLEDevice sender, bool logAlways)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || _disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var parameters = sender.GetConnectionParameters();
+            if (parameters is not null && parameters.ConnectionInterval > 0)
+            {
+                var intervalMs = parameters.ConnectionInterval * 1.25;
+                var previous = Volatile.Read(ref _connectionIntervalMs);
+                Volatile.Write(ref _connectionIntervalMs, intervalMs);
+                if (logAlways || Math.Abs(previous - intervalMs) >= 0.5)
+                {
+                    _log.Debug(
+                        Source,
+                        $"{Address}: connection interval {intervalMs:0.##} ms (latency {parameters.ConnectionLatency}, timeout {parameters.LinkTimeout * 10} ms).");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or TypeLoadException or MissingMethodException)
+        {
         }
     }
 

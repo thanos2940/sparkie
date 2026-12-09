@@ -8,6 +8,12 @@ public interface IBleLink : IAsyncDisposable
     /// <summary>Largest write the connection accepts (ATT MTU minus 3).</summary>
     int MaxWriteLength { get; }
 
+    /// <summary>Negotiated BLE connection interval in milliseconds when reported by the host platform; null when unknown.</summary>
+    double? ConnectionIntervalMs => null;
+
+    /// <summary>True while any Bluetooth link on the adapter is actively establishing a GATT connection.</summary>
+    bool IsRadioConnecting => false;
+
     /// <summary>Raised for every notification on the Govee notify characteristic (2b10).</summary>
     event Action<byte[]>? Notification;
 
