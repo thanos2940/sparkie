@@ -802,6 +802,54 @@ public class ConnectivityAndLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task BleLightOutput_SingleColorAlt_CapsRgb255At254AndPreservesLowerValues()
+    {
+        var link = new FakeBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:76",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            BlePacketsPerSecond = 60,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+
+        var expectedWhite = GoveeBle.ManualColor(new Rgb(254, 254, 254), GoveeBle.ModeManualAlt);
+        Assert.True(
+            await LanTransportTests.PumpUntil(
+                output,
+                [new Rgb(255, 255, 255)],
+                () => link.Frames.Any(f => f.SequenceEqual(expectedWhite)),
+                TimeSpan.FromSeconds(5)),
+            "expected Rgb(255, 255, 255) to be capped to 33 05 0D FE FE FE");
+
+        var unchanged = new Rgb(254, 128, 0);
+        var expectedUnchanged = GoveeBle.ManualColor(unchanged, GoveeBle.ModeManualAlt);
+        Assert.True(
+            await LanTransportTests.PumpUntil(
+                output,
+                [unchanged],
+                () => link.Frames.Any(f => f.SequenceEqual(expectedUnchanged)),
+                TimeSpan.FromSeconds(5)),
+            "expected RGB values <= 254 to remain unchanged in 33 05 0D frame");
+
+        var mixed = new Rgb(255, 64, 254);
+        var expectedMixed = GoveeBle.ManualColor(new Rgb(254, 64, 254), GoveeBle.ModeManualAlt);
+        Assert.True(
+            await LanTransportTests.PumpUntil(
+                output,
+                [mixed],
+                () => link.Frames.Any(f => f.SequenceEqual(expectedMixed)),
+                TimeSpan.FromSeconds(5)),
+            "expected only channels at 255 to be capped to 254 in 33 05 0D frame");
+    }
+
     private sealed class CountingOutput(DeviceConfig device) : LightOutputBase(device, NullLog.Instance)
     {
         private int _sessionsStarted;

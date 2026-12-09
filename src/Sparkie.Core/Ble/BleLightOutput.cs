@@ -370,7 +370,20 @@ public sealed class BleLightOutput : LightOutputBase
                             if (scheduler.Plan(single, 1, now.TotalSeconds, updates) == 1)
                             {
                                 var sub = mode == BleStreamMode.SingleColor ? GoveeBle.ModeManual : GoveeBle.ModeManualAlt;
-                                packet = GoveeBle.ManualColor(updates[0].Color, sub);
+                                var color = updates[0].Color;
+                                if (mode == BleStreamMode.SingleColorAlt)
+                                {
+                                    // Verified on real Govee H6008 (0x0D RGBWW bulb): RGB bytes at 0xFF (255) trigger a
+                                    // firmware dimming quirk where #FFFFFF (33 05 0D FF FF FF) is noticeably dimmer than
+                                    // #FEFEFE / #FCFCFC. Cap each channel at 254 (0xFE) in SingleColorAlt while keeping
+                                    // GoveeBle.ManualColor itself untouched for exact raw protocol vectors.
+                                    color = new Rgb(
+                                        Math.Min(color.R, (byte)254),
+                                        Math.Min(color.G, (byte)254),
+                                        Math.Min(color.B, (byte)254));
+                                }
+
+                                packet = GoveeBle.ManualColor(color, sub);
                             }
 
                             break;
