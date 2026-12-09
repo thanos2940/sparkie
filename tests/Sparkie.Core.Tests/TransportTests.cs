@@ -199,14 +199,17 @@ public class BleTransportTests
         await using var output = new BleLightOutput(device, link, NullLog.Instance);
         output.Start();
         Rgb[] colors = [new(255, 0, 0), new(255, 0, 0), new(0, 255, 0), new(0, 0, 255)];
-        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 6));
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 8));
         var frames = link.Frames.ToArray();
         Assert.Equal(GoveeBle.Power(true), frames[0]);
         Assert.Equal(GoveeBle.Brightness(100), frames[1]);
-        Assert.Equal(GoveeBle.Brightness(byte.MaxValue), frames[2]);
+        Assert.Equal(GoveeBle.Brightness(GoveeBle.MaxBrightness254), frames[2]);
 
-        // The first colour covers every segment (nothing is known about the light yet), then the others follow.
+        // The first colour covers every segment (nothing is known about the light yet), followed once by the
+        // post-colour brightness re-send, then the remaining segment updates.
         Assert.Equal(GoveeBle.SegmentColor(new Rgb(255, 0, 0), 0b1111), frames[3]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[4]);
+        Assert.Equal(GoveeBle.Brightness(GoveeBle.MaxBrightness254), frames[5]);
         Assert.Contains(frames, f => f[2] == 0x15 && f[5] == 255 && f[12] == 0b0100);
         Assert.Contains(frames, f => f[2] == 0x15 && f[6] == 255 && f[12] == 0b1000);
     }
@@ -252,12 +255,14 @@ public class BleTransportTests
         await using var output = new BleLightOutput(device, link, NullLog.Instance);
         output.Start();
         Rgb[] colors = [new(1, 2, 3), new(1, 2, 3)];
-        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 4, TimeSpan.FromSeconds(10)));
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 6, TimeSpan.FromSeconds(10)));
         var frames = link.Frames.ToArray();
         Assert.Equal(GoveeBle.Power(true), frames[0]);
         Assert.Equal(GoveeBle.Brightness(100), frames[1]);
-        Assert.Equal(GoveeBle.Brightness(byte.MaxValue), frames[2]);
+        Assert.Equal(GoveeBle.Brightness(GoveeBle.MaxBrightness254), frames[2]);
         Assert.Equal(GoveeBle.SegmentColor(new Rgb(1, 2, 3), 0b11), frames[3]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[4]);
+        Assert.Equal(GoveeBle.Brightness(GoveeBle.MaxBrightness254), frames[5]);
         Assert.EndsWith("(encrypted)", output.Status);
     }
 

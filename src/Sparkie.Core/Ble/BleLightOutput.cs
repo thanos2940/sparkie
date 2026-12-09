@@ -220,10 +220,11 @@ public sealed class BleLightOutput : LightOutputBase
             await WritePaced(GoveeBle.Power(true)).ConfigureAwait(false);
 
             // Raise hardware brightness to 100% so lights previously dimmed in the Govee Home app don't
-            // stay dim during screen sync. Govee BLE firmware uses either 0..100 (0x64) or 0..255 (0xFF);
-            // sending 0x64 then 0xFF reaches 100% on both (0..100 models clamp or ignore values > 0x64).
+            // stay dim during screen sync. Govee BLE firmware uses either 0..100 (0x64) or 0..254 (0xFE);
+            // sending 0x64 then 0xFE reaches 100% on both (0..100 models ignore > 0x64, while 0..254 models
+            // reject 0xFF as out-of-range).
             await WritePaced(GoveeBle.Brightness(100)).ConfigureAwait(false);
-            await WritePaced(GoveeBle.Brightness(byte.MaxValue)).ConfigureAwait(false);
+            await WritePaced(GoveeBle.Brightness(GoveeBle.MaxBrightness254)).ConfigureAwait(false);
         }
 
         if (mode == BleStreamMode.RazerExperimental)
@@ -243,6 +244,7 @@ public sealed class BleLightOutput : LightOutputBase
         var lastKeepAlive = lastWrite;
         TimeSpan? lastTake = null;
         var unsent = false;
+        var postColorBrightnessPending = Device.TurnOnWhenSyncStarts;
 
         link.Notification += OnStreamingNotification;
         try
@@ -409,6 +411,17 @@ public sealed class BleLightOutput : LightOutputBase
                     {
                         CountFrame();
                         unsent = false;
+                    }
+
+                    if (postColorBrightnessPending)
+                    {
+                        postColorBrightnessPending = false;
+
+                        // Some Govee bulbs (e.g. H6008) ignore brightness commands sent before entering
+                        // colour mode or while still waking from Power(true); re-send once after the first colour.
+                        await WritePaced(GoveeBle.Brightness(100)).ConfigureAwait(false);
+                        await WritePaced(GoveeBle.Brightness(GoveeBle.MaxBrightness254)).ConfigureAwait(false);
+                        lastWrite = Clock.Elapsed;
                     }
 
                     continue;
