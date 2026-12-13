@@ -29,18 +29,17 @@ jobs:
         shell: pwsh
         run: |
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "v${{ inputs.version }}".TrimStart('v')
-            $tagName = "v$tag"
-            $version = $tag
+            $version = "${{ inputs.version }}".Trim().TrimStart([char[]]@('v', 'V'))
+            $tagName = "v$version"
           } else {
             $tagName = "${{ github.ref_name }}"
-            $version = $tagName.TrimStart('v', 'V')
+            $version = $tagName.TrimStart([char[]]@('v', 'V'))
           }
           "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Test
-        run: dotnet test Sparkie.sln -c Release -p:Version=${{ steps.ver.outputs.version }}
+        run: dotnet test Sparkie.sln -c Release -p:Version=${{ steps.ver.outputs.version }} --blame-hang-timeout 2m
 
       - name: Publish Sparkie.exe
         run: dotnet publish src/Sparkie.App -c Release -r win-x64 -p:Version=${{ steps.ver.outputs.version }} -o publish
@@ -57,6 +56,11 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ steps.ver.outputs.tag }}"
-          gh release create $tag publish/Sparkie.exe publish/Sparkie.exe.sha256 `
-            --title "Sparkie $tag" `
-            --generate-notes
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag publish/Sparkie.exe publish/Sparkie.exe.sha256 --clobber
+          } else {
+            gh release create $tag publish/Sparkie.exe publish/Sparkie.exe.sha256 `
+              --title "Sparkie $tag" `
+              --generate-notes
+          }
