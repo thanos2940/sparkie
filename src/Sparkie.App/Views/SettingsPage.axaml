@@ -50,10 +50,10 @@
             <TextBlock Classes="h2" Text="Colour" VerticalAlignment="Center" />
             <Button Grid.Column="1" Content="Reset" Command="{Binding ResetColorCommand}" />
           </Grid>
-          <Grid ColumnDefinitions="170,*,64" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+          <Grid ColumnDefinitions="170,*,64" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
             <TextBlock Grid.Row="0" Text="Saturation" VerticalAlignment="Center" />
-            <Slider Grid.Row="0" Grid.Column="1" Minimum="0.5" Maximum="2" Value="{Binding Saturation}" />
-            <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Saturation, Converter={x:Static c:Converters.Decimal2}}" />
+            <Slider Grid.Row="0" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding SaturationPercent}" />
+            <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="1" Text="Gamma" VerticalAlignment="Center" />
             <Slider Grid.Row="1" Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" />
             <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
@@ -75,12 +75,37 @@
             <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="500" Value="{Binding SmoothingMs}" />
             <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
             <TextBlock Grid.Row="8" Text="Snap on scene change" VerticalAlignment="Center" />
-            <Slider Grid.Row="8" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" />
+            <Slider Grid.Row="8" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" />
             <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
+            <TextBlock Grid.Row="9" Text="Chroma-weighted sampling" VerticalAlignment="Center" />
+            <Slider Grid.Row="9" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}"
+                    ToolTip.Tip="Favours vivid saturated accents over neutral greys inside each screen zone" />
+            <TextBlock Grid.Row="9" Grid.Column="2" Classes="value" Text="{Binding ChromaWeightPercent, Converter={x:Static c:Converters.Percent}}" />
+            <TextBlock Grid.Row="10" Text="Spatial segment blend" VerticalAlignment="Center" />
+            <Slider Grid.Row="10" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}"
+                    ToolTip.Tip="Blends adjacent segments slightly so colours flow smoothly across a strip" />
+            <TextBlock Grid.Row="10" Grid.Column="2" Classes="value" Text="{Binding SpatialBlendPercent, Converter={x:Static c:Converters.Percent}}" />
+            <TextBlock Grid.Row="11" Text="Screen edge inset" VerticalAlignment="Center" />
+            <Slider Grid.Row="11" Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}"
+                    ToolTip.Tip="Trims outer screen margins before sampling to skip thin window borders or overscan" />
+            <TextBlock Grid.Row="11" Grid.Column="2" Classes="value" Text="{Binding EdgeInsetPercent, Converter={x:Static c:Converters.Percent}}" />
           </Grid>
-          <ToggleSwitch IsChecked="{Binding AdaptiveSmoothing}"
+          <ToggleSwitch IsChecked="{Binding IsBlendTransition}"
+                        OnContent="Smooth blend: every change fades into the next colour, like Govee"
+                        OffContent="Smooth blend: off (responsive: adaptive smoothing, instant scene cuts)" />
+          <Grid ColumnDefinitions="Auto,*,64" IsVisible="{Binding IsBlendTransition}">
+            <TextBlock Text="Ignore small changes" VerticalAlignment="Center" Margin="0,0,16,0" />
+            <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding IgnoreSmallChanges}" />
+            <TextBlock Grid.Column="2" Classes="value" Text="{Binding IgnoreSmallChangesText}" />
+          </Grid>
+          <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding IsBlendTransition}"
+                     Text="Smooth blend fades every change, scene cuts included, over the smoothing time with a soft start and finish, like Govee's own sync. Colours blend through perceptually even in-betweens (no dull dip between vivid colours). Ignore small changes keeps flicker and small motion from starting new fades. Snap and adaptive smoothing only apply to Responsive." />
+          <ToggleSwitch IsEnabled="{Binding IsResponsiveTransition}" IsChecked="{Binding AdaptiveSmoothing}"
                         OnContent="Adaptive smoothing (One-Euro): smooth on slow gradients, instant on fast motion"
                         OffContent="Adaptive smoothing (One-Euro): off (fixed exponential smoothing)" />
+          <ToggleSwitch IsChecked="{Binding EyeComfortDamping}"
+                        OnContent="Eye-comfort flash damping: softens sudden full-screen brightness spikes"
+                        OffContent="Eye-comfort flash damping: off" />
           <TextBlock Classes="caption" Text="Black level smoothly fades very dark colours to off (or to Minimum brightness for a gentle ambient floor). Adaptive smoothing keeps slow scenes flicker-free while tracking fast motion and scene cuts without lag. If Bluetooth lights trail the screen, combine segments on the Layout page." />
         </StackPanel>
       </Border>
@@ -105,11 +130,21 @@
       </Border>
 
       <Border Classes="card">
-        <StackPanel Spacing="8">
+        <StackPanel Spacing="10">
           <TextBlock Classes="h2" Text="About" />
           <TextBlock Classes="caption" Text="{Binding Version, StringFormat='Sparkie {0}. Not affiliated with Govee.'}" />
           <TextBlock Classes="caption" Text="{Binding ConfigPath, StringFormat='Settings file: {0}'}" />
-          <Button Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
+          <CheckBox Content="Check for updates when Sparkie opens" IsChecked="{Binding CheckForUpdatesOnLaunch}" />
+          <WrapPanel>
+            <Button Margin="0,0,8,6" Content="Check for updates" IsEnabled="{Binding !Main.IsCheckingForUpdates}" Command="{Binding Main.CheckForUpdatesCommand}" />
+            <Button Margin="0,0,8,6" Classes="accent" Content="{Binding Main.UpdateInstallButtonText}"
+                    IsVisible="{Binding Main.HasAvailableUpdate}" IsEnabled="{Binding !Main.IsDownloadingUpdate}"
+                    Command="{Binding Main.DownloadAndInstallUpdateCommand}" />
+            <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
+          </WrapPanel>
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />
+          <TextBlock Classes="caption" Text="{Binding Main.UpdateStatusText}" IsVisible="{Binding Main.HasUpdateStatus}" />
+          <TextBlock Classes="caption error" Text="{Binding Main.UpdateError}" IsVisible="{Binding Main.HasUpdateError}" />
         </StackPanel>
       </Border>
     </StackPanel>

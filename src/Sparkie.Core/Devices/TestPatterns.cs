@@ -15,11 +15,17 @@ public enum TestPattern
 
     /// <summary>One white segment stepping from the first to the last, twice per second, to count segments and see their order.</summary>
     SegmentWalk,
+
+    /// <summary>Blinks the whole light white twice per second so you can find it. Keep this member last.</summary>
+    Identify,
 }
 
 public static class TestPatterns
 {
     public const double WalkStepsPerSecond = 2.0;
+
+    /// <summary>On/off changes per second for <see cref="TestPattern.Identify"/>: four changes are two blinks a second.</summary>
+    public const double IdentifyTogglesPerSecond = 4.0;
 
     public static void Fill(TestPattern pattern, Span<Rgb> segments, double seconds)
     {
@@ -52,6 +58,9 @@ public static class TestPatterns
                     segments[lit] = lit == 0 ? new Rgb(255, 0, 0) : Rgb.White;
                 }
 
+                break;
+            case TestPattern.Identify:
+                segments.Fill(((long)Math.Floor(seconds * IdentifyTogglesPerSecond)) % 2 == 0 ? Rgb.White : Rgb.Black);
                 break;
             default:
                 segments.Clear();

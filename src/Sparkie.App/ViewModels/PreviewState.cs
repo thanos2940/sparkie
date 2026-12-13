@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using Sparkie.App.Controls;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 
 namespace Sparkie.App.ViewModels;
@@ -12,6 +13,7 @@ public sealed class PreviewState : ObservableObject
     private RectN _content = RectN.Full;
     private IReadOnlyList<PreviewLayer> _layers = [];
     private double _aspectRatio = 16.0 / 9.0;
+    private Rgb? _screenAverage;
 
     public ScreenFrame? Frame
     {
@@ -35,6 +37,13 @@ public sealed class PreviewState : ObservableObject
     {
         get => _layers;
         set => SetProperty(ref _layers, value);
+    }
+
+    /// <summary>The average colour of the whole screen (black bars trimmed), or null when sync is off.</summary>
+    public Rgb? ScreenAverage
+    {
+        get => _screenAverage;
+        set => SetProperty(ref _screenAverage, value);
     }
 
     public double AspectRatio

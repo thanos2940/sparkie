@@ -6,6 +6,23 @@ using Sparkie.Core.Layout;
 
 namespace Sparkie.App.ViewModels;
 
+/// <summary>The Layout page's three steps: where the light sits, which way round it is, and what each segment samples.</summary>
+public enum LayoutStep
+{
+    Shape = 1,
+    Orientation = 2,
+    ScreenAreas = 3,
+}
+
+/// <summary>The shape presets offered in step 1 of the Layout page.</summary>
+public enum ShapePresetKind
+{
+    StripAround,
+    SideBars,
+    OneEdge,
+    WholeScreen,
+}
+
 /// <summary>The Layout page: natural-shape segment visualization, interactive calibration, and screen-region mapping.</summary>
 public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 {
@@ -35,6 +52,39 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private SegmentCalibrationViewModel? _segmentCalibration;
     private Task? _pendingCancelTask;
 
+    private LayoutStep _currentStep = LayoutStep.Shape;
+    private bool _orientationConfirmed;
+    private ShapePresetKind _shapePreset = ShapePresetKind.StripAround;
+    private Choice<EdgePreset> _oneEdge = OneEdgeChoiceList[3];
+    private bool _isCustomShape;
+    private bool _needsReapplyConfirm;
+    private bool _confirmReapply;
+
+    private CancellationTokenSource? _walkCts;
+    private Task? _walkTask;
+    private Task? _walkStopTask;
+    private DeviceViewModel? _walkDevice;
+    private bool _isWalkPlaying;
+    private bool _walkPlayed;
+    private int? _walkVisualIndex;
+    private int? _walkHardwareIndex;
+
+    private double _regionDepthPercent = DefaultRegionDepthPercent;
+    private string? _lastEdgePreset;
+    private string _saveStatus = string.Empty;
+    private bool _showAdvanced;
+
+    /// <summary>How deep the edge presets on step 3 reach into the screen by default, in percent.</summary>
+    public const double DefaultRegionDepthPercent = 20;
+
+    private static readonly IReadOnlyList<Choice<EdgePreset>> OneEdgeChoiceList =
+    [
+        new(EdgePreset.Left, "Left edge"),
+        new(EdgePreset.Top, "Top edge"),
+        new(EdgePreset.Right, "Right edge"),
+        new(EdgePreset.Bottom, "Bottom edge"),
+    ];
+
     public LayoutPageViewModel(MainViewModel main)
     {
         _main = main;
@@ -49,6 +99,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             OnPropertyChanged(nameof(HasNoDevices));
         };
         main.VisualColorsChanged += OnVisualColorsChanged;
+
+        // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test).
+        main.SyncStateChanged += RequestSelectionLight;
         SelectedDevice = main.Devices.FirstOrDefault();
     }
 
@@ -104,10 +157,21 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             if (SetProperty(ref _selectedDevice, value))
             {
-                if (SegmentCalibration is not null && SegmentCalibration.Device != value)
+                if ((SegmentCalibration is not null && SegmentCalibration.Device != value) ||
+                    (IsWalkPlaying && _walkDevice != value))
                 {
                     _ = CancelSegmentCalibrationAsync();
                 }
+
+                _lastEdgePreset = null;
+                _walkPlayed = false;
+                IsArrangeMode = false;
+                ShowAreaDetails = false;
+                OnPropertyChanged(nameof(HasCustomArrangement));
+                OnPropertyChanged(nameof(WalkButtonText));
+                SaveStatus = string.Empty;
+                _confirmReapply = false;
+                NeedsReapplyConfirm = false;
 
                 _selectedSegments = [];
                 OnPropertyChanged(nameof(SelectedSegments));
@@ -124,6 +188,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 RebuildRuns();
                 RebuildDeviceGeometry();
                 SyncRegionSlidersFromSelection();
+                DetectShapePreset();
+
+                // A light that is already placed opens on its screen areas; a new one starts with its shape.
+                SetOrientationConfirmed(value is not null && value.Model.Runs.Count > 0);
+                CurrentStep = Runs.Count > 0 ? LayoutStep.ScreenAreas : LayoutStep.Shape;
+                NotifySelectionTools();
             }
         }
     }
@@ -169,10 +239,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             if (!normalized.SequenceEqual(_selectedSegments))
             {
                 _selectedSegments = normalized;
+                _lastEdgePreset = null;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasSelectedSegments));
                 OnPropertyChanged(nameof(SelectionSummary));
                 SyncRegionSlidersFromSelection();
+                NotifySelectionTools();
             }
         }
     }
@@ -287,6 +359,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 OnPropertyChanged(nameof(IsSpreadVertical));
                 OnPropertyChanged(nameof(IsSpreadShared));
                 OnPropertyChanged(nameof(IsSameAreaMode));
+                OnPropertyChanged(nameof(IsSpreadAlongArea));
+                OnPropertyChanged(nameof(IsSameArea));
             }
         }
     }
@@ -365,7 +439,13 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public bool HasMappingWarning
     {
         get => _hasMappingWarning;
-        private set => SetProperty(ref _hasMappingWarning, value);
+        private set
+        {
+            if (SetProperty(ref _hasMappingWarning, value))
+            {
+                OnPropertyChanged(nameof(IsAreasStepDone));
+            }
+        }
     }
 
     public decimal? PerimeterLeft
@@ -415,6 +495,457 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 ? $"Uses all {segments} segments."
                 : $"Uses {PerimeterTotal} segments; this light has {segments}.";
         }
+    }
+
+    // ---- Steps -------------------------------------------------------------------------------------------------
+
+    /// <summary>The step shown on the right: 1 Shape, 2 Orientation or 3 Screen areas.</summary>
+    public LayoutStep CurrentStep
+    {
+        get => _currentStep;
+        set
+        {
+            var previous = _currentStep;
+            if (SetProperty(ref _currentStep, value))
+            {
+                OnPropertyChanged(nameof(IsShapeStep));
+                OnPropertyChanged(nameof(IsOrientationStep));
+                OnPropertyChanged(nameof(IsScreenAreasStep));
+                OnPropertyChanged(nameof(StepCaption));
+
+                // The walk and the identify wizard light the real light and pause sync: they only run on step 2.
+                if (previous == LayoutStep.Orientation && (IsWalkPlaying || IsSegmentCalibrationActive))
+                {
+                    _ = CancelSegmentCalibrationAsync();
+                }
+
+                if (value != LayoutStep.Orientation)
+                {
+                    IsArrangeMode = false;
+                }
+
+                RequestSelectionLight();
+            }
+        }
+    }
+
+    public bool IsShapeStep => CurrentStep == LayoutStep.Shape;
+
+    public bool IsOrientationStep => CurrentStep == LayoutStep.Orientation;
+
+    public bool IsScreenAreasStep => CurrentStep == LayoutStep.ScreenAreas;
+
+    /// <summary>Step 1 is done once the light has runs placing its segments.</summary>
+    public bool IsShapeStepDone => Runs.Count > 0;
+
+    /// <summary>Step 2 is done once the user confirmed the walk matches the real light (or the light was already placed).</summary>
+    public bool IsOrientationStepDone => _orientationConfirmed;
+
+    /// <summary>Step 3 is done when every segment has somewhere on the screen to sample.</summary>
+    public bool IsAreasStepDone => IsShapeStepDone && !HasMappingWarning;
+
+    /// <summary>What the stage on the left shows in the current step.</summary>
+    public string StepCaption => IsArrangeMode
+        ? "Drag each tile to where that segment really is. Selected tiles light up white on your light."
+        : CurrentStep switch
+    {
+        LayoutStep.Shape => "Every light is drawn around the screen. Segment 1 has a white outline and a ‘1’.",
+        LayoutStep.Orientation => "While the walk plays, the highlighted block is the segment that should be lit on your light.",
+        _ => "Selected segments are outlined in amber; the dashed box is the area they sample.",
+    };
+
+    [RelayCommand]
+    private void GoToStep(string? step)
+    {
+        if (Enum.TryParse<LayoutStep>(step, out var parsed) && Enum.IsDefined(parsed))
+        {
+            CurrentStep = parsed;
+        }
+    }
+
+    // ---- Step 1: shape --------------------------------------------------------------------------------------
+
+    public ShapePresetKind ShapePreset
+    {
+        get => _shapePreset;
+        set
+        {
+            if (SetProperty(ref _shapePreset, value))
+            {
+                OnPropertyChanged(nameof(IsPresetStripAround));
+                OnPropertyChanged(nameof(IsPresetSideBars));
+                OnPropertyChanged(nameof(IsPresetOneEdge));
+                OnPropertyChanged(nameof(IsPresetWholeScreen));
+            }
+        }
+    }
+
+    public bool IsPresetStripAround
+    {
+        get => ShapePreset == ShapePresetKind.StripAround;
+        set
+        {
+            if (value)
+            {
+                ShapePreset = ShapePresetKind.StripAround;
+            }
+        }
+    }
+
+    public bool IsPresetSideBars
+    {
+        get => ShapePreset == ShapePresetKind.SideBars;
+        set
+        {
+            if (value)
+            {
+                ShapePreset = ShapePresetKind.SideBars;
+            }
+        }
+    }
+
+    public bool IsPresetOneEdge
+    {
+        get => ShapePreset == ShapePresetKind.OneEdge;
+        set
+        {
+            if (value)
+            {
+                ShapePreset = ShapePresetKind.OneEdge;
+            }
+        }
+    }
+
+    public bool IsPresetWholeScreen
+    {
+        get => ShapePreset == ShapePresetKind.WholeScreen;
+        set
+        {
+            if (value)
+            {
+                ShapePreset = ShapePresetKind.WholeScreen;
+            }
+        }
+    }
+
+    public IReadOnlyList<Choice<EdgePreset>> OneEdgeChoices => OneEdgeChoiceList;
+
+    /// <summary>The edge used by the "One edge" preset.</summary>
+    public Choice<EdgePreset> OneEdge
+    {
+        get => _oneEdge;
+        set => SetProperty(ref _oneEdge, value ?? OneEdgeChoiceList[3]);
+    }
+
+    /// <summary>The light's runs don't match any preset (they were edited under Advanced).</summary>
+    public bool IsCustomShape
+    {
+        get => _isCustomShape;
+        private set => SetProperty(ref _isCustomShape, value);
+    }
+
+    /// <summary>Applying a preset would wipe combined segments or custom screen areas, so it waits for a confirmation.</summary>
+    public bool NeedsReapplyConfirm
+    {
+        get => _needsReapplyConfirm;
+        private set => SetProperty(ref _needsReapplyConfirm, value);
+    }
+
+    [RelayCommand]
+    private void ApplyShapeAndContinue()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        if (ShapePreset == ShapePresetKind.StripAround && PerimeterTotal <= 0)
+        {
+            // A strip with no segments on any side places nothing: stay on the shape step.
+            return;
+        }
+
+        if ((HasGroups || HasCustomRegions) && !_confirmReapply)
+        {
+            NeedsReapplyConfirm = true;
+            return;
+        }
+
+        switch (ShapePreset)
+        {
+            case ShapePresetKind.SideBars:
+                ApplySideBarsCommand.Execute(null);
+                break;
+            case ShapePresetKind.OneEdge:
+                ApplyEdgeCommand.Execute(OneEdge.Value.ToString());
+                break;
+            case ShapePresetKind.WholeScreen:
+                ApplyEdgeCommand.Execute(nameof(EdgePreset.FullScreen));
+                break;
+            default:
+                ApplyPerimeterCommand.Execute(null);
+                break;
+        }
+
+        _confirmReapply = false;
+        NeedsReapplyConfirm = false;
+        if (device.Model.Runs.Count == 0)
+        {
+            return;
+        }
+
+        IsCustomShape = false;
+        SetOrientationConfirmed(false);
+        CurrentStep = LayoutStep.Orientation;
+    }
+
+    [RelayCommand]
+    private void ConfirmApplyShape()
+    {
+        _confirmReapply = true;
+        ApplyShapeAndContinue();
+        _confirmReapply = false;
+    }
+
+    [RelayCommand]
+    private void CancelApplyShape()
+    {
+        _confirmReapply = false;
+        NeedsReapplyConfirm = false;
+    }
+
+    // ---- Step 2: orientation walk ---------------------------------------------------------------------------
+
+    /// <summary>How long each segment stays lit during the orientation walk.</summary>
+    public TimeSpan WalkStepDelay { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>The orientation walk is lighting the real light one segment at a time.</summary>
+    public bool IsWalkPlaying
+    {
+        get => _isWalkPlaying;
+        private set
+        {
+            if (SetProperty(ref _isWalkPlaying, value))
+            {
+                OnPropertyChanged(nameof(WalkButtonText));
+            }
+        }
+    }
+
+    /// <summary>The visual segment (0 = segment 1) lit by the walk right now, for the stage highlight.</summary>
+    public int? WalkVisualIndex
+    {
+        get => _walkVisualIndex;
+        private set => SetProperty(ref _walkVisualIndex, value);
+    }
+
+    /// <summary>The hardware segment lit for <see cref="WalkVisualIndex"/> (after orientation and order calibration).</summary>
+    public int? WalkHardwareIndex
+    {
+        get => _walkHardwareIndex;
+        private set => SetProperty(ref _walkHardwareIndex, value);
+    }
+
+    public string WalkButtonText => IsWalkPlaying || _walkPlayed ? "Replay walk" : "Play walk";
+
+    /// <summary>True while <paramref name="device"/> is driven with raw frames by the identify wizard or the walk.</summary>
+    public bool OwnsStaticFrame(DeviceViewModel device) =>
+        SegmentCalibration?.Device == device || (IsWalkPlaying && _walkDevice == device) || _selectionLightOwner == device;
+
+    [RelayCommand]
+    private async Task PlayWalkAsync()
+    {
+        await StopWalkAsync();
+        IsArrangeMode = false;
+        if (_pendingCancelTask is { IsCompleted: false } pending)
+        {
+            await pending;
+        }
+
+        if (SelectedDevice is not { } device || IsSegmentCalibrationActive || _walkCts is not null)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _walkCts = cts;
+        _walkDevice = device;
+        _walkPlayed = true;
+        IsWalkPlaying = true;
+        RequestSelectionLight();
+        OnPropertyChanged(nameof(WalkButtonText));
+        _walkTask = RunWalkAsync(device, cts.Token);
+    }
+
+    [RelayCommand]
+    private Task StopWalkPlayback() => StopWalkAsync();
+
+    /// <summary>Stops the orientation walk (if any), waits for it to finish and turns the test output off.</summary>
+    public Task StopWalkAsync()
+    {
+        if (_walkCts is null)
+        {
+            return _walkStopTask is { IsCompleted: false } stopping ? stopping : Task.CompletedTask;
+        }
+
+        var stop = StopWalkCoreAsync();
+        _walkStopTask = stop;
+        return stop;
+    }
+
+    /// <summary>Cancels a running walk without waiting for it (the app is shutting down).</summary>
+    internal void CancelWalk() => _walkCts?.Cancel();
+
+    private async Task StopWalkCoreAsync()
+    {
+        var cts = _walkCts!;
+        var task = _walkTask;
+        var device = _walkDevice;
+        _walkCts = null;
+        _walkTask = null;
+        cts.Cancel();
+        if (task is not null)
+        {
+            try
+            {
+                await task;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        cts.Dispose();
+        if (_walkCts is not null)
+        {
+            // A new walk started while this one was stopping: it owns the light now.
+            return;
+        }
+
+        WalkVisualIndex = null;
+        WalkHardwareIndex = null;
+        IsWalkPlaying = false;
+        _walkDevice = null;
+        RequestSelectionLight();
+        if (device is not null && _main.TestingDevice == device)
+        {
+            await _main.StopTestAsync();
+        }
+    }
+
+    private async Task RunWalkAsync(DeviceViewModel device, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+                for (var v = 0; v < count; v++)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    // Re-read the mapping every step: Rotate, Flip and Reverse apply to the walk straight away.
+                    var v2h = SelectedDevice == device ? VisualToHardware : [];
+                    var hardware = v < v2h.Length && (uint)v2h[v] < (uint)count ? v2h[v] : v;
+                    var frame = new Rgb[count];
+                    frame[hardware] = v == 0 ? new Rgb(255, 0, 0) : Rgb.White;
+                    await _main.RunStaticFrameAsync(device, frame, ct);
+                    ct.ThrowIfCancellationRequested();
+                    WalkVisualIndex = v;
+                    WalkHardwareIndex = hardware;
+                    await Task.Delay(WalkStepDelay, ct);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    [RelayCommand]
+    private async Task ConfirmOrientationAsync()
+    {
+        await StopWalkAsync();
+        SetOrientationConfirmed(true);
+        CurrentStep = LayoutStep.ScreenAreas;
+    }
+
+    private void SetOrientationConfirmed(bool value)
+    {
+        _orientationConfirmed = value;
+        OnPropertyChanged(nameof(IsOrientationStepDone));
+    }
+
+    // ---- Step 3: screen areas -------------------------------------------------------------------------------
+
+    /// <summary>How far the edge presets (left, right, top, bottom) reach into the screen, 5–50 %.</summary>
+    public double RegionDepthPercent
+    {
+        get => _regionDepthPercent;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), 5, 50);
+            if (SetProperty(ref _regionDepthPercent, clamped) && !_updatingRegionSliders &&
+                HasSelectedSegments && _lastEdgePreset is { } preset)
+            {
+                ApplyRegionPreset(preset);
+            }
+        }
+    }
+
+    /// <summary>Selected segments split the area between them (along its longer side unless set under Advanced).</summary>
+    public bool IsSpreadAlongArea
+    {
+        get => !IsSameAreaMode;
+        set
+        {
+            if (value && IsSameAreaMode)
+            {
+                IsSameAreaMode = false;
+            }
+        }
+    }
+
+    /// <summary>Every selected segment samples the whole area.</summary>
+    public bool IsSameArea
+    {
+        get => IsSameAreaMode;
+        set
+        {
+            if (value)
+            {
+                IsSameAreaMode = true;
+            }
+        }
+    }
+
+    public string SaveStatus
+    {
+        get => _saveStatus;
+        private set
+        {
+            if (SetProperty(ref _saveStatus, value))
+            {
+                OnPropertyChanged(nameof(HasSaveStatus));
+            }
+        }
+    }
+
+    public bool HasSaveStatus => SaveStatus.Length > 0;
+
+    /// <summary>Shows the runs editor, combined segments, custom area sliders and other advanced tools.</summary>
+    public bool ShowAdvanced
+    {
+        get => _showAdvanced;
+        set => SetProperty(ref _showAdvanced, value);
+    }
+
+    [RelayCommand]
+    private void SaveLayout()
+    {
+        _main.FlushSave();
+        SaveStatus = "Layout saved.";
+        OnPropertyChanged(nameof(IsAreasStepDone));
     }
 
     [RelayCommand]
@@ -552,9 +1083,14 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         if (SegmentCalibration is not null && SegmentCalibration.Device == device)
         {
+            CurrentStep = LayoutStep.Orientation;
             return;
         }
 
+        // The wizard lives on step 2, next to the walk; the two never drive the light at the same time.
+        CurrentStep = LayoutStep.Orientation;
+        IsArrangeMode = false;
+        await StopWalkAsync();
         if (_pendingCancelTask is { IsCompleted: false } pending)
         {
             await pending;
@@ -572,11 +1108,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         var session = new SegmentCalibrationViewModel(_main, device, OnSegmentCalibrationClosedAsync);
         SegmentCalibration = session;
+        await StopSelectionLightAsync();
         await session.StartAsync();
     }
 
     public async Task CancelSegmentCalibrationAsync()
     {
+        // Every place that closes the identify wizard (leaving the page, switching light, starting sync, running a
+        // test, removing the light) also stops the orientation walk and gives back a light showing the selection.
+        await StopWalkAsync();
+        await StopSelectionLightAsync();
         if (SegmentCalibration is not { } session)
         {
             if (_pendingCancelTask is { IsCompleted: false } pending)
@@ -607,6 +1148,13 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private async Task OnSegmentCalibrationClosedAsync(bool saved)
     {
         SegmentCalibration = null;
+        RequestSelectionLight();
+        if (saved)
+        {
+            // Every segment was matched on the real light: the orientation is checked.
+            SetOrientationConfirmed(true);
+        }
+
         RebuildDeviceGeometry();
         await _main.StopTestAsync();
     }
@@ -621,17 +1169,22 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     }
 
     [RelayCommand]
-    private void ApplyDrawnRegion(RectN region) => AssignRegionToSelection(region);
+    private void ApplyDrawnRegion(RectN region)
+    {
+        _lastEdgePreset = null;
+        AssignRegionToSelection(region);
+    }
 
     [RelayCommand]
     private void ApplyRegionPreset(string? preset)
     {
+        var depth = RegionDepthPercent / 100.0;
         var rect = preset switch
         {
-            "LeftEdge" => new RectN(0, 0, 0.2, 1.0),
-            "RightEdge" => new RectN(0.8, 0, 0.2, 1.0),
-            "TopEdge" => new RectN(0, 0, 1.0, 0.2),
-            "BottomEdge" => new RectN(0, 0.8, 1.0, 0.2),
+            "LeftEdge" => new RectN(0, 0, depth, 1.0),
+            "RightEdge" => new RectN(1.0 - depth, 0, depth, 1.0),
+            "TopEdge" => new RectN(0, 0, 1.0, depth),
+            "BottomEdge" => new RectN(0, 1.0 - depth, 1.0, depth),
             "FullScreen" => RectN.Full,
             "Center" => new RectN(0.25, 0.25, 0.5, 0.5),
             "TopLeft" => new RectN(0, 0, 0.5, 0.5),
@@ -644,6 +1197,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         if (rect is RectN target)
         {
             AssignRegionToSelection(target);
+
+            // Remember an edge preset so the Depth slider can re-apply it to the same selection.
+            _lastEdgePreset = preset is "LeftEdge" or "RightEdge" or "TopEdge" or "BottomEdge" ? preset : null;
         }
     }
 
@@ -704,6 +1260,10 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             var horizontal = SpreadMode == RegionSpreadAxis.Horizontal ||
                              (SpreadMode == RegionSpreadAxis.Auto && clamped.W >= clamped.H);
+
+            // Slices go to segments in the order they sit on the light, so a strip counted bottom-to-top still has
+            // its lowest segment take the lowest slice.
+            sorted = OrderAlong(sorted, horizontal);
             var count = sorted.Count;
             for (var i = 0; i < count; i++)
             {
@@ -824,7 +1384,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         device.Model.Runs.Sort((a, b) => a.Start.CompareTo(b.Start));
         foreach (var group in device.Model.Groups)
         {
-            group.Start = total - group.Start - group.Count;
+            if (group.HasMembers)
+            {
+                group.Members = group.Members!.Select(m => total - 1 - m).ToList();
+                group.NormalizeMembers();
+            }
+            else
+            {
+                group.Start = total - group.Start - group.Count;
+            }
         }
 
         device.Model.Groups.RemoveAll(g => g.Start < 0 || g.Start + g.Count > total);
@@ -873,12 +1441,14 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         RebuildRuns();
         RebuildDeviceGeometry();
         SyncRegionSlidersFromSelection();
+        DetectShapePreset();
     }
 
     internal void OnDeviceModelChanged(DeviceViewModel device)
     {
         if (device == SelectedDevice)
         {
+            SaveStatus = string.Empty;
             RebuildDeviceGeometry();
             UpdateSummary();
             SyncRegionSlidersFromSelection();
@@ -887,7 +1457,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     }
 
     bool IRunGrouping.IsGrouped(int start, int count) =>
-        SelectedDevice?.Model.Groups.Any(g => g.Start == start && g.Count == count) ?? false;
+        SelectedDevice?.Model.Groups.Any(g => !g.HasMembers && g.Start == start && g.Count == count) ?? false;
 
     void IRunGrouping.SetGrouped(int start, int count, bool grouped)
     {
@@ -902,7 +1472,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
         else
         {
-            device.Model.Groups.RemoveAll(g => g.Start == start && g.Count == count);
+            device.Model.Groups.RemoveAll(g => !g.HasMembers && g.Start == start && g.Count == count);
         }
 
         GroupStatus = string.Empty;
@@ -940,6 +1510,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnPropertyChanged(nameof(IsOrientationVertical));
         OnPropertyChanged(nameof(IsOrientationHorizontal));
         OnPropertyChanged(nameof(HasCustomRegions));
+        OnPropertyChanged(nameof(HasCustomArrangement));
+        NotifySelectionTools();
     }
 
     private IReadOnlyList<int> NormalizeSelection(IReadOnlyList<int>? raw)
@@ -1008,6 +1580,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             return;
         }
 
+        _lastEdgePreset = null;
         var x = Math.Clamp(_regionXPercent / 100.0, 0, 0.99);
         var y = Math.Clamp(_regionYPercent / 100.0, 0, 0.99);
         var w = Math.Clamp(_regionWPercent / 100.0, 0.01, 1.0 - x);
@@ -1029,6 +1602,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void OnGroupsChanged(DeviceViewModel device)
     {
+        OnPropertyChanged(nameof(CanSplitSelection));
         RebuildGroups();
         foreach (var run in Runs)
         {
@@ -1072,6 +1646,92 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         var end = start + count;
         device.Model.SegmentRegions.RemoveAll(r => r is null || (r.SegmentIndex >= start && r.SegmentIndex < end));
+    }
+
+    /// <summary>
+    /// Picks the step 1 preset that matches the selected light's runs (reading a strip's side counts, start corner
+    /// and direction back), so the shape step shows what the light already uses.
+    /// </summary>
+    private void DetectShapePreset()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            IsCustomShape = false;
+            return;
+        }
+
+        var runs = device.Model.Runs;
+        var custom = false;
+        if (runs.Count == 0)
+        {
+            ShapePreset = ShapePresetKind.StripAround;
+        }
+        else if (runs.Count == 1 && runs[0].Edge is EdgePreset.Left or EdgePreset.Top or EdgePreset.Right or EdgePreset.Bottom)
+        {
+            ShapePreset = ShapePresetKind.OneEdge;
+            OneEdge = OneEdgeChoiceList.First(c => c.Value == runs[0].Edge);
+        }
+        else if (runs.Count == 1 && runs[0].Edge == EdgePreset.FullScreen)
+        {
+            ShapePreset = ShapePresetKind.WholeScreen;
+        }
+        else if (runs.Count == 2 && runs.Any(r => r.Edge == EdgePreset.Left) && runs.Any(r => r.Edge == EdgePreset.Right))
+        {
+            ShapePreset = ShapePresetKind.SideBars;
+        }
+        else if (runs.Count >= 3 && runs.Count <= 4 &&
+                 runs.All(r => r.Edge is EdgePreset.Left or EdgePreset.Top or EdgePreset.Right or EdgePreset.Bottom) &&
+                 runs.Select(r => r.Edge).Distinct().Count() == runs.Count)
+        {
+            ShapePreset = ShapePresetKind.StripAround;
+            custom = !ReadPerimeterFromRuns(runs);
+        }
+        else
+        {
+            ShapePreset = ShapePresetKind.StripAround;
+            custom = true;
+        }
+
+        IsCustomShape = custom;
+    }
+
+    /// <summary>Fills the strip settings from runs made by <see cref="LayoutBuilder.Perimeter"/>; false when they don't match one.</summary>
+    private bool ReadPerimeterFromRuns(IReadOnlyList<SegmentRun> runs)
+    {
+        int Count(EdgePreset edge) => runs.Where(r => r.Edge == edge).Sum(r => r.Count);
+        var left = Count(EdgePreset.Left);
+        var top = Count(EdgePreset.Top);
+        var right = Count(EdgePreset.Right);
+        var bottom = Count(EdgePreset.Bottom);
+        _perimeterLeft = left;
+        _perimeterTop = top;
+        _perimeterRight = right;
+        _perimeterBottom = bottom;
+        OnPropertyChanged(nameof(PerimeterLeft));
+        OnPropertyChanged(nameof(PerimeterTop));
+        OnPropertyChanged(nameof(PerimeterRight));
+        OnPropertyChanged(nameof(PerimeterBottom));
+        OnPropertyChanged(nameof(PerimeterTotal));
+        OnPropertyChanged(nameof(PerimeterTotalText));
+
+        foreach (var corner in Choices.Corners)
+        {
+            foreach (var clockwise in new[] { true, false })
+            {
+                var expected = LayoutBuilder.Perimeter(left, top, right, bottom, corner.Value, clockwise);
+                if (expected.Count == runs.Count && expected.Zip(runs).All(p =>
+                        p.First.Start == p.Second.Start && p.First.Count == p.Second.Count &&
+                        p.First.Edge == p.Second.Edge && p.First.Reverse == p.Second.Reverse &&
+                        p.Second.From <= 0.0001 && p.Second.To >= 0.9999))
+                {
+                    PerimeterStart = corner;
+                    PerimeterClockwise = clockwise;
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private void SeedPerimeter(int total)
@@ -1126,6 +1786,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         UpdateSummary();
         OnPropertyChanged(nameof(HasCustomRegions));
         OnPropertyChanged(nameof(PerimeterTotalText));
+        OnPropertyChanged(nameof(IsShapeStepDone));
+        OnPropertyChanged(nameof(IsAreasStepDone));
     }
 
     private void OnRunChanged(DeviceViewModel device)

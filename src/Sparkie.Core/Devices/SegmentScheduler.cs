@@ -59,6 +59,12 @@ public sealed class SegmentScheduler
     /// <summary>Seconds after which an unchanged segment is sent again anyway.</summary>
     public double RefreshSeconds { get; set; } = 2.0;
 
+    /// <summary>When true, uses brightness-weighted perceptual distance so dark steps count more.</summary>
+    public bool UsePerceptualDistance { get; set; }
+
+    /// <summary>When true, computes group candidate colours in linear light instead of sRGB byte averaging.</summary>
+    public bool UseLinearMean { get; set; }
+
     /// <summary>Forget what the light is showing (after a reconnect), so everything is re-sent.</summary>
     public void Reset() => Array.Clear(_known);
 
@@ -80,7 +86,7 @@ public sealed class SegmentScheduler
         {
             for (var i = 0; i < SegmentCount; i++)
             {
-                _error[i] = _known[i] ? targets[i].DistanceTo(_shown[i]) : UnknownError;
+                _error[i] = _known[i] ? Distance(targets[i], _shown[i]) : UnknownError;
                 _weight[i] = 1 + (Math.Clamp(nowSeconds - _lastSent[i], 0, MaxAgeSeconds) / AgeWeightSeconds);
             }
 
@@ -106,7 +112,7 @@ public sealed class SegmentScheduler
 
                 seenColors[seenCount++] = color;
                 var (mask, gain) = Evaluate(targets, color);
-                var mean = Mean(targets, mask);
+                var mean = UseLinearMean ? LinearMean(targets, mask) : Mean(targets, mask);
                 if (mean != color)
                 {
                     var (meanMask, meanGain) = Evaluate(targets, mean);
@@ -160,7 +166,7 @@ public sealed class SegmentScheduler
         for (var i = 0; i < SegmentCount; i++)
         {
             var before = _error[i];
-            var after = targets[i].DistanceTo(color);
+            var after = Distance(targets[i], color);
             var helps = after < before
                 ? after <= GroupTolerance || after * 2 <= before
                 : after <= ChangeThreshold;
@@ -196,7 +202,7 @@ public sealed class SegmentScheduler
         uint mask = 0;
         for (var i = 0; i < SegmentCount; i++)
         {
-            if (targets[i].DistanceTo(color) <= ChangeThreshold)
+            if (Distance(targets[i], color) <= ChangeThreshold)
             {
                 mask |= 1u << i;
             }
@@ -213,6 +219,52 @@ public sealed class SegmentScheduler
     /// difference counts, so ties always go to the first segment's colour.
     /// </summary>
     private static bool Better(double gain, double than) => gain > than + (Math.Abs(than) * 1e-9) + 1e-9;
+
+    private int Distance(Rgb a, Rgb b) => UsePerceptualDistance ? PerceptualDistance(a, b) : a.DistanceTo(b);
+
+    /// <summary>
+    /// Brightness-weighted perceptual colour distance: dark steps count more than bright micro-steps, while
+    /// midtones and brights keep standard sRGB channel-delta scale so <see cref="ChangeThreshold"/> and
+    /// <see cref="GroupTolerance"/> semantics remain consistent.
+    /// </summary>
+    internal static int PerceptualDistance(Rgb a, Rgb b)
+    {
+        var raw = a.DistanceTo(b);
+        if (raw == 0)
+        {
+            return 0;
+        }
+
+        var peak = Math.Max(a.Max, b.Max);
+        if (peak >= 48)
+        {
+            return raw;
+        }
+
+        var boost = 1.0 + (2.0 * (48 - peak) / 48.0);
+        return (int)Math.Round(raw * boost, MidpointRounding.AwayFromZero);
+    }
+
+    internal static Rgb LinearMean(ReadOnlySpan<Rgb> targets, uint mask)
+    {
+        double r = 0, g = 0, b = 0;
+        var n = 0;
+        var m = mask;
+        while (m != 0)
+        {
+            var i = BitOperations.TrailingZeroCount(m);
+            m &= m - 1;
+            var c = targets[i];
+            r += Srgb.ToLinear(c.R);
+            g += Srgb.ToLinear(c.G);
+            b += Srgb.ToLinear(c.B);
+            n++;
+        }
+
+        return n == 0
+            ? default
+            : new Rgb(Srgb.FromLinear(r / n), Srgb.FromLinear(g / n), Srgb.FromLinear(b / n));
+    }
 
     private static Rgb Mean(ReadOnlySpan<Rgb> targets, uint mask)
     {

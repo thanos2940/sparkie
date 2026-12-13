@@ -1,5 +1,7 @@
 using System.Net;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
@@ -69,8 +71,17 @@ public sealed class UiTests
         ui.ShowPage(AppPage.Sync);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.LightsSummary == "3 of 3 lights connected" && ui.Main.CaptureFacts.Count > 0, Timeout),
             $"Status: '{ui.Main.SyncSummary}', capture facts: {string.Join(", ", ui.Main.CaptureFacts)}");
-        Assert.Contains("Syncing · 3 of 3 lights connected", ui.VisibleTexts());
+        Assert.Contains("3 lights following your screen", ui.VisibleTexts());
+        Assert.Contains("Sync on", ui.VisibleTexts());
+
+        // Technical facts such as the capture method stay behind the Details toggle.
+        Assert.DoesNotContain("Test pattern", ui.VisibleTexts());
+        ui.Main.SyncPage.ShowDetails = true;
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.VisibleTexts().Contains("Test pattern"), Timeout),
+            "Details should show the capture facts: " + string.Join(", ", ui.Main.DetailFacts));
         Assert.Contains("Test pattern", ui.VisibleTexts());
+        ui.Main.SyncPage.ShowDetails = false;
         await Task.Delay(300);
         ui.Screenshot("sync-running");
         ui.ScrollToEnd();
@@ -293,6 +304,49 @@ public sealed class UiTests
         Assert.Equal((4, 3), (group.Start, group.Count));
         Assert.Equal("Segments 5–7 now act as one.", layout.GroupStatus);
         Assert.Equal("Segments 5–7", Assert.Single(layout.Groups).Description);
+
+        // Combined segments live under Advanced on the Layout page, with every other tool moved there: the runs editor,
+        // groups, custom areas, axis spread, reset calibration and (for shapes that have it) the orientation toggle.
+        string[] advancedTexts =
+        [
+            "Reset calibration", "When multiple segments are selected", "Auto spread", "Custom area for the selection",
+            "Clear custom regions", "Runs", "Flip all", "Add run", "First segment", "Combined segments", "From segment",
+            "To segment", "Combine", "Segments 5–7",
+        ];
+        var advanced = ui.Window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Advanced"));
+        layout.ShowAdvanced = false;
+        UiHarness.Pump();
+        Assert.False(advanced.IsExpanded);
+        var collapsedTexts = UiHarness.VisibleTexts(advanced).ToList();
+        Assert.Contains("Advanced", collapsedTexts);
+        foreach (var hidden in advancedTexts)
+        {
+            Assert.DoesNotContain(hidden, collapsedTexts);
+        }
+
+        layout.ShowAdvanced = true;
+        UiHarness.Pump();
+        Assert.True(advanced.IsExpanded);
+        var expandedTexts = UiHarness.VisibleTexts(advanced).ToList();
+        foreach (var expected in advancedTexts)
+        {
+            Assert.Contains(expected, expandedTexts);
+        }
+
+        var advancedButtons = advanced.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible).ToList();
+        foreach (var command in new System.Windows.Input.ICommand[]
+                 {
+                     layout.ResetCalibrationCommand, layout.SetSpreadModeCommand, layout.ClearCustomRegionsCommand,
+                     layout.ReverseAllCommand, layout.AddRunCommand, layout.CombineCommand,
+                 })
+        {
+            Assert.Contains(advancedButtons, b => ReferenceEquals(b.Command, command));
+        }
+
+        Assert.Equal(layout.Runs.Count, advancedButtons.Count(b => Equals(b.Content, "Remove")));
+        Assert.Equal(layout.Groups.Count, advancedButtons.Count(b => Equals(b.Content, "Separate")));
+        Assert.Equal(layout.SupportsOrientationToggle, advancedButtons.Any(b => ReferenceEquals(b.Command, layout.SetVerticalCommand)));
+        Assert.Equal(layout.SupportsOrientationToggle, advancedButtons.Any(b => ReferenceEquals(b.Command, layout.SetHorizontalCommand)));
         ui.Screenshot("layout-combined");
         ui.ScrollToEnd();
         ui.Screenshot("layout-combined-list");
@@ -343,6 +397,14 @@ public sealed class UiTests
         Assert.Null(problem);
         var savedGroup = Assert.Single(saved.Devices[1].Groups);
         Assert.Equal((0, 3), (savedGroup.Start, savedGroup.Count));
+
+        // The light bars' shape has the vertical/horizontal orientation toggle, and it is under Advanced too.
+        layout.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        Assert.True(layout.SupportsOrientationToggle);
+        var barsButtons = advanced.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible).ToList();
+        Assert.Contains(barsButtons, b => ReferenceEquals(b.Command, layout.SetVerticalCommand));
+        Assert.Contains(barsButtons, b => ReferenceEquals(b.Command, layout.SetHorizontalCommand));
         AssertNoBindingErrors(ui);
     }
 
@@ -412,6 +474,7 @@ public sealed class UiTests
 
         await page.StartCalibrationCommand.ExecuteAsync(null);
         Assert.True(page.IsCalibrating);
+        Assert.Equal(DevicesPageViewModel.ColourTab, page.SelectedDetailTab);
         var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
         Assert.Equal("Step 1 of 5: White Balance", cal.StepHeader);
         Assert.False(cal.CanGoPrevious);
@@ -527,6 +590,8 @@ public sealed class UiTests
         Assert.Contains("Relative brightness", ui.VisibleTexts());
         ui.ShowPage(AppPage.Settings);
         Assert.Contains("Relative brightness", ui.VisibleTexts());
+        // On the Lights page the per-light colour sliders live on the Colour tab.
+        ui.Main.LightsPage.SelectedDetailTab = DevicesPageViewModel.ColourTab;
         ui.ShowPage(AppPage.Lights);
         Assert.Contains("Relative brightness", ui.VisibleTexts());
 

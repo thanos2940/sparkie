@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Numerics;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 
 namespace Sparkie.Core.Engine;
@@ -28,6 +30,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, DeviceSlot> _slots = [];
     private readonly ConcurrentDictionary<string, TestPattern> _tests = new();
+    private readonly ConcurrentDictionary<string, Rgb[]> _staticFrames = new();
     private readonly LogThrottle _throttle = new(TimeSpan.FromSeconds(30));
     private readonly RateCounter _captureRate = new();
     private readonly RateCounter _loopRate = new();
@@ -121,6 +124,19 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Overrides a light's colours with raw hardware-order colours while syncing, sent as they are (no colour
+    /// processing, smoothing or calibration remapping), e.g. to light the segments selected on the Layout page.
+    /// Null restores screen colours. Takes precedence over <see cref="SetTestPattern"/>.
+    /// </summary>
+    public void SetStaticFrame(string deviceId, ReadOnlySpan<Rgb> hardwareColors)
+    {
+        _staticFrames[deviceId] = hardwareColors.ToArray();
+    }
+
+    /// <summary>Gives a light overridden with <see cref="SetStaticFrame"/> back to the screen.</summary>
+    public void ClearStaticFrame(string deviceId) => _staticFrames.TryRemove(deviceId, out _);
+
     public bool HasOutputFor(string deviceId)
     {
         lock (_gate)
@@ -160,6 +176,7 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         _tests.Clear();
+        _staticFrames.Clear();
         _log.Info(Source, "Sync stopped.");
     }
 
@@ -188,13 +205,13 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             if (_slots.TryGetValue(device.Id, out var slot))
             {
-                slot.Update(device);
+                slot.Update(device, config.Color);
                 slot.Output.UpdateSettings(device.Clone());
                 continue;
             }
 
             var output = _factory.Create(device.Clone());
-            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device));
+            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), config.Color);
             _slots[device.Id] = slot;
             var moving = slot;
             var deviceId = device.Id;
@@ -225,7 +242,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
         }
 
-        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), [.. _slots.Values]);
+        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), config.Lighting.Clone(), [.. _slots.Values]);
     }
 
     /// <summary>
@@ -279,8 +296,71 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
-            var interval = TimeSpan.FromSeconds(1.0 / Math.Clamp(pipeline.Capture.TargetFps, 5, 120));
+            var isScreenSync = pipeline.Lighting.Mode == LightingMode.ScreenSync;
+            var interval = isScreenSync
+                ? TimeSpan.FromSeconds(1.0 / Math.Clamp(pipeline.Capture.TargetFps, 5, 120))
+                : TimeSpan.FromSeconds(1.0 / 30.0);
             var loopStart = clock.Elapsed;
+
+            if (!isScreenSync)
+            {
+                if (capture is not null)
+                {
+                    capture.Dispose();
+                    capture = null;
+                    activeSettings = null;
+                    last = null;
+                    lastLetterboxSeq = -1;
+                    content = RectN.Full;
+                }
+
+                failures = 0;
+                _captureError = null;
+                _captureNotice = null;
+                _captureDescription = pipeline.Lighting.Mode == LightingMode.SolidColor
+                    ? "Solid colour"
+                    : $"Scene · {LightingScenes.Find(pipeline.Lighting.SceneId).Name}";
+
+                var nowLighting = clock.Elapsed;
+                var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
+                lastLoop = nowLighting;
+
+                var lightingWorkStart = Stopwatch.GetTimestamp();
+                foreach (var slot in pipeline.Slots)
+                {
+                    TestPattern? test = _tests.TryGetValue(slot.DeviceId, out var p) ? p : null;
+                    var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
+                    try
+                    {
+                        slot.ProcessLighting(pipeline.Lighting, dtLighting, nowLighting.TotalSeconds, test, staticFrame);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (_throttle.ShouldLog("process" + slot.DeviceId))
+                        {
+                            _log.Error(Source, $"Processing failed for {slot.Name}", ex);
+                        }
+                    }
+                }
+
+                _processMs = (_processMs * 0.9) + (Stopwatch.GetElapsedTime(lightingWorkStart).TotalMilliseconds * 0.1);
+                _loopRate.Add();
+
+                if (nowLighting - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
+                {
+                    lastSnapshot = nowLighting;
+                    PublishSnapshot(pipeline, null, RectN.Full, null);
+                }
+
+                var lightingRemaining = interval - (clock.Elapsed - loopStart);
+                if (lightingRemaining > TimeSpan.FromMilliseconds(1))
+                {
+                    Thread.Sleep(lightingRemaining);
+                }
+
+                continue;
+            }
+
             try
             {
                 if (capture is null || !SameSource(activeSettings, pipeline.Capture))
@@ -320,7 +400,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     _log.Warn(Source, "Screen capture failed; retrying", ex);
                 }
 
-                PublishSnapshot(pipeline, null, RectN.Full);
+                PublishSnapshot(pipeline, null, RectN.Full, null);
                 Thread.Sleep(Math.Min(2000, 200 * failures));
                 continue;
             }
@@ -356,18 +436,28 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             var workStart = Stopwatch.GetTimestamp();
+            Rgb? screenAverage = null;
+            Vector3? allModeLinear = null;
             if (last is not null)
             {
                 // Measured once per new frame; every zone of every light then costs a few lookups.
                 sampler.Load(last);
+
+                // The whole picture (black bars trimmed) in linear light: what every light shows in All mode.
+                screenAverage = sampler.Sum(content).Average;
+                if (pipeline.Color.SyncMode == SyncMode.All)
+                {
+                    allModeLinear = sampler.SumLinear(content, pipeline.Color.ChromaWeight);
+                }
             }
 
             foreach (var slot in pipeline.Slots)
             {
                 TestPattern? test = _tests.TryGetValue(slot.DeviceId, out var p) ? p : null;
+                var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
                 try
                 {
-                    slot.Process(last is null ? null : sampler, content, pipeline.Color, dt, now.TotalSeconds, test);
+                    slot.Process(last is null ? null : sampler, content, pipeline.Color, allModeLinear, dt, now.TotalSeconds, test, staticFrame);
                 }
                 catch (Exception ex)
                 {
@@ -384,7 +474,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
                 lastSnapshot = now;
-                PublishSnapshot(pipeline, last, content);
+                PublishSnapshot(pipeline, last, content, screenAverage);
             }
 
             // Backends that return immediately (test patterns, GDI) need pacing; Desktop Duplication already waited.
@@ -398,7 +488,7 @@ public sealed class SyncEngine : IAsyncDisposable
         capture?.Dispose();
     }
 
-    private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content)
+    private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content, Rgb? screenAverage)
     {
         var handler = SnapshotReady;
         if (handler is null)
@@ -414,7 +504,7 @@ public sealed class SyncEngine : IAsyncDisposable
             : new ScreenFrame(frame.Width, frame.Height, (byte[])frame.Bgra.Clone(), frame.Sequence);
         try
         {
-            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice));
+            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage));
         }
         catch (Exception ex)
         {
@@ -428,7 +518,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private static bool SameSource(CaptureSettings? a, CaptureSettings b) =>
         a is not null && a.Backend == b.Backend && a.MonitorId == b.MonitorId && a.SampleWidth == b.SampleWidth;
 
-    private sealed record Pipeline(CaptureSettings Capture, ColorSettings Color, DeviceSlot[] Slots);
+    private sealed record Pipeline(CaptureSettings Capture, ColorSettings Color, LightingSettings Lighting, DeviceSlot[] Slots);
 
     /// <summary>Per-light state owned by the engine thread (layout config is swapped atomically).</summary>
     private sealed class DeviceSlot
@@ -440,9 +530,24 @@ public sealed class SyncEngine : IAsyncDisposable
         private const int UnchangedRepeats = 2;
 
         private readonly ColorProcessor _processor = new();
+        private readonly ColorSettings _lightingColor = new()
+        {
+            Saturation = 1.0,
+            Gamma = 1.0,
+            BlackThreshold = 0,
+            MinBrightness = 0f,
+            RelativeBrightness = 0f,
+            Transition = TransitionStyle.Blend,
+            SmoothingMs = 180,
+            BlendDeadband = 0f,
+            EyeComfortDamping = false,
+            ChromaWeight = 0f,
+            SpatialBlend = 0f,
+            EdgeInset = 0f,
+        };
         private volatile SlotConfig _config;
-        private Rgb[] _visualRaw = [];
-        private LightSum[] _zoneLight = [];
+        private Vector3[] _visualRawLinear = [];
+        private Vector3[] _zoneLinear = [];
         private Rgb[] _visualOutput = [];
         private Rgb[] _hardwareOutput = [];
         private Rgb[] _submitted = [];
@@ -457,11 +562,11 @@ public sealed class SyncEngine : IAsyncDisposable
 
         private string? _movedKey;
 
-        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey)
+        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey, ColorSettings? color = null)
         {
             Output = output;
             ConnectionKey = connectionKey;
-            _config = SlotConfig.For(device);
+            _config = SlotConfig.For(device, color);
         }
 
         public ILightOutput Output { get; }
@@ -497,9 +602,9 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public string Name => _config.Device.Name;
 
-        public void Update(DeviceConfig device) => _config = SlotConfig.For(device);
+        public void Update(DeviceConfig device, ColorSettings? color = null) => _config = SlotConfig.For(device, color);
 
-        public void Process(FrameSampler? frame, RectN content, ColorSettings color, double dt, double seconds, TestPattern? test)
+        public void ProcessLighting(LightingSettings lighting, double dt, double seconds, TestPattern? test, Rgb[]? staticFrame = null)
         {
             var config = _config;
             var device = config.Device;
@@ -507,11 +612,116 @@ public sealed class SyncEngine : IAsyncDisposable
             if (_visualOutput.Length != channels)
             {
                 _visualOutput = new Rgb[channels];
-                _visualRaw = new Rgb[channels];
+                _visualRawLinear = new Vector3[channels];
                 _hardwareOutput = new Rgb[channels];
                 _processor.Reset();
                 _lastFrame = null;
                 _lastFrameSequence = -1;
+            }
+
+            if (staticFrame is not null)
+            {
+                _wasTest = true;
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+                _hardwareOutput.AsSpan().Clear();
+                staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
+
+                var v2h = config.VisualToHardware;
+                for (var v = 0; v < channels; v++)
+                {
+                    var h = !config.IsIdentityMapping && v < v2h.Length ? v2h[v] : v;
+                    _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
+                }
+
+                Submit(_visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
+                return;
+            }
+
+            if (test is TestPattern pattern)
+            {
+                _wasTest = true;
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+                TestPatterns.Fill(pattern, _visualOutput, seconds);
+                var testHardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
+                Submit(_visualOutput, testHardware, config.IsIdentityMapping);
+                return;
+            }
+
+            _wasTest = false;
+            _lastFrame = null;
+            _lastFrameSequence = -1;
+
+            if (lighting.Mode == LightingMode.SolidColor)
+            {
+                var c = lighting.SolidColor;
+                var linear = new Vector3(
+                    (float)Srgb.ToLinear(c.R),
+                    (float)Srgb.ToLinear(c.G),
+                    (float)Srgb.ToLinear(c.B));
+                _visualRawLinear.AsSpan(0, channels).Fill(linear);
+            }
+            else
+            {
+                var scene = LightingScenes.Find(lighting.SceneId);
+                scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), seconds * lighting.SceneSpeed);
+            }
+
+            _lightingColor.Brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            var spatialDither = device.Transport == TransportKind.Lan &&
+                                device.LanMode == LanStreamMode.Razer &&
+                                channels >= 16;
+            _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, spatialDither);
+
+            var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
+            Submit(_visualOutput, hardware, config.IsIdentityMapping);
+        }
+
+        /// <param name="screenAverageLinear">
+        /// The whole-screen linear average when the sync mode is <see cref="SyncMode.All"/>: every segment then shows it
+        /// and the light's own screen areas are ignored. Null in <see cref="SyncMode.Part"/> mode.
+        /// </param>
+        /// <param name="staticFrame">Raw hardware-order colours that replace everything else (see <see cref="SetStaticFrame"/>).</param>
+        public void Process(FrameSampler? frame, RectN content, ColorSettings color, Vector3? screenAverageLinear, double dt, double seconds, TestPattern? test, Rgb[]? staticFrame = null)
+        {
+            var config = _config;
+            if (config.EdgeInset != color.EdgeInset || config.SpatialBlend != color.SpatialBlend)
+            {
+                config = SlotConfig.For(config.Device, color);
+                _config = config;
+            }
+
+            var device = config.Device;
+            var channels = device.EffectiveSegmentCount;
+            if (_visualOutput.Length != channels)
+            {
+                _visualOutput = new Rgb[channels];
+                _visualRawLinear = new Vector3[channels];
+                _hardwareOutput = new Rgb[channels];
+                _processor.Reset();
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+            }
+
+            if (staticFrame is not null)
+            {
+                _wasTest = true;
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+                _hardwareOutput.AsSpan().Clear();
+                staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
+
+                // Publish the same colours in visual order, so previews show what the light shows.
+                var v2h = config.VisualToHardware;
+                for (var v = 0; v < channels; v++)
+                {
+                    var h = !config.IsIdentityMapping && v < v2h.Length ? v2h[v] : v;
+                    _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
+                }
+
+                Submit(_visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
+                return;
             }
 
             if (test is TestPattern pattern)
@@ -546,58 +756,100 @@ public sealed class SyncEngine : IAsyncDisposable
 
             _wasTest = false;
 
-            var zones = config.Zones;
-            if (_zoneLight.Length != zones.Length)
+            if (screenAverageLinear is Vector3 averageLinear)
             {
-                _zoneLight = new LightSum[zones.Length];
-            }
-
-            for (var i = 0; i < zones.Length; i++)
-            {
-                _zoneLight[i] = zones[i] is RectN zone ? frame.Sum(zone.Within(content)) : default;
-            }
-
-            if (config.Leaders is { } leaders && channels > 1)
-            {
-                // Grouped segments act as one: each takes the light of all of its group's areas together.
-                for (var i = 0; i < leaders.Length; i++)
-                {
-                    if (leaders[i] != i)
-                    {
-                        _zoneLight[leaders[i]] += _zoneLight[i];
-                    }
-                }
-
-                for (var i = 0; i < leaders.Length; i++)
-                {
-                    if (leaders[i] != i)
-                    {
-                        _zoneLight[i] = _zoneLight[leaders[i]];
-                    }
-                }
-            }
-
-            if (channels == 1 && zones.Length > 1)
-            {
-                // Single-colour light: all of its screen area mixed together, as one big zone would be.
-                var total = default(LightSum);
-                foreach (var light in _zoneLight)
-                {
-                    total += light;
-                }
-
-                _visualRaw[0] = total.Average;
+                // All mode: every segment shows the screen's average colour; zones and groups do not matter.
+                _visualRawLinear.AsSpan(0, channels).Fill(averageLinear);
             }
             else
             {
-                for (var i = 0; i < channels; i++)
+                var zones = config.Zones;
+                if (_zoneLinear.Length != zones.Length)
                 {
-                    _visualRaw[i] = i < _zoneLight.Length ? _zoneLight[i].Average : Rgb.Black;
+                    _zoneLinear = new Vector3[zones.Length];
+                }
+
+                for (var i = 0; i < zones.Length; i++)
+                {
+                    _zoneLinear[i] = zones[i] is RectN zone
+                        ? frame.SumLinear(zone.Within(content), color.ChromaWeight)
+                        : Vector3.Zero;
+                }
+
+                if (config.Leaders is { } leaders && channels > 1)
+                {
+                    // Grouped segments act as one: each takes the average light of all of its group's areas together.
+                    Span<int> counts = leaders.Length <= 64 ? stackalloc int[leaders.Length] : new int[leaders.Length];
+                    for (var i = 0; i < leaders.Length; i++)
+                    {
+                        counts[leaders[i]]++;
+                        if (leaders[i] != i)
+                        {
+                            _zoneLinear[leaders[i]] += _zoneLinear[i];
+                        }
+                    }
+
+                    for (var i = 0; i < leaders.Length; i++)
+                    {
+                        if (leaders[i] == i && counts[i] > 1)
+                        {
+                            _zoneLinear[i] /= counts[i];
+                        }
+                    }
+
+                    for (var i = 0; i < leaders.Length; i++)
+                    {
+                        if (leaders[i] != i)
+                        {
+                            _zoneLinear[i] = _zoneLinear[leaders[i]];
+                        }
+                    }
+                }
+
+                if (channels == 1 && zones.Length > 1)
+                {
+                    // Single-colour light: all of its screen area mixed together, as one big zone would be.
+                    var total = Vector3.Zero;
+                    var count = 0;
+                    for (var i = 0; i < zones.Length; i++)
+                    {
+                        if (zones[i] is not null)
+                        {
+                            total += _zoneLinear[i];
+                            count++;
+                        }
+                    }
+
+                    _visualRawLinear[0] = count > 0 ? total / count : Vector3.Zero;
+                }
+                else
+                {
+                    for (var i = 0; i < channels; i++)
+                    {
+                        _visualRawLinear[i] = i < _zoneLinear.Length ? _zoneLinear[i] : Vector3.Zero;
+                    }
+
+                    if (color.SpatialBlend > 0f && channels > 1 && device.Runs.Count > 0)
+                    {
+                        foreach (var run in device.Runs)
+                        {
+                            var start = Math.Max(0, run.Start);
+                            var end = Math.Min(channels, run.Start + run.Count);
+                            var count = end - start;
+                            if (count > 1)
+                            {
+                                ColorProcessor.SpatialBlend(_visualRawLinear, start, count, color.SpatialBlend);
+                            }
+                        }
+                    }
                 }
             }
 
-            _processor.Process(_visualRaw, _visualOutput, color, device.ColorAdjust, dt);
-            if (config.Leaders is { } groupLeaders && channels > 1)
+            var spatialDither = device.Transport == TransportKind.Lan &&
+                                device.LanMode == LanStreamMode.Razer &&
+                                channels >= 16;
+            _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, spatialDither);
+            if (screenAverageLinear is null && config.Leaders is { } groupLeaders && channels > 1)
             {
                 // Smoothing keeps state per segment; a newly made group must not show its old differences.
                 for (var i = 0; i < channels && i < groupLeaders.Length; i++)
@@ -699,11 +951,16 @@ public sealed class SyncEngine : IAsyncDisposable
             RectN?[] Zones,
             int[]? Leaders,
             int[] VisualToHardware,
-            bool IsIdentityMapping)
+            bool IsIdentityMapping,
+            float EdgeInset,
+            float SpatialBlend)
         {
-            public static SlotConfig For(DeviceConfig device)
+            public static SlotConfig For(DeviceConfig device, ColorSettings? color = null)
             {
-                var zones = LayoutBuilder.ResolveVisualZones(device);
+                var edgeInset = color?.EdgeInset ?? 0.02f;
+                var spatialBlend = color?.SpatialBlend ?? 0.25f;
+                var overlap = spatialBlend * 0.35;
+                var zones = ResolveVisualZones(device, overlap, edgeInset);
                 var leaders = SegmentGroups.Leaders(device.SegmentCount, device.Groups);
                 var layout = DeviceGeometryBuilder.Build(device);
                 var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
@@ -717,7 +974,65 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
-                return new SlotConfig(device, zones, leaders, v2h, isIdentity);
+                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend);
+            }
+
+            private static RectN?[] ResolveVisualZones(DeviceConfig device, double overlap, double edgeInset)
+            {
+                var effectiveCount = Math.Max(1, device.EffectiveSegmentCount);
+                if (effectiveCount == 1)
+                {
+                    if (device.SegmentRegions is { Count: > 0 })
+                    {
+                        RectN? singleOverride = null;
+                        foreach (var mapping in device.SegmentRegions)
+                        {
+                            if (mapping is { SegmentIndex: 0 })
+                            {
+                                singleOverride = mapping.Area.Clamped();
+                            }
+                        }
+
+                        if (singleOverride is RectN area)
+                        {
+                            return [area];
+                        }
+                    }
+
+                    return BuildZones(device.SegmentCount, device.Runs, overlap, edgeInset);
+                }
+
+                var zones = BuildZones(effectiveCount, device.Runs, overlap, edgeInset);
+                if (device.SegmentRegions is { Count: > 0 })
+                {
+                    foreach (var mapping in device.SegmentRegions)
+                    {
+                        if (mapping is not null && mapping.SegmentIndex >= 0 && mapping.SegmentIndex < effectiveCount)
+                        {
+                            zones[mapping.SegmentIndex] = mapping.Area.Clamped();
+                        }
+                    }
+                }
+
+                return zones;
+            }
+
+            private static RectN?[] BuildZones(int segmentCount, IEnumerable<SegmentRun> runs, double overlap, double edgeInset)
+            {
+                var zones = new RectN?[Math.Max(0, segmentCount)];
+                foreach (var run in runs)
+                {
+                    for (var i = 0; i < run.Count; i++)
+                    {
+                        var segment = run.Start + i;
+                        if (segment >= 0 && segment < zones.Length)
+                        {
+                            zones[segment] = run.ZoneAt(i, overlap, edgeInset);
+                        }
+                    }
+                }
+
+                return zones;
             }
         }
     }

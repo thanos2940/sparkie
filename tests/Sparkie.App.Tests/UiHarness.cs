@@ -22,7 +22,7 @@ public sealed class UiHarness : IAsyncDisposable
 {
     private static readonly BindingErrorSink Sink = new();
 
-    private UiHarness(AppConfig config)
+    private UiHarness(AppConfig config, HttpMessageHandler? updateHandler = null)
     {
         Logger.Sink = Sink;
         Sink.Clear();
@@ -43,6 +43,7 @@ public sealed class UiHarness : IAsyncDisposable
         Host = AppHost.Create(new AppHostOptions
         {
             CloudHandler = Cloud,
+            UpdateHandler = updateHandler ?? new EmptyUpdateHandler(),
             ConfigPath = ConfigPath,
             LogPath = null,
             LanOptions = new GoveeLanOptions
@@ -80,7 +81,13 @@ public sealed class UiHarness : IAsyncDisposable
 
     public IReadOnlyList<string> BindingErrors => Sink.Snapshot();
 
-    public static UiHarness Create(AppConfig config) => new(config);
+    public static UiHarness Create(AppConfig config, HttpMessageHandler? updateHandler = null) => new(config, updateHandler);
+
+    private sealed class EmptyUpdateHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+    }
 
     public static string ScreenshotDirectory =>
         Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 } dir
@@ -118,10 +125,13 @@ public sealed class UiHarness : IAsyncDisposable
         Pump();
     }
 
-    public string Screenshot(string name)
+    public string Screenshot(string name) => Screenshot(Window, name);
+
+    /// <summary>Saves what another window (such as the tray flyout) shows, next to the main window's screenshots.</summary>
+    public string Screenshot(TopLevel topLevel, string name)
     {
         Pump();
-        using var frame = Window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");
+        using var frame = topLevel.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");
         System.IO.Directory.CreateDirectory(ScreenshotDirectory);
         var path = Path.Combine(ScreenshotDirectory, name + ".png");
         frame.Save(path, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
@@ -139,8 +149,10 @@ public sealed class UiHarness : IAsyncDisposable
         Pump();
     }
 
-    public IEnumerable<string> VisibleTexts() =>
-        Window.GetVisualDescendants().OfType<TextBlock>()
+    public IEnumerable<string> VisibleTexts() => VisibleTexts(Window);
+
+    public static IEnumerable<string> VisibleTexts(Visual root) =>
+        root.GetVisualDescendants().OfType<TextBlock>()
             .Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text))
             .Select(t => t.Text!);
 

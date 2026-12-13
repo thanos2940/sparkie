@@ -58,6 +58,8 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject
 
     public DeviceViewModel Device { get; }
 
+    public SettingsPageViewModel Settings => _main.SettingsPage;
+
     public ObservableCollection<CalibrationSwatchViewModel> Swatches { get; } = [];
 
     public int StepIndex
@@ -73,9 +75,15 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject
                 OnPropertyChanged(nameof(TargetControlHint));
                 OnPropertyChanged(nameof(CanGoPrevious));
                 OnPropertyChanged(nameof(CanGoNext));
+                OnPropertyChanged(nameof(ShowBlackLevelControls));
+                OnPropertyChanged(nameof(ShowSaturationControl));
             }
         }
     }
+
+    public bool ShowBlackLevelControls => string.Equals(CurrentStep.Id, "dark-scene-black", StringComparison.Ordinal);
+
+    public bool ShowSaturationControl => string.Equals(CurrentStep.Id, "primaries-saturation", StringComparison.Ordinal);
 
     public CalibrationStep CurrentStep => CalibrationPresets.Steps[StepIndex];
 

@@ -29,8 +29,10 @@ public sealed class LayoutVisualizationAndCalibrationTests
         var layoutVm = ui.Main.LayoutPage;
         var shapeView = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
 
-        // 1. H6054: 12 segments in 2 vertical columns of 6
+        // 1. H6054: 12 segments in 2 vertical columns of 6 (the segment picker is on step 3, Screen areas)
         layoutVm.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        layoutVm.CurrentStep = LayoutStep.ScreenAreas;
         UiHarness.Pump();
         Assert.NotNull(layoutVm.DeviceLayout);
         Assert.Equal(DeviceShapeKind.DualLightBars, layoutVm.DeviceLayout!.Shape);
@@ -213,6 +215,7 @@ public sealed class LayoutVisualizationAndCalibrationTests
         await layoutVm.StartSegmentCalibrationCommand.ExecuteAsync(null);
         UiHarness.Pump();
         Assert.True(layoutVm.IsSegmentCalibrationActive);
+        Assert.Equal(LayoutStep.Orientation, layoutVm.CurrentStep);
         var cal = Assert.IsType<SegmentCalibrationViewModel>(layoutVm.SegmentCalibration);
         Assert.Equal(0, cal.CurrentHardwareStep);
         Assert.True(await UiHarness.WaitUntilAsync(() =>
@@ -333,6 +336,8 @@ public sealed class LayoutVisualizationAndCalibrationTests
         var layoutVm = ui.Main.LayoutPage;
         var barsVm = ui.Main.Devices[0];
         layoutVm.SelectedDevice = barsVm;
+        UiHarness.Pump();
+        layoutVm.CurrentStep = LayoutStep.ScreenAreas;
         UiHarness.Pump();
 
         var layoutPreview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");

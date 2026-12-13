@@ -7,18 +7,27 @@
     <ResourceDictionary>
       <Color x:Key="SparkAccent">#FFA94D</Color>
       <SolidColorBrush x:Key="AccentBrush" Color="#FFA94D" />
-      <SolidColorBrush x:Key="WindowBrush" Color="#101217" />
-      <SolidColorBrush x:Key="NavBrush" Color="#0C0E12" />
-      <SolidColorBrush x:Key="CardBrush" Color="#171A21" />
+      <SolidColorBrush x:Key="WindowBrush" Color="#0E1015" />
+      <SolidColorBrush x:Key="NavBrush" Color="#0A0C10" />
+      <SolidColorBrush x:Key="CardBrush" Color="#151820" />
       <SolidColorBrush x:Key="CardBorderBrush" Color="#232731" />
       <SolidColorBrush x:Key="LineBrush" Color="#1C2028" />
       <SolidColorBrush x:Key="SubtleFillBrush" Color="#1F232C" />
       <SolidColorBrush x:Key="TextBrush" Color="#E8EAF0" />
-      <SolidColorBrush x:Key="MutedBrush" Color="#8F96A3" />
+      <SolidColorBrush x:Key="MutedBrush" Color="#A3AAB7" />
       <SolidColorBrush x:Key="WarningBrush" Color="#FFB547" />
       <SolidColorBrush x:Key="ErrorBrush" Color="#FF5D73" />
       <SolidColorBrush x:Key="NoticeBrush" Color="#2A2216" />
       <SolidColorBrush x:Key="OnAccentBrush" Color="#1B1208" />
+      <SolidColorBrush x:Key="AccentTextBrush" Color="#FFB866" />
+      <SolidColorBrush x:Key="AccentFillBrush" Color="#2B2317" />
+      <SolidColorBrush x:Key="GoodBrush" Color="#4ADE80" />
+      <SolidColorBrush x:Key="SubtleFill2Brush" Color="#1A1D25" />
+      <SolidColorBrush x:Key="ControlBorderBrush" Color="#2E3340" />
+      <SolidColorBrush x:Key="WifiBadgeBrush" Color="#2460A5FA" />
+      <SolidColorBrush x:Key="WifiTextBrush" Color="#93C5FD" />
+      <SolidColorBrush x:Key="BleBadgeBrush" Color="#24A78BFA" />
+      <SolidColorBrush x:Key="BleTextBrush" Color="#C4B5FD" />
 
       <!-- Dark text on the orange accent: white on #FFA94D is hard to read (under 2:1), near-black is about 10:1. -->
       <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccentBrush" />
@@ -30,6 +39,27 @@
       <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="OnAccentBrush" />
       <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="OnAccentBrush" />
       <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="OnAccentBrush" />
+      <!-- Expanders (Layout "Advanced", Lights "More Wi-Fi options") use the card palette, not Fluent's black header. -->
+      <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="CardBrush" />
+      <StaticResource x:Key="ExpanderHeaderBackgroundPointerOver" ResourceKey="SubtleFill2Brush" />
+      <StaticResource x:Key="ExpanderHeaderBackgroundPressed" ResourceKey="SubtleFillBrush" />
+      <StaticResource x:Key="ExpanderHeaderBorderBrush" ResourceKey="CardBorderBrush" />
+      <StaticResource x:Key="ExpanderHeaderBorderBrushPointerOver" ResourceKey="ControlBorderBrush" />
+      <StaticResource x:Key="ExpanderHeaderBorderBrushPressed" ResourceKey="ControlBorderBrush" />
+      <StaticResource x:Key="ExpanderContentBackground" ResourceKey="WindowBrush" />
+      <StaticResource x:Key="ExpanderContentBorderBrush" ResourceKey="CardBorderBrush" />
+      <!-- Plain (secondary) buttons use the card palette with a thin control border instead of Fluent's flat grey. -->
+      <StaticResource x:Key="ButtonBackground" ResourceKey="SubtleFillBrush" />
+      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#272B35" />
+      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#2E3340" />
+      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#171A21" />
+      <StaticResource x:Key="ButtonBorderBrush" ResourceKey="ControlBorderBrush" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#3A3F4B" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#4A505E" />
+      <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="CardBorderBrush" />
+      <StaticResource x:Key="ButtonForeground" ResourceKey="TextBrush" />
+      <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="TextBrush" />
+      <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="TextBrush" />
       <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace</FontFamily>
 
       <StreamGeometry x:Key="IconScreen">F0 M2,4 L22,4 L22,17 L2,17 Z M4,6 L4,15 L20,15 L20,6 Z M10,17 L14,17 L14,19 L17,19 L17,21 L7,21 L7,19 L10,19 Z</StreamGeometry>
@@ -40,20 +70,41 @@
       <StreamGeometry x:Key="IconPlay">M8,5 L19,12 L8,19 Z</StreamGeometry>
       <StreamGeometry x:Key="IconStop">M7,7 L17,7 L17,17 L7,17 Z</StreamGeometry>
       <StreamGeometry x:Key="IconSearch">F0 M10,3 A7,7 0 1 1 10,17 A7,7 0 1 1 10,3 Z M10,5 A5,5 0 1 0 10,15 A5,5 0 1 0 10,5 Z M14.6,15.9 L15.9,14.6 L21.2,19.9 L19.9,21.2 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconPower">M11,2 L13,2 L13,12 L11,12 Z M17.79,6.11 A9,9 0 1 1 6.21,6.11 L7.5,7.64 A7,7 0 1 0 16.5,7.64 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconInfo">F0 M12,2 A10,10 0 1 1 12,22 A10,10 0 1 1 12,2 Z M12,3.8 A8.2,8.2 0 1 0 12,20.2 A8.2,8.2 0 1 0 12,3.8 Z M11,10.5 L13,10.5 L13,17 L11,17 Z M12,6.5 A1.25,1.25 0 1 1 12,9 A1.25,1.25 0 1 1 12,6.5 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconChevronRight">M8.6,5.4 L10,4 L18,12 L10,20 L8.6,18.6 L15.2,12 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconArrowRight">M4,11 L16.2,11 L11.6,6.4 L13,5 L20,12 L13,19 L11.6,17.6 L16.2,13 L4,13 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconCheck">M9,16.2 L4.8,12 L3.4,13.4 L9,19 L21,7 L19.6,5.6 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconIdentify">F0 M12,4 A8,8 0 1 1 12,20 A8,8 0 1 1 12,4 Z M12,5.6 A6.4,6.4 0 1 0 12,18.4 A6.4,6.4 0 1 0 12,5.6 Z M12,9.5 A2.5,2.5 0 1 1 12,14.5 A2.5,2.5 0 1 1 12,9.5 Z M11.2,0.5 L12.8,0.5 L12.8,3.2 L11.2,3.2 Z M11.2,20.8 L12.8,20.8 L12.8,23.5 L11.2,23.5 Z M0.5,11.2 L3.2,11.2 L3.2,12.8 L0.5,12.8 Z M20.8,11.2 L23.5,11.2 L23.5,12.8 L20.8,12.8 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconGear">F0 M10.3,2 L13.7,2 L14.2,4.6 C14.9,4.85 15.55,5.2 16.1,5.65 L18.6,4.75 L20.3,7.7 L18.3,9.45 C18.4,9.95 18.45,10.45 18.45,11 C18.45,11.5 18.4,12.05 18.3,12.55 L20.3,14.3 L18.6,17.25 L16.1,16.35 C15.55,16.8 14.9,17.15 14.2,17.4 L13.7,20 L10.3,20 L9.8,17.4 C9.1,17.15 8.45,16.8 7.9,16.35 L5.4,17.25 L3.7,14.3 L5.7,12.55 C5.6,12.05 5.55,11.5 5.55,11 C5.55,10.45 5.6,9.95 5.7,9.45 L3.7,7.7 L5.4,4.75 L7.9,5.65 C8.45,5.2 9.1,4.85 9.8,4.6 Z M12,7.8 A3.2,3.2 0 1 0 12,14.2 A3.2,3.2 0 1 0 12,7.8 Z</StreamGeometry>
       <StreamGeometry x:Key="IconPlus">M11,5 L13,5 L13,11 L19,11 L19,13 L13,13 L13,19 L11,19 L11,13 L5,13 L5,11 L11,11 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconPalette">F0 M12,2 C6.49,2 2,6.49 2,12 C2,17.51 6.49,22 12,22 C13.38,22 14.5,20.88 14.5,19.5 C14.5,18.89 14.27,18.33 13.89,17.89 C13.52,17.47 13.31,16.92 13.31,16.33 C13.31,15.04 14.35,14 15.64,14 L18,14 C20.21,14 22,12.21 22,10 C22,5.58 17.52,2 12,2 Z M6.5,12 A1.5,1.5 0 1 1 6.5,9 A1.5,1.5 0 1 1 6.5,12 Z M9.5,8 A1.5,1.5 0 1 1 9.5,5 A1.5,1.5 0 1 1 9.5,8 Z M14.5,8 A1.5,1.5 0 1 1 14.5,5 A1.5,1.5 0 1 1 14.5,8 Z M17.5,12 A1.5,1.5 0 1 1 17.5,9 A1.5,1.5 0 1 1 17.5,12 Z</StreamGeometry>
     </ResourceDictionary>
   </Application.Resources>
 
   <Application.Styles>
     <FluentTheme>
       <FluentTheme.Palettes>
-        <ColorPaletteResources x:Key="Dark" Accent="#FFFFA94D" RegionColor="#FF101217" />
+        <ColorPaletteResources x:Key="Dark" Accent="#FFFFA94D" RegionColor="#FF0E1015" />
       </FluentTheme.Palettes>
     </FluentTheme>
 
     <Style Selector="Window">
       <Setter Property="Background" Value="{StaticResource WindowBrush}" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+
+    <!-- Plain buttons: softer corners to match the cards (styled buttons below set their own radius). -->
+    <Style Selector="Button">
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+
+    <!-- A bare on/off switch with no label: drop the empty content column Fluent keeps on the right so it lines up with the edge. -->
+    <Style Selector="ToggleSwitch.bare">
+      <Setter Property="OnContent" Value="" />
+      <Setter Property="OffContent" Value="" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Margin" Value="0,0,-12,0" />
     </Style>
 
     <Style Selector="TextBlock.h1">
@@ -95,7 +146,7 @@
       <Setter Property="Background" Value="{StaticResource CardBrush}" />
       <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="CornerRadius" Value="16" />
       <Setter Property="Padding" Value="20" />
     </Style>
     <Style Selector="Border.notice">
@@ -117,10 +168,16 @@
       <Setter Property="Foreground" Value="#B7BDC9" />
     </Style>
     <Style Selector="Border.badge.wifi">
-      <Setter Property="Background" Value="#2B2317" />
+      <Setter Property="Background" Value="{StaticResource WifiBadgeBrush}" />
     </Style>
     <Style Selector="Border.badge.wifi > TextBlock">
-      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource WifiTextBrush}" />
+    </Style>
+    <Style Selector="Border.badge.ble">
+      <Setter Property="Background" Value="{StaticResource BleBadgeBrush}" />
+    </Style>
+    <Style Selector="Border.badge.ble > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource BleTextBrush}" />
     </Style>
 
     <Style Selector="Border.pill">
@@ -167,6 +224,417 @@
       <Setter Property="BorderBrush" Value="#6B4A1F" />
     </Style>
 
+    <!-- The big sync power button: grey when off, glowing amber when on. -->
+    <Style Selector="Button.power">
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Padding" Value="18,12" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="MinWidth" Value="150" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="#2A2E37" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.power:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#323743" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.power:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252931" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.power.on">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="Button.power.on /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BoxShadow" Value="0 0 24 0 #66FFA94D" />
+    </Style>
+    <Style Selector="Button.power.on:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#FFB866" />
+      <Setter Property="BorderBrush" Value="#FFB866" />
+      <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="Button.power.on:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#F09A3E" />
+      <Setter Property="BorderBrush" Value="#F09A3E" />
+      <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
+    </Style>
+
+    <!-- A small toggle pill, such as the Details chip. Checked is a warm tint, not a solid accent fill. -->
+    <Style Selector="ToggleButton.chip">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ToggleButton.chip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.chip:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252931" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.chip:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.chip:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="#7A5525" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.chip:checked:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2B2317" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Two-option segmented choices (Part/All, Wi-Fi/Bluetooth, spread modes): a card-like button, no radio circle. -->
+    <Style Selector="RadioButton.segment">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="14,10" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate TargetType="RadioButton">
+          <Border Name="SegmentBorder"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter Name="SegmentContent"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Foreground="{TemplateBinding Foreground}"
+                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="RadioButton.segment:pointerover">
+      <Setter Property="Background" Value="#1F232C" />
+    </Style>
+    <Style Selector="RadioButton.segment:checked">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="RadioButton.segment:disabled">
+      <Setter Property="Opacity" Value="0.5" />
+    </Style>
+
+    <!-- Horizontal tab strip (Overview / Connection / Colour): amber text and underline on the selected tab. -->
+    <Style Selector="ListBox.tabs">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="ItemsPanel">
+        <ItemsPanelTemplate>
+          <StackPanel Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBox.tabs ListBoxItem">
+      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ListBox.tabs ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ListBox.tabs ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="ListBox.tabs ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Wrapping pills to pick one item, such as the light picker on the Layout page. -->
+    <Style Selector="ListBox.chips">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="ItemsPanel">
+        <ItemsPanelTemplate>
+          <WrapPanel Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBox.chips ListBoxItem">
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Padding" Value="12,6" />
+      <Setter Property="Margin" Value="0,0,8,8" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ListBox.chips ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+    </Style>
+    <Style Selector="ListBox.chips ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="ListBox.chips ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <!-- Light rows on the Lights page: the selected row gets an amber outline, not an amber fill. -->
+    <Style Selector="ListBox.lightRows">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBox.lightRows ListBoxItem">
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="ListBox.lightRows ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1A1D25" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+    </Style>
+    <Style Selector="ListBox.lightRows ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ListBox.lightRows ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <!-- Key facts under a light's name on the Lights page (status, updates/s, mode). -->
+    <Style Selector="Border.stat">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="Margin" Value="0,0,8,8" />
+    </Style>
+    <Style Selector="Border.stat TextBlock">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="#C9CED8" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- Section headings inside the Lights page's detail tabs. -->
+    <Style Selector="TextBlock.section">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <!-- Light cards on Live sync: the whole card toggles whether the light is used; off cards are dimmed. -->
+    <Style Selector="ToggleButton.lightCard">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="Padding" Value="16" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard:not(:checked)">
+      <Setter Property="Opacity" Value="0.6" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1A1D25" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1A1D25" />
+      <Setter Property="BorderBrush" Value="#4A505E" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard:checked:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+
+    <!-- A small round icon button laid over a light card (a sibling, never nested inside the card's ToggleButton). -->
+    <Style Selector="Button.cardIcon">
+      <Setter Property="Width" Value="30" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="15" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.cardIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252A34" />
+      <Setter Property="BorderBrush" Value="#4A505E" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.cardIcon:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Layout page stepper: three step buttons; the current one gets the warm fill and an amber number. -->
+    <Style Selector="Button.step">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.step:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.step:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.step.current">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="Button.step.current:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="Button.step TextBlock.stepTitle">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.step.current TextBlock.stepTitle">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Border.stepNumber">
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="CornerRadius" Value="13" />
+      <Setter Property="Background" Value="#2A2E37" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.stepNumber TextBlock">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.stepNumber PathIcon">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+      <Setter Property="Foreground" Value="{StaticResource GoodBrush}" />
+    </Style>
+    <Style Selector="Button.step.current Border.stepNumber">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="Button.step.current Border.stepNumber TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
+    </Style>
+    <Style Selector="Button.step.current Border.stepNumber PathIcon">
+      <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
+    </Style>
+
+    <!-- Screen-area presets on the Layout page: each button is a tiny screen with the area it picks filled in. -->
+    <Style Selector="Button.regionPreset">
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.regionPreset:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="Border.miniScreen">
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Background" Value="{StaticResource WindowBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border.miniArea">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Opacity" Value="0.85" />
+    </Style>
+
+    <!-- Slider block names on Live sync: brighter than a plain label. -->
+    <Style Selector="TextBlock.sliderName">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
     <Style Selector="Button.sync">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -185,29 +653,63 @@
     </Style>
     <Style Selector="Button.link">
       <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.link:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.link:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
     </Style>
 
+    <!-- The slim left icon rail: icon-over-label items, the selected one filled with amber text. -->
     <Style Selector="ListBox.nav">
       <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem">
-      <Setter Property="Padding" Value="12,10" />
-      <Setter Property="Margin" Value="0,2" />
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="0,10" />
+      <Setter Property="Margin" Value="0,3" />
+      <Setter Property="Width" Value="68" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem PathIcon">
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#171A21" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:pointerover TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:pointerover PathIcon">
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#252A34" />
     </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
     <Style Selector="ListBox.nav ListBoxItem:selected PathIcon">
-      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
 
     <Style Selector="ListBox.cards">

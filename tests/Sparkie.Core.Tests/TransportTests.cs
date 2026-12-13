@@ -224,6 +224,30 @@ public class BleTransportTests
     }
 
     [Fact]
+    public async Task SingleColourAlt_H6008_AllowsOneStepDarkFades()
+    {
+        var link = new FakeBleLink();
+        var device = new DeviceConfig
+        {
+            Sku = "H6008",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:11:22:33",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            TurnOnWhenSyncStarts = false,
+        };
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+        var first = new Rgb(10, 10, 10);
+        var firstFrame = GoveeBle.ManualColor(first, GoveeBle.ModeManualAlt);
+        Assert.True(await LanTransportTests.PumpUntil(output, [first], () => link.Frames.Any(f => f.SequenceEqual(firstFrame))));
+
+        var faded = new Rgb(9, 9, 9);
+        var fadedFrame = GoveeBle.ManualColor(faded, GoveeBle.ModeManualAlt);
+        Assert.True(await LanTransportTests.PumpUntil(output, [faded], () => link.Frames.Any(f => f.SequenceEqual(fadedFrame))));
+    }
+
+    [Fact]
     public async Task DreamViewOverBluetooth_MixesTheWholeLightIntoTheColoursThatFit()
     {
         // A 20-byte write holds 4 colours, so 12 segments are mixed down 3 to a colour, rather than cut to the first 4.
@@ -301,7 +325,7 @@ public sealed class EngineTests : IDisposable
     {
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0 };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, ChromaWeight = 0f, SpatialBlend = 0f, EdgeInset = 0f };
         config.Devices.Add(new DeviceConfig
         {
             Name = "Bar",
@@ -423,7 +447,7 @@ public sealed class EngineTests : IDisposable
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
         config.Capture.TargetFps = 30;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0 };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, ChromaWeight = 0f, SpatialBlend = 0f, EdgeInset = 0f };
         config.Devices.Add(new DeviceConfig
         {
             Name = "Bar",

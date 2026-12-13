@@ -430,6 +430,19 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public void ConfigStore_Normalize_ResetsUndefinedSyncModeToPart()
+    {
+        var config = ConfigStore.Deserialize("""{"color":{"syncMode":7}}""");
+        Assert.False(Enum.IsDefined(config.Color.SyncMode));
+        ConfigStore.Normalize(config);
+        Assert.Equal(SyncMode.Part, config.Color.SyncMode);
+
+        var all = ConfigStore.Deserialize("""{"color":{"syncMode":"All"}}""");
+        ConfigStore.Normalize(all);
+        Assert.Equal(SyncMode.All, all.Color.SyncMode);
+    }
+
+    [Fact]
     public void ConfigStore_Normalize_HandlesNullsNaNInfinityAndOutOfRangeValues()
     {
         var path = Path.Combine(Path.GetTempPath(), $"sparkie-norm-{Guid.NewGuid():N}.json");

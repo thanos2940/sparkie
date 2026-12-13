@@ -1,8 +1,10 @@
 namespace Sparkie.Core.Layout;
 
 /// <summary>
-/// Consecutive segments that act as one: they all show a single colour, taken from all of their screen areas
-/// together. Fewer distinct colours also means fewer Bluetooth messages, so grouped lights keep up better.
+/// Segments that act as one: they all show a single colour, taken from all of their screen areas together. Fewer
+/// distinct colours also means fewer Bluetooth messages, so grouped lights keep up better. A group is either a range
+/// of consecutive segments (<see cref="Start"/>, <see cref="Count"/>) or, when segments that aren't next to each
+/// other were merged, an explicit list of <see cref="Members"/>.
 /// </summary>
 public sealed class SegmentGroup
 {
@@ -11,12 +13,60 @@ public sealed class SegmentGroup
 
     public int Count { get; set; } = 2;
 
+    /// <summary>
+    /// The visual segments of a group that isn't one consecutive range, sorted (null for a range group). When set,
+    /// <see cref="Start"/> and <see cref="Count"/> only describe the span from the first to the last member.
+    /// </summary>
+    public List<int>? Members { get; set; }
+
     /// <summary>Index just past the group's last segment.</summary>
     public int End => Start + Count;
 
-    public SegmentGroup Clone() => (SegmentGroup)MemberwiseClone();
+    /// <summary>True when the group lists its <see cref="Members"/> instead of being a consecutive range.</summary>
+    public bool HasMembers => Members is { Count: >= 2 };
 
-    public bool Overlaps(int start, int count) => start < End && Start < start + count;
+    /// <summary>Every segment in the group, in order.</summary>
+    public IEnumerable<int> Indices => HasMembers ? Members! : Enumerable.Range(Start, Math.Max(0, Count));
+
+    public SegmentGroup Clone()
+    {
+        var copy = (SegmentGroup)MemberwiseClone();
+        copy.Members = Members is { } members ? [.. members] : null;
+        return copy;
+    }
+
+    public bool Contains(int index) => HasMembers ? Members!.Contains(index) : index >= Start && index < End;
+
+    public bool Overlaps(int start, int count) =>
+        HasMembers ? Members!.Any(m => m >= start && m < start + count) : start < End && Start < start + count;
+
+    /// <summary>Sorts and de-duplicates <see cref="Members"/>, and keeps <see cref="Start"/>/<see cref="Count"/> spanning them.</summary>
+    public void NormalizeMembers()
+    {
+        if (Members is null)
+        {
+            return;
+        }
+
+        var cleaned = Members.Where(m => m >= 0).Distinct().Order().ToList();
+        if (cleaned.Count < 2)
+        {
+            Members = null;
+            if (cleaned.Count == 1)
+            {
+                Start = cleaned[0];
+                Count = 1;
+            }
+
+            return;
+        }
+
+        Start = cleaned[0];
+        Count = cleaned[^1] - cleaned[0] + 1;
+
+        // A member list that is one unbroken range is stored as a plain range, as older versions wrote it.
+        Members = cleaned.Count == Count ? null : cleaned;
+    }
 }
 
 public static class SegmentGroups
@@ -36,25 +86,56 @@ public static class SegmentGroups
         // has them overlap, the later group wins and what is left of the earlier one stays grouped.
         var owner = new int[segmentCount];
         Array.Fill(owner, -1);
+        var memberGroups = new List<bool>();
         var index = 0;
         foreach (var group in groups)
         {
-            var start = Math.Max(0, group.Start);
-            var end = Math.Min(segmentCount, group.End);
-            for (var i = start; i < end; i++)
+            memberGroups.Add(group.HasMembers);
+            if (group.HasMembers)
             {
-                owner[i] = index;
+                foreach (var member in group.Members!)
+                {
+                    if ((uint)member < (uint)segmentCount)
+                    {
+                        owner[member] = index;
+                    }
+                }
+            }
+            else
+            {
+                var start = Math.Max(0, group.Start);
+                var end = Math.Min(segmentCount, group.End);
+                for (var i = start; i < end; i++)
+                {
+                    owner[i] = index;
+                }
             }
 
             index++;
         }
 
-        // Each unbroken stretch of one group is led by its first segment.
+        // A range group: each unbroken stretch of it is led by its first segment. A member group is led by its
+        // first member, wherever the others are.
         var leaders = new int[segmentCount];
+        var firstMember = new Dictionary<int, int>();
         var grouped = false;
         for (var i = 0; i < segmentCount; i++)
         {
-            if (owner[i] >= 0 && i > 0 && owner[i - 1] == owner[i])
+            var g = owner[i];
+            if (g >= 0 && memberGroups[g])
+            {
+                if (firstMember.TryGetValue(g, out var leader))
+                {
+                    leaders[i] = leader;
+                    grouped = true;
+                }
+                else
+                {
+                    firstMember[g] = i;
+                    leaders[i] = i;
+                }
+            }
+            else if (g >= 0 && i > 0 && owner[i - 1] == g)
             {
                 leaders[i] = leaders[i - 1];
                 grouped = true;
@@ -87,6 +168,72 @@ public static class SegmentGroups
         return replaced;
     }
 
-    /// <summary>"Segments 4–6", numbered from 1 as people count them.</summary>
-    public static string Describe(SegmentGroup group) => $"Segments {group.Start + 1}–{group.End}";
+    /// <summary>
+    /// Joins any two or more segments into one group, whether or not they are next to each other (consecutive
+    /// segments become a plain range). Groups that share a segment with it are replaced and returned.
+    /// </summary>
+    public static IReadOnlyList<SegmentGroup> Merge(List<SegmentGroup> groups, IEnumerable<int> segments)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        var members = segments?.Where(s => s >= 0).Distinct().Order().ToList() ?? [];
+        if (members.Count < 2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(segments), "A group joins two or more segments.");
+        }
+
+        var group = new SegmentGroup { Members = members };
+        group.NormalizeMembers();
+        var memberSet = members.ToHashSet();
+        var replaced = groups.Where(g => g.Indices.Any(memberSet.Contains)).ToList();
+        groups.RemoveAll(g => g.Indices.Any(memberSet.Contains));
+        groups.Add(group);
+        groups.Sort((a, b) => a.Start.CompareTo(b.Start));
+        return replaced;
+    }
+
+    /// <summary>Removes every group that contains any of <paramref name="segments"/>; returns what was removed.</summary>
+    public static IReadOnlyList<SegmentGroup> Split(List<SegmentGroup> groups, IEnumerable<int> segments)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        var set = segments?.ToHashSet() ?? [];
+        var removed = groups.Where(g => g.Indices.Any(set.Contains)).ToList();
+        groups.RemoveAll(g => g.Indices.Any(set.Contains));
+        return removed;
+    }
+
+    /// <summary>"Segments 4–6" (or "Segments 2, 5–6, 9" for merged segments), numbered from 1 as people count them.</summary>
+    public static string Describe(SegmentGroup group) =>
+        group.HasMembers ? $"Segments {Ranges(group.Members!)}" : $"Segments {group.Start + 1}–{group.End}";
+
+    /// <summary>"1–3, 7, 9–10" for 0-based indices 0,1,2,6,8,9.</summary>
+    public static string Ranges(IEnumerable<int> indices)
+    {
+        var parts = new List<string>();
+        int? start = null, end = null;
+        foreach (var i in indices.Distinct().Order())
+        {
+            if (start is null)
+            {
+                start = end = i;
+            }
+            else if (i == end + 1)
+            {
+                end = i;
+            }
+            else
+            {
+                parts.Add(Format(start.Value, end!.Value));
+                start = end = i;
+            }
+        }
+
+        if (start is not null)
+        {
+            parts.Add(Format(start.Value, end!.Value));
+        }
+
+        return string.Join(", ", parts);
+
+        static string Format(int a, int b) => a == b ? $"{a + 1}" : $"{a + 1}–{b + 1}";
+    }
 }

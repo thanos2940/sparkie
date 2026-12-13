@@ -1,0 +1,553 @@
+using CommunityToolkit.Mvvm.Input;
+using Sparkie.App.Controls;
+using Sparkie.Core.Color;
+using Sparkie.Core.Layout;
+using Sparkie.Core.Logging;
+
+namespace Sparkie.App.ViewModels;
+
+/// <summary>
+/// The Layout page's hands-on tools: arranging a light's segments freely on a canvas, merging segments, lighting the
+/// selected segments on the real light, and editing screen areas directly on the stage.
+/// </summary>
+public sealed partial class LayoutPageViewModel
+{
+    private const string Source = "Layout";
+
+    private bool _isArrangeMode;
+    private bool _showSelectionOnLight = true;
+    private bool _showAreaDetails;
+    private string _partName = string.Empty;
+
+    // Selection light: what is lit right now, and the pump that brings it in line with what should be lit.
+    private readonly CancellationTokenSource _lightCts = new();
+    private bool _lightDirty;
+    private bool _lightCancelled;
+    private Task? _lightPump;
+    private DeviceViewModel? _litDevice;
+    private bool _litViaEngine;
+    private Rgb[]? _litFrame;
+    private DeviceViewModel? _selectionLightOwner;
+
+    // ---- Selection light ----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// While picking segments on step 3 or arranging them, the selected segments light up white on the real light and
+    /// the rest of that light goes dark, so you can see which ones you are placing. Through the running sync when the
+    /// light is syncing (the other lights keep following the screen), otherwise as a test.
+    /// </summary>
+    public bool ShowSelectionOnLight
+    {
+        get => _showSelectionOnLight;
+        set
+        {
+            if (SetProperty(ref _showSelectionOnLight, value))
+            {
+                RequestSelectionLight();
+            }
+        }
+    }
+
+    /// <summary>The selected segments are lit on the real light right now.</summary>
+    public bool IsSelectionLit => _litDevice is not null;
+
+    /// <summary>Re-checks what the real light should show for the current selection, and updates it.</summary>
+    public void RequestSelectionLight()
+    {
+        if (_lightCancelled)
+        {
+            return;
+        }
+
+        _lightDirty = true;
+        if (_lightPump is null || _lightPump.IsCompleted)
+        {
+            _lightPump = PumpSelectionLightAsync();
+        }
+    }
+
+    /// <summary>Gives the light back (to sync or off) once nothing calls for the selection to be shown, and waits for it.</summary>
+    public async Task StopSelectionLightAsync()
+    {
+        RequestSelectionLight();
+        while (_lightPump is { IsCompleted: false } pump)
+        {
+            await pump;
+        }
+    }
+
+    /// <summary>Stops lighting the selection without waiting (the app is shutting down).</summary>
+    internal void CancelSelectionLight()
+    {
+        _lightCancelled = true;
+        _lightCts.Cancel();
+    }
+
+    private async Task PumpSelectionLightAsync()
+    {
+        while (_lightDirty && !_lightCancelled)
+        {
+            _lightDirty = false;
+            try
+            {
+                await ApplySelectionLightAsync(DesiredSelectionLight());
+            }
+            catch (Exception ex)
+            {
+                _main.Host.Log.Warn(Source, "Couldn't show the selected segments on the light", ex);
+            }
+        }
+    }
+
+    /// <summary>The light and hardware frame that should show the selection now, or null when nothing should.</summary>
+    private (DeviceViewModel Device, Rgb[] Frame)? DesiredSelectionLight()
+    {
+        if (_lightCancelled || !ShowSelectionOnLight || _main.CurrentPage != AppPage.Layout || !_main.IsWindowVisible ||
+            _main.IsBusy || SelectedDevice is not { } device || !(IsScreenAreasStep || IsArrangeMode) ||
+            SelectedSegments.Count == 0 || IsWalkPlaying || IsSegmentCalibrationActive ||
+            string.IsNullOrWhiteSpace(device.Address) || (_main.IsSyncing && !_main.CanOverrideWhileSyncing(device)))
+        {
+            return null;
+        }
+
+        var channels = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var v2h = VisualToHardware.Length == channels ? VisualToHardware : [];
+        var frame = new Rgb[channels];
+        foreach (var v in SelectedSegments)
+        {
+            var h = v < v2h.Length ? v2h[v] : v;
+            if ((uint)h < (uint)channels)
+            {
+                frame[h] = Rgb.White;
+            }
+        }
+
+        return (device, frame);
+    }
+
+    private async Task ApplySelectionLightAsync((DeviceViewModel Device, Rgb[] Frame)? desired)
+    {
+        var viaEngine = desired is { } want && _main.CanOverrideWhileSyncing(want.Device);
+
+        // Give back what is lit when it is no longer wanted, or is to be shown another way.
+        if (_litDevice is { } lit && (desired is null || desired.Value.Device != lit || _litViaEngine != viaEngine))
+        {
+            var wasViaEngine = _litViaEngine;
+            SetLit(null, false, null);
+            if (wasViaEngine)
+            {
+                _main.ClearSyncStaticFrame(lit);
+            }
+            else
+            {
+                _selectionLightOwner = null;
+
+                // The walk or the identify wizard may have taken the light over already: leave it to them.
+                if (!_main.IsStaticFrameOwned(lit))
+                {
+                    await _main.StopTestIfDeviceAsync(lit);
+                }
+            }
+        }
+
+        if (desired is not { } next)
+        {
+            return;
+        }
+
+        if (_litDevice == next.Device && _litFrame is { } previous && previous.AsSpan().SequenceEqual(next.Frame))
+        {
+            return;
+        }
+
+        if (viaEngine)
+        {
+            _main.SetSyncStaticFrame(next.Device, next.Frame);
+            SetLit(next.Device, true, next.Frame);
+            return;
+        }
+
+        _selectionLightOwner = next.Device;
+        await _main.RunStaticFrameAsync(next.Device, next.Frame, _lightCts.Token, description: "Showing the selected segments in white.");
+        if (_main.TestingDevice == next.Device && _selectionLightOwner == next.Device)
+        {
+            SetLit(next.Device, false, next.Frame);
+        }
+        else if (_selectionLightOwner == next.Device)
+        {
+            // The light couldn't be reached (or something else took it): try again on the next change.
+            _selectionLightOwner = null;
+            SetLit(null, false, null);
+        }
+    }
+
+    private void SetLit(DeviceViewModel? device, bool viaEngine, Rgb[]? frame)
+    {
+        var changed = _litDevice != device;
+        _litDevice = device;
+        _litViaEngine = viaEngine;
+        _litFrame = frame;
+        if (changed)
+        {
+            OnPropertyChanged(nameof(IsSelectionLit));
+        }
+    }
+
+    // ---- Arranging segments freely ------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The stage shows the light's segments as tiles to drag to where they really are (step 2). Selecting a tile
+    /// lights that segment on the real light, so you can see where it is.
+    /// </summary>
+    public bool IsArrangeMode
+    {
+        get => _isArrangeMode;
+        private set
+        {
+            if (SetProperty(ref _isArrangeMode, value))
+            {
+                OnPropertyChanged(nameof(IsStageScreen));
+                OnPropertyChanged(nameof(ArrangeHost));
+                OnPropertyChanged(nameof(IsWalkPanelVisible));
+                OnPropertyChanged(nameof(StepCaption));
+                RequestSelectionLight();
+            }
+        }
+    }
+
+    /// <summary>This page while arranging (the stage's arrange canvas is built from it), otherwise null.</summary>
+    public LayoutPageViewModel? ArrangeHost => IsArrangeMode ? this : null;
+
+    /// <summary>The stage shows the screen (everything except arrange mode).</summary>
+    public bool IsStageScreen => !IsArrangeMode;
+
+    /// <summary>The walk and its fixes show on step 2 unless the segments are being arranged.</summary>
+    public bool IsWalkPanelVisible => !IsArrangeMode;
+
+    /// <summary>The light's segments were placed by hand rather than following its model's shape.</summary>
+    public bool HasCustomArrangement => SelectedDevice?.Model.CustomLayout is not null;
+
+    /// <summary>Name given to the selected segments' part (e.g. "Back") by <see cref="NamePartCommand"/>.</summary>
+    public string PartName
+    {
+        get => _partName;
+        set => SetProperty(ref _partName, value ?? string.Empty);
+    }
+
+    [RelayCommand]
+    private async Task StartArrangeAsync()
+    {
+        if (SelectedDevice is not { } device || DeviceLayout is not { } layout)
+        {
+            return;
+        }
+
+        // The walk and the identify wizard drive the light themselves; arranging lights the selection instead.
+        await StopWalkAsync();
+        if (SegmentCalibration is not null)
+        {
+            await CancelSegmentCalibrationAsync();
+        }
+
+        if (SelectedDevice != device)
+        {
+            return;
+        }
+
+        if (device.Model.CustomLayout is null)
+        {
+            // Flip and Rotate work out which segments swap from where the shape draws them. Moving the drawing must not
+            // rewire the light, so the order they give is written down before the drawing becomes the user's.
+            if (!IsIdentity(VisualToHardware))
+            {
+                device.Model.Calibration.VisualToHardware = [.. VisualToHardware];
+            }
+
+            device.Model.CustomLayout = CustomSegmentLayout.FromLayout(layout);
+            CommitCalibrationChange(device);
+        }
+
+        CurrentStep = LayoutStep.Orientation;
+        IsArrangeMode = true;
+        OnPropertyChanged(nameof(HasCustomArrangement));
+    }
+
+    [RelayCommand]
+    private void FinishArrange() => IsArrangeMode = false;
+
+    /// <summary>Drops the hand-made arrangement: the light is drawn in its model's shape again.</summary>
+    [RelayCommand]
+    private void ResetArrangement()
+    {
+        if (SelectedDevice is not { } device || device.Model.CustomLayout is null)
+        {
+            return;
+        }
+
+        device.Model.CustomLayout = null;
+        CommitCalibrationChange(device);
+        OnPropertyChanged(nameof(HasCustomArrangement));
+    }
+
+    [RelayCommand]
+    private void MoveNodes(NodeMove? move)
+    {
+        if (move is null || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        custom.Move(move.Nodes, move.Dx, move.Dy);
+        CommitCalibrationChange(device);
+    }
+
+    [RelayCommand]
+    private void LineUpRow() => LineUp(row: true);
+
+    [RelayCommand]
+    private void LineUpColumn() => LineUp(row: false);
+
+    /// <summary>Names the selected segments' part, so they can be picked together with one button on step 3.</summary>
+    [RelayCommand]
+    private void NamePart()
+    {
+        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device || SelectedSegments.Count == 0)
+        {
+            return;
+        }
+
+        custom.SetPart(SelectedSegments, PartName);
+        PartName = string.Empty;
+        CommitCalibrationChange(device);
+    }
+
+    private void LineUp(bool row)
+    {
+        if (SelectedSegments.Count < 2 || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        custom.LineUp(SelectedSegments, row);
+        CommitCalibrationChange(device);
+    }
+
+    /// <summary>The selected light's hand-made arrangement with a node for every segment, or null.</summary>
+    private CustomSegmentLayout? EditableArrangement()
+    {
+        if (SelectedDevice?.Model.CustomLayout is not { } custom)
+        {
+            return null;
+        }
+
+        custom.EnsureCount(Math.Max(1, SelectedDevice.Model.EffectiveSegmentCount));
+        return custom;
+    }
+
+    private static bool IsIdentity(int[] map)
+    {
+        for (var i = 0; i < map.Length; i++)
+        {
+            if (map[i] != i)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // ---- Merging ------------------------------------------------------------------------------------------------
+
+    /// <summary>Two or more segments are selected, so they can be merged to act as one.</summary>
+    public bool CanMergeSelection => SelectedSegments.Count >= 2;
+
+    /// <summary>A selected segment belongs to a merged group.</summary>
+    public bool CanSplitSelection =>
+        SelectedDevice is { } device && SelectedSegments.Count > 0 &&
+        device.Model.Groups.Any(g => SelectedSegments.Any(g.Contains));
+
+    /// <summary>The selected segments act as one: one colour, from all of their screen areas together.</summary>
+    [RelayCommand]
+    private void MergeSelection()
+    {
+        if (SelectedDevice is not { } device || SelectedSegments.Count < 2)
+        {
+            return;
+        }
+
+        var replaced = SegmentGroups.Merge(device.Model.Groups, SelectedSegments);
+        var described = SegmentGroups.Ranges(SelectedSegments);
+        GroupStatus = replaced.Count == 0
+            ? $"Segments {described} now act as one."
+            : $"Segments {described} now act as one (replacing {string.Join(", ", replaced.Select(g => SegmentGroups.Describe(g).Replace("Segments ", string.Empty, StringComparison.Ordinal)))}).";
+        OnGroupsChanged(device);
+        NotifySelectionTools();
+    }
+
+    /// <summary>The groups the selected segments are in are split back into separate segments.</summary>
+    [RelayCommand]
+    private void SplitSelection()
+    {
+        if (SelectedDevice is not { } device || SelectedSegments.Count == 0)
+        {
+            return;
+        }
+
+        var removed = SegmentGroups.Split(device.Model.Groups, SelectedSegments);
+        if (removed.Count == 0)
+        {
+            return;
+        }
+
+        GroupStatus = $"{string.Join(", ", removed.Select(SegmentGroups.Describe))} show their own colours again.";
+        OnGroupsChanged(device);
+        NotifySelectionTools();
+    }
+
+    // ---- Editing screen areas on the stage ----------------------------------------------------------------------
+
+    /// <summary>Shows the exact position and size of the selected segments' area (opened by double-clicking one).</summary>
+    public bool ShowAreaDetails
+    {
+        get => _showAreaDetails;
+        set => SetProperty(ref _showAreaDetails, value);
+    }
+
+    /// <summary>Moves or resizes the selected segments' areas, as dragged on the stage.</summary>
+    [RelayCommand]
+    private void EditZones(ZoneEdit? edit)
+    {
+        if (edit is null || SelectedDevice is not { } device || edit.Segments.Count == 0)
+        {
+            return;
+        }
+
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var zones = LayoutBuilder.ResolveVisualZones(device.Model);
+        var changed = false;
+        foreach (var segment in edit.Segments.Distinct())
+        {
+            if ((uint)segment >= (uint)count || (uint)segment >= (uint)zones.Length || zones[segment] is not RectN zone)
+            {
+                continue;
+            }
+
+            var moved = FitInside(edit.Map(zone));
+            device.Model.SegmentRegions.RemoveAll(m => m is null || m.SegmentIndex == segment);
+            device.Model.SegmentRegions.Add(new SegmentRegionMapping { SegmentIndex = segment, Area = moved });
+            changed = true;
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        _lastEdgePreset = null;
+        device.Model.SegmentRegions.Sort((a, b) => a.SegmentIndex.CompareTo(b.SegmentIndex));
+        OnPropertyChanged(nameof(HasCustomRegions));
+        UpdateSummary();
+        SyncRegionSlidersFromSelection();
+        _main.NotifyDeviceChanged(device);
+    }
+
+    /// <summary>Switches to the light whose segment was clicked on the stage, with that segment selected.</summary>
+    [RelayCommand]
+    private void PickLight(PreviewPick? pick)
+    {
+        if (pick is null || Devices.FirstOrDefault(d => d.Id == pick.LayerId) is not { } device)
+        {
+            return;
+        }
+
+        var step = CurrentStep;
+        SelectedDevice = device;
+        if (step == LayoutStep.ScreenAreas && IsShapeStepDone)
+        {
+            CurrentStep = LayoutStep.ScreenAreas;
+        }
+
+        SelectedSegments = [pick.Segment];
+    }
+
+    /// <summary>Opens the area details for a segment double-clicked on the stage (selecting it first).</summary>
+    [RelayCommand]
+    private void OpenSegmentSettings(int segment)
+    {
+        if (SelectedDevice is null)
+        {
+            return;
+        }
+
+        if (!SelectedSegments.Contains(segment))
+        {
+            SelectedSegments = [segment];
+        }
+
+        CurrentStep = LayoutStep.ScreenAreas;
+        ShowAreaDetails = true;
+    }
+
+    /// <summary>The selected segments follow their run's area again instead of a custom one.</summary>
+    [RelayCommand]
+    private void ResetSelectedAreas()
+    {
+        if (SelectedDevice is not { } device || SelectedSegments.Count == 0)
+        {
+            return;
+        }
+
+        var selected = SelectedSegments.ToHashSet();
+        if (device.Model.SegmentRegions.RemoveAll(m => m is null || selected.Contains(m.SegmentIndex)) == 0)
+        {
+            return;
+        }
+
+        _lastEdgePreset = null;
+        OnPropertyChanged(nameof(HasCustomRegions));
+        UpdateSummary();
+        SyncRegionSlidersFromSelection();
+        _main.NotifyDeviceChanged(device);
+    }
+
+    /// <summary>The selected segments in the order they sit along the spread axis on the light's drawing.</summary>
+    private List<int> OrderAlong(IReadOnlyList<int> sorted, bool horizontal)
+    {
+        if (DeviceLayout is not { } layout || sorted.Count < 2)
+        {
+            return [.. sorted];
+        }
+
+        var centre = new Dictionary<int, double>(layout.Nodes.Count);
+        foreach (var node in layout.Nodes)
+        {
+            centre[node.VisualIndex] = horizontal
+                ? node.Bounds.X + (node.Bounds.W * 0.5)
+                : node.Bounds.Y + (node.Bounds.H * 0.5);
+        }
+
+        // Segments level with each other keep their number order.
+        return sorted
+            .OrderBy(i => centre.TryGetValue(i, out var c) ? Math.Round(c, 4) : double.MaxValue)
+            .ThenBy(i => i)
+            .ToList();
+    }
+
+    private static RectN FitInside(RectN area)
+    {
+        var w = Math.Clamp(double.IsFinite(area.W) ? area.W : 0.01, 0.01, 1.0);
+        var h = Math.Clamp(double.IsFinite(area.H) ? area.H : 0.01, 0.01, 1.0);
+        var x = Math.Clamp(double.IsFinite(area.X) ? area.X : 0, 0, 1.0 - w);
+        var y = Math.Clamp(double.IsFinite(area.Y) ? area.Y : 0, 0, 1.0 - h);
+        return new RectN(x, y, w, h);
+    }
+
+    /// <summary>Everything that depends on the selection: the merge buttons and what the real light shows.</summary>
+    private void NotifySelectionTools()
+    {
+        OnPropertyChanged(nameof(CanMergeSelection));
+        OnPropertyChanged(nameof(CanSplitSelection));
+        RequestSelectionLight();
+    }
+}

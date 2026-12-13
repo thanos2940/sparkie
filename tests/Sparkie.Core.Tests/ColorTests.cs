@@ -414,7 +414,8 @@ public class RelativeBrightnessTests
                 Assert.True(boosted.Max > input.Max, $"Expected {input} to brighten at rb={rb}, got {boosted}");
                 if (input.Max <= 80)
                 {
-                    Assert.True(boosted.Max >= (int)(input.Max * 1.7), $"Expected strong dim lift for {input} at rb={rb}, got {boosted}");
+                    var minFactor = rb >= 0.99f ? 1.7 : 1.4;
+                    Assert.True(boosted.Max >= (int)(input.Max * minFactor), $"Expected strong dim lift for {input} at rb={rb}, got {boosted}");
                 }
 
                 // Hue ratios (R:G and G:B) must remain proportional within 8-bit quantization tolerance.
@@ -427,7 +428,7 @@ public class RelativeBrightnessTests
             }
         }
 
-        // Verify substantial real-world lift under Sparkie's default colour curve (Sat=1.25, Gamma=1.2, BlackThreshold=10).
+        // Verify filmic real-world lift under Sparkie's default colour curve (Sat=1.25, Gamma=1.2, BlackThreshold=10).
         var baseline = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 0.0f };
         var medium = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 0.5f };
         var full = new ColorSettings { SmoothingMs = 0, RelativeBrightness = 1.0f };
@@ -440,13 +441,13 @@ public class RelativeBrightnessTests
         new ColorProcessor().Process(moody, medOut, medium, DeviceColorAdjust.Neutral, 0.033);
         new ColorProcessor().Process(moody, fullOut, full, DeviceColorAdjust.Neutral, 0.033);
 
-        Assert.InRange(baseOut[0].R, 28, 32);
-        Assert.InRange(medOut[0].R, 105, 120);
-        Assert.InRange(fullOut[0].R, 185, 205);
+        Assert.InRange(baseOut[0].R, 28, 34);
+        Assert.InRange(medOut[0].R, 52, 75);
+        Assert.InRange(fullOut[0].R, 80, 112);
 
-        Assert.InRange(baseOut[1].R, 65, 71);
-        Assert.InRange(medOut[1].R, 135, 150);
-        Assert.InRange(fullOut[1].R, 208, 224);
+        Assert.InRange(baseOut[1].R, 64, 74);
+        Assert.InRange(medOut[1].R, 100, 128);
+        Assert.InRange(fullOut[1].R, 142, 175);
     }
 
     [Fact]
@@ -470,7 +471,7 @@ public class RelativeBrightnessTests
         Assert.Equal(Rgb.Black, darkOut[0]);
         Assert.Equal(Rgb.Black, darkOut[1]); // Below BlackThreshold=10 stays completely off.
         Assert.InRange(darkOut[2].Max, 0, 5); // Near-threshold noise does not pop to bright output.
-        Assert.InRange(darkOut[3].Max, 5, 25); // Dark fade lifts gently instead of jumping.
+        Assert.InRange(darkOut[3].Max, 1, 15); // Dark fade lifts gently instead of jumping.
     }
 
     [Fact]
@@ -544,7 +545,7 @@ public class RelativeBrightnessTests
         capped.RelativeBrightness = 1.0f;
         var capOut = new Rgb[2];
         new ColorProcessor().Process([new Rgb(80, 50, 30), Rgb.White], capOut, capped, DeviceColorAdjust.Neutral, 0.033);
-        Assert.InRange(capOut[0].Max, 100, 128);
+        Assert.InRange(capOut[0].Max, 65, 95);
         Assert.Equal(new Rgb(128, 128, 128), capOut[1]);
 
         // White-balance gain calibration on a full-brightness primary is NOT undone by RelativeBrightness.
@@ -554,14 +555,14 @@ public class RelativeBrightnessTests
         var wbOut = new Rgb[2];
         new ColorProcessor().Process([new Rgb(0, 0, 255), new Rgb(0, 0, 80)], wbOut, fullBoost, blueGainAdjust, 0.033);
         Assert.Equal(new Rgb(0, 0, 128), wbOut[0]);
-        Assert.InRange(wbOut[1].B, 85, 115); // Dim blue boosted proportionally (~95) without breaking BlueGain.
+        Assert.InRange(wbOut[1].B, 65, 90); // Dim blue boosted proportionally without breaking BlueGain.
 
         // Warm Kelvin white balance stays warm when lifting dim grey.
         var warmSettings = CreateNeutral();
         warmSettings.RelativeBrightness = 0.75f;
         var warmOut = new Rgb[1];
         new ColorProcessor().Process([new Rgb(80, 80, 80)], warmOut, warmSettings, new DeviceColorAdjust(1, 1, 1, 1, 3500, 1.0f), 0.033);
-        Assert.True(warmOut[0].R > 150);
+        Assert.True(warmOut[0].R > 125);
         Assert.True(warmOut[0].R > warmOut[0].G && warmOut[0].G > warmOut[0].B);
     }
 
@@ -598,5 +599,214 @@ public class RelativeBrightnessTests
         new ColorProcessor().Process([probe], outCombined, sHalf, new DeviceColorAdjust(1, 1, 1, 1, 6500, 1.0f, 0.5f), 0.033);
         new ColorProcessor().Process([probe], outGlobalOnly, sThreeQuarter, DeviceColorAdjust.Neutral, 0.033);
         Assert.Equal(outGlobalOnly[0], outCombined[0]);
+    }
+}
+
+public class ReactionSpeedScaleTests
+{
+    [Fact]
+    public void ReactionSpeed_MapsEndpointsDefaultAndRoundTrips()
+    {
+        Assert.Equal(0, ReactionSpeedScale.ToSmoothingMs(100));
+        Assert.Equal(500, ReactionSpeedScale.ToSmoothingMs(0));
+        Assert.Equal(0, ReactionSpeedScale.ToSmoothingMs(150));
+        Assert.Equal(500, ReactionSpeedScale.ToSmoothingMs(-20));
+
+        // The 90 ms default reads as "Balanced".
+        var fromDefault = ReactionSpeedScale.FromSmoothingMs(new ColorSettings().SmoothingMs);
+        Assert.InRange(fromDefault, 55, 60);
+        Assert.Equal("Balanced", ReactionSpeedScale.Describe(fromDefault));
+
+        var previous = double.PositiveInfinity;
+        for (var s = 0; s <= 100; s += 5)
+        {
+            var ms = ReactionSpeedScale.ToSmoothingMs(s);
+            Assert.True(ms < previous, $"smoothing must fall as speed rises (speed {s}: {ms} ms)");
+            previous = ms;
+        }
+
+        for (var s = 0; s < 100; s++)
+        {
+            Assert.True(Math.Abs(ReactionSpeedScale.FromSmoothingMs(ReactionSpeedScale.ToSmoothingMs(s)) - s) < 0.5, $"round trip at {s}");
+        }
+
+        Assert.Equal(0, ReactionSpeedScale.FromSmoothingMs(2000));
+        Assert.Equal(100, ReactionSpeedScale.FromSmoothingMs(0));
+        Assert.Equal(100, ReactionSpeedScale.FromSmoothingMs(double.NaN));
+        Assert.Equal(100, ReactionSpeedScale.FromSmoothingMs(-5));
+        Assert.Equal(0, ReactionSpeedScale.ToSmoothingMs(double.NaN));
+
+        Assert.Equal("Calm", ReactionSpeedScale.Describe(0));
+        Assert.Equal("Calm", ReactionSpeedScale.Describe(29.9));
+        Assert.Equal("Balanced", ReactionSpeedScale.Describe(30));
+        Assert.Equal("Fast", ReactionSpeedScale.Describe(65));
+        Assert.Equal("Instant", ReactionSpeedScale.Describe(90));
+        Assert.Equal("Instant", ReactionSpeedScale.Describe(100));
+    }
+
+    [Fact]
+    public void IdentifyPattern_BlinksWholeLightWhite_AndIsTheLastPattern()
+    {
+        Assert.Equal(TestPattern.Identify, Enum.GetValues<TestPattern>().Max());
+
+        var segments = new Rgb[5];
+        TestPatterns.Fill(TestPattern.Identify, segments, 0);
+        Assert.All(segments, c => Assert.Equal(Rgb.White, c));
+
+        TestPatterns.Fill(TestPattern.Identify, segments, 0.3);
+        Assert.All(segments, c => Assert.Equal(Rgb.Black, c));
+
+        TestPatterns.Fill(TestPattern.Identify, segments, 0.55);
+        Assert.All(segments, c => Assert.Equal(Rgb.White, c));
+    }
+}
+
+public class ColorScienceUpgradeTests
+{
+    [Fact]
+    public void OkLab_ToSrgb_ProjectsOutOfGamutAtConstantHueAndCleanEndpoints()
+    {
+        Assert.Equal(Vector3.Zero, OkLab.ToSrgb(new Vector3(0f, 0.3f, -0.2f)));
+        Assert.Equal(Vector3.Zero, OkLab.ToSrgb(new Vector3(-0.1f, 0.1f, 0.1f)));
+        Assert.Equal(Vector3.One, OkLab.ToSrgb(new Vector3(1f, 0.3f, -0.2f)));
+        Assert.Equal(Vector3.One, OkLab.ToSrgb(new Vector3(1.2f, 0.1f, 0.1f)));
+
+        // Oversaturated orange-red: projection must stay in [0, 1] and preserve OKLab hue angle atan2(b, a).
+        var oversat = new Vector3(0.65f, 0.35f, 0.25f);
+        var srgb = OkLab.ToSrgb(oversat);
+        Assert.InRange(srgb.X, 0f, 1f);
+        Assert.InRange(srgb.Y, 0f, 1f);
+        Assert.InRange(srgb.Z, 0f, 1f);
+
+        var projectedLab = OkLab.FromSrgb(srgb);
+        var expectedHue = MathF.Atan2(oversat.Z, oversat.Y);
+        var actualHue = MathF.Atan2(projectedLab.Z, projectedLab.Y);
+        Assert.InRange(MathF.Abs(actualHue - expectedHue), 0f, 0.01f);
+        Assert.InRange(MathF.Abs(projectedLab.X - oversat.X), 0f, 0.01f);
+    }
+
+    [Fact]
+    public void CriticallyDampedBlend_PerAxisOmega_StepsEachAxisIndependently()
+    {
+        var state = Vector3.Zero;
+        var vel = Vector3.Zero;
+        var target = new Vector3(1f, 1f, 1f);
+        var omega = new Vector3(4f, 10f, 20f);
+
+        CriticallyDampedBlend.Step(ref state, ref vel, target, 0.05f, omega, clampToUnit: false);
+
+        Assert.True(state.X < state.Y && state.Y < state.Z, $"Expected X < Y < Z, got {state}");
+        Assert.InRange(state.X, 0.01f, 0.99f);
+        Assert.InRange(state.Z, state.Y, 1.0f);
+    }
+
+    [Fact]
+    public void WhiteBalance_IsInvariantAcrossGammaChanges()
+    {
+        var wbLinear = ColorTemperature.ToLinearGains(3500);
+        var midGrey = new Rgb(128, 128, 128);
+
+        var c1 = ColorProcessor.Correct(midGrey, 0, 1.0f, 1.0f, wbLinear, 0f);
+        var c2 = ColorProcessor.Correct(midGrey, 0, 1.0f, 2.2f, wbLinear, 0f);
+
+        // Linear RGB channel ratios of a calibrated grey must match the white-balance gains regardless of Gamma.
+        var lin1 = new Vector3((float)Srgb.ToLinearUnit(c1.X), (float)Srgb.ToLinearUnit(c1.Y), (float)Srgb.ToLinearUnit(c1.Z));
+        var lin2 = new Vector3((float)Srgb.ToLinearUnit(c2.X), (float)Srgb.ToLinearUnit(c2.Y), (float)Srgb.ToLinearUnit(c2.Z));
+
+        Assert.Equal(wbLinear.Y / wbLinear.X, lin1.Y / lin1.X, 3);
+        Assert.Equal(wbLinear.Z / wbLinear.X, lin1.Z / lin1.X, 3);
+        Assert.Equal(lin1.Y / lin1.X, lin2.Y / lin2.X, 3);
+        Assert.Equal(lin1.Z / lin1.X, lin2.Z / lin2.X, 3);
+    }
+
+    [Fact]
+    public void ProcessLinear_PreservesSub8BitPrecisionAndDithersDarkGradients()
+    {
+        var settings = new ColorSettings
+        {
+            Saturation = 1.0,
+            Gamma = 1.0,
+            Brightness = 1.0,
+            BlackThreshold = 0,
+            SmoothingMs = 0,
+        };
+
+        var input = new Vector3[24];
+        for (var i = 0; i < input.Length; i++)
+        {
+            // Constant fractional dim level (~1.48/255 sRGB) plus pure black at index 0.
+            input[i] = i == 0 ? Vector3.Zero : new Vector3(0.00045f);
+        }
+
+        var undithered = new Rgb[24];
+        var dithered = new Rgb[24];
+        new ColorProcessor().ProcessLinear(input, undithered, settings, DeviceColorAdjust.Neutral, 0.033, spatialDither: false);
+        new ColorProcessor().ProcessLinear(input, dithered, settings, DeviceColorAdjust.Neutral, 0.033, spatialDither: true);
+
+        Assert.Equal(Rgb.Black, dithered[0]);
+        Assert.Contains(dithered, c => c.R == 1);
+        Assert.Contains(dithered, c => c.R == 2);
+        // Dithering breaks up flat quantized steps by diffusing sub-step error across neighbors.
+        Assert.NotEqual(undithered, dithered);
+    }
+
+    [Fact]
+    public void SpatialBlend_SmoothsNeighborsInOkLabWithoutChangingUniformColors()
+    {
+        var uniform = new Vector3[] { new(0.4f, 0.2f, 0.1f), new(0.4f, 0.2f, 0.1f), new(0.4f, 0.2f, 0.1f) };
+        var expected = uniform.ToArray();
+        ColorProcessor.SpatialBlend(uniform, 0, uniform.Length, 1.0f);
+        for (var i = 0; i < uniform.Length; i++)
+        {
+            Assert.True(Vector3.Distance(expected[i], uniform[i]) < 1e-4f);
+        }
+
+        // An isolated bright impulse in the middle spreads gently to its neighbors.
+        var spike = new Vector3[] { Vector3.Zero, Vector3.One, Vector3.Zero };
+        ColorProcessor.SpatialBlend(spike, 0, spike.Length, 1.0f);
+        Assert.True(spike[0].X > 0f && spike[2].X > 0f);
+        Assert.True(spike[1].X < 1f && spike[1].X > spike[0].X);
+    }
+
+    [Fact]
+    public void ColorSettings_NewPropertiesHaveExpectedDefaultsAndClone()
+    {
+        var defaults = new ColorSettings();
+        Assert.Equal(0.35f, defaults.ChromaWeight);
+        Assert.Equal(0.25f, defaults.SpatialBlend);
+        Assert.Equal(0.02f, defaults.EdgeInset);
+        Assert.True(defaults.EyeComfortDamping);
+
+        defaults.ChromaWeight = 0.8f;
+        defaults.SpatialBlend = 0.5f;
+        defaults.EdgeInset = 0.05f;
+        defaults.EyeComfortDamping = false;
+        var clone = defaults.Clone();
+        Assert.Equal(0.8f, clone.ChromaWeight);
+        Assert.Equal(0.5f, clone.SpatialBlend);
+        Assert.Equal(0.05f, clone.EdgeInset);
+        Assert.False(clone.EyeComfortDamping);
+    }
+
+    [Fact]
+    public void SyncPresets_ApplyAndDetectAllPresetsAndCustom()
+    {
+        Assert.Equal(4, SyncPresets.All.Count);
+
+        foreach (var preset in SyncPresets.All)
+        {
+            var settings = new ColorSettings();
+            SyncPresets.Apply(settings, preset.Kind);
+            Assert.Equal(preset.Kind, SyncPresets.Detect(settings));
+        }
+
+        var custom = new ColorSettings();
+        SyncPresets.Apply(custom, SyncPresetKind.Movie);
+        custom.Saturation = 1.99;
+        Assert.Equal(SyncPresetKind.Custom, SyncPresets.Detect(custom));
+
+        // Applying Custom is a no-op.
+        SyncPresets.Apply(custom, SyncPresetKind.Custom);
+        Assert.Equal(1.99, custom.Saturation);
     }
 }

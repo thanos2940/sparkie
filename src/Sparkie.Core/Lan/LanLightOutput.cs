@@ -165,7 +165,7 @@ public sealed class LanLightOutput : LightOutputBase
                 var maxFps = mode == LanStreamMode.ColorWc ? Math.Min(device.MaxFps, 15) : device.MaxFps;
                 var minInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(maxFps, 1, 120));
                 var sinceLast = Clock.Elapsed - lastSendTime;
-                if (sinceLast < minInterval)
+                if (!(got && sinceLast >= minInterval) && sinceLast < minInterval)
                 {
                     await Task.Delay(minInterval - sinceLast, ct).ConfigureAwait(false);
                 }
@@ -295,7 +295,9 @@ public sealed class LanLightOutput : LightOutputBase
                 else if (mode == LanStreamMode.ColorWc)
                 {
                     var color = Average(frame);
-                    if (fresh && lastSent.Length == 1 && lastSent[0].DistanceTo(color) <= 2 && now - lastSendTime < keepAlive)
+                    if (fresh && lastSent.Length == 1 &&
+                        (color == lastSent[0] || (color.Max > 30 && lastSent[0].DistanceTo(color) <= 1)) &&
+                        now - lastSendTime < keepAlive)
                     {
                         continue;
                     }
@@ -338,7 +340,7 @@ public sealed class LanLightOutput : LightOutputBase
                     CountPackets(count);
                 }
 
-                lastSendTime = now;
+                lastSendTime = Clock.Elapsed;
                 CountFrame();
             }
         }

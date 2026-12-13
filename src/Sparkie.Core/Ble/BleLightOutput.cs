@@ -44,8 +44,20 @@ public sealed class BleLightOutput : LightOutputBase
 
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(3);
 
+    /// <summary>Readback pages asked for at most: 36 slots, past the 32 segments a segment mask can address.</summary>
+    private const int MaxReadbackPages = 9;
+
+    /// <summary>Keep-alives sent without a single reply before Sparkie decides the light ignores its commands.</summary>
+    private const int SilentKeepAliveLimit = 3;
+
+    /// <summary>Why a light that connects but never replies keeps dropping (it ignores every command, even keep-alives).</summary>
+    public const string NoReplyMessage =
+        "The light connects but never answers Sparkie, not even its keep-alive, so it drops the link. " +
+        "This light doesn't accept Bluetooth control from this PC: if it has Wi-Fi, turn on LAN Control in Govee Home and connect it over Wi-Fi.";
+
     private readonly IBleLinkFactory _links;
     private readonly SemaphoreSlim? _connectGate;
+    private TaskCompletionSource<int?>? _segmentCountRequest;
 
     /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
     public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
@@ -74,6 +86,31 @@ public sealed class BleLightOutput : LightOutputBase
     internal TimeSpan EchoFenceMaxWait { get; init; } = DefaultEchoFenceMaxWait;
 
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>How long to wait for each readback page before giving up.</summary>
+    internal TimeSpan ReadbackReplyTimeout { get; init; } = TimeSpan.FromMilliseconds(800);
+
+    /// <summary>
+    /// Asks the connected light how many segments it has, from its segment readback (AA A5 pages; see
+    /// <see cref="GoveeBle.TryCountSegments"/>). Waits for the connection; null when the light doesn't answer in time.
+    /// </summary>
+    public async Task<int?> ReadSegmentCountAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        var request = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Exchange(ref _segmentCountRequest, request)?.TrySetResult(null);
+        try
+        {
+            return await request.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _segmentCountRequest, null, request);
+        }
+    }
 
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
@@ -122,6 +159,7 @@ public sealed class BleLightOutput : LightOutputBase
             var drainTriggered = false;
             var adaptivePpsFactor = 1.0;
             var echoSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var replies = new ReplyTracker();
 
             double ReadAdaptivePpsFactor()
             {
@@ -133,6 +171,13 @@ public sealed class BleLightOutput : LightOutputBase
 
             void OnStreamingNotification(byte[] data)
             {
+                replies.Any = true;
+                if (replies.Readback is { } readback && Decode(data, session) is { } plain && GoveeBle.IsSegmentReadback(plain))
+                {
+                    readback.TrySetResult(plain);
+                    return;
+                }
+
                 if (!IsKeepAliveEcho(data, session))
                 {
                     return;
@@ -255,6 +300,44 @@ public sealed class BleLightOutput : LightOutputBase
                 await Write(frame).ConfigureAwait(false);
             }
 
+            // Reads the segment count page by page, between colour frames.
+            async Task<int?> QuerySegmentCountAsync()
+            {
+                var pages = new List<byte[]>(MaxReadbackPages);
+                try
+                {
+                    for (var page = 1; page <= MaxReadbackPages; page++)
+                    {
+                        var reply = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        replies.Readback = reply;
+                        await WritePaced(GoveeBle.SegmentReadbackQuery(page)).ConfigureAwait(false);
+                        var answer = await reply.Task.WaitAsync(ReadbackReplyTimeout, sessionCts.Token).ConfigureAwait(false);
+                        if (answer[2] != page)
+                        {
+                            return null;
+                        }
+
+                        pages.Add(answer);
+                        if (GoveeBle.TryCountSegments(pages, out var count))
+                        {
+                            Log.Info(Source, $"The light reports {count} segments.");
+                            return count;
+                        }
+                    }
+
+                    return null;
+                }
+                catch (TimeoutException)
+                {
+                    Log.Debug(Source, "The light didn't answer the segment readback.");
+                    return null;
+                }
+                finally
+                {
+                    replies.Readback = null;
+                }
+            }
+
             try
             {
                 if (Device.TurnOnWhenSyncStarts)
@@ -297,6 +380,12 @@ public sealed class BleLightOutput : LightOutputBase
 
                         // One write per slot.
                         await DelayUntilAsync(nextSlot, sessionStart, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
+                        if (Interlocked.Exchange(ref _segmentCountRequest, null) is { } countRequest)
+                        {
+                            countRequest.TrySetResult(await QuerySegmentCountAsync().ConfigureAwait(false));
+                            continue;
+                        }
+
                         var now = Now();
 
                         // Govee BLE firmware drops connections after ~10-55 s without periodic AA 01 keep-alives,
@@ -319,6 +408,10 @@ public sealed class BleLightOutput : LightOutputBase
                             }
 
                             await Write(GoveeBle.KeepAlive()).ConfigureAwait(false);
+                            if (!replies.Any && ++replies.SilentKeepAlives == SilentKeepAliveLimit)
+                            {
+                                Log.Warn(Source, "The light hasn't answered any command yet (not even keep-alives); it may not accept Bluetooth control from this PC.");
+                            }
                             var sentAt = Now();
                             lastKeepAlive = sentAt;
                             lastWrite = sentAt;
@@ -395,7 +488,11 @@ public sealed class BleLightOutput : LightOutputBase
                                     var segments = device.EffectiveSegmentCount;
                                     if (scheduler is null || scheduler.SegmentCount != segments)
                                     {
-                                        scheduler = new SegmentScheduler(segments);
+                                        scheduler = new SegmentScheduler(segments)
+                                        {
+                                            UsePerceptualDistance = true,
+                                            UseLinearMean = true,
+                                        };
                                     }
 
                                     ApplyCongestionTolerance(scheduler, ReadAdaptivePpsFactor());
@@ -408,7 +505,13 @@ public sealed class BleLightOutput : LightOutputBase
 
                                 case BleStreamMode.SingleColor:
                                 case BleStreamMode.SingleColorAlt:
-                                    scheduler ??= new SegmentScheduler(1) { RefreshSeconds = SingleColorRefresh.TotalSeconds };
+                                    scheduler ??= new SegmentScheduler(1)
+                                    {
+                                        ChangeThreshold = 1,
+                                        RefreshSeconds = SingleColorRefresh.TotalSeconds,
+                                        UsePerceptualDistance = true,
+                                        UseLinearMean = true,
+                                    };
                                     single[0] = Average(frame);
                                     if (scheduler.Plan(single, 1, now.TotalSeconds, updates) == 1)
                                     {
@@ -523,6 +626,10 @@ public sealed class BleLightOutput : LightOutputBase
                     }
                 }
             }
+            catch (IOException) when (!ct.IsCancellationRequested && !replies.Any && replies.SilentKeepAlives >= SilentKeepAliveLimit)
+            {
+                throw new IOException(NoReplyMessage);
+            }
             finally
             {
                 timeoutCts.Dispose();
@@ -566,6 +673,53 @@ public sealed class BleLightOutput : LightOutputBase
         }
 
         return TimeSpan.FromSeconds(1.0 / Math.Clamp(pps, 1.0, 200.0));
+    }
+
+    /// <summary>The plain frame of a notification (decrypted on an encrypted session); null when it can't be read.</summary>
+    private static byte[]? Decode(byte[] data, GoveeBleSession? session)
+    {
+        if (data is null || data.Length < 2)
+        {
+            return null;
+        }
+
+        if (session is null)
+        {
+            return data;
+        }
+
+        try
+        {
+            return session.Open(data);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>What the light has answered during one session (written by the notification thread).</summary>
+    private sealed class ReplyTracker
+    {
+        private volatile bool _any;
+        private volatile TaskCompletionSource<byte[]>? _readback;
+
+        /// <summary>The light has sent at least one notification.</summary>
+        public bool Any
+        {
+            get => _any;
+            set => _any = value;
+        }
+
+        /// <summary>Keep-alives sent before the first reply.</summary>
+        public int SilentKeepAlives { get; set; }
+
+        /// <summary>Completed with the next segment readback page while one is awaited.</summary>
+        public TaskCompletionSource<byte[]>? Readback
+        {
+            get => _readback;
+            set => _readback = value;
+        }
     }
 
     private static bool IsKeepAliveEcho(byte[] data, GoveeBleSession? session)

@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using Sparkie.Core.Ble;
+using Sparkie.Core.Protocol;
+using Sparkie.Core.Tests.Fakes;
 
 namespace Sparkie.App.Tests.Fakes;
 
@@ -8,6 +11,12 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
     public List<BleAdvertisement> Advertisements { get; } = [];
 
     public int Writes;
+
+    /// <summary>Every light answers segment readback (AA A5) with this many segments; null leaves it unanswered.</summary>
+    public int? SegmentReadbackCount { get; set; }
+
+    /// <summary>Plain frames written to any light, in order.</summary>
+    public ConcurrentQueue<byte[]> Frames { get; } = new();
 
     public IBleLinkFactory Links => this;
 
@@ -55,12 +64,18 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
         public Task WriteAsync(byte[] data, CancellationToken ct)
         {
             Interlocked.Increment(ref owner.Writes);
+            owner.Frames.Enqueue(data);
+            if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && owner.SegmentReadbackCount is int count)
+            {
+                var page = FakeReadback.Page(data[2], count);
+                _ = Task.Run(() => Notification?.Invoke(page));
+            }
+
             return Task.CompletedTask;
         }
 
         public ValueTask DisposeAsync()
         {
-            _ = Notification;
             _ = Disconnected;
             return ValueTask.CompletedTask;
         }

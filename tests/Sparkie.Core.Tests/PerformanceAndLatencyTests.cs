@@ -578,7 +578,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0 };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, ChromaWeight = 0f, SpatialBlend = 0f, EdgeInset = 0f };
         config.Devices.Add(device);
 
         var capture = new StaticSplitProvider();
@@ -731,7 +731,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0 };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, ChromaWeight = 0f, SpatialBlend = 0f, EdgeInset = 0f };
         config.Devices.Add(device);
 
         await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
@@ -740,6 +740,197 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         // Left half Red (255,0,0) + Right half Blue (0,0,255) averaged in linear light = (188, 0, 188).
         var expected = GoveeBle.ManualColor(new Rgb(188, 0, 188), GoveeBle.ModeManualAlt);
         Assert.True(SpinWait.SpinUntil(() => link.Frames.Any(f => f.SequenceEqual(expected)), 5000));
+        await engine.StopAsync();
+        await Task.Delay(20, ct);
+    }
+
+    [Fact]
+    public async Task SyncEngine_AllMode_EverySegmentShowsWholeScreenAverage_AndSwitchesLiveWithoutReconnect()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var light = new FakeGoveeLanDevice(replyPort, "H6054");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+
+        var device = new DeviceConfig
+        {
+            Id = "all-mode-lan",
+            Name = "Flow Pro",
+            Sku = "H6054",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 4,
+            LanMode = LanStreamMode.Razer,
+            RazerStartDelayMs = 0,
+            // Segment 0 samples the red left half, segment 1 the blue right half; segments 2 and 3 sample nothing.
+            SegmentRegions =
+            [
+                new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0, 0, 0.5, 1) },
+                new SegmentRegionMapping { SegmentIndex = 1, Area = new RectN(0.5, 0, 0.5, 1) },
+            ],
+        };
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
+        config.Devices.Add(device);
+
+        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        // Red left half + blue right half averaged in linear light (as SingleChannelMultiZone pins it).
+        Rgb average = new(188, 0, 188), red = new(255, 0, 0), blue = new(0, 0, 255);
+        Rgb[] allFrame = [average, average, average, average];
+        Rgb[] partFrame = [red, blue, Rgb.Black, Rgb.Black];
+
+        await light.WaitForRazerFrameAsync(f => f.SequenceEqual(allFrame), TimeSpan.FromSeconds(5));
+
+        light.RazerFrames.Clear();
+        config.Color.SyncMode = SyncMode.Part;
+        engine.UpdateConfig(config);
+        await light.WaitForRazerFrameAsync(f => f.SequenceEqual(partFrame), TimeSpan.FromSeconds(5));
+
+        light.RazerFrames.Clear();
+        config.Color.SyncMode = SyncMode.All;
+        engine.UpdateConfig(config);
+        await light.WaitForRazerFrameAsync(f => f.SequenceEqual(allFrame), TimeSpan.FromSeconds(5));
+
+        // A mode switch is a colour setting: the light keeps its stream (switched on once, the command is sent three
+        // times) and is never switched off or re-armed.
+        Assert.Equal(3, Volatile.Read(ref light.RazerEnables));
+        Assert.Equal(0, Volatile.Read(ref light.RazerDisables));
+
+        await engine.StopAsync();
+        await Task.Delay(20, ct);
+    }
+
+    [Fact]
+    public async Task SyncEngine_AllMode_BleSegments_RepaintsWithOneFullMaskPacket()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var link = new FakeBleLink();
+        var platform = new DelegatePlatform((_, _) => link);
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+
+        var device = new DeviceConfig
+        {
+            Id = "all-mode-ble",
+            Name = "Strip",
+            Sku = "H6054",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:20:00:03",
+            SegmentCount = 4,
+            BleMode = BleStreamMode.Segments,
+            BlePacketsPerSecond = 60,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Top }],
+            Calibration = new SegmentCalibration { Reversed = true },
+        };
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
+        config.Devices.Add(device);
+
+        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        var average = new Rgb(188, 0, 188);
+        var expected = GoveeBle.SegmentColor(average, 0b1111);
+        Assert.True(SpinWait.SpinUntil(() => link.Frames.Any(f => f.SequenceEqual(expected)), 5000));
+
+        await engine.StopAsync();
+        await Task.Delay(20, ct);
+
+        // Every repaint is one packet for the whole light: no segment-colour packet ever carries a partial mask, so
+        // the average is never sent segment by segment.
+        var segmentFrames = link.Frames
+            .Where(f => f.Length == expected.Length && f[0] == 0x33 && f[1] == 0x05 && f[2] == 0x15 && f[3] == 0x01)
+            .ToList();
+        Assert.NotEmpty(segmentFrames);
+        Assert.All(segmentFrames, f => Assert.Equal(0b1111u, BitConverter.ToUInt32(f, 12)));
+        for (var mask = 1u; mask < 0b1111u; mask++)
+        {
+            var partial = GoveeBle.SegmentColor(average, mask);
+            Assert.DoesNotContain(segmentFrames, f => f.SequenceEqual(partial));
+        }
+    }
+
+    [Fact]
+    public async Task SyncEngine_AllMode_SingleColorBle_SendsWholeScreenAverage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var link = new FakeBleLink();
+        var platform = new DelegatePlatform((_, _) => link);
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+
+        var device = new DeviceConfig
+        {
+            Id = "all-mode-bulb",
+            Name = "Bulb",
+            Sku = "H6008",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:20:00:04",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            BlePacketsPerSecond = 60,
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+            // In Part mode this bulb would only see the red left half.
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.Custom, CustomArea = new RectN(0, 0, 0.5, 1) }],
+        };
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
+        config.Devices.Add(device);
+
+        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        var expected = GoveeBle.ManualColor(new Rgb(188, 0, 188), GoveeBle.ModeManualAlt);
+        Assert.True(SpinWait.SpinUntil(() => link.Frames.Any(f => f.SequenceEqual(expected)), 5000));
+        foreach (var red in new[] { new Rgb(254, 0, 0), new Rgb(255, 0, 0) })
+        {
+            var redFrame = GoveeBle.ManualColor(red, GoveeBle.ModeManualAlt);
+            Assert.DoesNotContain(link.Frames, f => f.SequenceEqual(redFrame));
+        }
+
+        await engine.StopAsync();
+        await Task.Delay(20, ct);
+    }
+
+    [Fact]
+    public async Task SyncEngine_AllMode_PublishesScreenAverage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Color = new ColorSettings { SyncMode = SyncMode.All };
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, null, NullLog.Instance), NullLog.Instance);
+        Rgb? published = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.ScreenAverage is Rgb average)
+            {
+                published = average;
+            }
+        };
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => published is not null, 5000));
+        Assert.Equal(new Rgb(188, 0, 188), published);
+
         await engine.StopAsync();
         await Task.Delay(20, ct);
     }

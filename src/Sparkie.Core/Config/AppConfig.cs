@@ -5,6 +5,7 @@ using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Config;
 
@@ -16,6 +17,8 @@ public sealed class AppConfig
 
     public ColorSettings Color { get; set; } = new();
 
+    public LightingSettings Lighting { get; set; } = new();
+
     public List<DeviceConfig> Devices { get; set; } = [];
 
     /// <summary>Extra addresses to send discovery to directly (lights on another subnet or VLAN).</summary>
@@ -26,6 +29,8 @@ public sealed class AppConfig
     public bool StartMinimized { get; set; }
 
     public bool MinimizeToTray { get; set; } = true;
+
+    public bool CheckForUpdatesOnLaunch { get; set; } = true;
 
     /// <summary>
     /// Names from the Govee Home app, as last read with an API key (the key itself is never saved). They name lights
@@ -116,6 +121,32 @@ public static class ConfigStore
         config.Color.MinBrightness = float.IsFinite(config.Color.MinBrightness) ? Math.Clamp(config.Color.MinBrightness, 0f, 0.25f) : 0f;
         config.Color.RelativeBrightness = float.IsFinite(config.Color.RelativeBrightness) ? Math.Clamp(config.Color.RelativeBrightness, 0f, 1f) : 0f;
         config.Color.FastChangeThreshold = Math.Clamp(config.Color.FastChangeThreshold, 0, 255);
+        config.Color.ChromaWeight = float.IsFinite(config.Color.ChromaWeight) ? Math.Clamp(config.Color.ChromaWeight, 0f, 1f) : 0.35f;
+        config.Color.SpatialBlend = float.IsFinite(config.Color.SpatialBlend) ? Math.Clamp(config.Color.SpatialBlend, 0f, 1f) : 0.25f;
+        config.Color.EdgeInset = float.IsFinite(config.Color.EdgeInset) ? Math.Clamp(config.Color.EdgeInset, 0f, 0.10f) : 0.02f;
+        if (!Enum.IsDefined(config.Color.SyncMode))
+        {
+            config.Color.SyncMode = SyncMode.Part;
+        }
+
+        if (!Enum.IsDefined(config.Color.Transition))
+        {
+            config.Color.Transition = TransitionStyle.Responsive;
+        }
+
+        config.Color.BlendDeadband = float.IsFinite(config.Color.BlendDeadband)
+            ? Math.Clamp(config.Color.BlendDeadband, 0f, ColorSettings.MaxBlendDeadband)
+            : ColorSettings.DefaultBlendDeadband;
+
+        config.Lighting ??= new LightingSettings();
+        if (!Enum.IsDefined(config.Lighting.Mode))
+        {
+            config.Lighting.Mode = LightingMode.ScreenSync;
+        }
+
+        config.Lighting.Brightness = FiniteOr(config.Lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+        config.Lighting.SceneSpeed = FiniteOr(config.Lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
+        config.Lighting.SceneId = LightingScenes.Find(config.Lighting.SceneId).Id;
 
         config.Devices ??= [];
         config.Devices.RemoveAll(d => d is null);
@@ -129,6 +160,19 @@ public static class ConfigStore
             device.Runs.RemoveAll(r => r is null);
             device.Groups ??= [];
             device.Groups.RemoveAll(g => g is null);
+            foreach (var group in device.Groups)
+            {
+                group.NormalizeMembers();
+            }
+
+            if (device.CustomLayout is { } custom)
+            {
+                custom.Normalize();
+                if (custom.Nodes.Count == 0)
+                {
+                    device.CustomLayout = null;
+                }
+            }
             device.Name ??= "Govee light";
             device.Sku ??= string.Empty;
             device.Address ??= string.Empty;

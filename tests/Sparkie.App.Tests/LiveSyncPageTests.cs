@@ -1,0 +1,297 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.VisualTree;
+using Sparkie.App.Controls;
+using Sparkie.App.ViewModels;
+using Sparkie.Core.Config;
+using Sparkie.Core.Devices;
+using Xunit;
+
+namespace Sparkie.App.Tests;
+
+/// <summary>The redesigned shell rail and the Live sync page.</summary>
+public sealed class LiveSyncPageTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+
+    [AvaloniaFact]
+    public async Task Idle_live_sync_shows_plain_controls_and_hides_details_until_asked()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+
+        var texts = ui.VisibleTexts().ToList();
+        foreach (var expected in new[]
+                 {
+                     "Live sync", "Off — your lights are back to normal", "Sync off", "Details", "Sync settings", "Part", "All",
+                     "Reaction speed", "Balanced", "Brightness", "Relative brightness", "Saturation", "Smooth", "Instant",
+                     "Dim", "Full", "True to screen", "Lift dark scenes", "Muted", "Vivid", "More colour settings",
+                     "Live preview", "Sync is off", "Lights", "Manage lights", "Flow Plus bars", "TV backlight", "Desk lamp",
+                 })
+        {
+            Assert.Contains(expected, texts);
+        }
+
+        // Details are off by default, and there are no made-up delay numbers anywhere.
+        Assert.False(ui.Main.SyncPage.ShowDetails);
+        Assert.DoesNotContain("Turn sync on to see live details.", texts);
+        Assert.DoesNotContain(texts, t => t.Contains("delay", StringComparison.OrdinalIgnoreCase) || t.Contains("latency", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(texts, t => t.StartsWith(ui.Main.Devices[0].ModelName + " · ", StringComparison.Ordinal));
+
+        // The old Zones toggle, black-bar toggle and smoothing slider moved off this page (they stay in Settings).
+        Assert.DoesNotContain("Ignore black bars", texts);
+        Assert.DoesNotContain("Smoothing", texts);
+
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
+        Assert.False(preview.AllowRegionSelection);
+        Assert.True(preview.ShowZones);
+        Assert.False(preview.ShowAverageGlow);
+
+        var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Same(ui.Main.ToggleSyncCommand, power.Command);
+
+        ui.Main.SyncPage.ShowDetails = true;
+        UiHarness.Pump();
+        texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Turn sync on to see live details.", texts);
+        Assert.Contains($"{ui.Main.Devices[0].ModelName} · Wi-Fi · {ui.Main.Devices[0].StatusText}", texts);
+        ui.Screenshot("idle-sync-details");
+
+        // At the minimum window width the header, the two main cards and the light cards still fit side by side
+        // without overlapping or running off the window.
+        ui.Main.SyncPage.ShowDetails = false;
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        ui.Screenshot("idle-sync-narrow");
+        var settingsCard = WindowRect(ui.Window, ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Sync settings").GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card")));
+        var previewCard = WindowRect(ui.Window, preview.GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card")));
+        Assert.False(settingsCard.Intersects(previewCard), $"{settingsCard} overlaps {previewCard}");
+        Assert.True(previewCard.Right <= 1000, $"The preview card runs off the window: {previewCard}");
+        var powerRect = WindowRect(ui.Window, power);
+        var chipRect = WindowRect(ui.Window, ui.Window.GetVisualDescendants().OfType<ToggleButton>().Single(b => b.Classes.Contains("chip")));
+        Assert.False(powerRect.Intersects(chipRect));
+        Assert.True(powerRect.Right <= 1000, $"The power button runs off the window: {powerRect}");
+        foreach (var card in ui.Window.GetVisualDescendants().OfType<ToggleButton>().Where(b => b.Classes.Contains("lightCard")))
+        {
+            Assert.True(WindowRect(ui.Window, card).Right <= 1000, "A light card runs off the window.");
+        }
+
+        AssertNoBindingErrors(ui);
+    }
+
+    private static Rect WindowRect(Window window, Visual visual) =>
+        new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
+
+    [AvaloniaFact]
+    public async Task Clicking_a_light_card_toggles_whether_it_is_used_and_the_gear_opens_its_settings()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        var cards = ui.Window.GetVisualDescendants().OfType<ToggleButton>().Where(b => b.Classes.Contains("lightCard")).ToList();
+        Assert.Equal(3, cards.Count);
+        var bars = ui.Main.Devices[0];
+        Assert.True(bars.Enabled);
+        Assert.True(cards[0].IsChecked);
+
+        // A click on the card body (away from the gear) turns the light off for syncing and saves it.
+        Click(ui.Window, cards[0], new Point(24, cards[0].Bounds.Height - 12));
+        Assert.False(bars.Enabled);
+        Assert.False(cards[0].IsChecked);
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.False(saved.Devices[0].Enabled);
+
+        Click(ui.Window, cards[0], new Point(24, cards[0].Bounds.Height - 12));
+        Assert.True(bars.Enabled);
+
+        // Every card has its own gear, a sibling of the card: clicking it opens the light and does not toggle it.
+        var gears = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("cardIcon")).ToList();
+        Assert.Equal(3, gears.Count);
+        Assert.All(gears, g => Assert.Equal("Light settings", ToolTip.GetTip(g)));
+        Assert.Equal("Light settings for TV backlight", AutomationProperties.GetName(gears[1]));
+        Assert.DoesNotContain(gears[1].GetVisualAncestors(), a => a is ToggleButton);
+
+        var tv = ui.Main.Devices[1];
+        Click(ui.Window, gears[1], new Point(gears[1].Bounds.Width / 2, gears[1].Bounds.Height / 2));
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.Same(tv, ui.Main.LightsPage.SelectedDevice);
+        Assert.True(tv.Enabled);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task All_mode_swaps_the_zones_for_one_average_glow()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
+        var radios = ui.Window.GetVisualDescendants().OfType<RadioButton>().Where(r => r.Classes.Contains("segment")).ToList();
+        Assert.Equal(2, radios.Count);
+        Assert.True(radios[0].IsChecked);
+
+        ui.Main.SettingsPage.IsAllMode = true;
+        UiHarness.Pump();
+        Assert.False(preview.ShowZones);
+        Assert.True(preview.ShowAverageGlow);
+        Assert.True(radios[1].IsChecked);
+        Assert.False(radios[0].IsChecked);
+        Assert.Contains("Every light shows the screen's average colour.", ui.VisibleTexts());
+
+        // Picking Part on the page switches back and is saved.
+        radios[0].IsChecked = true;
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.IsPartMode);
+        Assert.True(preview.ShowZones);
+        Assert.False(preview.ShowAverageGlow);
+        Assert.Equal(Sparkie.Core.Color.SyncMode.Part, ui.Host.Config.Color.SyncMode);
+
+        // The glow follows the published screen average while syncing.
+        ui.Main.SettingsPage.IsAllMode = true;
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => preview.AverageGlowColor is not null, Timeout), "The preview never got the screen average.");
+        Assert.Equal(ui.Main.Preview.ScreenAverage, preview.AverageGlowColor);
+        Assert.DoesNotContain("Sync is off", ui.VisibleTexts());
+        ui.Screenshot("sync-running-all");
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+        Assert.Null(preview.AverageGlowColor);
+        Assert.Contains("Sync is off", ui.VisibleTexts());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Details_show_measured_facts_and_each_lights_line_while_syncing()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        var bars = ui.Main.Devices[0];
+        Assert.True(await UiHarness.WaitUntilAsync(() => bars.State == OutputState.Running && ui.Main.DetailFacts.Count > 0, Timeout),
+            $"State {bars.State}, facts: {string.Join(", ", ui.Main.DetailFacts)}");
+
+        var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
+        Assert.Contains("on", power.Classes);
+        Assert.Contains("Sync on", ui.VisibleTexts());
+        Assert.DoesNotContain(ui.VisibleTexts(), t => t.StartsWith("Lights updated ", StringComparison.Ordinal));
+
+        var facts = ui.Main.DetailFacts;
+        Assert.Contains("Test pattern", facts);
+        Assert.Contains(facts, f => f.StartsWith("Screen ", StringComparison.Ordinal) && f.EndsWith(" fps", StringComparison.Ordinal));
+        Assert.Contains(facts, f => f.StartsWith("Lights updated ", StringComparison.Ordinal) && f.EndsWith("×/s", StringComparison.Ordinal));
+        Assert.Contains(facts, f => f.StartsWith("Colour work ", StringComparison.Ordinal) && f.EndsWith(" ms", StringComparison.Ordinal));
+        Assert.Contains(facts[^1], new[] { "Black-bar detection off", "Black bars trimmed", "No black bars" });
+        Assert.DoesNotContain(facts, f => f.Contains("delay", StringComparison.OrdinalIgnoreCase) || f.Contains("latency", StringComparison.OrdinalIgnoreCase));
+
+        ui.Main.SyncPage.ShowDetails = true;
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.VisibleTexts().Any(t => t.StartsWith("Lights updated ", StringComparison.Ordinal))
+                  && ui.VisibleTexts().Any(t => t.StartsWith(bars.ModelName + " · Wi-Fi · ", StringComparison.Ordinal)), Timeout),
+            "Visible: " + string.Join(" | ", ui.VisibleTexts()));
+        Assert.DoesNotContain("Turn sync on to see live details.", ui.VisibleTexts());
+
+        // The black-bar fact follows the Settings toggle.
+        ui.Main.SettingsPage.LetterboxDetection = false;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.DetailFacts.Count > 0 && ui.Main.DetailFacts[^1] == "Black-bar detection off", Timeout),
+            "Facts: " + string.Join(", ", ui.Main.DetailFacts));
+        ui.Screenshot("sync-running-details");
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.Main.DetailFacts);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Light_cards_show_live_colour_strips_and_a_note_only_for_a_problem()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        var cards = ui.Window.GetVisualDescendants().OfType<ToggleButton>().Where(b => b.Classes.Contains("lightCard")).ToList();
+        Assert.Equal(ui.Main.Devices.Count, cards.Count);
+        ColorStrip StripOf(ToggleButton card) => Assert.Single(card.GetVisualDescendants().OfType<ColorStrip>());
+        List<string> TextsOf(ToggleButton card) => UiHarness.VisibleTexts(card).ToList();
+
+        // Every card's strip follows its light's colours while syncing on this page.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => cards.All(c => StripOf(c).Colors is { Count: > 0 }), Timeout),
+            "Strips: " + string.Join(", ", cards.Select(c => StripOf(c).Colors?.Count ?? -1)));
+        foreach (var card in cards)
+        {
+            var device = Assert.IsType<DeviceViewModel>(card.DataContext);
+            Assert.Same(device.VisualColors, StripOf(card).Colors);
+            Assert.DoesNotContain("Reconnecting…", TextsOf(card));
+        }
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+
+        // A light connecting again after it had been running shows "Reconnecting…" on its own card only.
+        var bars = ui.Main.Devices[0];
+        var barsCard = cards.Single(c => ReferenceEquals(c.DataContext, bars));
+        bars.ApplyRuntime(new Core.Engine.DeviceSnapshot(bars.Id, bars.Title, [], [], OutputState.Running, "Streaming", 30, 30, []));
+        UiHarness.Pump();
+        Assert.False(bars.HasProblem);
+        Assert.DoesNotContain("Reconnecting…", TextsOf(barsCard));
+
+        bars.ApplyRuntime(OutputState.Connecting, "Connecting");
+        UiHarness.Pump();
+        Assert.True(bars.HasProblem);
+        Assert.Contains("Reconnecting…", TextsOf(barsCard));
+        Assert.All(cards.Where(c => c != barsCard), c => Assert.DoesNotContain("Reconnecting…", TextsOf(c)));
+
+        // It goes away again once the problem does.
+        bars.ClearRuntime("Not syncing");
+        UiHarness.Pump();
+        Assert.False(bars.HasProblem);
+        Assert.DoesNotContain("Reconnecting…", TextsOf(barsCard));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Rail_has_five_icon_items_in_page_order_and_follows_the_current_page()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var rail = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("nav"));
+        var items = rail.Items.OfType<ListBoxItem>().ToList();
+        Assert.Equal(6, items.Count);
+        Assert.Equal(Enum.GetValues<AppPage>().Length, items.Count);
+        var labels = items.Select(i => i.GetVisualDescendants().OfType<TextBlock>().Single().Text).ToList();
+        Assert.Equal(["Sync", "Ambient", "Lights", "Layout", "Settings", "Log"], labels);
+        Assert.All(items, i => Assert.Single(i.GetVisualDescendants().OfType<PathIcon>()));
+        Assert.All(items, i => Assert.NotNull(ToolTip.GetTip(i)));
+
+        // The old rail status block and sync button are gone: the power button on Live sync replaces them.
+        Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("sync"));
+        Assert.Contains(rail.GetVisualAncestors().OfType<Border>(), b => Math.Abs(b.Bounds.Width - 84) < 0.5);
+
+        ui.Main.CurrentPage = AppPage.Lights;
+        UiHarness.Pump();
+        Assert.Equal(2, rail.SelectedIndex);
+
+        rail.SelectedIndex = 4;
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Settings, ui.Main.CurrentPage);
+        AssertNoBindingErrors(ui);
+    }
+
+    private static void Click(Window window, Control control, Point local)
+    {
+        control.BringIntoView();
+        UiHarness.Pump();
+        var point = control.TranslatePoint(local, window) ?? throw new InvalidOperationException("Failed to translate the point to the window.");
+        window.MouseDown(point, MouseButton.Left);
+        UiHarness.Pump();
+        window.MouseUp(point, MouseButton.Left);
+        UiHarness.Pump();
+    }
+
+    private static void AssertNoBindingErrors(UiHarness ui) =>
+        Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+}

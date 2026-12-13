@@ -121,6 +121,11 @@ public sealed class DeviceConfig
     /// <summary>Per-segment screen sampling overrides keyed by visual segment index.</summary>
     public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
 
+    /// <summary>
+    /// Where each segment physically sits when the user arranged them by hand (null: the model's natural shape).
+    /// </summary>
+    public CustomSegmentLayout? CustomLayout { get; set; }
+
     public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma, RelativeBrightness);
 
     public DeviceConfig Clone()
@@ -130,6 +135,7 @@ public sealed class DeviceConfig
         copy.Groups = Groups.Select(g => g.Clone()).ToList();
         copy.Calibration = Calibration?.Clone() ?? new SegmentCalibration();
         copy.SegmentRegions = SegmentRegions?.Select(r => r.Clone()).ToList() ?? [];
+        copy.CustomLayout = CustomLayout?.Clone();
         return copy;
     }
 
@@ -138,7 +144,18 @@ public sealed class DeviceConfig
     {
         TransportKind.Lan when LanMode == LanStreamMode.ColorWc => 1,
         TransportKind.Ble when BleMode is BleStreamMode.SingleColor or BleStreamMode.SingleColorAlt => 1,
-        _ => Math.Clamp(SegmentCount, 1, MaxSegmentsFor()),
+        _ => Math.Clamp(SegmentCount, 1, SegmentChannelLimit),
+    };
+
+    /// <summary>
+    /// Most segments the chosen protocol can colour separately: 1 for single-colour modes, the segment mask width for
+    /// Bluetooth segments and ptReal, and the razer frame's colour count otherwise.
+    /// </summary>
+    public int SegmentChannelLimit => Transport switch
+    {
+        TransportKind.Lan when LanMode == LanStreamMode.ColorWc => 1,
+        TransportKind.Ble when BleMode is BleStreamMode.SingleColor or BleStreamMode.SingleColorAlt => 1,
+        _ => MaxSegmentsFor(),
     };
 
     private int MaxSegmentsFor() => Transport switch

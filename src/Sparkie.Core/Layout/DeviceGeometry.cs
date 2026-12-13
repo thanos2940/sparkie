@@ -14,6 +14,9 @@ public enum DeviceShapeKind
     PanelCluster,
     Bulb,
     SingleZoneBar,
+
+    /// <summary>Segments placed by hand (<see cref="CustomSegmentLayout"/>). Keep this member last.</summary>
+    Custom,
 }
 
 public enum SegmentPrimitive
@@ -48,6 +51,12 @@ public static class DeviceGeometryBuilder
         ArgumentNullException.ThrowIfNull(device);
 
         var n = Math.Max(1, device.EffectiveSegmentCount);
+        if (device.CustomLayout is { Nodes.Count: > 0 } custom)
+        {
+            // Hand-arranged: the user's placement wins over every preset shape and orientation.
+            return custom.ToLayout(n);
+        }
+
         var orientation = device.Calibration?.Orientation ?? DeviceOrientation.Default;
         var shape = ResolveShape(device, n);
 

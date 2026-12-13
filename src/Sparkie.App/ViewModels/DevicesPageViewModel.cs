@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -21,16 +22,26 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(2.5);
     private static readonly TimeSpan BleRebuildInterval = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>How long Identify blinks a light before it stops by itself.</summary>
+    internal static readonly TimeSpan IdentifyDuration = TimeSpan.FromSeconds(3);
+
+    /// <summary>Detail tab indexes for <see cref="SelectedDetailTab"/>.</summary>
+    public const int OverviewTab = 0;
+    public const int ConnectionTab = 1;
+    public const int ColourTab = 2;
+
     private readonly MainViewModel _main;
     private readonly Dictionary<string, DiscoveredDeviceViewModel> _found = [];
     private readonly ConcurrentQueue<BleAdvertisement> _pendingBle = new();
     private readonly DispatcherTimer _bleFlushTimer;
+    private readonly DispatcherTimer _identifyTimer;
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly NotifyCollectionChangedEventHandler _devicesChanged;
     private int _bleFlushScheduled;
     private bool _disposed;
     private DeviceViewModel? _selectedDevice;
     private GuidedCalibrationViewModel? _calibration;
+    private SegmentCountFinderViewModel? _segmentFinder;
     private bool _isDiscovering;
     private bool _showDiscovery;
     private bool _showAllBluetooth;
@@ -44,6 +55,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private bool _isFetchingNames;
     private DevicePhysicalLayout? _selectedDeviceLayout;
     private int[] _selectedDeviceVisualToHardware = [];
+    private int _selectedDetailTab;
+    private DeviceViewModel? _identifyDevice;
 
     public DevicesPageViewModel(MainViewModel main)
     {
@@ -52,6 +65,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         Editor = _selectedDevice is null ? null : new DeviceEditorViewModel(this, _selectedDevice);
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
         _bleFlushTimer.Tick += OnBleFlushTick;
+        _identifyTimer = new DispatcherTimer { Interval = IdentifyDuration };
+        _identifyTimer.Tick += OnIdentifyTick;
 
         _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
         {
@@ -65,12 +80,27 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             RefreshAdded();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
+            OnPropertyChanged(nameof(LightsCountSummary));
         };
         main.Host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
         main.Devices.CollectionChanged += _devicesChanged;
         main.VisualColorsChanged += OnVisualColorsChanged;
+        main.PropertyChanged += OnMainPropertyChanged;
         RefreshSelectedGeometry();
     }
+
+    private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.TestingDevice) or nameof(MainViewModel.TestDescription))
+        {
+            OnPropertyChanged(nameof(SelectedTestDescription));
+        }
+    }
+
+    /// <summary>What the running test shows, but only when it runs on the selected light (another light's test is
+    /// not described under this light's test buttons).</summary>
+    public string? SelectedTestDescription =>
+        SelectedDevice is { } device && _main.TestingDevice == device ? _main.TestDescription : null;
 
     public MainViewModel Main => _main;
 
@@ -81,6 +111,62 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool HasDevices => Devices.Count > 0;
 
     public bool HasNoDevices => Devices.Count == 0;
+
+    /// <summary>"3 lights · 1 Wi-Fi · 2 Bluetooth" under the page title.</summary>
+    public string LightsCountSummary
+    {
+        get
+        {
+            var count = Devices.Count;
+            if (count == 0)
+            {
+                return "No lights yet";
+            }
+
+            var parts = new List<string> { Count(count, "light") };
+            var lan = Devices.Count(d => d.IsLan);
+            var ble = Devices.Count(d => d.IsBle);
+            if (lan > 0)
+            {
+                parts.Add($"{lan} Wi-Fi");
+            }
+
+            if (ble > 0)
+            {
+                parts.Add($"{ble} Bluetooth");
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
+
+    /// <summary>The selected light's detail tab (0 Overview, 1 Connection, 2 Colour), kept when another light is picked.</summary>
+    public int SelectedDetailTab
+    {
+        get => _selectedDetailTab;
+        set
+        {
+            // A ListBox briefly reports -1 while its items are rebuilt: keep the last real tab.
+            if (value < 0)
+            {
+                OnPropertyChanged();
+                return;
+            }
+
+            if (SetProperty(ref _selectedDetailTab, Math.Min(value, ColourTab)))
+            {
+                OnPropertyChanged(nameof(IsOverviewTab));
+                OnPropertyChanged(nameof(IsConnectionTab));
+                OnPropertyChanged(nameof(IsColourTab));
+            }
+        }
+    }
+
+    public bool IsOverviewTab => SelectedDetailTab == OverviewTab;
+
+    public bool IsConnectionTab => SelectedDetailTab == ConnectionTab;
+
+    public bool IsColourTab => SelectedDetailTab == ColourTab;
 
     public DeviceViewModel? SelectedDevice
     {
@@ -94,10 +180,18 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     _ = CloseCalibrationAsync();
                 }
 
+                if (SegmentFinder is not null && SegmentFinder.Device != value)
+                {
+                    _ = CloseSegmentFinderAsync();
+                }
+
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
                 OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+                OnPropertyChanged(nameof(HasSelectedDeviceVisualColors));
+                OnPropertyChanged(nameof(SelectedTestDescription));
+                OnPropertyChanged(nameof(CanFindSegments));
                 RefreshSelectedGeometry();
             }
         }
@@ -116,6 +210,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 
     public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
+
+    public bool HasSelectedDeviceVisualColors => SelectedDeviceVisualColors is { Count: > 0 };
 
     public bool HasSelection => SelectedDevice is not null;
 
@@ -137,11 +233,83 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool IsCalibrating => Calibration is not null;
 
+    /// <summary>The "find the number of segments" questions for the selected light, or null when closed.</summary>
+    public SegmentCountFinderViewModel? SegmentFinder
+    {
+        get => _segmentFinder;
+        private set
+        {
+            if (SetProperty(ref _segmentFinder, value))
+            {
+                OnPropertyChanged(nameof(IsFindingSegments));
+                OnPropertyChanged(nameof(CanFindSegments));
+            }
+        }
+    }
+
+    public bool IsFindingSegments => SegmentFinder is not null;
+
+    /// <summary>The selected light colours several segments separately, so its segments can be counted.</summary>
+    public bool CanFindSegments => SegmentFinder is null && SelectedDevice is { } device && SegmentCountProbe.CanProbe(device.Model);
+
+    /// <summary>True while the segment counter drives <paramref name="device"/>.</summary>
+    public bool OwnsStaticFrame(DeviceViewModel device) => SegmentFinder?.Device == device;
+
+    /// <summary>Asks yes/no questions while lighting one segment at a time, to find how many segments the light has.</summary>
+    [RelayCommand]
+    private async Task FindSegmentCountAsync()
+    {
+        if (SelectedDevice is not { } device || !SegmentCountProbe.CanProbe(device.Model))
+        {
+            return;
+        }
+
+        if (SegmentFinder?.Device == device)
+        {
+            return;
+        }
+
+        await CloseSegmentFinderAsync();
+        await CloseCalibrationAsync();
+
+        // The Layout page's walk, identify wizard and selection highlight drive lights the same way: one at a time.
+        await _main.LayoutPage.CancelSegmentCalibrationAsync();
+        if (SelectedDevice != device)
+        {
+            return;
+        }
+
+        var finder = new SegmentCountFinderViewModel(_main, device, CloseSegmentFinderAsync);
+        SegmentFinder = finder;
+        await finder.StartAsync();
+    }
+
+    /// <summary>Closes the segment counter (if open) and turns its test output off.</summary>
+    public async Task CloseSegmentFinderAsync()
+    {
+        if (SegmentFinder is not { } finder)
+        {
+            return;
+        }
+
+        SegmentFinder = null;
+        finder.Abort();
+        await _main.StopTestIfDeviceAsync(finder.Device);
+    }
+
     public bool IsDiscovering
     {
         get => _isDiscovering;
-        private set => SetProperty(ref _isDiscovering, value);
+        private set
+        {
+            if (SetProperty(ref _isDiscovering, value))
+            {
+                OnPropertyChanged(nameof(DiscoveryTitle));
+            }
+        }
     }
+
+    public string DiscoveryTitle => IsDiscovering ? "Looking for nearby lights…" : "Nearby lights";
 
     public bool ShowDiscovery
     {
@@ -387,7 +555,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         };
         ModelCatalog.ApplyDefaults(device);
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
-        SelectedDevice = _main.AddDevice(device);
+        var added = _main.AddDevice(device);
+        if (found.Transport == TransportKind.Ble)
+        {
+            added.SignalDbm = found.Rssi;
+        }
+
+        SelectedDevice = added;
         found.IsAdded = true;
     }
 
@@ -397,6 +571,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var device = new DeviceConfig { Name = $"Light {Devices.Count + 1}" };
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
         SelectedDevice = _main.AddDevice(device);
+
+        // The address is what a manually added light needs first, and it lives on the Connection tab.
+        SelectedDetailTab = ConnectionTab;
     }
 
     [RelayCommand]
@@ -456,6 +633,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        SelectedDetailTab = ColourTab;
         var session = new GuidedCalibrationViewModel(_main, device, CloseCalibrationAsync);
         Calibration = session;
         await session.StartAsync();
@@ -472,11 +650,60 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         await _main.StopCalibrationAsync();
     }
 
+    /// <summary>Blinks the selected light white so it can be found, and stops by itself after a few seconds.</summary>
+    [RelayCommand]
+    private async Task IdentifyAsync()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        // The timer of an earlier Identify keeps running until this one has really started: if this light can't be
+        // tested (no address, turned off while syncing, the test failed) the earlier blink must still stop by itself.
+        await _main.RunTestAsync(device, TestPattern.Identify);
+        if (_disposed || _main.TestingDevice != device || _main.ActiveTestPattern != TestPattern.Identify)
+        {
+            return;
+        }
+
+        _identifyDevice = device;
+        _identifyTimer.Stop();
+        _identifyTimer.Start();
+    }
+
+    private async void OnIdentifyTick(object? sender, EventArgs e)
+    {
+        _identifyTimer.Stop();
+        var device = _identifyDevice;
+        _identifyDevice = null;
+
+        // Only stop the blink this page started: a test picked in the meantime keeps running. The check is repeated
+        // under the test gate, so a pattern picked while this waits for it is never stopped.
+        if (!_disposed && device is not null)
+        {
+            try
+            {
+                await _main.StopTestIfAsync(device, TestPattern.Identify);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    [RelayCommand]
+    private void ResetColourCalibration() => SelectedDevice?.ResetColorCalibration();
+
     [RelayCommand]
     private void EditLayout()
     {
         _main.LayoutPage.SelectedDevice = SelectedDevice;
         _main.CurrentPage = AppPage.Layout;
+
+        // "Map to screen": open straight on the screen areas step once the light has a shape; a light that isn't
+        // placed yet starts with its shape (step 1), even when it was already the Layout page's light.
+        _main.LayoutPage.CurrentStep = _main.LayoutPage.IsShapeStepDone ? LayoutStep.ScreenAreas : LayoutStep.Shape;
     }
 
     [RelayCommand]
@@ -494,13 +721,20 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     internal void OnDeviceModelChanged(DeviceViewModel device)
     {
+        device.InvalidateGeometry();
+        OnPropertyChanged(nameof(LightsCountSummary));
         if (device == SelectedDevice)
         {
             RefreshSelectedGeometry();
+            OnPropertyChanged(nameof(CanFindSegments));
         }
     }
 
-    private void OnVisualColorsChanged() => OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+    private void OnVisualColorsChanged()
+    {
+        OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+        OnPropertyChanged(nameof(HasSelectedDeviceVisualColors));
+    }
 
     private void RefreshSelectedGeometry()
     {
@@ -524,12 +758,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        SegmentFinder?.Abort();
         _discovery?.Cancel();
         _bleFlushTimer.Stop();
         _bleFlushTimer.Tick -= OnBleFlushTick;
+        _identifyTimer.Stop();
+        _identifyTimer.Tick -= OnIdentifyTick;
         _main.Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         _main.Devices.CollectionChanged -= _devicesChanged;
         _main.VisualColorsChanged -= OnVisualColorsChanged;
+        _main.PropertyChanged -= OnMainPropertyChanged;
     }
 
     internal void OnLanDevice(LanDeviceInfo info)
@@ -565,6 +803,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         found.Sku = advertisement.Sku ?? found.Sku;
         found.Rssi = advertisement.Rssi;
         found.LooksLikeGovee = advertisement.LooksLikeGovee;
+
+        // A light that is already set up shows its last measured signal on its detail card.
+        foreach (var device in Devices)
+        {
+            if (device.IsBle && string.Equals(BleAddress.Normalize(device.Address), address, StringComparison.OrdinalIgnoreCase))
+            {
+                device.SignalDbm = advertisement.Rssi;
+            }
+        }
+
         return (ShowAllBluetooth || found.LooksLikeGovee) && (isNew || nameChanged || skuChanged || goveeChanged);
     }
 

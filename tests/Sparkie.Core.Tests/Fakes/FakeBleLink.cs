@@ -21,6 +21,15 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public string Sku { get; set; } = "H6199";
 
+    /// <summary>
+    /// Answers AA A5 [page] with this many segments, as real lights do: (64 R G B) per segment, then the 92 64 64 64
+    /// end marker, then leftover bytes that look valid. Null: readback queries go unanswered.
+    /// </summary>
+    public int? SegmentReadbackCount { get; set; }
+
+    /// <summary>Echoes AA 01 keep-alives (plain lights only); off by default, like a light that never replies.</summary>
+    public bool EchoKeepAlives { get; set; }
+
     /// <summary>How long connecting takes.</summary>
     public TimeSpan ConnectDelay { get; set; }
 
@@ -82,6 +91,17 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
         if (!Encrypted)
         {
             Frames.Enqueue(data);
+            if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && SegmentReadbackCount is int count)
+            {
+                var page = FakeReadback.Page(data[2], count);
+                _ = Task.Run(() => Notification?.Invoke(page));
+            }
+            else if (EchoKeepAlives && data.Length >= 2 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+            {
+                var echo = GoveeBle.Frame(GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive, 0x01);
+                _ = Task.Run(() => Notification?.Invoke(echo));
+            }
+
             return Task.CompletedTask;
         }
 

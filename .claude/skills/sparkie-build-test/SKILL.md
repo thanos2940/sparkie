@@ -31,6 +31,15 @@ dotnet test tests/Sparkie.App.Tests/Sparkie.App.Tests.csproj -p:SparkieTargetWin
 ```
 Inspect generated PNGs for clipping, truncation, overlap, or contrast issues. Never commit screenshots into the repo.
 
+Screenshots written (1280x840 unless noted; `*-narrow` are at the 1000 px minimum width):
+- Pages at rest: `idle-*` (one per page), `idle-sync-details`, `idle-sync-narrow`.
+- Live sync: `sync-running`, `sync-running-lights`, `sync-running-details`, `sync-running-all` (All mode).
+- Lights: `lights-overview`, `lights-connection`, `lights-colour`, `lights-syncing`, `lights-testing`, `lights-discovery`, `lights-narrow`, `discovery`, `discovery-key`, `discovery-names`, `calibration` (guided colour calibration).
+- Layout: `layout-step1`, `layout-step1-confirm`, `layout-step2` (walk), `layout-step3`, `layout-stage-many`, `layout-running`, `layout-combined`, `layout-combined-list`, `layout-narrow`, `layout-narrow-step1`.
+- Tray flyout: `tray-flyout-idle`, `tray-flyout-on`, `tray-flyout-on-all`, `tray-flyout-window` (the real `TrayFlyoutWindow`).
+
+The real tray flyout (placement near the clock, hide on focus loss, Windows 11 border) can only be checked in a real run: quit any running `Sparkie.exe` from the tray first (single instance), then `dotnet run --project src/Sparkie.App -p:SparkieTargetWindows=true`.
+
 ## 4. Publishing a Standalone Release `Sparkie.exe`
 If the user currently has `Sparkie.exe` running (which locks `bin\Release` or an earlier `publish` folder), publish using a temporary `OutputPath` and a fresh unlocked `publish*` folder (all `/publish*/` folders are gitignored):
 ```powershell

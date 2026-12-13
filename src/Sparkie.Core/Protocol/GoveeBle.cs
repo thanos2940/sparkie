@@ -161,6 +161,48 @@ public static class GoveeBle
     public static uint AllSegmentsMask(int count) =>
         count >= MaxMaskSegments ? uint.MaxValue : count <= 0 ? 0u : (1u << count) - 1;
 
+    /// <summary>Query for page <paramref name="page"/> (1-based) of the light's segment readback: AA A5 [page].</summary>
+    public static byte[] SegmentReadbackQuery(int page) => Frame(HeadQuery, CmdSegmentReadback, (byte)page);
+
+    public const byte CmdSegmentReadback = 0xA5;
+
+    /// <summary>Segments described by one readback page: 4 slots of (brightness, R, G, B).</summary>
+    public const int SegmentsPerReadbackPage = 4;
+
+    /// <summary>True for a readback reply AA A5 [page] ... (plain, after decryption when encrypted).</summary>
+    public static bool IsSegmentReadback(ReadOnlySpan<byte> frame) =>
+        frame.Length >= 3 + (4 * SegmentsPerReadbackPage) && frame[0] == HeadQuery && frame[1] == CmdSegmentReadback;
+
+    /// <summary>
+    /// Counts a light's segments from its readback pages (page 1 first): each slot is (brightness 0..100, R, G, B)
+    /// and the first slot whose brightness byte is above 100 marks the end. Verified on H6199 (15 segments: the
+    /// 16th slot reads 92 64 64 64) and H6054 (12 segments, same marker); slots past the marker are leftover memory.
+    /// False while no marker has been seen yet (ask for the next page).
+    /// </summary>
+    public static bool TryCountSegments(IReadOnlyList<byte[]> pages, out int count)
+    {
+        count = 0;
+        for (var p = 0; p < pages.Count; p++)
+        {
+            var page = pages[p];
+            if (!IsSegmentReadback(page) || page[2] != p + 1)
+            {
+                return false;
+            }
+
+            for (var slot = 0; slot < SegmentsPerReadbackPage; slot++)
+            {
+                if (page[3 + (4 * slot)] > 100)
+                {
+                    count = (p * SegmentsPerReadbackPage) + slot;
+                    return count > 0;
+                }
+            }
+        }
+
+        return false;
+    }
+
     public static bool IsValidFrame(ReadOnlySpan<byte> frame) =>
         frame.Length == FrameLength && Checksum(frame[..^1]) == frame[^1];
 }

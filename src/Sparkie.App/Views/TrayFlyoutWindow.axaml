@@ -1,0 +1,21 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Sparkie.App.ViewModels"
+        xmlns:views="using:Sparkie.App.Views"
+        x:Class="Sparkie.App.Views.TrayFlyoutWindow"
+        x:DataType="vm:TrayFlyoutViewModel"
+        Title="Sparkie"
+        Icon="/Assets/sparkie.ico"
+        WindowDecorations="BorderOnly"
+        ShowInTaskbar="False"
+        Topmost="True"
+        CanResize="False"
+        ShowActivated="True"
+        WindowStartupLocation="Manual"
+        SizeToContent="WidthAndHeight"
+        Background="{StaticResource CardBrush}">
+  <!-- An opaque card with the Windows 11 system border (rounded corners, thin border line) and no title bar. -->
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <views:TrayFlyoutView />
+  </ScrollViewer>
+</Window>

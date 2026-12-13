@@ -10,14 +10,17 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
+using Sparkie.Core.Updates;
 
 namespace Sparkie.App.ViewModels;
 
 public enum AppPage
 {
     Sync,
+    Ambient,
     Lights,
     Layout,
     Settings,
@@ -34,6 +37,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>Previews and colour strips follow every snapshot (about 30 a second); text changes 4 times a second so it stays readable.</summary>
     private const long StatusIntervalMs = 250;
+
+    /// <summary>When sync stops, DreamView lights go back to their own mode, so they don't keep the last colour.</summary>
+    private const string OffHeadline = "Off — your lights are back to normal";
+    private const string TrayOffHeadline = "Off · your lights are back to normal";
 
     private readonly DispatcherTimer _applyTimer;
     private readonly DispatcherTimer _saveTimer;
@@ -54,20 +61,43 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _disposed;
     private string? _notice;
     private IReadOnlyList<string> _captureFacts = [];
+    private IReadOnlyList<string> _detailFacts = [];
     private string _rateText = string.Empty;
     private string? _captureError;
     private string? _captureNotice;
     private string _lightsSummary = string.Empty;
+    private string _syncHeadline = OffHeadline;
+    private string _trayHeadline = TrayOffHeadline;
     private OutputState? _syncHealth;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private bool _showZones = true;
     private DeviceViewModel? _testingDevice;
+    private TestPattern? _activeTestPattern;
     private string? _testDescription;
     private DeviceViewModel? _calibrationDevice;
     private ILightOutput? _calibrationOutput;
     private string? _calibrationKey;
     private Rgb? _calibrationReferenceColor;
     private bool _isWindowVisible = true;
+    private bool _isTrayFlyoutVisible;
+    private IReadOnlyList<Rgb> _screenStripColors = [];
+    private UpdateRelease? _availableUpdate;
+    private bool _updateBannerDismissed;
+    private bool _isCheckingForUpdates;
+    private bool _isDownloadingUpdate;
+    private double _downloadProgressPercent;
+    private string? _updateStatusText;
+    private string? _updateError;
+    private string? _stagedUpdatePath;
+    private CancellationTokenSource? _updateCts;
+
+    /// <summary>The tray strip's colours alternate between two reused arrays: no churn at 30 updates a second, and the
+    /// reference still changes each time so the bound ColorStrip redraws.</summary>
+    private Rgb[]? _stripBufferA;
+    private Rgb[]? _stripBufferB;
+
+    /// <summary>The tray colour strip shows at most this many colours, sampled evenly across every light.</summary>
+    internal const int MaxScreenStripColors = 64;
 
     public MainViewModel(AppHost host)
     {
@@ -91,6 +121,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         Preview = new PreviewState();
         SyncPage = new SyncPageViewModel(this);
+        AmbientPage = new AmbientPageViewModel(this);
         LightsPage = new DevicesPageViewModel(this);
         LayoutPage = new LayoutPageViewModel(this);
         SettingsPage = new SettingsPageViewModel(this);
@@ -119,6 +150,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public SyncPageViewModel SyncPage { get; }
 
+    public AmbientPageViewModel AmbientPage { get; }
+
     public DevicesPageViewModel LightsPage { get; }
 
     public LayoutPageViewModel LayoutPage { get; }
@@ -138,6 +171,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 if (previous == AppPage.Layout && value != AppPage.Layout)
                 {
                     _ = LayoutPage.CancelSegmentCalibrationAsync();
+                }
+
+                if (previous == AppPage.Lights && value != AppPage.Lights)
+                {
+                    _ = LightsPage.CloseSegmentFinderAsync();
                 }
 
                 if (value == AppPage.Layout)
@@ -173,6 +211,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public object CurrentPageViewModel => CurrentPage switch
     {
         AppPage.Sync => SyncPage,
+        AppPage.Ambient => AmbientPage,
         AppPage.Lights => LightsPage,
         AppPage.Layout => LayoutPage,
         AppPage.Settings => SettingsPage,
@@ -187,6 +226,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isSyncing, value))
             {
                 OnPropertyChanged(nameof(SyncButtonText));
+                OnPropertyChanged(nameof(PowerButtonText));
                 OnPropertyChanged(nameof(SyncStateText));
                 UpdateSyncSummary();
             }
@@ -202,6 +242,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public string SyncButtonText => IsSyncing ? "Stop sync" : "Start sync";
 
     public string SyncStateText => IsSyncing ? "Syncing with your screen" : "Not syncing";
+
+    /// <summary>The big power button's label: the current state ("Sync on" / "Sync off").</summary>
+    public string PowerButtonText => IsSyncing ? "Sync on" : "Sync off";
+
+    /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
+    public string SyncHeadline
+    {
+        get => _syncHeadline;
+        private set => SetProperty(ref _syncHeadline, value);
+    }
+
+    /// <summary>The tray flyout's status line: "On · 3 lights following your screen" or the off wording.</summary>
+    public string TrayHeadline
+    {
+        get => _trayHeadline;
+        private set => SetProperty(ref _trayHeadline, value);
+    }
 
     /// <summary>A message worth showing at the top of the window (setup problems, sync errors).</summary>
     public string? Notice
@@ -226,6 +283,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         get => _captureFacts;
         private set => SetProperty(ref _captureFacts, value);
+    }
+
+    /// <summary>
+    /// The technical facts behind Live sync's Details chips: the capture facts, then the screen and light rates, the
+    /// colour work time and the black-bar state. Only measured values: no delay is shown because none is measured.
+    /// Empty when not syncing.
+    /// </summary>
+    public IReadOnlyList<string> DetailFacts
+    {
+        get => _detailFacts;
+        private set => SetProperty(ref _detailFacts, value);
     }
 
     /// <summary>
@@ -303,6 +371,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _testingDevice, value);
     }
 
+    /// <summary>The pattern <see cref="TestingDevice"/> is showing, or null (also while a static frame is driven).</summary>
+    public TestPattern? ActiveTestPattern
+    {
+        get => _activeTestPattern;
+        private set => SetProperty(ref _activeTestPattern, value);
+    }
+
     public string? TestDescription
     {
         get => _testDescription;
@@ -318,8 +393,43 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isWindowVisible, value))
             {
                 UpdatePreviewDemand();
+                if (!value)
+                {
+                    // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
+                    // minimising it) is an exit path too, so nothing keeps walking out of sight.
+                    _ = LayoutPage.StopWalkAsync();
+                    _ = LayoutPage.StopSelectionLightAsync();
+                    _ = LightsPage.CloseSegmentFinderAsync();
+                }
+                else
+                {
+                    LayoutPage.RequestSelectionLight();
+                }
             }
         }
+    }
+
+    /// <summary>Set by the tray flyout while it is open: keeps its colour strip and light rows current even with the
+    /// main window hidden. It never asks the engine for screen copies (Engine.PreviewFrames).</summary>
+    public bool IsTrayFlyoutVisible
+    {
+        get => _isTrayFlyoutVisible;
+        set
+        {
+            if (SetProperty(ref _isTrayFlyoutVisible, value) && value)
+            {
+                // Refresh the status and colours on the very next snapshot rather than up to 250 ms later.
+                _lastStatusUpdate = -StatusIntervalMs;
+            }
+        }
+    }
+
+    /// <summary>The tray flyout's live strip: the screen's average in All mode, otherwise every used light's segment
+    /// colours in order (at most <see cref="MaxScreenStripColors"/>). Empty while sync is off.</summary>
+    public IReadOnlyList<Rgb> ScreenStripColors
+    {
+        get => _screenStripColors;
+        private set => SetProperty(ref _screenStripColors, value);
     }
 
     public event Action? SyncStateChanged;
@@ -330,7 +440,242 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
 
     [RelayCommand]
-    private Task ToggleSyncAsync() => IsSyncing ? StopSyncAsync() : StartSyncAsync();
+    private Task ToggleSyncAsync()
+    {
+        if (IsSyncing)
+        {
+            return StopSyncAsync();
+        }
+
+        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ConfigChanged();
+        return StartSyncAsync();
+    }
+
+    public event Action<string>? RestartForUpdateRequested;
+
+    public UpdateRelease? AvailableUpdate
+    {
+        get => _availableUpdate;
+        private set
+        {
+            if (SetProperty(ref _availableUpdate, value))
+            {
+                OnPropertyChanged(nameof(HasAvailableUpdate));
+                OnPropertyChanged(nameof(ShowUpdateBanner));
+                OnPropertyChanged(nameof(UpdateBannerTitle));
+            }
+        }
+    }
+
+    public bool HasAvailableUpdate => AvailableUpdate is not null;
+
+    public bool UpdateBannerDismissed
+    {
+        get => _updateBannerDismissed;
+        private set
+        {
+            if (SetProperty(ref _updateBannerDismissed, value))
+            {
+                OnPropertyChanged(nameof(ShowUpdateBanner));
+            }
+        }
+    }
+
+    public bool ShowUpdateBanner => HasAvailableUpdate && !UpdateBannerDismissed;
+
+    public string UpdateBannerTitle => AvailableUpdate is { } u
+        ? $"Sparkie {u.Version.ToString(3)} is available"
+        : string.Empty;
+
+    public bool IsCheckingForUpdates
+    {
+        get => _isCheckingForUpdates;
+        private set => SetProperty(ref _isCheckingForUpdates, value);
+    }
+
+    public bool IsDownloadingUpdate
+    {
+        get => _isDownloadingUpdate;
+        private set => SetProperty(ref _isDownloadingUpdate, value);
+    }
+
+    public double DownloadProgressPercent
+    {
+        get => _downloadProgressPercent;
+        private set => SetProperty(ref _downloadProgressPercent, value);
+    }
+
+    public string? UpdateStatusText
+    {
+        get => _updateStatusText;
+        private set
+        {
+            if (SetProperty(ref _updateStatusText, value))
+            {
+                OnPropertyChanged(nameof(HasUpdateStatus));
+            }
+        }
+    }
+
+    public bool HasUpdateStatus => !string.IsNullOrWhiteSpace(UpdateStatusText);
+
+    public string? UpdateError
+    {
+        get => _updateError;
+        private set
+        {
+            if (SetProperty(ref _updateError, value))
+            {
+                OnPropertyChanged(nameof(HasUpdateError));
+            }
+        }
+    }
+
+    public bool HasUpdateError => !string.IsNullOrWhiteSpace(UpdateError);
+
+    public string? StagedUpdatePath
+    {
+        get => _stagedUpdatePath;
+        private set
+        {
+            if (SetProperty(ref _stagedUpdatePath, value))
+            {
+                OnPropertyChanged(nameof(IsUpdateReadyToInstall));
+            }
+        }
+    }
+
+    public bool IsUpdateReadyToInstall => !string.IsNullOrEmpty(StagedUpdatePath);
+
+    public bool CanApplyInPlace { get; } = AppUpdater.CanApplyInPlace();
+
+    public string UpdateInstallButtonText => CanApplyInPlace ? "Update & restart" : "Download";
+
+    [RelayCommand]
+    private Task CheckForUpdates() => CheckForUpdatesAsync(silent: false);
+
+    public async Task CheckForUpdatesAsync(bool silent = false)
+    {
+        if (IsCheckingForUpdates || IsDownloadingUpdate || _disposed)
+        {
+            return;
+        }
+
+        IsCheckingForUpdates = true;
+        UpdateError = null;
+        if (!silent)
+        {
+            UpdateStatusText = "Checking GitHub Releases…";
+        }
+
+        try
+        {
+            var current = GitHubReleaseClient.CurrentAppVersion(typeof(MainViewModel).Assembly);
+            var result = await Host.Updates.CheckForUpdateAsync(current);
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (result.IsUpdateAvailable && result.Release is { } release)
+            {
+                AvailableUpdate = release;
+                UpdateBannerDismissed = false;
+                UpdateStatusText = $"Sparkie {release.Version.ToString(3)} is ready to download.";
+                Host.Log.Info(Source, $"Update available: {release.TagName}");
+            }
+            else
+            {
+                AvailableUpdate = null;
+                UpdateStatusText = silent ? null : $"You're up to date ({current.ToString(3)}).";
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            if (silent)
+            {
+                Host.Log.Debug(Source, $"Background update check skipped: {ex.Message}");
+            }
+            else
+            {
+                UpdateStatusText = null;
+                UpdateError = $"Couldn't check for updates: {ex.Message}";
+            }
+        }
+        finally
+        {
+            IsCheckingForUpdates = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task DownloadAndInstallUpdateAsync()
+    {
+        if (AvailableUpdate is not { } release || IsDownloadingUpdate || _disposed)
+        {
+            return;
+        }
+
+        if (!CanApplyInPlace)
+        {
+            var url = string.IsNullOrWhiteSpace(release.ReleasePageUrl) ? release.DownloadUrl : release.ReleasePageUrl;
+            ShellLauncher.Open(url);
+            UpdateStatusText = "Opened the release page in your browser (in-place self-update requires running Sparkie.exe directly).";
+            return;
+        }
+
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
+        _updateCts = new CancellationTokenSource();
+        var ct = _updateCts.Token;
+
+        IsDownloadingUpdate = true;
+        UpdateError = null;
+        DownloadProgressPercent = 0;
+        UpdateStatusText = $"Downloading Sparkie {release.Version.ToString(3)}…";
+
+        try
+        {
+            var staged = AppUpdater.StagedPathFor(release.Version);
+            var progress = new Progress<double>(p => DownloadProgressPercent = Math.Round(p * 100, 1));
+            await Host.Updates.DownloadAndVerifyAsync(release, staged, progress, ct);
+            if (_disposed)
+            {
+                return;
+            }
+
+            StagedUpdatePath = staged;
+            UpdateStatusText = $"Sparkie {release.Version.ToString(3)} verified. Restarting…";
+            RestartForUpdateRequested?.Invoke(staged);
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateStatusText = "Update download cancelled.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            UpdateStatusText = null;
+            UpdateError = $"Update failed: {ex.Message}";
+            Host.Log.Warn(Source, "Update download/verification failed", ex);
+        }
+        finally
+        {
+            IsDownloadingUpdate = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenReleaseNotes()
+    {
+        if (AvailableUpdate is { ReleasePageUrl.Length: > 0 } release)
+        {
+            ShellLauncher.Open(release.ReleasePageUrl);
+        }
+    }
+
+    [RelayCommand]
+    private void DismissUpdateBanner() => UpdateBannerDismissed = true;
 
     [RelayCommand]
     private void DismissNotice() => Notice = null;
@@ -372,6 +717,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 await LayoutPage.CancelSegmentCalibrationAsync();
                 await LightsPage.CloseCalibrationAsync();
+                await LightsPage.CloseSegmentFinderAsync();
                 await StopTestAsync();
                 await StopCalibrationAsync();
                 if (_stopPending || _disposed)
@@ -439,14 +785,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 IsSyncing = false;
                 IsBusy = false;
                 TestingDevice = null;
+                ActiveTestPattern = null;
                 TestDescription = null;
                 CaptureFacts = [];
+                DetailFacts = [];
                 RateText = string.Empty;
                 CaptureError = null;
                 CaptureNotice = null;
                 _visualColors.Clear();
                 Preview.Frame = null;
                 Preview.Content = RectN.Full;
+                Preview.ScreenAverage = null;
+                ScreenStripColors = [];
                 foreach (var device in Devices)
                 {
                     device.ClearRuntime("Not syncing");
@@ -470,6 +820,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         await LayoutPage.CancelSegmentCalibrationAsync();
         await LightsPage.CloseCalibrationAsync();
+        await LightsPage.CloseSegmentFinderAsync();
         await _testGate.WaitAsync();
         try
         {
@@ -484,6 +835,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
 
                 TestingDevice = pattern == TestPattern.Off ? null : device;
+                ActiveTestPattern = pattern == TestPattern.Off ? null : pattern;
                 TestDescription = pattern == TestPattern.Off ? null : Describe(pattern);
                 return;
             }
@@ -508,13 +860,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (TestingDevice is { } other && other != device)
             {
+                // The light tested before may be shown through the running sync: give it back to the screen.
+                if (IsSyncing)
+                {
+                    Host.Engine.SetTestPattern(other.Id, null);
+                }
+
                 other.ClearRuntime(IsSyncing ? other.StatusText : "Not syncing");
             }
 
             try
             {
                 await Host.Tests.RunAsync(device.Model.Clone(), pattern);
+
                 TestingDevice = device;
+                ActiveTestPattern = pattern;
                 TestDescription = Describe(pattern);
                 _testStatusTimer.Start();
                 UpdateTestStatus();
@@ -522,6 +882,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             catch (Exception ex)
             {
                 Host.Log.Error(Source, $"Couldn't run test pattern on {device.Title}", ex);
+
+                // The runner already let go of the previous test: don't keep reporting it as running.
+                if (TestingDevice is not null)
+                {
+                    await StopTestCoreAsync();
+                }
+
                 device.ApplyRuntime(OutputState.Unavailable, $"Test failed: {ex.Message}");
             }
         }
@@ -545,11 +912,46 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Drives raw hardware segment colours at 20 Hz without applying calibration remapping,
-    /// used by interactive segment orientation &amp; order calibration.
+    /// Stops the test only if <paramref name="device"/> is still showing <paramref name="pattern"/> once the test gate
+    /// is held, so a pattern picked at the same moment is never stopped by a stale check. Returns whether it stopped.
     /// </summary>
-    public async Task RunStaticFrameAsync(DeviceViewModel device, ReadOnlyMemory<Rgb> hardwareColors, CancellationToken ct = default)
+    public async Task<bool> StopTestIfAsync(DeviceViewModel device, TestPattern pattern)
     {
+        await _testGate.WaitAsync();
+        try
+        {
+            if (_disposed || TestingDevice != device || ActiveTestPattern != pattern)
+            {
+                return false;
+            }
+
+            await StopTestCoreAsync();
+            return true;
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Drives raw hardware segment colours at 20 Hz without applying calibration remapping, used by interactive
+    /// segment orientation &amp; order calibration, the Layout page's orientation walk and selection highlight, and the
+    /// segment counter. Stops sync first. <paramref name="model"/> replaces the light's settings for this frame (the
+    /// segment counter sends more segments than are configured); <paramref name="description"/> is shown as the test.
+    /// </summary>
+    public async Task RunStaticFrameAsync(
+        DeviceViewModel device,
+        ReadOnlyMemory<Rgb> hardwareColors,
+        CancellationToken ct = default,
+        DeviceConfig? model = null,
+        string? description = null)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
         await LightsPage.CloseCalibrationAsync();
         if (ct.IsCancellationRequested)
         {
@@ -569,7 +971,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         await _testGate.WaitAsync(CancellationToken.None);
         try
         {
-            if (ct.IsCancellationRequested || LayoutPage.SegmentCalibration?.Device != device)
+            if (ct.IsCancellationRequested || !IsStaticFrameOwned(device))
             {
                 return;
             }
@@ -590,9 +992,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             try
             {
-                await Host.Tests.RunStaticFrameAsync(device.Model.Clone(), hardwareColors);
+                await Host.Tests.RunStaticFrameAsync((model ?? device.Model).Clone(), hardwareColors);
                 TestingDevice = device;
-                TestDescription = "Identifying physical segments.";
+                ActiveTestPattern = null;
+                TestDescription = description ?? (LayoutPage.SegmentCalibration is null
+                    ? "Walking through the segments in order."
+                    : "Identifying physical segments.");
                 _testStatusTimer.Start();
                 UpdateTestStatus();
             }
@@ -600,6 +1005,59 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 Host.Log.Error(Source, $"Couldn't run segment calibration frame on {device.Title}", ex);
                 device.ApplyRuntime(OutputState.Unavailable, $"Test failed: {ex.Message}");
+            }
+        }
+        finally
+        {
+            _testGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Asks a Bluetooth light being driven by a test (the segment counter) how many segments it has. Null when it
+    /// isn't a Bluetooth test output or the light doesn't answer.
+    /// </summary>
+    public async Task<int?> ReadSegmentCountAsync(DeviceViewModel device, CancellationToken ct)
+    {
+        if (_disposed || TestingDevice != device || Host.Tests.Output is not Sparkie.Core.Ble.BleLightOutput ble)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await ble.ReadSegmentCountAsync(TimeSpan.FromSeconds(15), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>True while a Layout or Lights page tool drives <paramref name="device"/> with raw frames.</summary>
+    public bool IsStaticFrameOwned(DeviceViewModel device) =>
+        LayoutPage.OwnsStaticFrame(device) || LightsPage.OwnsStaticFrame(device);
+
+    /// <summary>True when <paramref name="device"/> is connected through the running sync, so it can be overridden there.</summary>
+    public bool CanOverrideWhileSyncing(DeviceViewModel device) =>
+        !_disposed && IsSyncing && !IsBusy && Host.Engine.HasOutputFor(device.Id);
+
+    /// <summary>Shows raw hardware colours on a light through the running sync, without reconnecting it.</summary>
+    public void SetSyncStaticFrame(DeviceViewModel device, ReadOnlySpan<Rgb> hardwareColors) =>
+        Host.Engine.SetStaticFrame(device.Id, hardwareColors);
+
+    /// <summary>Gives a light overridden with <see cref="SetSyncStaticFrame"/> back to the screen.</summary>
+    public void ClearSyncStaticFrame(DeviceViewModel device) => Host.Engine.ClearStaticFrame(device.Id);
+
+    /// <summary>Stops the test output if it is still driving <paramref name="device"/>.</summary>
+    public async Task StopTestIfDeviceAsync(DeviceViewModel device)
+    {
+        await _testGate.WaitAsync();
+        try
+        {
+            if (!_disposed && TestingDevice == device)
+            {
+                await StopTestCoreAsync();
             }
         }
         finally
@@ -699,6 +1157,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         TestingDevice = null;
+        ActiveTestPattern = null;
         TestDescription = null;
     }
 
@@ -744,10 +1203,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var colorSettings = Host.Config.Color;
+        if (LightsPage.Calibration?.StepIndex is 0 or 1 && colorSettings.RelativeBrightness > 0f)
+        {
+            colorSettings = colorSettings.Clone();
+            colorSettings.RelativeBrightness = 0f;
+        }
+
         ReadOnlySpan<Rgb> input = [referenceColor];
         Span<Rgb> processed = stackalloc Rgb[1];
         _calibrationProcessor.Reset();
-        _calibrationProcessor.Process(input, processed, Host.Config.Color, device.Model.ColorAdjust, 0);
+        _calibrationProcessor.Process(input, processed, colorSettings, device.Model.ColorAdjust, 0);
 
         var buffer = new Rgb[device.Model.EffectiveSegmentCount];
         Array.Fill(buffer, processed[0]);
@@ -765,14 +1231,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task RemoveDeviceAsync(DeviceViewModel device)
     {
-        if (LayoutPage.SegmentCalibration?.Device == device)
+        if (LayoutPage.OwnsStaticFrame(device))
         {
+            // Closes the identify wizard or stops the orientation walk on this light.
             await LayoutPage.CancelSegmentCalibrationAsync();
         }
 
         if (LightsPage.Calibration?.Device == device)
         {
             await LightsPage.CloseCalibrationAsync();
+        }
+
+        if (LightsPage.OwnsStaticFrame(device))
+        {
+            await LightsPage.CloseSegmentFinderAsync();
         }
 
         if (TestingDevice == device)
@@ -825,6 +1297,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
         _applyTimer.Stop();
         _applyTimer.Tick -= OnApplyTick;
         _saveTimer.Stop();
@@ -835,6 +1309,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _testUpdateTimer.Tick -= OnTestUpdateTick;
         Host.Engine.SnapshotReady -= OnSnapshot;
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
+        LayoutPage.CancelWalk();
+        LayoutPage.CancelSelectionLight();
         LightsPage.Dispose();
         LogPage.Dispose();
         if (_calibrationOutput is { } calOutput)
@@ -866,6 +1342,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         TestPattern.SegmentWalk => "Segment walk: one segment lights at a time, starting with segment 1 in red.",
         TestPattern.Rainbow => "Rainbow across all segments.",
+        TestPattern.Identify => "Identify: the light blinks white for a few seconds.",
         _ => $"Solid {pattern.ToString().ToLowerInvariant()}.",
     };
 
@@ -1006,7 +1483,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ConfigChanged();
         LayoutPage.OnDeviceModelChanged(device);
         LightsPage.OnDeviceModelChanged(device);
-        if (TestingDevice == device && !IsSyncing && LayoutPage.SegmentCalibration is null)
+        if (TestingDevice == device && !IsSyncing && !IsStaticFrameOwned(device))
         {
             _testUpdateTimer.Stop();
             _testUpdateTimer.Start();
@@ -1063,13 +1540,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         var showPreview = IsPreviewPageVisible;
-        var needVisualColors = showPreview || statusDue || CurrentPage == AppPage.Lights;
+        var trayVisible = IsTrayFlyoutVisible;
+        var needVisualColors = showPreview || statusDue || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
         if (!statusDue && !needVisualColors)
         {
             return;
         }
 
         var byId = snapshot.Devices.ToDictionary(d => d.DeviceId);
+        var pushVisualColors = showPreview || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
         foreach (var device in Devices)
         {
             if (byId.TryGetValue(device.Id, out var state))
@@ -1083,10 +1562,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     device.ApplyColors(state.Colors);
                 }
+
+                if (pushVisualColors)
+                {
+                    device.ApplyVisualColors(state.VisualColors);
+                }
+            }
+            else if (statusDue)
+            {
+                // The engine dropped this light (turned off on its card, or its address was cleared): don't keep
+                // showing it as connected with its last colours.
+                var reason = !device.Enabled ? "Turned off in Sparkie"
+                    : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address"
+                    : null;
+                if (reason is not null && (device.StatusText != reason || device.State is not null || device.VisualColors.Count > 0))
+                {
+                    device.ClearRuntime(reason);
+                    _visualColors.Remove(device.Id);
+                }
             }
         }
 
         VisualColorsChanged?.Invoke();
+
+        if (trayVisible)
+        {
+            UpdateScreenStrip(snapshot, byId);
+        }
 
         if (statusDue)
         {
@@ -1096,6 +1598,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (!facts.SequenceEqual(CaptureFacts))
             {
                 CaptureFacts = facts;
+            }
+
+            var details = snapshot.CaptureError is null ? BuildDetailFacts(snapshot, facts) : [];
+            if (!details.SequenceEqual(DetailFacts))
+            {
+                DetailFacts = details;
             }
 
             RateText = snapshot.CaptureError is null
@@ -1113,13 +1621,101 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             Preview.Content = snapshot.Content;
+            Preview.ScreenAverage = snapshot.ScreenAverage;
             RebuildLayers(byId);
         }
+    }
+
+    private void UpdateScreenStrip(EngineSnapshot snapshot, Dictionary<string, DeviceSnapshot> byId)
+    {
+        if (SettingsPage.SyncMode == SyncMode.All && snapshot.ScreenAverage is { } average)
+        {
+            var single = NextStripBuffer(1);
+            single[0] = average;
+            ScreenStripColors = single;
+            return;
+        }
+
+        var total = 0;
+        foreach (var device in Devices)
+        {
+            if (device.Enabled && byId.TryGetValue(device.Id, out var state))
+            {
+                total += state.VisualColors.Count;
+            }
+        }
+
+        if (total == 0)
+        {
+            if (ScreenStripColors.Count != 0)
+            {
+                ScreenStripColors = [];
+            }
+
+            return;
+        }
+
+        var count = Math.Min(total, MaxScreenStripColors);
+        var strip = NextStripBuffer(count);
+        var index = 0;
+        var target = 0;
+        foreach (var device in Devices)
+        {
+            if (!device.Enabled || !byId.TryGetValue(device.Id, out var state))
+            {
+                continue;
+            }
+
+            var colors = state.VisualColors;
+            for (var i = 0; i < colors.Count && target < count; i++, index++)
+            {
+                // Sample evenly: slot `target` takes the colour at position target * total / count.
+                if ((long)target * total / count == index)
+                {
+                    strip[target++] = colors[i];
+                }
+            }
+        }
+
+        ScreenStripColors = strip;
+    }
+
+    /// <summary>Returns whichever of the two strip buffers isn't on screen, resized only when the length changes.</summary>
+    private Rgb[] NextStripBuffer(int length)
+    {
+        var useA = !ReferenceEquals(_screenStripColors, _stripBufferA);
+        ref var buffer = ref useA ? ref _stripBufferA : ref _stripBufferB;
+        if (buffer is null || buffer.Length != length)
+        {
+            buffer = new Rgb[length];
+        }
+
+        return buffer;
+    }
+
+    private string[] BuildDetailFacts(EngineSnapshot snapshot, IReadOnlyList<string> captureFacts)
+    {
+        var details = new string[captureFacts.Count + 4];
+        for (var i = 0; i < captureFacts.Count; i++)
+        {
+            details[i] = captureFacts[i];
+        }
+
+        var n = captureFacts.Count;
+        details[n] = string.Create(CultureInfo.InvariantCulture, $"Screen {snapshot.CaptureFps:0} fps");
+        details[n + 1] = string.Create(CultureInfo.InvariantCulture, $"Lights updated {snapshot.LoopFps:0}×/s");
+        details[n + 2] = string.Create(CultureInfo.InvariantCulture, $"Colour work {snapshot.ProcessMilliseconds:0.0} ms");
+        details[n + 3] = !SettingsPage.LetterboxDetection ? "Black-bar detection off"
+            : snapshot.Content != RectN.Full ? "Black bars trimmed"
+            : "No black bars";
+        return details;
     }
 
     /// <summary>Capture descriptions list their facts separated by " · ".</summary>
     private static string[] SplitFacts(string description) =>
         description.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    public void RefreshLightingStatus() => UpdateSyncSummary();
 
     private void UpdateSyncSummary()
     {
@@ -1127,12 +1723,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             LightsSummary = string.Empty;
             SyncHealth = null;
+            SyncHeadline = OffHeadline;
+            TrayHeadline = TrayOffHeadline;
             OnPropertyChanged(nameof(SyncSummary));
+            AmbientPage?.NotifyState();
             return;
         }
 
         var active = Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
         var running = active.Count(d => d.State == OutputState.Running);
+        var lighting = Host.Config.Lighting;
+        if (active.Count == 0)
+        {
+            SyncHeadline = "No lights to send to — add one on the Lights page";
+        }
+        else if (running == 0)
+        {
+            SyncHeadline = $"Connecting to {active.Count} {(active.Count == 1 ? "light" : "lights")}…";
+        }
+        else if (lighting.Mode == LightingMode.SolidColor)
+        {
+            SyncHeadline = $"{running} {(running == 1 ? "light" : "lights")} showing {lighting.SolidColor.ToHex()}";
+        }
+        else if (lighting.Mode == LightingMode.Scene)
+        {
+            SyncHeadline = $"{running} {(running == 1 ? "light" : "lights")} playing {LightingScenes.Find(lighting.SceneId).Name}";
+        }
+        else
+        {
+            SyncHeadline = running == active.Count
+                ? $"{active.Count} {(active.Count == 1 ? "light" : "lights")} following your screen"
+                : $"{running} of {active.Count} lights following your screen";
+        }
+
+        TrayHeadline = "On · " + SyncHeadline;
         LightsSummary = active.Count == 0
             ? "no lights to send to"
             : $"{running} of {active.Count} {(active.Count == 1 ? "light" : "lights")} connected";
@@ -1140,6 +1764,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             : running == 0 && active.Count > 0 && active.All(d => d.State == OutputState.Unavailable) ? OutputState.Unavailable
             : OutputState.Connecting;
         OnPropertyChanged(nameof(SyncSummary));
+        AmbientPage?.NotifyState();
     }
 
     private bool IsPreviewPageVisible => IsWindowVisible && CurrentPage is AppPage.Sync or AppPage.Layout;

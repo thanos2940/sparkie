@@ -123,6 +123,12 @@ public static partial class ModelCatalog
         }
 
         device.RazerStartDelayMs = info.RazerStartDelayMs;
+
+        if (device.Transport == TransportKind.Lan && device.LanMode == LanStreamMode.Razer && device.SegmentCount > 1)
+        {
+            device.RazerGradient = true;
+            device.MaxFps = 60;
+        }
     }
 
     [GeneratedRegex(@"H[0-9][0-9A-Z]{3,4}(?![0-9A-Z])", RegexOptions.IgnoreCase)]

@@ -1,0 +1,686 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
+using Sparkie.App.Controls;
+using Sparkie.App.ViewModels;
+using Sparkie.Core.Capture;
+using Sparkie.Core.Color;
+using Sparkie.Core.Config;
+using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
+using Xunit;
+
+namespace Sparkie.App.Tests;
+
+/// <summary>The redesigned Layout page: the three steps, the shape presets, the live orientation walk and the stage.</summary>
+public sealed class LayoutStepsTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+    private static readonly Rgb WalkRed = new(255, 0, 0);
+
+    [AvaloniaFact]
+    public async Task Placed_lights_open_on_screen_areas_and_new_lights_on_shape_with_the_matching_preset()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        // The demo light bars are already placed: every step is done and the page opens on Screen areas.
+        Assert.Same(ui.Main.Devices[0], layout.SelectedDevice);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.True(layout.IsScreenAreasStep);
+        Assert.True(layout.IsShapeStepDone);
+        Assert.True(layout.IsOrientationStepDone);
+        Assert.True(layout.IsAreasStepDone);
+        Assert.Equal(ShapePresetKind.SideBars, layout.ShapePreset);
+        Assert.True(layout.IsPresetSideBars);
+        Assert.False(layout.IsCustomShape);
+        var texts = ui.VisibleTexts().ToList();
+        foreach (var expected in new[] { "Layout", "Shape", "Orientation", "Screen areas", "3 · Screen areas", "All 12 segments are placed.", "Save layout" })
+        {
+            Assert.Contains(expected, texts);
+        }
+
+        Assert.DoesNotContain("1 · Shape", texts);
+
+        // Selected segments are outlined in amber with a dashed box around the area they sample.
+        layout.SelectPartCommand.Execute("Left Bar");
+        Assert.Equal([0, 1, 2, 3, 4, 5], layout.SelectedSegments);
+        ui.Screenshot("layout-step3");
+        layout.ClearSegmentSelectionCommand.Execute(null);
+
+        // The TV strip's runs are read back into the strip preset: side counts, start corner and direction.
+        layout.SelectedDevice = ui.Main.Devices[1];
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal((3m, 5m, 3m, 4m), (layout.PerimeterLeft, layout.PerimeterTop, layout.PerimeterRight, layout.PerimeterBottom));
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        // A lamp that samples the centre doesn't match a preset: the shape step says so.
+        layout.SelectedDevice = ui.Main.Devices[2];
+        Assert.True(layout.IsCustomShape);
+
+        // A light without runs starts on the Shape step with nothing done.
+        var fresh = ui.Main.AddDevice(new DeviceConfig
+        {
+            Name = "New strip",
+            Sku = "H617C",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:42",
+            SegmentCount = 10,
+        });
+        layout.SelectedDevice = fresh;
+        UiHarness.Pump();
+        Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
+        Assert.False(layout.IsShapeStepDone);
+        Assert.False(layout.IsOrientationStepDone);
+        Assert.False(layout.IsAreasStepDone);
+        Assert.False(layout.IsCustomShape);
+        texts = ui.VisibleTexts().ToList();
+        foreach (var expected in new[] { "1 · Shape", "Strip around screen", "Bars on both sides", "One edge", "Whole screen", "Segment 1 starts at" })
+        {
+            Assert.Contains(expected, texts);
+        }
+
+        ui.Screenshot("layout-step1");
+
+        // The stepper's buttons move between steps.
+        layout.GoToStepCommand.Execute("Orientation");
+        Assert.True(layout.IsOrientationStep);
+        layout.GoToStepCommand.Execute("Nonsense");
+        Assert.True(layout.IsOrientationStep);
+        layout.GoToStepCommand.Execute("ScreenAreas");
+        Assert.True(layout.IsScreenAreasStep);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Applying_a_shape_preset_rewrites_the_runs_and_moves_to_orientation()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.Shape;
+
+        layout.ShapePreset = ShapePresetKind.SideBars;
+        Assert.True(layout.IsPresetSideBars);
+        Assert.False(layout.IsPresetStripAround);
+
+        // Radio buttons write false to the other presets; that never changes the choice.
+        layout.IsPresetStripAround = false;
+        Assert.Equal(ShapePresetKind.SideBars, layout.ShapePreset);
+
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.Equal(2, tv.Model.Runs.Count);
+        Assert.Equal([EdgePreset.Left, EdgePreset.Right], tv.Model.Runs.Select(r => r.Edge));
+        Assert.Equal(15, tv.Model.Runs.Sum(r => r.Count));
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+        Assert.False(layout.IsOrientationStepDone);
+        Assert.True(layout.IsShapeStepDone);
+
+        // One edge uses the edge picked; Whole screen samples the full screen.
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.IsPresetOneEdge = true;
+        Assert.Equal(EdgePreset.Bottom, layout.OneEdge.Value);
+        layout.OneEdge = layout.OneEdgeChoices.Single(c => c.Value == EdgePreset.Top);
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.Equal(EdgePreset.Top, Assert.Single(tv.Model.Runs).Edge);
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.IsPresetWholeScreen = true;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.Equal(EdgePreset.FullScreen, Assert.Single(tv.Model.Runs).Edge);
+
+        // A strip around the screen uses the side counts, corner and direction.
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.IsPresetStripAround = true;
+        layout.PerimeterLeft = 2;
+        layout.PerimeterTop = 6;
+        layout.PerimeterRight = 2;
+        layout.PerimeterBottom = 5;
+        layout.PerimeterStart = layout.CornerChoices.Single(c => c.Value == StartCorner.TopLeft);
+        layout.PerimeterClockwise = false;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.Equal(4, tv.Model.Runs.Count);
+        Assert.Equal(EdgePreset.Left, tv.Model.Runs[0].Edge);
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+
+        // Re-selecting the light reads the same settings back from its runs.
+        layout.SelectedDevice = ui.Main.Devices[0];
+        layout.SelectedDevice = tv;
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.TopLeft, layout.PerimeterStart.Value);
+        Assert.False(layout.PerimeterClockwise);
+
+        // A strip with no segments on any side places nothing, so the page stays on the Shape step.
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.PerimeterLeft = 0;
+        layout.PerimeterTop = 0;
+        layout.PerimeterRight = 0;
+        layout.PerimeterBottom = 0;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
+        Assert.Equal(4, tv.Model.Runs.Count);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Applying_a_preset_over_combined_segments_or_custom_areas_asks_first()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CombineFirst = 5;
+        layout.CombineLast = 7;
+        layout.CombineCommand.Execute(null);
+        Assert.True(layout.HasGroups);
+
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.ShapePreset = ShapePresetKind.OneEdge;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsReapplyConfirm);
+        Assert.Equal(4, tv.Model.Runs.Count);
+        Assert.Single(tv.Model.Groups);
+        Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
+        Assert.Contains("This replaces combined segments and custom screen areas.", ui.VisibleTexts());
+        Assert.Contains("Apply anyway", ui.VisibleTexts());
+        ui.Screenshot("layout-step1-confirm");
+
+        // Cancel keeps everything.
+        layout.CancelApplyShapeCommand.Execute(null);
+        Assert.False(layout.NeedsReapplyConfirm);
+        Assert.Equal(4, tv.Model.Runs.Count);
+        Assert.Single(tv.Model.Groups);
+
+        // Apply anyway replaces the runs, drops the group and moves on.
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.True(layout.NeedsReapplyConfirm);
+        layout.ConfirmApplyShapeCommand.Execute(null);
+        Assert.False(layout.NeedsReapplyConfirm);
+        Assert.Equal(EdgePreset.Bottom, Assert.Single(tv.Model.Runs).Edge);
+        Assert.Empty(tv.Model.Groups);
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+
+        // Custom screen areas also need the confirmation.
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectedSegments = [0];
+        layout.ApplyRegionPresetCommand.Execute("TopLeft");
+        Assert.True(layout.HasCustomRegions);
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.True(layout.NeedsReapplyConfirm);
+        Assert.Single(tv.Model.SegmentRegions);
+        layout.ConfirmApplyShapeCommand.Execute(null);
+        Assert.Empty(tv.Model.SegmentRegions);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Orientation_walk_lights_the_real_light_in_visual_order_and_follows_live_changes()
+    {
+        await using var ui = UiHarness.Create(WalkConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.GoToStepCommand.Execute("Orientation");
+        layout.WalkStepDelay = TimeSpan.FromMilliseconds(300);
+        UiHarness.Pump();
+        Assert.Equal("Play walk", layout.WalkButtonText);
+        Assert.Contains("Play walk", ui.VisibleTexts());
+        Assert.Contains("Yes, it matches →", ui.VisibleTexts());
+        Assert.Contains("Doesn't match? Identify each segment", ui.VisibleTexts());
+
+        var oldV2h = layout.VisualToHardware.ToArray();
+        await layout.PlayWalkCommand.ExecuteAsync(null);
+        Assert.True(layout.IsWalkPlaying);
+        Assert.True(layout.OwnsStaticFrame(bars));
+        Assert.Equal("Replay walk", layout.WalkButtonText);
+
+        // Segment 1 lights red, then segment 2 white, each on the hardware segment it maps to.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Any(f => OnlyLit(f, oldV2h[0], WalkRed)), Timeout),
+            "Segment 1 should light red first.");
+        Assert.True(await UiHarness.WaitUntilAsync(() =>
+            layout.WalkVisualIndex == 1 && ui.Host.Tests.Output is not null &&
+            ui.Light.RazerFrames.Any(f => OnlyLit(f, oldV2h[1], Rgb.White)), Timeout),
+            "The walk should reach segment 2 and light only its hardware segment.");
+
+        // The stage highlights the segment the walk is on.
+        var preview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");
+        Assert.True(await UiHarness.WaitUntilAsync(() => preview.HighlightSegment is int h && h == layout.WalkVisualIndex, Timeout));
+        Assert.Contains("Stop", ui.VisibleTexts());
+        ui.Screenshot("layout-step2");
+
+        // Reverse order applies to the running walk on its next step.
+        var stepAtReverse = layout.WalkVisualIndex!.Value;
+        layout.ReverseOrderCommand.Execute(null);
+        var newV2h = layout.VisualToHardware.ToArray();
+        Assert.NotEqual(oldV2h, newV2h);
+        var litAtReverse = oldV2h[stepAtReverse];
+        int? reached = null;
+        Assert.True(await UiHarness.WaitUntilAsync(() =>
+        {
+            if (layout.WalkVisualIndex is int w && w != stepAtReverse && newV2h[w] != oldV2h[w] && newV2h[w] != litAtReverse &&
+                layout.WalkHardwareIndex == newV2h[w])
+            {
+                reached = w;
+                return true;
+            }
+
+            return false;
+        }, Timeout), "The walk never used the reversed order.");
+        var expected = reached == 0 ? WalkRed : Rgb.White;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Any(f => OnlyLit(f, newV2h[reached!.Value], expected)), Timeout),
+            "The light should show the reversed order's segment.");
+
+        // "Yes, it matches" stops the walk, turns the test off and moves to Screen areas.
+        await layout.ConfirmOrientationCommand.ExecuteAsync(null);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.True(layout.IsOrientationStepDone);
+        Assert.False(layout.IsWalkPlaying);
+        Assert.Null(layout.WalkVisualIndex);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.Null(ui.Main.TestingDevice);
+        UiHarness.Pump();
+        Assert.Null(preview.HighlightSegment);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Orientation_walk_stops_on_every_lifecycle_change()
+    {
+        await using var ui = UiHarness.Create(WalkConfig());
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+
+        async Task StartWalkAsync()
+        {
+            ui.ShowPage(AppPage.Layout);
+            layout.SelectedDevice = bars;
+            layout.CurrentStep = LayoutStep.Orientation;
+            layout.WalkStepDelay = TimeSpan.FromMilliseconds(200);
+            await layout.PlayWalkCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => layout.WalkVisualIndex is not null && ui.Host.Tests.Output is not null, Timeout),
+                "The walk should be driving the light.");
+        }
+
+        async Task AssertStoppedAsync(string when)
+        {
+            Assert.True(await UiHarness.WaitUntilAsync(() => !layout.IsWalkPlaying && ui.Host.Tests.Output is null, Timeout),
+                $"The walk should stop when {when}.");
+            Assert.Null(layout.WalkVisualIndex);
+            Assert.False(layout.OwnsStaticFrame(bars));
+        }
+
+        // Leaving the page.
+        await StartWalkAsync();
+        ui.ShowPage(AppPage.Sync);
+        await AssertStoppedAsync("leaving the Layout page");
+
+        // Leaving the Orientation step.
+        await StartWalkAsync();
+        layout.GoToStepCommand.Execute("ScreenAreas");
+        await AssertStoppedAsync("leaving the Orientation step");
+
+        // The Stop button.
+        await StartWalkAsync();
+        await layout.StopWalkPlaybackCommand.ExecuteAsync(null);
+        await AssertStoppedAsync("pressing Stop");
+
+        // Switching to another light.
+        await StartWalkAsync();
+        layout.SelectedDevice = ui.Main.Devices[1];
+        await AssertStoppedAsync("switching light");
+
+        // Running a test pattern from the Lights page.
+        ui.Main.LightsPage.SelectedDevice = bars;
+        await StartWalkAsync();
+        await ui.Main.LightsPage.TestCommand.ExecuteAsync("Red");
+        Assert.False(layout.IsWalkPlaying);
+        await ui.Main.StopTestAsync();
+        await AssertStoppedAsync("running a test");
+
+        // Hiding the window to the tray (or minimising it): nothing keeps walking out of sight.
+        await StartWalkAsync();
+        ui.Main.IsWindowVisible = false;
+        await AssertStoppedAsync("hiding the window");
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Equal(AppPage.Layout, ui.Main.CurrentPage);
+        ui.Main.IsWindowVisible = true;
+        Assert.False(layout.IsWalkPlaying);
+
+        // Starting sync.
+        await StartWalkAsync();
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+        await AssertStoppedAsync("starting sync");
+
+        // Playing the walk pauses sync.
+        await StartWalkAsync();
+        Assert.False(ui.Main.IsSyncing);
+
+        // The identify wizard takes over from the walk; they never drive the light together.
+        await layout.StartSegmentCalibrationCommand.ExecuteAsync(null);
+        Assert.False(layout.IsWalkPlaying);
+        Assert.True(layout.IsSegmentCalibrationActive);
+        await layout.PlayWalkCommand.ExecuteAsync(null);
+        Assert.False(layout.IsWalkPlaying);
+        await layout.CancelSegmentCalibrationAsync();
+
+        // Removing the light.
+        await StartWalkAsync();
+        await ui.Main.RemoveDeviceAsync(bars);
+        Assert.False(layout.IsWalkPlaying);
+        Assert.Null(ui.Host.Tests.Output);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Screen_area_presets_use_the_depth_slider_and_spread_choices()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+
+        // The default depth keeps the edge presets where they were.
+        Assert.Equal(20, layout.RegionDepthPercent);
+        layout.SelectedSegments = [0];
+        layout.ApplyRegionPresetCommand.Execute("LeftEdge");
+        Assert.Equal(new RectN(0, 0, 0.2, 1.0), Assert.Single(bars.Model.SegmentRegions).Area);
+
+        // Moving the depth slider re-applies the last edge preset to the same selection.
+        layout.RegionDepthPercent = 30;
+        Assert.Equal(new RectN(0, 0, 0.3, 1.0), Assert.Single(bars.Model.SegmentRegions).Area);
+        layout.ApplyRegionPresetCommand.Execute("TopEdge");
+        Assert.Equal(new RectN(0, 0, 1.0, 0.3), Assert.Single(bars.Model.SegmentRegions).Area);
+        layout.ApplyRegionPresetCommand.Execute("RightEdge");
+        var right = Assert.Single(bars.Model.SegmentRegions).Area;
+        Assert.Equal(0.7, right.X, 6);
+        Assert.Equal(0.3, right.W, 6);
+
+        // Corner and centre presets don't change with depth.
+        layout.ApplyRegionPresetCommand.Execute("Center");
+        layout.RegionDepthPercent = 40;
+        Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), Assert.Single(bars.Model.SegmentRegions).Area);
+
+        // Depth is clamped to 5–50 %.
+        layout.RegionDepthPercent = 80;
+        Assert.Equal(50, layout.RegionDepthPercent);
+        layout.RegionDepthPercent = 1;
+        Assert.Equal(5, layout.RegionDepthPercent);
+
+        // A new selection doesn't inherit the previous selection's preset when the depth moves.
+        layout.ApplyRegionPresetCommand.Execute("BottomEdge");
+        layout.SelectedSegments = [1];
+        layout.RegionDepthPercent = 25;
+        Assert.DoesNotContain(bars.Model.SegmentRegions, m => m.SegmentIndex == 1);
+
+        // Spread along area / Same area map onto the spread mode, and ignore the radio buttons' false.
+        Assert.True(layout.IsSpreadAlongArea);
+        layout.IsSameArea = true;
+        Assert.Equal(RegionSpreadAxis.Shared, layout.SpreadMode);
+        Assert.False(layout.IsSpreadAlongArea);
+        layout.IsSameArea = false;
+        Assert.Equal(RegionSpreadAxis.Shared, layout.SpreadMode);
+        layout.IsSpreadAlongArea = true;
+        Assert.Equal(RegionSpreadAxis.Auto, layout.SpreadMode);
+        layout.SpreadMode = RegionSpreadAxis.Vertical;
+        Assert.True(layout.IsSpreadAlongArea);
+        layout.IsSpreadAlongArea = true;
+        Assert.Equal(RegionSpreadAxis.Vertical, layout.SpreadMode);
+
+        // The 3×3 presets, Full screen, spread choices and depth are on the page.
+        UiHarness.Pump();
+        var texts = ui.VisibleTexts().ToList();
+        foreach (var expected in new[] { "Full screen", "Spread along area", "Same area", "Depth", "Drag on the screen to draw a custom area for the selected segments." })
+        {
+            Assert.Contains(expected, texts);
+        }
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Save_layout_writes_the_runs_and_the_lights_page_opens_the_right_step()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.ShapePreset = ShapePresetKind.SideBars;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+
+        layout.SaveLayoutCommand.Execute(null);
+        Assert.Equal("Layout saved.", layout.SaveStatus);
+        Assert.True(layout.HasSaveStatus);
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.Equal([EdgePreset.Left, EdgePreset.Right], saved.Devices[1].Runs.Select(r => r.Edge));
+
+        // The next edit clears the saved note.
+        layout.SelectedSegments = [0];
+        layout.ApplyRegionPresetCommand.Execute("FullScreen");
+        Assert.Equal(string.Empty, layout.SaveStatus);
+
+        // "Map to screen" on the Lights page opens the Screen areas step for that light...
+        layout.CurrentStep = LayoutStep.Shape;
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = tv;
+        ui.Main.LightsPage.EditLayoutCommand.Execute(null);
+        Assert.Equal(AppPage.Layout, ui.Main.CurrentPage);
+        Assert.Same(tv, layout.SelectedDevice);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+
+        // ...but a light that isn't placed yet opens on its Shape step, even when it was already the Layout page's light
+        // and the page was left on Screen areas.
+        var fresh = ui.Main.AddDevice(new DeviceConfig
+        {
+            Name = "New strip",
+            Sku = "H617C",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:42",
+            SegmentCount = 10,
+        });
+        layout.SelectedDevice = fresh;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = fresh;
+        ui.Main.LightsPage.EditLayoutCommand.Execute(null);
+        Assert.Equal(AppPage.Layout, ui.Main.CurrentPage);
+        Assert.Same(fresh, layout.SelectedDevice);
+        Assert.False(layout.IsShapeStepDone);
+        Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
+        UiHarness.Pump();
+        Assert.Contains("1 · Shape", ui.VisibleTexts());
+
+        // ...and "Identify & calibrate" opens the identify wizard on the Orientation step.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = ui.Main.Devices[0];
+        await ui.Main.LightsPage.CalibrateSegmentsCommand.ExecuteAsync(null);
+        Assert.Equal(AppPage.Layout, ui.Main.CurrentPage);
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+        Assert.True(layout.IsSegmentCalibrationActive);
+        UiHarness.Pump();
+        Assert.Single(ui.Window.GetVisualDescendants().OfType<DeviceShapeView>(), v => v.IsCalibrationTargetMode);
+        await layout.CancelSegmentCalibrationAsync();
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Stage_draws_every_light_around_the_screen_including_extreme_segment_counts()
+    {
+        var floorLamp174 = new DeviceConfig
+        {
+            Name = "Floor Lamp 2",
+            Sku = "H607C",
+            Transport = TransportKind.Lan,
+            Address = "LAN",
+            SegmentCount = 174,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.Left, 174)],
+        };
+        floorLamp174.SegmentRegions.Add(new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.5, 0.5, 0, 0) });
+        var config = UiTests.DemoConfig();
+        config.Devices.Add(floorLamp174);
+        var wholeScreen = new DeviceConfig
+        {
+            Name = "Big lamp",
+            Sku = "H6022",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.3",
+            SegmentCount = 132,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, 132)],
+        };
+        config.Devices.Add(wholeScreen);
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        layout.SelectedDevice = ui.Main.Devices.Single(d => d.Title == "Floor Lamp 2");
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectedSegments = [0, 173];
+        UiHarness.Pump();
+
+        // Named controls stay unique: one stage, one segment picker, and no shapes in the light chips.
+        var preview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");
+        var shapes = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().ToList();
+        Assert.Equal("ShapeView", Assert.Single(shapes).Name);
+        Assert.True(preview.ShowLightsAround);
+        Assert.True(preview.ShowSelectionBounds);
+        Assert.True(preview.AllowRegionSelection);
+        Assert.Equal(5, preview.Layers!.Count);
+        Assert.Equal(5, ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("chips")).ItemCount);
+
+        // Room is left around the screen for the lights.
+        Assert.True(preview.TryGetScreenRect(out var screen, out _));
+        Assert.True(screen.X >= 39.5 && screen.Y >= 39.5, $"Screen at {screen} leaves no room for the lights.");
+
+        using (var frame = ui.Window.CaptureRenderedFrame())
+        {
+            Assert.NotNull(frame);
+        }
+
+        // The walk highlight draws too, including on a segment beyond the layer's zones.
+        preview.SetCurrentValue(ScreenPreview.HighlightSegmentProperty, (int?)3);
+        using (var frame = ui.Window.CaptureRenderedFrame())
+        {
+            Assert.NotNull(frame);
+        }
+
+        preview.SetCurrentValue(ScreenPreview.HighlightSegmentProperty, (int?)1000);
+        using (var frame = ui.Window.CaptureRenderedFrame())
+        {
+            Assert.NotNull(frame);
+        }
+
+        preview.SetCurrentValue(ScreenPreview.HighlightSegmentProperty, null);
+
+        // Other steps turn off the labels, region drawing and the dashed box.
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+        Assert.False(preview.AllowRegionSelection);
+        Assert.False(preview.ShowSelectionBounds);
+        Assert.False(preview.ShowLabels);
+        using (var frame = ui.Window.CaptureRenderedFrame())
+        {
+            Assert.NotNull(frame);
+        }
+
+        layout.SelectedDevice = ui.Main.Devices[1];
+        layout.CurrentStep = LayoutStep.Shape;
+        ui.Screenshot("layout-stage-many");
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Layout_page_fits_the_minimum_window_width()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.Window.Width = 1000;
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        layout.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+
+        // The stage keeps a usable size next to the 380 px step panel, and the stepper stays on one row.
+        var preview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");
+        Assert.True(preview.Bounds.Width >= 360, $"The stage is only {preview.Bounds.Width} px wide.");
+        var steps = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("step")).ToList();
+        Assert.Equal(3, steps.Count);
+        Assert.Single(steps.Select(b => Math.Round(b.TranslatePoint(default, ui.Window)!.Value.Y)).Distinct());
+        ui.Screenshot("layout-narrow");
+
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+        ui.Screenshot("layout-narrow-step1");
+        AssertNoBindingErrors(ui);
+    }
+
+    private static bool OnlyLit(Rgb[] frame, int index, Rgb colour)
+    {
+        if (frame.Length != 12 || (uint)index >= (uint)frame.Length || frame[index] != colour)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < frame.Length; i++)
+        {
+            if (i != index && frame[i] != Rgb.Black)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static AppConfig WalkConfig()
+    {
+        var bars = new DeviceConfig
+        {
+            Name = "Flow Pro",
+            Sku = "H6054",
+            Transport = TransportKind.Lan,
+            Address = "LAN",
+            SegmentCount = 12,
+            RazerStartDelayMs = 0,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Left, Reverse = true },
+                new SegmentRun { Start = 6, Count = 6, Edge = EdgePreset.Right, Reverse = true },
+            ],
+        };
+        var bulb = new DeviceConfig
+        {
+            Name = "Bulb",
+            Sku = "H6008",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:01",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColorAlt,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.Center, 1)],
+        };
+        return new AppConfig
+        {
+            Capture = { Backend = CaptureBackendKind.TestEdges },
+            Devices = [bars, bulb],
+        };
+    }
+
+    private static void AssertNoBindingErrors(UiHarness ui) =>
+        Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+}

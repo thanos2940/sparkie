@@ -4,6 +4,7 @@ using Sparkie.Core.Config;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Updates;
 
 namespace Sparkie.App.Services;
 
@@ -20,12 +21,16 @@ public sealed class AppHostOptions
 
     /// <summary>Answers requests to Govee's cloud in place of the internet (tests).</summary>
     public HttpMessageHandler? CloudHandler { get; init; }
+
+    /// <summary>Answers requests to GitHub Releases in place of the internet (tests).</summary>
+    public HttpMessageHandler? UpdateHandler { get; init; }
 }
 
 /// <summary>Creates and owns the long-lived services: log, config, LAN client, sync engine and test runner.</summary>
 public sealed class AppHost : IAsyncDisposable
 {
     private readonly HttpClient _http;
+    private readonly HttpClient _updateHttp;
 
     private AppHost(AppHostOptions options)
     {
@@ -56,8 +61,16 @@ public sealed class AppHost : IAsyncDisposable
             ? new HttpClient(handler, disposeHandler: false)
             : new HttpClient();
         _http.Timeout = TimeSpan.FromSeconds(20);
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd($"Sparkie/{typeof(AppHost).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"}");
+        var userAgent = $"Sparkie/{typeof(AppHost).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"}";
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         Cloud = new GoveeCloudClient(_http);
+
+        _updateHttp = options.UpdateHandler is { } updateHandler
+            ? new HttpClient(updateHandler, disposeHandler: false)
+            : new HttpClient();
+        _updateHttp.Timeout = TimeSpan.FromMinutes(5);
+        _updateHttp.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        Updates = new GitHubReleaseClient(_updateHttp);
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
         Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing);
         Tests = new DeviceTestRunner(Factory);
@@ -89,6 +102,8 @@ public sealed class AppHost : IAsyncDisposable
     /// <summary>Reads light names from the Govee Home app (only when asked, with a key the person pastes).</summary>
     public GoveeCloudClient Cloud { get; }
 
+    public GitHubReleaseClient Updates { get; }
+
     public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
 
     /// <summary>Points every scan (discovery, and finding lights whose IP changed) at the extra addresses from the settings.</summary>
@@ -116,6 +131,7 @@ public sealed class AppHost : IAsyncDisposable
         await Engine.DisposeAsync().ConfigureAwait(false);
         Lan.Dispose();
         _http.Dispose();
+        _updateHttp.Dispose();
         Log.Dispose();
     }
 }

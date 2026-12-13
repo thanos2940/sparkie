@@ -139,6 +139,21 @@ public class SegmentSchedulerTests
         Assert.Equal(0b11u, updates[0].Mask);
     }
 
+    [Fact]
+    public void Mean_UsesLinearLight()
+    {
+        Assert.Equal(new Rgb(188, 188, 188), SegmentScheduler.LinearMean([Rgb.Black, Rgb.White], 0b11));
+        Assert.Equal(new Rgb(188, 0, 188), SegmentScheduler.LinearMean([Red, Blue], 0b11));
+    }
+
+    [Fact]
+    public void PerceptualDistance_WeightsDarkStepsMoreThanBrightMicroSteps()
+    {
+        var darkStep = SegmentScheduler.PerceptualDistance(Rgb.Black, new Rgb(1, 1, 1));
+        var brightStep = SegmentScheduler.PerceptualDistance(new Rgb(254, 254, 254), Rgb.White);
+        Assert.True(darkStep > brightStep, $"expected darkStep ({darkStep}) > brightStep ({brightStep})");
+    }
+
     private static void Drain(SegmentScheduler s, Rgb[] targets, double now)
     {
         var updates = new SegmentUpdate[32];
@@ -164,6 +179,24 @@ public class SegmentSchedulerTests
 
 public class ConfigTests
 {
+    [Fact]
+    public void SyncMode_DefaultsToPart_SerializesAsString_AndLegacyJsonLoadsAsPart()
+    {
+        Assert.Equal(SyncMode.Part, new ColorSettings().SyncMode);
+        Assert.Equal(SyncMode.All, new ColorSettings { SyncMode = SyncMode.All }.Clone().SyncMode);
+
+        var config = new AppConfig();
+        config.Color.SyncMode = SyncMode.All;
+        var json = ConfigStore.Serialize(config);
+        Assert.Contains("\"syncMode\": \"All\"", json);
+        Assert.Equal(SyncMode.All, ConfigStore.Deserialize(json).Color.SyncMode);
+
+        // Settings saved before the mode existed keep following each segment's own screen area.
+        var legacy = ConfigStore.Deserialize("""{"color":{"saturation":1.4}}""");
+        Assert.Equal(SyncMode.Part, legacy.Color.SyncMode);
+        Assert.Equal(1.4, legacy.Color.Saturation);
+    }
+
     [Fact]
     public void RoundTrip_PreservesDevicesRunsAndEnums()
     {
@@ -242,5 +275,56 @@ public class ConfigTests
         Assert.Null(ModelCatalog.ExtractSku("Some speaker"));
         Assert.True(ModelCatalog.LooksLikeGoveeName("GBK_H6127_ABCD"));
         Assert.False(ModelCatalog.LooksLikeGoveeName("Pixel Buds"));
+    }
+
+    [Fact]
+    public void ModelCatalog_ApplyDefaults_EnablesRazerGradientAnd60FpsForMultiSegmentLanRazer()
+    {
+        var lanRazer = new DeviceConfig { Sku = "H6046", Transport = TransportKind.Lan };
+        ModelCatalog.ApplyDefaults(lanRazer);
+        Assert.True(lanRazer.RazerGradient);
+        Assert.Equal(60, lanRazer.MaxFps);
+        Assert.Equal(20, lanRazer.SegmentCount);
+
+        var singleZoneLan = new DeviceConfig { Sku = "H6159", Transport = TransportKind.Lan };
+        ModelCatalog.ApplyDefaults(singleZoneLan);
+        Assert.False(singleZoneLan.RazerGradient);
+        Assert.Equal(30, singleZoneLan.MaxFps);
+
+        var bleBulb = new DeviceConfig { Sku = "H6008", Transport = TransportKind.Ble };
+        ModelCatalog.ApplyDefaults(bleBulb);
+        Assert.False(bleBulb.RazerGradient);
+        Assert.Equal(30, bleBulb.MaxFps);
+    }
+
+    [Fact]
+    public void ConfigStore_Normalize_ClampsChromaWeightSpatialBlendAndEdgeInset()
+    {
+        var low = new AppConfig
+        {
+            Color = new ColorSettings { ChromaWeight = -1f, SpatialBlend = -0.5f, EdgeInset = -0.1f },
+        };
+        ConfigStore.Normalize(low);
+        Assert.Equal(0f, low.Color.ChromaWeight);
+        Assert.Equal(0f, low.Color.SpatialBlend);
+        Assert.Equal(0f, low.Color.EdgeInset);
+
+        var high = new AppConfig
+        {
+            Color = new ColorSettings { ChromaWeight = 2f, SpatialBlend = 3f, EdgeInset = 0.5f },
+        };
+        ConfigStore.Normalize(high);
+        Assert.Equal(1f, high.Color.ChromaWeight);
+        Assert.Equal(1f, high.Color.SpatialBlend);
+        Assert.Equal(0.10f, high.Color.EdgeInset);
+
+        var nan = new AppConfig
+        {
+            Color = new ColorSettings { ChromaWeight = float.NaN, SpatialBlend = float.PositiveInfinity, EdgeInset = float.NegativeInfinity },
+        };
+        ConfigStore.Normalize(nan);
+        Assert.Equal(0.35f, nan.Color.ChromaWeight);
+        Assert.Equal(0.25f, nan.Color.SpatialBlend);
+        Assert.Equal(0.02f, nan.Color.EdgeInset);
     }
 }

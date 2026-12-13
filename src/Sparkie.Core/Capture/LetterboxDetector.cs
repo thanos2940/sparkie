@@ -44,8 +44,9 @@ public sealed class LetterboxDetector
             top++;
         }
 
+        var hasTopBar = top / (double)h >= MinBarFraction;
         var bottom = 0;
-        while (bottom < maxRows && RowIsBlack(frame, h - 1 - bottom))
+        while (bottom < maxRows && RowIsBlack(frame, h - 1 - bottom, outerQuartersOnly: hasTopBar))
         {
             bottom++;
         }
@@ -118,15 +119,52 @@ public sealed class LetterboxDetector
     private static bool Close(RectN a, RectN b) =>
         Math.Abs(a.X - b.X) < 0.01 && Math.Abs(a.Y - b.Y) < 0.01 && Math.Abs(a.W - b.W) < 0.02 && Math.Abs(a.H - b.H) < 0.02;
 
-    private bool RowIsBlack(ScreenFrame frame, int y)
+    private bool RowIsBlack(ScreenFrame frame, int y, bool outerQuartersOnly = false)
     {
         var p = frame.Bgra;
-        var i = y * frame.Stride;
-        for (var x = 0; x < frame.Width; x++, i += 4)
+        var rowStart = y * frame.Stride;
+        if (outerQuartersOnly && frame.Width >= 8)
+        {
+            var quarter = frame.Width / 4;
+            var maxOutliers = (quarter * 2) / 10;
+            var outliers = 0;
+            for (var x = 0; x < quarter; x++)
+            {
+                var i = rowStart + (x * 4);
+                if (p[i] > BlackLevel || p[i + 1] > BlackLevel || p[i + 2] > BlackLevel)
+                {
+                    if (++outliers > maxOutliers)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            for (var x = frame.Width - quarter; x < frame.Width; x++)
+            {
+                var i = rowStart + (x * 4);
+                if (p[i] > BlackLevel || p[i + 1] > BlackLevel || p[i + 2] > BlackLevel)
+                {
+                    if (++outliers > maxOutliers)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        var fullOutliers = 0;
+        var fullMaxOutliers = frame.Width / 10;
+        for (int x = 0, i = rowStart; x < frame.Width; x++, i += 4)
         {
             if (p[i] > BlackLevel || p[i + 1] > BlackLevel || p[i + 2] > BlackLevel)
             {
-                return false;
+                if (++fullOutliers > fullMaxOutliers)
+                {
+                    return false;
+                }
             }
         }
 
@@ -136,12 +174,17 @@ public sealed class LetterboxDetector
     private bool ColumnIsBlack(ScreenFrame frame, int x)
     {
         var p = frame.Bgra;
+        var outliers = 0;
+        var maxOutliers = frame.Height / 10;
         for (var y = 0; y < frame.Height; y++)
         {
             var i = (y * frame.Stride) + (x * 4);
             if (p[i] > BlackLevel || p[i + 1] > BlackLevel || p[i + 2] > BlackLevel)
             {
-                return false;
+                if (++outliers > maxOutliers)
+                {
+                    return false;
+                }
             }
         }
 

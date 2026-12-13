@@ -15,6 +15,9 @@ public sealed class GoveeLanOptions
 
     public int ListenPort { get; init; } = GoveeLan.ListenPort;
 
+    /// <summary>How often to try again for the reply port while another app holds it.</summary>
+    public TimeSpan ListenRetryInterval { get; init; } = TimeSpan.FromSeconds(5);
+
     public int CommandPort { get; init; } = GoveeLan.CommandPort;
 
     /// <summary>Send discovery to the multicast group on every network adapter.</summary>
@@ -53,6 +56,7 @@ public sealed class GoveeLanClient : IDisposable
     private readonly object _scanSendGate = new();
     private Socket? _command;
     private Socket? _listen;
+    private Timer? _listenRetry;
     private long _nextWaiterId;
     private long _lastCoalescedScan;
     private int _scanCount;
@@ -118,67 +122,115 @@ public sealed class GoveeLanClient : IDisposable
             _command.Bind(new IPEndPoint(IPAddress.Any, 0));
             _ = ReceiveLoopAsync(_command, _cts.Token);
 
-            Socket? listen = null;
-            var contested = false;
+            if (!TryBindListenLocked(logContention: true))
+            {
+                // Another app holds the reply port. Keep trying: once it closes, replies reach Sparkie again
+                // without a restart.
+                _listenRetry = new Timer(_ => RetryListen(), null, _options.ListenRetryInterval, _options.ListenRetryInterval);
+            }
+        }
+    }
+
+    /// <summary>Tries again for the reply port (timer callback while another app holds it).</summary>
+    private void RetryListen()
+    {
+        lock (_startGate)
+        {
+            if (_disposed || _listen is not null)
+            {
+                return;
+            }
+
+            if (TryBindListenLocked(logContention: false))
+            {
+                _listenRetry?.Dispose();
+                _listenRetry = null;
+                _portContested = false;
+                _listenWarning = null;
+                _log.Info(Source, $"UDP port {_options.ListenPort} is free again: Sparkie hears Wi-Fi lights' replies now.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Binds the reply port (exclusively when possible, else shared) and starts receiving on it. False when another
+    /// app holds it so that neither works. Call with <c>_startGate</c> held.
+    /// </summary>
+    private bool TryBindListenLocked(bool logContention)
+    {
+        Socket? listen = null;
+        var contested = false;
+        try
+        {
+            // Bind exclusively first so another app already holding UDP 4002 (Govee Desktop, SignalRGB,
+            // OpenRGB) is detected immediately instead of silently intercepting unicast scan replies.
+            listen = CreateUdpSocket();
+            if (OperatingSystem.IsWindows())
+            {
+                listen.ExclusiveAddressUse = true;
+            }
+
+            listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+        }
+        catch (SocketException ex)
+        {
+            listen?.Dispose();
+            listen = null;
+            contested = true;
+            _portContested = true;
+            _listenWarning = $"UDP port {_options.ListenPort} is already in use by another app (such as Govee Desktop, SignalRGB, or OpenRGB). " +
+                "Wi-Fi discovery replies may be intercepted by that app; close it for reliable Wi-Fi discovery, or add lights by IP.";
+            if (logContention)
+            {
+                _log.Warn(Source, _listenWarning, ex);
+            }
+        }
+
+        if (listen is null && contested)
+        {
+            // Best-effort shared fallback: multicast replies may still arrive, though Windows delivers
+            // unicast replies to only one listener.
             try
             {
-                // Bind exclusively first so another app already holding UDP 4002 (Govee Desktop, SignalRGB,
-                // OpenRGB) is detected immediately instead of silently intercepting unicast scan replies.
-                listen = CreateUdpSocket();
-                if (OperatingSystem.IsWindows())
-                {
-                    listen.ExclusiveAddressUse = true;
-                }
-
-                listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+                var shared = CreateUdpSocket();
+                shared.ExclusiveAddressUse = false;
+                shared.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                shared.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+                listen = shared;
             }
             catch (SocketException ex)
             {
-                listen?.Dispose();
-                listen = null;
-                contested = true;
-                _portContested = true;
-                _listenWarning = $"UDP port {_options.ListenPort} is already in use by another app (such as Govee Desktop, SignalRGB, or OpenRGB). " +
-                    "Wi-Fi discovery replies may be intercepted by that app; close it for reliable Wi-Fi discovery, or add lights by IP.";
-                _log.Warn(Source, _listenWarning, ex);
-            }
-
-            if (listen is null && contested)
-            {
-                // Best-effort shared fallback: multicast replies may still arrive, though Windows delivers
-                // unicast replies to only one listener.
-                try
-                {
-                    var shared = CreateUdpSocket();
-                    shared.ExclusiveAddressUse = false;
-                    shared.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                    shared.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
-                    listen = shared;
-                }
-                catch (SocketException ex)
+                if (logContention)
                 {
                     _log.Debug(Source, $"Shared fallback bind on UDP {_options.ListenPort} also failed: {ex.SocketErrorCode}");
                 }
             }
-
-            if (listen is not null)
-            {
-                try
-                {
-                    listen.EnableBroadcast = true;
-                }
-                catch (SocketException)
-                {
-                }
-
-                JoinMulticastGroups(listen);
-
-                _listen = listen;
-                _ = ReceiveLoopAsync(listen, _cts.Token);
-                NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
-                _networkSubscribed = true;
-            }
         }
+
+        if (listen is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            listen.EnableBroadcast = true;
+        }
+        catch (SocketException)
+        {
+        }
+
+        JoinMulticastGroups(listen);
+
+        _listen = listen;
+        _ = ReceiveLoopAsync(listen, _cts.Token);
+        if (!_networkSubscribed)
+        {
+            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+            _networkSubscribed = true;
+        }
+
+        return true;
     }
 
     /// <summary>Re-joins the Govee multicast group on all active adapters (e.g. after Wi-Fi reconnect or sleep/resume).</summary>
@@ -379,6 +431,8 @@ public sealed class GoveeLanClient : IDisposable
             }
 
             _cts.Cancel();
+            _listenRetry?.Dispose();
+            _listenRetry = null;
             _command?.Dispose();
             _command = null;
             _listen?.Dispose();

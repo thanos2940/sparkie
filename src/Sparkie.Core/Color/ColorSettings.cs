@@ -33,5 +33,40 @@ public sealed class ColorSettings
     /// <summary>Changes larger than this (0..255, max channel) skip smoothing so cuts and flashes stay snappy.</summary>
     public int FastChangeThreshold { get; set; } = 110;
 
+    /// <summary>
+    /// <see cref="TransitionStyle.Responsive"/> follows the screen closely (adaptive smoothing, instant scene cuts);
+    /// <see cref="TransitionStyle.Blend"/> fades every change smoothly over <see cref="SmoothingMs"/>, like Govee.
+    /// </summary>
+    public TransitionStyle Transition { get; set; } = TransitionStyle.Responsive;
+
+    /// <summary>
+    /// With <see cref="TransitionStyle.Blend"/>: screen colour changes smaller than this perceptual distance (OKLab ΔE,
+    /// 0..<see cref="MaxBlendDeadband"/>; 0.02 is just noticeable) don't start a new fade, so video noise and small
+    /// motion don't keep the lights wobbling. 0 follows every change.
+    /// </summary>
+    public float BlendDeadband { get; set; } = DefaultBlendDeadband;
+
+    public const float DefaultBlendDeadband = 0.02f;
+
+    public const float MaxBlendDeadband = 0.15f;
+
+    /// <summary>Weight given to saturated/chromatic pixels when sampling screen zones (0..1).</summary>
+    public float ChromaWeight { get; set; } = 0.35f;
+
+    /// <summary>Spatial smoothing strength across adjacent segments in OKLab (0..1).</summary>
+    public float SpatialBlend { get; set; } = 0.25f;
+
+    /// <summary>Fraction of screen edge inset to avoid black letterbox/bezel borders (0..0.10).</summary>
+    public float EdgeInset { get; set; } = 0.02f;
+
+    /// <summary>When true, Blend mode decouples OKLab lightness and chroma damping to soften sudden brightness spikes.</summary>
+    public bool EyeComfortDamping { get; set; } = true;
+
+    /// <summary>
+    /// <see cref="SyncMode.Part"/>: each segment follows the screen area mapped to it. <see cref="SyncMode.All"/>: every
+    /// segment of every light shows the average colour of the whole screen.
+    /// </summary>
+    public SyncMode SyncMode { get; set; } = SyncMode.Part;
+
     public ColorSettings Clone() => (ColorSettings)MemberwiseClone();
 }

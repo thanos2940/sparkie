@@ -1,3 +1,4 @@
+using System.Numerics;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
@@ -150,6 +151,37 @@ public class FrameSamplerTests
         Assert.Equal(new Rgb(0, 0, 90), sampler.Average(new RectN(0.5, 0, 0.5, 1)));
     }
 
+    [Fact]
+    public void SumLinear_ChromaWeighting_BoostsSaturatedAccent_WithoutBlowingUpBrightness()
+    {
+        var frame = Frames.Build(10, 1, (x, _) => x < 8 ? new Rgb(80, 80, 80) : new Rgb(255, 0, 0));
+        var sampler = Load(frame);
+
+        var unweighted = sampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        var weighted = sampler.SumLinear(RectN.Full, chromaWeight: 1f);
+
+        Assert.True(weighted.X > unweighted.X);
+        Assert.True(weighted.Y < unweighted.Y);
+
+        var unweightedLuma = (0.2126f * unweighted.X) + (0.7152f * unweighted.Y) + (0.0722f * unweighted.Z);
+        var weightedLuma = (0.2126f * weighted.X) + (0.7152f * weighted.Y) + (0.0722f * weighted.Z);
+        Assert.Equal(unweightedLuma, weightedLuma, 4);
+    }
+
+    [Fact]
+    public void SumLinear_NeutralGreyAndWhite_RemainsExactIdentity()
+    {
+        var frame = Frames.Split(16, 4, new Rgb(120, 120, 120), Rgb.White);
+        var sampler = Load(frame);
+
+        var unweighted = sampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        var weighted = sampler.SumLinear(RectN.Full, chromaWeight: 1f);
+
+        Assert.Equal(unweighted.X, weighted.X, 6);
+        Assert.Equal(unweighted.Y, weighted.Y, 6);
+        Assert.Equal(unweighted.Z, weighted.Z, 6);
+    }
+
     private static FrameSampler Load(ScreenFrame frame)
     {
         var sampler = new FrameSampler();
@@ -218,10 +250,33 @@ public class ScRgbTests
         Assert.Equal(255, bgra[3]);
     }
 
+    [Fact]
+    public void SoftShoulder_PreservesBelowKnee_AndKeepsSpecularHighlightsDistinct()
+    {
+        Assert.Equal(Convert(0.5f * SdrWhite, 0.25f * SdrWhite, 0f), ConvertSoft(0.5f * SdrWhite, 0.25f * SdrWhite, 0f));
+
+        var sdrWhite = ConvertSoft(SdrWhite, SdrWhite, SdrWhite);
+        var brightHdr = ConvertSoft(2f * SdrWhite, 2f * SdrWhite, 2f * SdrWhite);
+        var specularHdr = ConvertSoft(10f * SdrWhite, 10f * SdrWhite, 10f * SdrWhite);
+
+        Assert.True(sdrWhite.R < brightHdr.R);
+        Assert.True(brightHdr.R < specularHdr.R);
+
+        var orangeHdr = ConvertSoft(2f * SdrWhite, SdrWhite, 0f);
+        Assert.True(orangeHdr.R > orangeHdr.G && orangeHdr.G > orangeHdr.B);
+    }
+
     private static Rgb Convert(float r, float g, float b)
     {
         var bgra = new byte[4];
         ScRgb.ToBgra([(Half)r, (Half)g, (Half)b, (Half)1f], bgra, SdrWhite);
+        return new Rgb(bgra[2], bgra[1], bgra[0]);
+    }
+
+    private static Rgb ConvertSoft(float r, float g, float b)
+    {
+        var bgra = new byte[4];
+        ScRgb.ToBgra([(Half)r, (Half)g, (Half)b, (Half)1f], bgra, SdrWhite, softShoulder: true);
         return new Rgb(bgra[2], bgra[1], bgra[0]);
     }
 }
@@ -287,6 +342,23 @@ public class LayoutTests
         var content = new RectN(0, 0.1, 1, 0.8);
         Assert.Equal(new RectN(0, 0.1, 0.5, 0.4), new RectN(0, 0, 0.5, 0.5).Within(content));
     }
+
+    [Fact]
+    public void ZoneAt_WithOverlapAndEdgeInset_InsetsScreenBordersAndExpandsSlices()
+    {
+        var run = new SegmentRun { Count = 4, Edge = EdgePreset.Top, Depth = 0.2 };
+        Assert.Equal(run.ZoneAt(0), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+
+        var z0 = run.ZoneAt(0, overlap: 0.25, edgeInset: 0.05);
+        Assert.Equal(0.05, z0.X, 6);
+        Assert.Equal(0.05, z0.Y, 6);
+        Assert.Equal(0.28125, z0.W, 6);
+        Assert.Equal(0.15, z0.H, 6);
+
+        var z1 = run.ZoneAt(1, overlap: 0.25, edgeInset: 0.05);
+        Assert.Equal(0.21875, z1.X, 6);
+        Assert.Equal(0.3375, z1.W, 6);
+    }
 }
 
 public class LetterboxDetectorTests
@@ -311,6 +383,34 @@ public class LetterboxDetectorTests
     {
         var detector = new LetterboxDetector();
         Assert.Equal(RectN.Full, detector.Update(Frames.Solid(32, 18, Rgb.Black)));
+    }
+
+    [Fact]
+    public void BottomBarSubtitles_DoNotUncropLetterboxedContent()
+    {
+        var detector = new LetterboxDetector { StableFrames = 3 };
+        var subtitled = Frames.Build(32, 18, (x, y) =>
+        {
+            if (y < 3)
+            {
+                return Rgb.Black;
+            }
+
+            if (y >= 15)
+            {
+                return x is >= 8 and < 24 ? Rgb.White : Rgb.Black;
+            }
+
+            return new Rgb(200, 50, 50);
+        });
+
+        detector.Update(subtitled);
+        detector.Update(subtitled);
+        var content = detector.Update(subtitled);
+        Assert.Equal(3 / 18.0, content.Y, 3);
+        Assert.Equal(12 / 18.0, content.H, 3);
+
+        Assert.Equal(RectN.Full, detector.Update(Frames.Solid(32, 18, new Rgb(50, 200, 50))));
     }
 }
 

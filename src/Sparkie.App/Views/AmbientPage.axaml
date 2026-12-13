@@ -1,0 +1,224 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Views.AmbientPage"
+             x:DataType="vm:AmbientPageViewModel">
+  <UserControl.Styles>
+    <Style Selector="Button.selected">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+    <Style Selector="Button.selected:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer>
+    <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
+
+      <!-- Header -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Classes="h1" Text="Ambient lighting" />
+          <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" />
+        </StackPanel>
+        <Button Grid.Column="1" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
+                Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                ToolTip.Tip="Turn solid colour or scene lighting on or off">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
+            <TextBlock Text="{Binding AmbientPowerText}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </Grid>
+
+      <!-- Mode selector -->
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="520" HorizontalAlignment="Left">
+        <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                     IsChecked="{Binding IsSolidMode}">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Solid colour" FontWeight="SemiBold" />
+            <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
+          </StackPanel>
+        </RadioButton>
+        <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                     IsChecked="{Binding IsSceneMode}">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
+            <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
+          </StackPanel>
+        </RadioButton>
+      </Grid>
+
+      <!-- SOLID COLOUR -->
+      <Border Classes="card" IsVisible="{Binding IsSolidMode}">
+        <StackPanel Spacing="18">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="24">
+            <StackPanel Spacing="8" Width="160">
+              <Border Height="110" CornerRadius="14" Background="{Binding PreviewBrush}"
+                      BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" />
+              <TextBox Text="{Binding HexColor}" FontFamily="{StaticResource MonoFont}" HorizontalContentAlignment="Center"
+                       ToolTip.Tip="Hex colour code, e.g. #FFA85C" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Spacing="14" VerticalAlignment="Center">
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="sliderName" Text="Brightness" />
+                  <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                </Grid>
+                <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="sliderName" Text="Hue" />
+                  <TextBlock Grid.Column="1" Classes="value" Text="{Binding Hue, StringFormat='{}{0:0}°'}" />
+                </Grid>
+                <Slider Minimum="0" Maximum="360" Value="{Binding Hue}" />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="sliderName" Text="Saturation" />
+                  <TextBlock Grid.Column="1" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
+                </Grid>
+                <Slider Minimum="0" Maximum="100" Value="{Binding SaturationPercent}" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+
+          <StackPanel Spacing="8">
+            <TextBlock Classes="section" Text="White temperatures" />
+            <ItemsControl ItemsSource="{Binding WhiteSwatches}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
+                  <Button Margin="0,0,8,8" Padding="10,7" Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Border Width="14" Height="14" CornerRadius="4" Background="{Binding Brush}"
+                              BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                      <TextBlock Classes="caption" Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+
+          <StackPanel Spacing="8">
+            <TextBlock Classes="section" Text="Colour presets" />
+            <ItemsControl ItemsSource="{Binding ColorSwatches}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
+                  <Button Margin="0,0,8,8" Padding="10,7" Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Border Width="14" Height="14" CornerRadius="4" Background="{Binding Brush}"
+                              BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- SCENES & EFFECTS -->
+      <Border Classes="card" IsVisible="{Binding IsSceneMode}">
+        <StackPanel Spacing="18">
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="24">
+            <StackPanel Spacing="2">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sliderName" Text="Brightness" />
+                <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+              </Grid>
+              <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="2">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sliderName" Text="Effect speed" />
+                <TextBlock Grid.Column="1" Classes="value" Text="{Binding SceneSpeedText}" />
+              </Grid>
+              <Slider Minimum="25" Maximum="250" Value="{Binding SceneSpeedPercent}" />
+            </StackPanel>
+          </Grid>
+
+          <ItemsControl ItemsSource="{Binding Scenes}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:LightingSceneItemViewModel">
+                <Button Margin="0,0,12,12" Padding="14" Width="268" HorizontalContentAlignment="Stretch"
+                        Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                  <StackPanel Spacing="8">
+                    <c:ColorStrip Height="14" Colors="{Binding PreviewColors}" />
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Border Grid.Column="1" Classes="badge" Margin="8,0,0,0">
+                        <TextBlock Text="{Binding Category}" />
+                      </Border>
+                    </Grid>
+                    <TextBlock Classes="caption" Text="{Binding Description}" TextWrapping="Wrap" MaxLines="2" />
+                  </StackPanel>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+      <!-- LIGHTS -->
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Classes="h2" Text="Lights" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="Manage lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
+      </Grid>
+
+      <ItemsControl ItemsSource="{Binding Main.Devices}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <WrapPanel />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:DeviceViewModel">
+            <Panel Width="356" Margin="0,0,14,14">
+              <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
+                            ToolTip.Tip="Click to include or skip this light">
+                <StackPanel Spacing="10">
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto,38" ColumnSpacing="8">
+                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
+                      <TextBlock Text="{Binding TransportBadge}" />
+                    </Border>
+                    <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
+                                  VerticalAlignment="Center" />
+                  </Grid>
+                  <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
+                </StackPanel>
+              </ToggleButton>
+            </Panel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

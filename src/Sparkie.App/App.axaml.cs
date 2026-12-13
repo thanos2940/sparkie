@@ -18,6 +18,7 @@ public partial class App : Application
     private MainWindow? _window;
     private TrayIcon? _tray;
     private NativeMenuItem? _syncItem;
+    private TrayFlyoutWindow? _flyout;
     private bool _quitting;
     private int _shutdownCleaned;
 
@@ -31,6 +32,7 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            AppUpdater.CleanupStaleFiles();
             _host = AppHost.Create();
             var log = _host.Log;
             Dispatcher.UIThread.UnhandledException += (_, e) =>
@@ -45,6 +47,7 @@ public partial class App : Application
                 e.SetObserved();
             };
             _main = new MainViewModel(_host);
+            _main.RestartForUpdateRequested += stagedPath => Quit(stagedPath);
             _window = new MainWindow { DataContext = _main };
             _window.Closing += OnWindowClosing;
             CreateTray();
@@ -61,10 +64,16 @@ public partial class App : Application
             }
 
             desktop.ShutdownRequested += OnShutdownRequested;
+            // ShowWindow also hides the tray flyout, so a second launch never leaves it floating over the window.
             Instance?.Listen(() => Dispatcher.UIThread.Post(ShowWindow));
             if (_host.Config.StartSyncOnLaunch)
             {
                 Dispatcher.UIThread.Post(() => _ = _main.StartSyncAsync(), DispatcherPriority.Background);
+            }
+
+            if (_host.Config.CheckForUpdatesOnLaunch)
+            {
+                _ = CheckForUpdatesAfterDelayAsync(_main);
             }
         }
 
@@ -91,11 +100,12 @@ public partial class App : Application
             _tray = new TrayIcon
             {
                 Icon = new WindowIcon(stream),
-                ToolTipText = "Sparkie",
+                ToolTipText = TrayToolTip(),
                 Menu = [open, _syncItem, new NativeMenuItemSeparator(), quit],
                 IsVisible = true,
             };
-            _tray.Clicked += (_, _) => ShowWindow();
+            // Left-click opens the quick-controls flyout; right-click still shows the native menu above.
+            _tray.Clicked += (_, _) => ToggleFlyout();
             TrayIcon.SetIcons(this, [_tray]);
             _main.SyncStateChanged += UpdateTray;
         }
@@ -114,11 +124,103 @@ public partial class App : Application
         }
 
         _syncItem.Header = _main.SyncButtonText;
-        _tray.ToolTipText = _main.IsSyncing ? "Sparkie: syncing" : "Sparkie";
+        _tray.ToolTipText = TrayToolTip();
+    }
+
+    private string TrayToolTip() => "Sparkie · " + (_main?.IsSyncing == true ? "On" : "Off");
+
+    private void ToggleFlyout()
+    {
+        if (_main is null || _quitting)
+        {
+            return;
+        }
+
+        try
+        {
+            _flyout ??= new TrayFlyoutWindow { DataContext = new TrayFlyoutViewModel(_main, ShowWindow, Quit) };
+            if (_flyout.IsVisible)
+            {
+                _flyout.HideFlyout();
+                return;
+            }
+
+            if (!TrayFlyoutPlacement.ShouldReopen(Environment.TickCount64, _flyout.HiddenAtTicks))
+            {
+                return;
+            }
+
+            var cursor = TrayFlyoutNative.CursorPosition();
+            var screen = (cursor is { } point ? _flyout.Screens.ScreenFromPoint(point) : null) ?? _flyout.Screens.Primary;
+            if (screen is null)
+            {
+                _flyout.Show();
+                _flyout.Activate();
+                return;
+            }
+
+            var scaling = screen.Scaling;
+            _flyout.MaxHeight = Math.Max(200, (screen.WorkingArea.Height / scaling) - 24);
+
+            // Place it before it becomes visible, with the best size known so far, so it never flashes elsewhere.
+            PlaceFlyout(screen, cursor, TrayFlyoutPlacement.EstimateSize(_flyout.FrameSize, _flyout.MaxHeight));
+            _flyout.Show();
+            PlaceFlyout(screen, cursor);
+            _flyout.Activate();
+
+            // SizeToContent settles after the first layout pass: place it again with the final size.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_flyout is { IsVisible: true } flyout)
+                {
+                    PlaceFlyout(screen, cursor);
+                    flyout.Activate();
+                }
+            }, DispatcherPriority.Loaded);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            // A flyout that can't open falls back to the main window.
+            _host?.Log.Warn("App", "Tray flyout unavailable", ex);
+            ShowWindow();
+        }
+    }
+
+    private void PlaceFlyout(Avalonia.Platform.Screen screen, PixelPoint? cursor, Size? size = null)
+    {
+        if (_flyout is null)
+        {
+            return;
+        }
+
+        var scaling = screen.Scaling;
+        var flyoutPx = TrayFlyoutPlacement.ToPixels(size ?? _flyout.FrameSize ?? _flyout.Bounds.Size, scaling);
+        _flyout.Position = TrayFlyoutPlacement.Compute(screen.Bounds, screen.WorkingArea, flyoutPx, cursor, (int)Math.Round(12 * scaling));
+    }
+
+    private void CloseFlyout()
+    {
+        if (_flyout is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _flyout.AllowClose = true;
+            _flyout.Close();
+        }
+        catch (InvalidOperationException)
+        {
+            // Already closing.
+        }
+
+        _flyout = null;
     }
 
     private void ShowWindow()
     {
+        _flyout?.HideFlyout();
         if (_window is null || _main is null)
         {
             return;
@@ -191,12 +293,29 @@ public partial class App : Application
         }
         finally
         {
+            CloseFlyout();
             _tray?.Dispose();
             _tray = null;
         }
     }
 
-    private async void Quit()
+    private static async Task CheckForUpdatesAfterDelayAsync(MainViewModel main)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2.5));
+            await Dispatcher.UIThread.InvokeAsync(() => main.CheckForUpdatesAsync(silent: true));
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async void Quit() => await QuitCoreAsync(null);
+
+    private async void Quit(string stagedUpdatePath) => await QuitCoreAsync(stagedUpdatePath);
+
+    private async Task QuitCoreAsync(string? stagedUpdatePath)
     {
         if (_quitting)
         {
@@ -205,6 +324,7 @@ public partial class App : Application
 
         _quitting = true;
         Interlocked.Exchange(ref _shutdownCleaned, 1);
+        _flyout?.HideFlyout();
         try
         {
             _main?.FlushSave();
@@ -227,8 +347,23 @@ public partial class App : Application
         }
         finally
         {
+            CloseFlyout();
             _tray?.Dispose();
             _tray = null;
+            Instance?.Dispose();
+            Instance = null;
+            if (!string.IsNullOrEmpty(stagedUpdatePath))
+            {
+                try
+                {
+                    AppUpdater.LaunchSwapAndRelaunch(stagedUpdatePath);
+                }
+                catch (Exception ex)
+                {
+                    _host?.Log.Error("App", "Couldn't launch updater", ex);
+                }
+            }
+
             (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
         }
     }

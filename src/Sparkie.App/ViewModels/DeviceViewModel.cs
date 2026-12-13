@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
+using Sparkie.Core.Layout;
 
 namespace Sparkie.App.ViewModels;
 
@@ -14,7 +15,13 @@ public sealed class DeviceViewModel : ObservableObject
     private string _statusText = "Not syncing";
     private string _rateText = string.Empty;
     private IReadOnlyList<Rgb> _colors = [];
+    private IReadOnlyList<Rgb> _visualColors = [];
+    private double _framesPerSecond;
+    private bool _wasRunning;
     private long _runningSince;
+    private DevicePhysicalLayout? _physicalLayout;
+    private int[]? _visualToHardware;
+    private short? _signalDbm;
 
     public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed)
     {
@@ -35,37 +42,46 @@ public sealed class DeviceViewModel : ObservableObject
     public bool Enabled
     {
         get => Model.Enabled;
-        set => Set(Model.Enabled, value, v => Model.Enabled = v, [nameof(Subtitle)]);
+        set => Set(Model.Enabled, value, v => Model.Enabled = v, [nameof(Subtitle), nameof(HasProblem)]);
     }
 
     public string Sku
     {
         get => Model.Sku;
-        set => Set(Model.Sku, (value ?? string.Empty).Trim().ToUpperInvariant(), v => Model.Sku = v, [nameof(ModelDescription), nameof(Subtitle), nameof(CanApplyModelDefaults)]);
+        set => Set(Model.Sku, (value ?? string.Empty).Trim().ToUpperInvariant(), v => Model.Sku = v, [nameof(ModelDescription), nameof(Subtitle), nameof(CanApplyModelDefaults), nameof(ModelName), nameof(DetailsLine), nameof(ListMeta), nameof(DetailLine)]);
     }
 
     public Choice<TransportKind> Transport
     {
         get => Choices.Find(Choices.Transports, Model.Transport);
-        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(AddressHint)]);
+        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
     }
 
     public string Address
     {
         get => Model.Address;
-        set => Set(Model.Address, (value ?? string.Empty).Trim(), v => Model.Address = v, [nameof(Subtitle)]);
+        set
+        {
+            var before = Model.Address;
+            Set(Model.Address, (value ?? string.Empty).Trim(), v => Model.Address = v, [nameof(Subtitle), nameof(DetailLine)]);
+            if (!string.Equals(before, Model.Address, StringComparison.Ordinal))
+            {
+                // A signal measured at the old address says nothing about the new one.
+                SignalDbm = null;
+            }
+        }
     }
 
     public decimal? SegmentCount
     {
         get => Model.SegmentCount;
-        set => Set(Model.SegmentCount, (int)Math.Clamp(value ?? 1, 1, 255), v => Model.SegmentCount = v, [nameof(ChannelSummary)]);
+        set => Set(Model.SegmentCount, (int)Math.Clamp(value ?? 1, 1, 255), v => Model.SegmentCount = v, [nameof(ChannelSummary), nameof(ListMeta)]);
     }
 
     public Choice<LanStreamMode> LanMode
     {
         get => Choices.Find(Choices.LanModes, Model.LanMode);
-        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(IsRazer)]);
+        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
     }
 
     public bool RazerGradient
@@ -83,7 +99,7 @@ public sealed class DeviceViewModel : ObservableObject
     public Choice<BleStreamMode> BleMode
     {
         get => Choices.Find(Choices.BleModes, Model.BleMode);
-        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary)]);
+        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary), nameof(ListMeta), nameof(ModeLabel)]);
     }
 
     public Choice<BleEncryptionMode> BleEncryption
@@ -201,6 +217,103 @@ public sealed class DeviceViewModel : ObservableObject
 
     public string TransportBadge => IsLan ? "Wi-Fi" : "Bluetooth";
 
+    /// <summary>Two-option "Connect with" choice: true picks Wi-Fi (setting false is ignored; pick Bluetooth instead).</summary>
+    public bool UseWifi
+    {
+        get => IsLan;
+        set
+        {
+            if (value)
+            {
+                Transport = Choices.Find(Choices.Transports, TransportKind.Lan);
+            }
+        }
+    }
+
+    /// <summary>Two-option "Connect with" choice: true picks Bluetooth (setting false is ignored; pick Wi-Fi instead).</summary>
+    public bool UseBluetooth
+    {
+        get => IsBle;
+        set
+        {
+            if (value)
+            {
+                Transport = Choices.Find(Choices.Transports, TransportKind.Ble);
+            }
+        }
+    }
+
+    /// <summary>Wi-Fi mode choice: DreamView streaming (setting false is ignored).</summary>
+    public bool IsDreamViewMode
+    {
+        get => Model.LanMode == LanStreamMode.Razer;
+        set
+        {
+            if (value)
+            {
+                LanMode = Choices.Find(Choices.LanModes, LanStreamMode.Razer);
+            }
+        }
+    }
+
+    /// <summary>Wi-Fi mode choice: the official single-colour LAN command (setting false is ignored).</summary>
+    public bool IsSingleColourMode
+    {
+        get => Model.LanMode == LanStreamMode.ColorWc;
+        set
+        {
+            if (value)
+            {
+                LanMode = Choices.Find(Choices.LanModes, LanStreamMode.ColorWc);
+            }
+        }
+    }
+
+    /// <summary>A short name for how colours are sent, for the Lights page's stat chips.</summary>
+    public string ModeLabel => IsLan
+        ? Model.LanMode switch
+        {
+            LanStreamMode.Razer => "DreamView streaming",
+            LanStreamMode.ColorWc => "Single colour",
+            LanStreamMode.PtRealSegments => "Per-segment (experimental)",
+            _ => LanMode.Label,
+        }
+        : ShortLabel(BleMode.Label);
+
+    /// <summary>"Model · N segments · status" for the light's row in the Lights list.</summary>
+    public string ListMeta
+    {
+        get
+        {
+            var count = Model.EffectiveSegmentCount;
+            return $"{ModelName} · {count} {(count == 1 ? "segment" : "segments")} · {StatusText}";
+        }
+    }
+
+    /// <summary>"Model · transport · address" under the light's name on the Lights page.</summary>
+    public string DetailLine => $"{ModelName} · {TransportBadge} · {(string.IsNullOrWhiteSpace(Model.Address) ? "no address yet" : Model.Address)}";
+
+    /// <summary>The light's natural physical shape (built once, until <see cref="InvalidateGeometry"/>).</summary>
+    public DevicePhysicalLayout PhysicalLayout => _physicalLayout ??= DeviceGeometryBuilder.Build(Model);
+
+    /// <summary>Visual (physical) segment index to hardware segment index, from the light's orientation calibration.</summary>
+    public IReadOnlyList<int> VisualToHardware => _visualToHardware ??= Model.Calibration.ResolveVisualToHardware(PhysicalLayout);
+
+    /// <summary>Forgets the cached shape after the model, segment count or calibration changed.</summary>
+    public void InvalidateGeometry()
+    {
+        _physicalLayout = null;
+        _visualToHardware = null;
+        OnPropertyChanged(nameof(PhysicalLayout));
+        OnPropertyChanged(nameof(VisualToHardware));
+    }
+
+    private static string ShortLabel(string label)
+    {
+        var cut = label.IndexOf(" (", StringComparison.Ordinal);
+        return cut > 0 ? label[..cut] : label;
+    }
+
     public string Subtitle
     {
         get
@@ -249,23 +362,115 @@ public sealed class DeviceViewModel : ObservableObject
         }
     }
 
+    /// <summary>The model's catalogue name, or its SKU when Sparkie doesn't know it.</summary>
+    public string ModelName => ModelCatalog.Find(Model.Sku)?.Name ?? (string.IsNullOrWhiteSpace(Model.Sku) ? "Unknown model" : Model.Sku);
+
     public OutputState? State
     {
         get => _state;
-        private set => SetProperty(ref _state, value);
+        private set
+        {
+            if (value == OutputState.Running)
+            {
+                _wasRunning = true;
+            }
+
+            if (SetProperty(ref _state, value))
+            {
+                RaiseRuntimeDerived();
+            }
+        }
     }
 
     public string StatusText
     {
         get => _statusText;
-        private set => SetProperty(ref _statusText, value);
+        private set
+        {
+            if (SetProperty(ref _statusText, value))
+            {
+                RaiseRuntimeDerived();
+            }
+        }
     }
 
     public string RateText
     {
         get => _rateText;
-        private set => SetProperty(ref _rateText, value);
+        private set
+        {
+            if (SetProperty(ref _rateText, value))
+            {
+                RaiseRuntimeDerived();
+            }
+        }
     }
+
+    /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
+    public double FramesPerSecond
+    {
+        get => _framesPerSecond;
+        private set
+        {
+            if (SetProperty(ref _framesPerSecond, value))
+            {
+                RaiseRuntimeDerived();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The Bluetooth signal strength last measured for this light (its advertisements seen by a Find lights scan), or
+    /// null when it hasn't been measured. Sparkie can't read it over a connection, so it is the last known value.
+    /// </summary>
+    public short? SignalDbm
+    {
+        get => _signalDbm;
+        set
+        {
+            if (SetProperty(ref _signalDbm, value))
+            {
+                OnPropertyChanged(nameof(HasSignal));
+                OnPropertyChanged(nameof(SignalText));
+            }
+        }
+    }
+
+    /// <summary>A Bluetooth light whose signal has been measured (Wi-Fi lights have no signal to show).</summary>
+    public bool HasSignal => IsBle && SignalDbm is not null;
+
+    /// <summary>"Signal good · −68 dBm", or empty when not measured.</summary>
+    public string SignalText => SignalDbm is short dbm ? $"Signal {SignalQuality(dbm)} · {dbm} dBm" : string.Empty;
+
+    /// <summary>A plain word for a Bluetooth RSSI.</summary>
+    public static string SignalQuality(short dbm) => dbm switch
+    {
+        >= -60 => "strong",
+        >= -75 => "good",
+        >= -85 => "fair",
+        _ => "weak",
+    };
+
+    /// <summary>True while the light is connected and receiving colours.</summary>
+    public bool IsRunning => State == OutputState.Running;
+
+    /// <summary>"30 updates/s", "Up to date" when a still screen leaves nothing new to send, or "—" when not running.</summary>
+    public string UpdatesText => State != OutputState.Running ? "—"
+        : FramesPerSecond >= 1 ? $"{FramesPerSecond:0} updates/s"
+        : "Up to date";
+
+    /// <summary>
+    /// True when an enabled light needs attention: it is retrying, unavailable, or connecting again after it had been
+    /// running. A first connection is not a problem.
+    /// </summary>
+    public bool HasProblem => Enabled && (State is OutputState.Retrying or OutputState.Unavailable || (State == OutputState.Connecting && _wasRunning));
+
+    public bool IsProblemError => State == OutputState.Unavailable;
+
+    public string ProblemText => State == OutputState.Unavailable ? StatusText : "Reconnecting…";
+
+    /// <summary>Model · transport · updates per second (or the status while not running), for the Details view.</summary>
+    public string DetailsLine => $"{ModelName} · {TransportBadge} · {(State == OutputState.Running ? UpdatesText : StatusText)}";
 
     public IReadOnlyList<Rgb> Colors
     {
@@ -273,8 +478,20 @@ public sealed class DeviceViewModel : ObservableObject
         private set => SetProperty(ref _colors, value);
     }
 
+    /// <summary>The light's colours in visual (physical) order, segment 1 first, for drawings of the light.</summary>
+    public IReadOnlyList<Rgb> VisualColors
+    {
+        get => _visualColors;
+        private set => SetProperty(ref _visualColors, value);
+    }
+
     /// <summary>Re-reads every property (after the model was changed in code, e.g. model defaults applied).</summary>
-    public void Refresh() => OnPropertyChanged(string.Empty);
+    public void Refresh()
+    {
+        _physicalLayout = null;
+        _visualToHardware = null;
+        OnPropertyChanged(string.Empty);
+    }
 
     public void ApplyRuntime(DeviceSnapshot snapshot, bool updateColors = true)
     {
@@ -286,6 +503,7 @@ public sealed class DeviceViewModel : ObservableObject
 
         State = snapshot.State;
         StatusText = snapshot.Status;
+        FramesPerSecond = snapshot.State == OutputState.Running ? snapshot.FramesPerSecond : 0;
         RateText = snapshot.State != OutputState.Running ? string.Empty
             : snapshot.FramesPerSecond >= 1 ? $"{snapshot.FramesPerSecond:0} fps · {snapshot.PacketsPerSecond:0} packets/s"
 
@@ -302,19 +520,38 @@ public sealed class DeviceViewModel : ObservableObject
     /// <summary>Just the colours, for updates between status refreshes.</summary>
     public void ApplyColors(IReadOnlyList<Rgb> colors) => Colors = colors;
 
+    /// <summary>Colours in visual order (segment 1 first), for the light's drawings.</summary>
+    public void ApplyVisualColors(IReadOnlyList<Rgb> colors) => VisualColors = colors;
+
     public void ApplyRuntime(OutputState state, string status)
     {
         State = state;
         StatusText = status;
         RateText = string.Empty;
+        FramesPerSecond = 0;
     }
 
     public void ClearRuntime(string status)
     {
+        _wasRunning = false;
         State = null;
         StatusText = status;
         RateText = string.Empty;
+        FramesPerSecond = 0;
         Colors = [];
+        VisualColors = [];
+        RaiseRuntimeDerived();
+    }
+
+    private void RaiseRuntimeDerived()
+    {
+        OnPropertyChanged(nameof(IsRunning));
+        OnPropertyChanged(nameof(HasProblem));
+        OnPropertyChanged(nameof(IsProblemError));
+        OnPropertyChanged(nameof(ProblemText));
+        OnPropertyChanged(nameof(UpdatesText));
+        OnPropertyChanged(nameof(DetailsLine));
+        OnPropertyChanged(nameof(ListMeta));
     }
 
     private void Set<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)

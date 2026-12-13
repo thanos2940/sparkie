@@ -67,8 +67,58 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     public double Saturation
     {
         get => Color.Saturation;
-        set => Set(Color.Saturation, Math.Round(value, 2), v => Color.Saturation = v);
+        set => Set(Color.Saturation, Math.Round(value, 2), v => Color.Saturation = v, [nameof(SaturationPercent)]);
     }
+
+    /// <summary>Saturation as a percentage (50..200) for the friendly slider; the stored multiplier is unchanged.</summary>
+    public double SaturationPercent
+    {
+        get => Math.Round(Saturation * 100);
+        set
+        {
+            if (double.IsFinite(value))
+            {
+                Saturation = Math.Clamp(value, 50, 200) / 100;
+            }
+        }
+    }
+
+    /// <summary>Part: each segment follows the screen area beside it. All: every light shows the screen's average colour.</summary>
+    public SyncMode SyncMode
+    {
+        get => Color.SyncMode;
+        set => Set(Color.SyncMode, value, v => Color.SyncMode = v, [nameof(IsPartMode), nameof(IsAllMode), nameof(SyncModeCaption)]);
+    }
+
+    /// <summary>For a two-way bound RadioButton: setting false is ignored so the other button decides.</summary>
+    public bool IsPartMode
+    {
+        get => SyncMode == SyncMode.Part;
+        set
+        {
+            if (value)
+            {
+                SyncMode = SyncMode.Part;
+            }
+        }
+    }
+
+    /// <summary>For a two-way bound RadioButton: setting false is ignored so the other button decides.</summary>
+    public bool IsAllMode
+    {
+        get => SyncMode == SyncMode.All;
+        set
+        {
+            if (value)
+            {
+                SyncMode = SyncMode.All;
+            }
+        }
+    }
+
+    public string SyncModeCaption => SyncMode == SyncMode.All
+        ? "Every light shows the screen's average colour."
+        : "Each segment follows the part of the screen beside it.";
 
     public double Gamma
     {
@@ -107,8 +157,68 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     public double SmoothingMs
     {
         get => Color.SmoothingMs;
-        set => Set(Color.SmoothingMs, Math.Round(value / 10) * 10, v => Color.SmoothingMs = v);
+        set => Set(Color.SmoothingMs, Math.Round(value / 10) * 10, v => Color.SmoothingMs = v, [nameof(ReactionSpeed), nameof(ReactionSpeedText)]);
     }
+
+    /// <summary>
+    /// Reaction speed, 0 (smooth) .. 100 (instant), mapped onto <see cref="SmoothingMs"/>. It writes the smoothing time
+    /// directly (to 0.1 ms) so the slider does not jump the way the 10 ms steps of <see cref="SmoothingMs"/> would.
+    /// </summary>
+    public double ReactionSpeed
+    {
+        get => ReactionSpeedScale.FromSmoothingMs(Color.SmoothingMs);
+        set => Set(Color.SmoothingMs, ReactionSpeedScale.ToSmoothingMs(value), v => Color.SmoothingMs = v, [nameof(SmoothingMs), nameof(ReactionSpeedText)]);
+    }
+
+    /// <summary>Calm, Balanced, Fast or Instant.</summary>
+    public string ReactionSpeedText => ReactionSpeedScale.Describe(ReactionSpeed);
+
+    /// <summary>Smooth blend: every change fades with an eased start and finish, like Govee's own sync.</summary>
+    public bool IsBlendTransition
+    {
+        get => Color.Transition == TransitionStyle.Blend;
+        set => SetTransition(value ? TransitionStyle.Blend : TransitionStyle.Responsive);
+    }
+
+    /// <summary>Responsive: adaptive smoothing and instant scene cuts.</summary>
+    public bool IsResponsiveTransition
+    {
+        get => Color.Transition == TransitionStyle.Responsive;
+        set
+        {
+            if (value)
+            {
+                SetTransition(TransitionStyle.Responsive);
+            }
+        }
+    }
+
+    private void SetTransition(TransitionStyle style) =>
+        Set(Color.Transition, style, v => Color.Transition = v, [nameof(IsBlendTransition), nameof(IsResponsiveTransition)], nameof(IsBlendTransition));
+
+    /// <summary>
+    /// "Ignore small changes", 0 (follow every change) .. 100 (only big changes start a fade), mapped quadratically onto
+    /// <see cref="ColorSettings.BlendDeadband"/> so the low end, where noise lives, gets most of the slider.
+    /// </summary>
+    public double IgnoreSmallChanges
+    {
+        get => Math.Round(100 * Math.Sqrt(Math.Clamp(Color.BlendDeadband, 0f, ColorSettings.MaxBlendDeadband) / ColorSettings.MaxBlendDeadband), 1);
+        set
+        {
+            var p = double.IsFinite(value) ? Math.Clamp(value, 0, 100) / 100 : 0;
+            var deadband = (float)Math.Round(ColorSettings.MaxBlendDeadband * p * p, 4);
+            Set(Color.BlendDeadband, deadband, v => Color.BlendDeadband = v, [nameof(IgnoreSmallChangesText)]);
+        }
+    }
+
+    /// <summary>Off, Low, Medium or Strong.</summary>
+    public string IgnoreSmallChangesText => IgnoreSmallChanges switch
+    {
+        < 1 => "Off",
+        < 45 => "Low",
+        < 75 => "Medium",
+        _ => "Strong",
+    };
 
     public bool AdaptiveSmoothing
     {
@@ -121,6 +231,52 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         get => Color.FastChangeThreshold;
         set => Set(Color.FastChangeThreshold, (int)Math.Round(value), v => Color.FastChangeThreshold = v);
     }
+
+    public double ChromaWeightPercent
+    {
+        get => Math.Round(Color.ChromaWeight * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            Set(Color.ChromaWeight, clamped, v => Color.ChromaWeight = v);
+        }
+    }
+
+    public double SpatialBlendPercent
+    {
+        get => Math.Round(Color.SpatialBlend * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            Set(Color.SpatialBlend, clamped, v => Color.SpatialBlend = v);
+        }
+    }
+
+    public double EdgeInsetPercent
+    {
+        get => Math.Round(Color.EdgeInset * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.10) : 0f;
+            Set(Color.EdgeInset, clamped, v => Color.EdgeInset = v);
+        }
+    }
+
+    public bool EyeComfortDamping
+    {
+        get => Color.EyeComfortDamping;
+        set => Set(Color.EyeComfortDamping, value, v => Color.EyeComfortDamping = v);
+    }
+
+    public SyncPresetKind ActivePreset => SyncPresets.Detect(Color);
+
+    public bool IsMoviePreset => ActivePreset == SyncPresetKind.Movie;
+
+    public bool IsGamePreset => ActivePreset == SyncPresetKind.Game;
+
+    public bool IsRelaxPreset => ActivePreset == SyncPresetKind.Relax;
+
+    public bool IsAccuratePreset => ActivePreset == SyncPresetKind.Accurate;
 
     public bool StartSyncOnLaunch
     {
@@ -138,6 +294,12 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     {
         get => Config.MinimizeToTray;
         set => Set(Config.MinimizeToTray, value, v => Config.MinimizeToTray = v);
+    }
+
+    public bool CheckForUpdatesOnLaunch
+    {
+        get => Config.CheckForUpdatesOnLaunch;
+        set => Set(Config.CheckForUpdatesOnLaunch, value, v => Config.CheckForUpdatesOnLaunch = v);
     }
 
     public bool CanStartWithWindows => _main.Host.Platform.Startup is not null;
@@ -200,6 +362,14 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     private ColorSettings Color => Config.Color;
 
     [RelayCommand]
+    private void ApplyPreset(SyncPresetKind kind)
+    {
+        SyncPresets.Apply(Color, kind);
+        OnPropertyChanged(string.Empty);
+        _main.ConfigChanged();
+    }
+
+    [RelayCommand]
     private void ResetColor()
     {
         Config.Color = new ColorSettings();
@@ -242,6 +412,12 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         {
             OnPropertyChanged(other);
         }
+
+        OnPropertyChanged(nameof(ActivePreset));
+        OnPropertyChanged(nameof(IsMoviePreset));
+        OnPropertyChanged(nameof(IsGamePreset));
+        OnPropertyChanged(nameof(IsRelaxPreset));
+        OnPropertyChanged(nameof(IsAccuratePreset));
 
         _main.ConfigChanged();
     }

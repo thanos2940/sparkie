@@ -51,8 +51,20 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     public static readonly StyledProperty<bool> ShowLabelsProperty =
         AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(ShowLabels), true);
 
+    /// <summary>Outlines segment 1 (visual index 0) in white with a small "1" badge, without hiding its colour.</summary>
+    public static readonly StyledProperty<bool> ShowFirstSegmentMarkerProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(ShowFirstSegmentMarker));
+
     public static readonly StyledProperty<ICommand?> NodeClickedCommandProperty =
         AvaloniaProperty.Register<DeviceShapeView, ICommand?>(nameof(NodeClickedCommand));
+
+    /// <summary>Arrange mode: dragging a segment moves it (and every other selected segment) on the drawing.</summary>
+    public static readonly StyledProperty<bool> AllowNodeDraggingProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(AllowNodeDragging));
+
+    /// <summary>Executed with a <see cref="NodeMove"/> when selected segments were dragged in arrange mode.</summary>
+    public static readonly StyledProperty<ICommand?> NodesMovedCommandProperty =
+        AvaloniaProperty.Register<DeviceShapeView, ICommand?>(nameof(NodesMovedCommand));
 
     private const double DragThresholdPx = 4.0;
 
@@ -71,9 +83,14 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     private static readonly IPen NodePen = new ImmutablePen(new ImmutableSolidColorBrush(Avalonia.Media.Colors.Black, 0.55), 1);
     private static readonly IPen SelectedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.5);
     private static readonly IPen ActiveHighlightPen = new ImmutablePen(Brushes.White, 3.0);
+    private static readonly IPen FirstSegmentPen = new ImmutablePen(Brushes.White, 2.0);
+    private static readonly IPen FirstSegmentBadgePen = new ImmutablePen(new ImmutableSolidColorBrush(Avalonia.Media.Colors.Black, 0.45), 1.0);
+    private static readonly IBrush FirstSegmentBadgeTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x15));
     private static readonly IBrush MarqueeFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.16);
     private static readonly IPen MarqueePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 1.5, new ImmutableDashStyle([4, 3], 0));
     private static readonly Typeface LabelTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
+    private static readonly IBrush GridDotBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x3A, 0x40, 0x4E));
+    private static readonly IPen MovingPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.0, new ImmutableDashStyle([4, 3], 0));
 
     private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
     private bool _isPointerDown;
@@ -84,6 +101,8 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     private int? _pressNode;
     private int? _anchorIndex;
     private HashSet<int> _preDragSelection = [];
+    private bool _isMovingNodes;
+    private bool _selectedOnPress;
 
     static DeviceShapeView()
     {
@@ -96,13 +115,29 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             HighlightedVisualIndexProperty,
             IsCalibrationTargetModeProperty,
             CompactProperty,
-            ShowLabelsProperty);
+            ShowLabelsProperty,
+            ShowFirstSegmentMarkerProperty,
+            AllowNodeDraggingProperty);
         AffectsMeasure<DeviceShapeView>(LayoutProperty, CompactProperty);
     }
 
     public event EventHandler<IReadOnlyList<int>>? SelectionChanged;
 
     public event EventHandler<int>? CalibrationNodeClicked;
+
+    public event EventHandler<NodeMove>? NodesMoved;
+
+    public bool AllowNodeDragging
+    {
+        get => GetValue(AllowNodeDraggingProperty);
+        set => SetValue(AllowNodeDraggingProperty, value);
+    }
+
+    public ICommand? NodesMovedCommand
+    {
+        get => GetValue(NodesMovedCommandProperty);
+        set => SetValue(NodesMovedCommandProperty, value);
+    }
 
     public DevicePhysicalLayout? Layout
     {
@@ -150,6 +185,12 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     {
         get => GetValue(InteractiveProperty);
         set => SetValue(InteractiveProperty, value);
+    }
+
+    public bool ShowFirstSegmentMarker
+    {
+        get => GetValue(ShowFirstSegmentMarkerProperty);
+        set => SetValue(ShowFirstSegmentMarkerProperty, value);
     }
 
     public bool Compact
@@ -290,6 +331,20 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         _pressModifiers = e.KeyModifiers;
         _pressNode = HitTestNode(pos);
         _preDragSelection = SelectedSegments is { Count: > 0 } sel ? [.. sel] : [];
+        _isMovingNodes = false;
+        _selectedOnPress = false;
+        if (AllowNodeDragging && _pressNode is int pressed)
+        {
+            // Grabbing a segment that isn't selected selects it first, so the drag moves what was grabbed.
+            if (SelectedSegments?.Contains(pressed) != true)
+            {
+                HandleClickSelection(pressed, e.KeyModifiers);
+                _selectedOnPress = true;
+            }
+
+            _isMovingNodes = SelectedSegments?.Contains(pressed) == true;
+        }
+
         e.Pointer.Capture(this);
         e.Handled = true;
     }
@@ -308,6 +363,14 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         if (!_isDragging && ((dx * dx) + (dy * dy)) >= (DragThresholdPx * DragThresholdPx))
         {
             _isDragging = true;
+        }
+
+        if (_isDragging && _isMovingNodes)
+        {
+            _dragCurrent = pos;
+            InvalidateVisual();
+            e.Handled = true;
+            return;
         }
 
         if (_isDragging)
@@ -344,14 +407,31 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         var modifiers = _pressModifiers;
         var hit = _pressNode ?? HitTestNode(pos);
 
+        var wasMoving = _isMovingNodes;
+        var selectedOnPress = _selectedOnPress;
         _isPointerDown = false;
         _isDragging = false;
+        _isMovingNodes = false;
+        _selectedOnPress = false;
         if (ReferenceEquals(e.Pointer.Captured, this))
         {
             e.Pointer.Capture(null);
         }
 
-        if (!wasDragging && !IsCalibrationTargetMode && Layout is not null)
+        if (wasMoving && wasDragging && Layout is not null && SelectedSegments is { Count: > 0 } moved)
+        {
+            var (dx, dy) = MoveDelta(Layout, pos);
+            if (Math.Abs(dx) > 1e-6 || Math.Abs(dy) > 1e-6)
+            {
+                var move = new NodeMove([.. moved], dx, dy);
+                NodesMoved?.Invoke(this, move);
+                if (NodesMovedCommand?.CanExecute(move) == true)
+                {
+                    NodesMovedCommand.Execute(move);
+                }
+            }
+        }
+        else if (!wasDragging && !selectedOnPress && !IsCalibrationTargetMode && Layout is not null)
         {
             HandleClickSelection(hit, modifiers);
         }
@@ -365,7 +445,42 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         base.OnPointerCaptureLost(e);
         _isPointerDown = false;
         _isDragging = false;
+        _isMovingNodes = false;
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// How far the selected segments move for the pointer at <paramref name="pos"/>, in canvas units, stopped at the
+    /// canvas edge the way <see cref="CustomSegmentLayout.Move"/> stops them.
+    /// </summary>
+    private (double Dx, double Dy) MoveDelta(DevicePhysicalLayout layout, Point pos)
+    {
+        var canvas = ComputeCanvasRect(Bounds.Size, layout.AspectRatio);
+        if (canvas.Width <= 0 || canvas.Height <= 0 || SelectedSegments is not { Count: > 0 } selected)
+        {
+            return (0, 0);
+        }
+
+        var dx = (pos.X - _pressPoint.X) / canvas.Width;
+        var dy = (pos.Y - _pressPoint.Y) / canvas.Height;
+        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+        foreach (var node in layout.Nodes)
+        {
+            if (selected.Contains(node.VisualIndex))
+            {
+                x0 = Math.Min(x0, node.Bounds.X);
+                y0 = Math.Min(y0, node.Bounds.Y);
+                x1 = Math.Max(x1, node.Bounds.Right);
+                y1 = Math.Max(y1, node.Bounds.Bottom);
+            }
+        }
+
+        if (x0 > x1)
+        {
+            return (0, 0);
+        }
+
+        return (Math.Clamp(dx, -x0, 1.0 - x1), Math.Clamp(dy, -y0, 1.0 - y1));
     }
 
     private void HandleClickSelection(int? hit, KeyModifiers modifiers)
@@ -494,7 +609,25 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             }
         }
 
-        if (_isDragging && !IsCalibrationTargetMode)
+        if (ShowFirstSegmentMarker)
+        {
+            DrawFirstSegmentMarker(context, layout, canvas, bounds);
+        }
+
+        if (_isDragging && _isMovingNodes && selectedSet is not null)
+        {
+            // Where the selected segments will land.
+            var (dx, dy) = MoveDelta(layout, _dragCurrent);
+            foreach (var node in layout.Nodes)
+            {
+                if (selectedSet.Contains(node.VisualIndex))
+                {
+                    var target = MapNodeRect(new RectN(node.Bounds.X + dx, node.Bounds.Y + dy, node.Bounds.W, node.Bounds.H), canvas);
+                    DrawNode(context, node, target, MarqueeFillBrush, MovingPen);
+                }
+            }
+        }
+        else if (_isDragging && !IsCalibrationTargetMode)
         {
             var marquee = NormalizeRect(_pressPoint, _dragCurrent);
             context.DrawRectangle(MarqueeFillBrush, MarqueePen, marquee, 3, 3);
@@ -589,6 +722,26 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
                 context.DrawRectangle(BulbBaseBrush, null, tip, 2, 2);
                 break;
             }
+            case DeviceShapeKind.Custom:
+            {
+                // A free canvas: a dot grid to place segments on, plus a faint frame.
+                context.DrawRectangle(null, HousingPen, canvas.Inflate(3), 8, 8);
+                if (AllowNodeDragging)
+                {
+                    const int steps = 20;
+                    var dot = Math.Max(1.0, Math.Min(canvas.Width, canvas.Height) / 240);
+                    for (var gx = 1; gx < steps; gx++)
+                    {
+                        for (var gy = 1; gy < steps; gy++)
+                        {
+                            var p = new Point(canvas.X + (canvas.Width * gx / steps), canvas.Y + (canvas.Height * gy / steps));
+                            context.DrawEllipse(GridDotBrush, null, p, dot, dot);
+                        }
+                    }
+                }
+
+                break;
+            }
             case DeviceShapeKind.CurtainGrid:
             {
                 var rail = new Rect(
@@ -607,7 +760,45 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         }
     }
 
-    private static void DrawNode(DrawingContext context, SegmentNode node, Rect rect, IBrush fill, IPen pen)
+    /// <summary>White outline and a "1" badge at the outer corner of segment 1 (visual index 0).</summary>
+    private void DrawFirstSegmentMarker(DrawingContext context, DevicePhysicalLayout layout, Rect canvas, Rect bounds)
+    {
+        SegmentNode? first = null;
+        foreach (var node in layout.Nodes)
+        {
+            if (node.VisualIndex == 0)
+            {
+                first = node;
+                break;
+            }
+        }
+
+        if (first is not SegmentNode marked)
+        {
+            return;
+        }
+
+        var rect = MapNodeRect(marked.Bounds, canvas);
+        DrawNode(context, marked, rect.Inflate(1.5), null, FirstSegmentPen);
+
+        var diameter = Compact ? 10.0 : 14.0;
+        diameter = Math.Max(8.0, Math.Min(diameter, Math.Min(bounds.Width, bounds.Height) / 3));
+        var radius = diameter * 0.5;
+
+        // The corner of the segment that points away from the middle of the light, kept inside the control.
+        var middle = canvas.Center;
+        var cx = rect.Center.X >= middle.X ? rect.Right : rect.Left;
+        var cy = rect.Center.Y >= middle.Y ? rect.Bottom : rect.Top;
+        cx = Math.Clamp(cx, bounds.Left + radius, Math.Max(bounds.Left + radius, bounds.Right - radius));
+        cy = Math.Clamp(cy, bounds.Top + radius, Math.Max(bounds.Top + radius, bounds.Bottom - radius));
+        var badge = new Rect(cx - radius, cy - radius, diameter, diameter);
+        context.DrawEllipse(Brushes.White, FirstSegmentBadgePen, badge);
+
+        var ft = new FormattedText("1", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, diameter * 0.68, FirstSegmentBadgeTextBrush);
+        context.DrawText(ft, new Point(cx - (ft.Width * 0.5), cy - (ft.Height * 0.5)));
+    }
+
+    private static void DrawNode(DrawingContext context, SegmentNode node, Rect rect, IBrush? fill, IPen pen)
     {
         switch (node.Primitive)
         {

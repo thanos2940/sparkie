@@ -269,7 +269,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         for (var y = 0; y < _height; y++)
         {
             var row = new ReadOnlySpan<Half>(source + ((nint)y * mapped.RowPitch), _width * 4);
-            ScRgb.ToBgra(row, pixels.AsSpan(y * rowBytes, rowBytes), _sdrWhite);
+            ScRgb.ToBgra(row, pixels.AsSpan(y * rowBytes, rowBytes), _sdrWhite, softShoulder: true);
         }
     }
 

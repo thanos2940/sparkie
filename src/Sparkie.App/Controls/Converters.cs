@@ -8,7 +8,7 @@ namespace Sparkie.App.Controls;
 
 public static class Converters
 {
-    public static readonly IBrush RunningBrush = new ImmutableSolidColorBrush(Color.Parse("#3DDC97"));
+    public static readonly IBrush RunningBrush = new ImmutableSolidColorBrush(Color.Parse("#4ADE80"));
     public static readonly IBrush BusyBrush = new ImmutableSolidColorBrush(Color.Parse("#FFB547"));
     public static readonly IBrush ErrorBrush = new ImmutableSolidColorBrush(Color.Parse("#FF5D73"));
     public static readonly IBrush IdleBrush = new ImmutableSolidColorBrush(Color.Parse("#5C6370"));

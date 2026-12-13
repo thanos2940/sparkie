@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\src\Sparkie.App\Sparkie.App.csproj" />
     <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeGoveeLanDevice.cs" Link="Fakes\FakeGoveeLanDevice.cs" />
     <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeGoveeCloud.cs" Link="Fakes\FakeGoveeCloud.cs" />
+    <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeReadback.cs" Link="Fakes\FakeReadback.cs" />
   </ItemGroup>
 
 </Project>
