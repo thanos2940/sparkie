@@ -527,6 +527,57 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Removing_or_editing_a_light_clears_Added_state_so_it_can_be_readded_from_discovery()
+    {
+        await using var ui = UiHarness.Create(new Sparkie.Core.Config.AppConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            System.Net.IPAddress.Parse("192.168.1.50"), "AA:BB:CC:DD:EE:01", "H6022", "1.0", "1.0", "1.0", "1.0"));
+        page.OnBleFound(new Sparkie.Core.Ble.BleAdvertisement("A4:C1:38:11:22:33", "Govee_H6054_2233", -62, "H6054", true));
+        UiHarness.Pump();
+
+        Assert.Equal(2, page.Discovered.Count);
+        var lanFound = page.Discovered.Single(d => d.IsLan);
+        var bleFound = page.Discovered.Single(d => !d.IsLan);
+        Assert.False(lanFound.IsAdded);
+        Assert.False(bleFound.IsAdded);
+
+        // Add both lights.
+        lanFound.AddCommand.Execute(null);
+        bleFound.AddCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(lanFound.IsAdded);
+        Assert.False(lanFound.CanAdd);
+        Assert.True(bleFound.IsAdded);
+        Assert.False(bleFound.CanAdd);
+
+        // Remove the Wi-Fi light -> must immediately clear IsAdded so it can be re-added.
+        page.SelectedDevice = ui.Main.Devices.Single(d => d.IsLan);
+        await page.RemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(lanFound.IsAdded);
+        Assert.True(lanFound.CanAdd);
+
+        // Re-adding the Wi-Fi light succeeds.
+        lanFound.AddCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(lanFound.IsAdded);
+        Assert.Equal(2, ui.Main.Devices.Count);
+
+        // Editing a light's address also refreshes IsAdded immediately.
+        var bleDevice = ui.Main.Devices.Single(d => d.IsBle);
+        bleDevice.Address = "A4:C1:38:99:99:99";
+        UiHarness.Pump();
+        Assert.False(bleFound.IsAdded);
+        Assert.True(bleFound.CanAdd);
+
+        AssertNoBindingErrors(ui);
+    }
+
     private static IEnumerable<string> ButtonTexts(UiHarness ui) =>
         ui.Window.GetVisualDescendants().OfType<Button>()
             .Where(b => b.IsEffectivelyVisible && b.Content is string)

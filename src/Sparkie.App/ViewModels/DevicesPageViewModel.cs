@@ -411,6 +411,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private async Task FindLightsAsync()
     {
         ShowDiscovery = true;
+        RefreshAdded();
         if (IsDiscovering)
         {
             return;
@@ -587,6 +588,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var index = Devices.IndexOf(device);
         await _main.RemoveDeviceAsync(device);
         SelectedDevice = Devices.Count == 0 ? null : Devices[Math.Clamp(index, 0, Devices.Count - 1)];
+        RefreshAdded();
     }
 
     [RelayCommand]
@@ -722,6 +724,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     internal void OnDeviceModelChanged(DeviceViewModel device)
     {
         device.InvalidateGeometry();
+        RefreshAdded();
         OnPropertyChanged(nameof(LightsCountSummary));
         if (device == SelectedDevice)
         {
@@ -990,10 +993,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         foreach (var found in _found.Values)
         {
+            var foundAddress = BleAddress.Normalize(found.Address);
+            var foundDeviceId = found.DeviceId.Trim();
             found.IsAdded = Devices.Any(d =>
                 d.Model.Transport == found.Transport &&
-                (string.Equals(BleAddress.Normalize(d.Model.Address), BleAddress.Normalize(found.Address), StringComparison.OrdinalIgnoreCase) ||
-                 (found.DeviceId.Length > 0 && string.Equals(d.Model.LanDeviceId, found.DeviceId, StringComparison.OrdinalIgnoreCase))));
+                ((foundAddress.Length > 0 &&
+                  !string.IsNullOrWhiteSpace(d.Model.Address) &&
+                  string.Equals(BleAddress.Normalize(d.Model.Address), foundAddress, StringComparison.OrdinalIgnoreCase)) ||
+                 (foundDeviceId.Length > 0 &&
+                  !string.IsNullOrWhiteSpace(d.Model.LanDeviceId) &&
+                  string.Equals(d.Model.LanDeviceId.Trim(), foundDeviceId, StringComparison.OrdinalIgnoreCase))));
         }
     }
 }
