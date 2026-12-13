@@ -993,17 +993,46 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         foreach (var found in _found.Values)
         {
-            var foundAddress = BleAddress.Normalize(found.Address);
-            var foundDeviceId = found.DeviceId.Trim();
-            found.IsAdded = Devices.Any(d =>
-                d.Model.Transport == found.Transport &&
-                ((foundAddress.Length > 0 &&
-                  !string.IsNullOrWhiteSpace(d.Model.Address) &&
-                  string.Equals(BleAddress.Normalize(d.Model.Address), foundAddress, StringComparison.OrdinalIgnoreCase)) ||
-                 (foundDeviceId.Length > 0 &&
-                  !string.IsNullOrWhiteSpace(d.Model.LanDeviceId) &&
-                  string.Equals(d.Model.LanDeviceId.Trim(), foundDeviceId, StringComparison.OrdinalIgnoreCase))));
+            found.IsAdded = Devices.Any(d => IsSameDevice(d.Model, found));
         }
+    }
+
+    private static bool IsSameDevice(DeviceConfig configured, DiscoveredDeviceViewModel found)
+    {
+        if (configured.Transport != found.Transport)
+        {
+            return false;
+        }
+
+        if (found.Transport == TransportKind.Lan)
+        {
+            var configuredId = configured.LanDeviceId.Trim();
+            var foundId = found.DeviceId.Trim();
+            if (configuredId.Length > 0 && foundId.Length > 0)
+            {
+                return string.Equals(configuredId, foundId, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Fall back to IP only when a manually-added light has no device id yet, and never across different SKUs
+            // (e.g. router DHCP reassigned a former IP to another Govee model).
+            var configuredSku = configured.Sku.Trim();
+            var foundSku = (found.Sku ?? string.Empty).Trim();
+            if (configuredSku.Length > 0 && foundSku.Length > 0 &&
+                !string.Equals(configuredSku, foundSku, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var configuredIp = configured.Address.Trim();
+            var foundIp = found.Address.Trim();
+            return configuredIp.Length > 0 && foundIp.Length > 0 &&
+                   string.Equals(configuredIp, foundIp, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var configuredBle = BleAddress.Normalize(configured.Address);
+        var foundBle = BleAddress.Normalize(found.Address);
+        return configuredBle.Length > 0 && foundBle.Length > 0 &&
+               string.Equals(configuredBle, foundBle, StringComparison.OrdinalIgnoreCase);
     }
 }
 

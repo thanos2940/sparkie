@@ -578,6 +578,51 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Different_wifi_model_or_device_id_on_same_ip_is_not_marked_added()
+    {
+        var config = new Sparkie.Core.Config.AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Name = "Rope",
+                    Sku = "H61D5",
+                    Transport = TransportKind.Lan,
+                    Address = "192.168.1.3",
+                    LanDeviceId = "AA:BB:CC:DD:EE:01",
+                },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        // Another Wi-Fi light (H6048) answers at the same IP 192.168.1.3 with a different DeviceId.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+        UiHarness.Pump();
+
+        var h6048 = Assert.Single(page.Discovered);
+        Assert.False(h6048.IsAdded);
+        Assert.True(h6048.CanAdd);
+
+        // Even if Rope had no LanDeviceId yet, mismatched SKU (H61D5 vs H6048) must not mark H6048 as Added or steal its id.
+        ui.Main.Devices[0].Model.LanDeviceId = string.Empty;
+        ui.Main.OnLanDeviceSeen(new Sparkie.Core.Protocol.LanDeviceInfo(
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+        UiHarness.Pump();
+
+        Assert.Equal(string.Empty, ui.Main.Devices[0].Model.LanDeviceId);
+        Assert.False(h6048.IsAdded);
+        Assert.True(h6048.CanAdd);
+        AssertNoBindingErrors(ui);
+    }
+
     private static IEnumerable<string> ButtonTexts(UiHarness ui) =>
         ui.Window.GetVisualDescendants().OfType<Button>()
             .Where(b => b.IsEffectivelyVisible && b.Content is string)

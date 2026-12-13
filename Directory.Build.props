@@ -7,7 +7,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Product>Sparkie</Product>
     <Company>Sparkie</Company>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Deterministic>true</Deterministic>
     <WarningLevel>5</WarningLevel>
     <NoWarn>$(NoWarn);CA1416</NoWarn>

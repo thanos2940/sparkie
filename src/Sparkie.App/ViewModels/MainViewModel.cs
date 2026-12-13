@@ -1418,7 +1418,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     OnDeviceChanged(device);
                 }
             }
-            else if (string.IsNullOrWhiteSpace(model.LanDeviceId) && model.Address.Trim() == address)
+            else if (string.IsNullOrWhiteSpace(model.LanDeviceId) && model.Address.Trim() == address &&
+                     (string.IsNullOrWhiteSpace(model.Sku) || string.IsNullOrWhiteSpace(info.Sku) ||
+                      string.Equals(model.Sku.Trim(), info.Sku.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
                 model.LanDeviceId = info.DeviceId;
                 ConfigChanged();
