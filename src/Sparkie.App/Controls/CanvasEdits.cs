@@ -3,7 +3,20 @@ using Sparkie.Core.Layout;
 namespace Sparkie.App.Controls;
 
 /// <summary>Segments dragged on a <see cref="DeviceShapeView"/> in arrange mode, by a distance in canvas units (0..1).</summary>
-public sealed record NodeMove(IReadOnlyList<int> Nodes, double Dx, double Dy);
+public sealed record NodeMove(IReadOnlyList<int> Nodes, double Dx, double Dy)
+{
+    /// <summary>The tile that was grabbed (it lands on the grid when snapping), or -1 for the selection as a whole.</summary>
+    public int Anchor { get; init; } = -1;
+
+    /// <summary>Moved with the arrow keys rather than dragged: never swaps with the tile it lands on.</summary>
+    public bool Nudge { get; init; }
+
+    /// <summary>A fine nudge (Shift+arrow): a quarter of a grid cell rather than a whole one.</summary>
+    public bool Fine { get; init; }
+}
+
+/// <summary>A point clicked on a <see cref="DeviceShapeView"/>'s canvas, in canvas units (0..1).</summary>
+public sealed record CanvasPoint(double X, double Y);
 
 /// <summary>
 /// Screen areas moved or resized on a <see cref="ScreenPreview"/>: every listed segment's area is mapped from

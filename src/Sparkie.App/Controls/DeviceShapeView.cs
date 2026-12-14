@@ -66,6 +66,42 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     public static readonly StyledProperty<ICommand?> NodesMovedCommandProperty =
         AvaloniaProperty.Register<DeviceShapeView, ICommand?>(nameof(NodesMovedCommand));
 
+    /// <summary>Columns of the arranging grid drawn behind the tiles in arrange mode (0: no grid).</summary>
+    public static readonly StyledProperty<int> GridColumnsProperty =
+        AvaloniaProperty.Register<DeviceShapeView, int>(nameof(GridColumns));
+
+    /// <summary>Rows of the arranging grid drawn behind the tiles in arrange mode (0: no grid).</summary>
+    public static readonly StyledProperty<int> GridRowsProperty =
+        AvaloniaProperty.Register<DeviceShapeView, int>(nameof(GridRows));
+
+    /// <summary>Dragged tiles are shown landing on the grid (the page snaps them when they are dropped).</summary>
+    public static readonly StyledProperty<bool> SnapToGridProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(SnapToGrid));
+
+    /// <summary>For each segment, the merged group it belongs to (-1: none); merged segments are marked alike.</summary>
+    public static readonly StyledProperty<IReadOnlyList<int>?> GroupIdsProperty =
+        AvaloniaProperty.Register<DeviceShapeView, IReadOnlyList<int>?>(nameof(GroupIds));
+
+    /// <summary>Clicking a merged segment picks every segment of its group (they act as one); Ctrl+click picks one.</summary>
+    public static readonly StyledProperty<bool> SelectGroupsTogetherProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(SelectGroupsTogether));
+
+    /// <summary>Segments that follow no part of the screen yet, drawn with a dashed outline.</summary>
+    public static readonly StyledProperty<IReadOnlyList<int>?> UnplacedSegmentsProperty =
+        AvaloniaProperty.Register<DeviceShapeView, IReadOnlyList<int>?>(nameof(UnplacedSegments));
+
+    /// <summary>Placing by lighting: a click anywhere on the canvas runs <see cref="CanvasClickedCommand"/> instead of selecting.</summary>
+    public static readonly StyledProperty<bool> IsPlacingProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(IsPlacing));
+
+    /// <summary>Where the next segment probably goes while placing (drawn as a dashed tile), or null.</summary>
+    public static readonly StyledProperty<RectN?> PlacementGhostProperty =
+        AvaloniaProperty.Register<DeviceShapeView, RectN?>(nameof(PlacementGhost));
+
+    /// <summary>Executed with a <see cref="CanvasPoint"/> for a click on the canvas while <see cref="IsPlacing"/>.</summary>
+    public static readonly StyledProperty<ICommand?> CanvasClickedCommandProperty =
+        AvaloniaProperty.Register<DeviceShapeView, ICommand?>(nameof(CanvasClickedCommand));
+
     private const double DragThresholdPx = 4.0;
 
     private static readonly IBrush HousingBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x11, 0x13, 0x19));
@@ -89,8 +125,27 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     private static readonly IBrush MarqueeFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.16);
     private static readonly IPen MarqueePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 1.5, new ImmutableDashStyle([4, 3], 0));
     private static readonly Typeface LabelTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
-    private static readonly IBrush GridDotBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x3A, 0x40, 0x4E));
+
+    private readonly TextLayoutCache _text = new(LabelTypeface);
+    private static readonly IPen GridLinePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x2C, 0x31, 0x3D)), 1.0);
     private static readonly IPen MovingPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.0, new ImmutableDashStyle([4, 3], 0));
+    private static readonly IPen SwapPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x7F, 0xD3, 0xFF)), 2.0, new ImmutableDashStyle([4, 3], 0));
+    private static readonly IBrush SwapFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x7F, 0xD3, 0xFF), 0.18);
+    private static readonly IPen GhostPen = new ImmutablePen(Brushes.White, 1.5, new ImmutableDashStyle([3, 3], 0));
+    private static readonly IBrush GhostFillBrush = new ImmutableSolidColorBrush(Avalonia.Media.Colors.White, 0.12);
+    private static readonly IPen UnplacedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xF2, 0xC1, 0x4E)), 1.6, new ImmutableDashStyle([3, 2], 0));
+
+    // Merged groups are marked in these colours, in turn.
+    private static readonly Color[] GroupColors =
+    [
+        Color.FromRgb(0x7F, 0xD3, 0xFF), Color.FromRgb(0xC3, 0x9B, 0xFF), Color.FromRgb(0x7D, 0xE3, 0xA0),
+        Color.FromRgb(0xFF, 0x8F, 0xB1), Color.FromRgb(0xF2, 0xC1, 0x4E), Color.FromRgb(0x9F, 0xB4, 0xFF),
+    ];
+
+    private static readonly IBrush[] GroupBrushes = GroupColors.Select(c => (IBrush)new ImmutableSolidColorBrush(c)).ToArray();
+    private static readonly IPen[] GroupLinePens = GroupColors
+        .Select(c => (IPen)new ImmutablePen(new ImmutableSolidColorBrush(c, 0.55), 1.4, new ImmutableDashStyle([2, 3], 0)))
+        .ToArray();
 
     private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
     private bool _isPointerDown;
@@ -103,6 +158,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     private HashSet<int> _preDragSelection = [];
     private bool _isMovingNodes;
     private bool _selectedOnPress;
+    private (Rect Canvas, int Columns, int Rows, Geometry? Lines) _gridLines;
 
     static DeviceShapeView()
     {
@@ -117,7 +173,13 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             CompactProperty,
             ShowLabelsProperty,
             ShowFirstSegmentMarkerProperty,
-            AllowNodeDraggingProperty);
+            AllowNodeDraggingProperty,
+            GridColumnsProperty,
+            GridRowsProperty,
+            GroupIdsProperty,
+            UnplacedSegmentsProperty,
+            IsPlacingProperty,
+            PlacementGhostProperty);
         AffectsMeasure<DeviceShapeView>(LayoutProperty, CompactProperty);
     }
 
@@ -137,6 +199,60 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     {
         get => GetValue(NodesMovedCommandProperty);
         set => SetValue(NodesMovedCommandProperty, value);
+    }
+
+    public int GridColumns
+    {
+        get => GetValue(GridColumnsProperty);
+        set => SetValue(GridColumnsProperty, value);
+    }
+
+    public int GridRows
+    {
+        get => GetValue(GridRowsProperty);
+        set => SetValue(GridRowsProperty, value);
+    }
+
+    public bool SnapToGrid
+    {
+        get => GetValue(SnapToGridProperty);
+        set => SetValue(SnapToGridProperty, value);
+    }
+
+    public IReadOnlyList<int>? GroupIds
+    {
+        get => GetValue(GroupIdsProperty);
+        set => SetValue(GroupIdsProperty, value);
+    }
+
+    public bool SelectGroupsTogether
+    {
+        get => GetValue(SelectGroupsTogetherProperty);
+        set => SetValue(SelectGroupsTogetherProperty, value);
+    }
+
+    public IReadOnlyList<int>? UnplacedSegments
+    {
+        get => GetValue(UnplacedSegmentsProperty);
+        set => SetValue(UnplacedSegmentsProperty, value);
+    }
+
+    public bool IsPlacing
+    {
+        get => GetValue(IsPlacingProperty);
+        set => SetValue(IsPlacingProperty, value);
+    }
+
+    public RectN? PlacementGhost
+    {
+        get => GetValue(PlacementGhostProperty);
+        set => SetValue(PlacementGhostProperty, value);
+    }
+
+    public ICommand? CanvasClickedCommand
+    {
+        get => GetValue(CanvasClickedCommandProperty);
+        set => SetValue(CanvasClickedCommandProperty, value);
     }
 
     public DevicePhysicalLayout? Layout
@@ -252,6 +368,18 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         return MapNodeRect(layout.Nodes[visualIndex].Bounds, canvas);
     }
 
+    /// <summary>The control point for the canvas point (<paramref name="x"/>, <paramref name="y"/>) in canvas units, or null.</summary>
+    public Point? GetCanvasPoint(double x, double y)
+    {
+        if (Layout is not { } layout)
+        {
+            return null;
+        }
+
+        var canvas = ComputeCanvasRect(Bounds.Size, layout.AspectRatio);
+        return canvas.Width > 0 && canvas.Height > 0 ? new Point(canvas.X + (x * canvas.Width), canvas.Y + (y * canvas.Height)) : null;
+    }
+
     /// <summary>Selects all nodes belonging to <paramref name="partLabel"/> (e.g. "Left Bar", "Top").</summary>
     public void SelectPart(string partLabel)
     {
@@ -308,6 +436,11 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         }
 
         var pos = point.Position;
+        if (Focusable)
+        {
+            Focus();
+        }
+
         if (IsCalibrationTargetMode)
         {
             if (HitTestNode(pos) is int target)
@@ -333,6 +466,24 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         _preDragSelection = SelectedSegments is { Count: > 0 } sel ? [.. sel] : [];
         _isMovingNodes = false;
         _selectedOnPress = false;
+        if (IsPlacing)
+        {
+            // Placing by lighting: the click says where the lit segment is (handled on release).
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.ClickCount >= 2 && _pressNode is int twice && SelectPartOf(twice, e.KeyModifiers.HasFlag(KeyModifiers.Control)))
+        {
+            // Double-click: the whole part (a bar, its back, …), which a drag then moves together.
+            _selectedOnPress = true;
+            _isMovingNodes = AllowNodeDragging && SelectedSegments?.Contains(twice) == true;
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         if (AllowNodeDragging && _pressNode is int pressed)
         {
             // Grabbing a segment that isn't selected selects it first, so the drag moves what was grabbed.
@@ -363,6 +514,12 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         if (!_isDragging && ((dx * dx) + (dy * dy)) >= (DragThresholdPx * DragThresholdPx))
         {
             _isDragging = true;
+        }
+
+        if (IsPlacing)
+        {
+            e.Handled = true;
+            return;
         }
 
         if (_isDragging && _isMovingNodes)
@@ -418,12 +575,25 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             e.Pointer.Capture(null);
         }
 
-        if (wasMoving && wasDragging && Layout is not null && SelectedSegments is { Count: > 0 } moved)
+        if (IsPlacing)
         {
-            var (dx, dy) = MoveDelta(Layout, pos);
-            if (Math.Abs(dx) > 1e-6 || Math.Abs(dy) > 1e-6)
+            if (!wasDragging && Layout is not null && CanvasPointAt(Layout, pos) is { } clicked &&
+                CanvasClickedCommand?.CanExecute(clicked) == true)
             {
-                var move = new NodeMove([.. moved], dx, dy);
+                CanvasClickedCommand.Execute(clicked);
+            }
+        }
+        else if (wasMoving && wasDragging && Layout is not null && SelectedSegments is { Count: > 0 } moved)
+        {
+            // The raw distance: the page snaps it (and swaps a tile dropped on another) as the preview showed.
+            var canvas = ComputeCanvasRect(Bounds.Size, Layout.AspectRatio);
+            var (preview, swapWith) = PreviewDrop(Layout, pos);
+            if (canvas.Width > 0 && canvas.Height > 0 && (swapWith >= 0 || Math.Abs(preview.Dx) > 1e-6 || Math.Abs(preview.Dy) > 1e-6))
+            {
+                var move = new NodeMove([.. moved], (pos.X - _pressPoint.X) / canvas.Width, (pos.Y - _pressPoint.Y) / canvas.Height)
+                {
+                    Anchor = hit ?? -1,
+                };
                 NodesMoved?.Invoke(this, move);
                 if (NodesMovedCommand?.CanExecute(move) == true)
                 {
@@ -450,37 +620,154 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     }
 
     /// <summary>
-    /// How far the selected segments move for the pointer at <paramref name="pos"/>, in canvas units, stopped at the
-    /// canvas edge the way <see cref="CustomSegmentLayout.Move"/> stops them.
+    /// Where the selected segments land for the pointer at <paramref name="pos"/>, the way the page will place them
+    /// (<see cref="CustomSegmentLayout.Drop"/> for one tile, <see cref="CustomSegmentLayout.MoveSnapped"/> or
+    /// <see cref="CustomSegmentLayout.Move"/> for several): the distance in canvas units, and the tile a single
+    /// dragged tile swaps places with (-1: none).
     /// </summary>
-    private (double Dx, double Dy) MoveDelta(DevicePhysicalLayout layout, Point pos)
+    private ((double Dx, double Dy) Move, int SwapWith) PreviewDrop(DevicePhysicalLayout layout, Point pos)
     {
         var canvas = ComputeCanvasRect(Bounds.Size, layout.AspectRatio);
         if (canvas.Width <= 0 || canvas.Height <= 0 || SelectedSegments is not { Count: > 0 } selected)
         {
-            return (0, 0);
+            return ((0, 0), -1);
+        }
+
+        var tiles = new RectN[layout.Nodes.Count];
+        foreach (var node in layout.Nodes)
+        {
+            if ((uint)node.VisualIndex < (uint)tiles.Length)
+            {
+                tiles[node.VisualIndex] = node.Bounds;
+            }
         }
 
         var dx = (pos.X - _pressPoint.X) / canvas.Width;
         var dy = (pos.Y - _pressPoint.Y) / canvas.Height;
-        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
-        foreach (var node in layout.Nodes)
+        var grid = GridColumns > 0 && GridRows > 0 ? new ArrangeGrid(GridColumns, GridRows) : (ArrangeGrid?)null;
+        var snap = SnapToGrid && grid is not null;
+        var grabbed = _pressNode is int p && (uint)p < (uint)tiles.Length && selected.Contains(p) ? p : -1;
+        if (selected.Count == 1 && grabbed == selected[0])
         {
-            if (selected.Contains(node.VisualIndex))
+            var b = tiles[grabbed];
+            var moved = new RectN(b.X + dx, b.Y + dy, b.W, b.H);
+            var landed = snap ? grid!.Value.Snap(moved) : moved;
+            var other = CustomSegmentLayout.TileAt(tiles, landed.X + (landed.W * 0.5), landed.Y + (landed.H * 0.5), except: grabbed);
+            if (other >= 0)
             {
-                x0 = Math.Min(x0, node.Bounds.X);
-                y0 = Math.Min(y0, node.Bounds.Y);
-                x1 = Math.Max(x1, node.Bounds.Right);
-                y1 = Math.Max(y1, node.Bounds.Bottom);
+                return ((0, 0), other);
+            }
+        }
+
+        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+        foreach (var i in selected)
+        {
+            if ((uint)i < (uint)tiles.Length)
+            {
+                x0 = Math.Min(x0, tiles[i].X);
+                y0 = Math.Min(y0, tiles[i].Y);
+                x1 = Math.Max(x1, tiles[i].Right);
+                y1 = Math.Max(y1, tiles[i].Bottom);
             }
         }
 
         if (x0 > x1)
         {
-            return (0, 0);
+            return ((0, 0), -1);
         }
 
-        return (Math.Clamp(dx, -x0, 1.0 - x1), Math.Clamp(dy, -y0, 1.0 - y1));
+        var union = new RectN(x0, y0, x1 - x0, y1 - y0);
+        var anchor = grabbed >= 0 ? tiles[grabbed] : union;
+        return (snap ? grid!.Value.SnapMove(anchor, union, dx, dy) : ArrangeGrid.ClampMove(union, dx, dy), -1);
+    }
+
+    /// <summary>The canvas point under <paramref name="pos"/>, in canvas units clamped to the canvas, or null off it.</summary>
+    private CanvasPoint? CanvasPointAt(DevicePhysicalLayout layout, Point pos)
+    {
+        var canvas = ComputeCanvasRect(Bounds.Size, layout.AspectRatio);
+        if (canvas.Width <= 0 || canvas.Height <= 0 || !canvas.Inflate(6).Contains(pos))
+        {
+            return null;
+        }
+
+        return new CanvasPoint(
+            Math.Clamp((pos.X - canvas.X) / canvas.Width, 0, 1),
+            Math.Clamp((pos.Y - canvas.Y) / canvas.Height, 0, 1));
+    }
+
+    /// <summary>Selects (or with <paramref name="add"/>, adds) every segment of <paramref name="visualIndex"/>'s part.</summary>
+    private bool SelectPartOf(int visualIndex, bool add)
+    {
+        if (Layout is not { Nodes.Count: > 0 } layout || !layout.Nodes.Any(n => n.VisualIndex == visualIndex))
+        {
+            return false;
+        }
+
+        var hit = layout.Nodes.First(n => n.VisualIndex == visualIndex);
+
+        var part = layout.Nodes
+            .Where(n => n.PartIndex == hit.PartIndex && string.Equals(n.PartLabel, hit.PartLabel, StringComparison.OrdinalIgnoreCase))
+            .Select(n => n.VisualIndex);
+        var next = add && SelectedSegments is { Count: > 0 } existing ? new HashSet<int>(existing) : [];
+        next.UnionWith(part);
+        _anchorIndex = visualIndex;
+        ApplySelection([.. next.OrderBy(i => i)]);
+        return true;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || !Interactive || IsCalibrationTargetMode || IsPlacing || Layout is not { Nodes.Count: > 0 } layout)
+        {
+            return;
+        }
+
+        if (e.Key == Key.A && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            ApplySelection([.. layout.Nodes.Select(n => n.VisualIndex).Order()]);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape && SelectedSegments is { Count: > 0 })
+        {
+            _anchorIndex = null;
+            ApplySelection([]);
+            e.Handled = true;
+            return;
+        }
+
+        if (!AllowNodeDragging || SelectedSegments is not { Count: > 0 } selected)
+        {
+            return;
+        }
+
+        var (sx, sy) = e.Key switch
+        {
+            Key.Left => (-1, 0),
+            Key.Right => (1, 0),
+            Key.Up => (0, -1),
+            Key.Down => (0, 1),
+            _ => (0, 0),
+        };
+        if (sx == 0 && sy == 0)
+        {
+            return;
+        }
+
+        // One grid cell per press; Shift moves a quarter of one, exactly.
+        var fine = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var stepX = (GridColumns > 0 ? 1.0 / GridColumns : 0.02) * (fine ? 0.25 : 1.0);
+        var stepY = (GridRows > 0 ? 1.0 / GridRows : 0.02) * (fine ? 0.25 : 1.0);
+        var move = new NodeMove([.. selected], sx * stepX, sy * stepY) { Nudge = true, Fine = fine };
+        NodesMoved?.Invoke(this, move);
+        if (NodesMovedCommand?.CanExecute(move) == true)
+        {
+            NodesMovedCommand.Execute(move);
+        }
+
+        e.Handled = true;
     }
 
     private void HandleClickSelection(int? hit, KeyModifiers modifiers)
@@ -510,6 +797,16 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             }
 
             ApplySelection([.. next.OrderBy(i => i)]);
+            return;
+        }
+
+        if (!modifiers.HasFlag(KeyModifiers.Control) && SelectGroupsTogether && GroupIds is { } groups &&
+            (uint)v < (uint)groups.Count && groups[v] >= 0)
+        {
+            // Merged segments act as one, so a click picks the whole group.
+            var group = groups[v];
+            _anchorIndex = v;
+            ApplySelection([.. Enumerable.Range(0, groups.Count).Where(i => groups[i] == group)]);
             return;
         }
 
@@ -566,6 +863,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         var isCalMode = IsCalibrationTargetMode && assignments is not null;
         var colors = Colors;
         var count = layout.Nodes.Count;
+        var unplaced = UnplacedSegments is { Count: > 0 } missing ? new HashSet<int>(missing) : null;
 
         for (var i = 0; i < count; i++)
         {
@@ -602,6 +900,11 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
                 : NodePen;
 
             DrawNode(context, node, rect, fill, pen);
+            if (unplaced?.Contains(node.VisualIndex) == true && !isCalMode)
+            {
+                // Follows no part of the screen yet.
+                DrawNode(context, node, rect.Inflate(2.5), null, UnplacedPen);
+            }
 
             if (!Compact && ShowLabels && rect.Width >= 14 && rect.Height >= 12)
             {
@@ -609,28 +912,82 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             }
         }
 
+        if (!isCalMode && GroupIds is { Count: > 0 } groupIds)
+        {
+            DrawGroups(context, layout, canvas, groupIds);
+        }
+
         if (ShowFirstSegmentMarker)
         {
             DrawFirstSegmentMarker(context, layout, canvas, bounds);
         }
 
+        if (IsPlacing && PlacementGhost is RectN ghost)
+        {
+            // Where the next segment probably is: Enter puts it there.
+            context.DrawRectangle(GhostFillBrush, GhostPen, MapNodeRect(ghost, canvas), 3, 3);
+        }
+
         if (_isDragging && _isMovingNodes && selectedSet is not null)
         {
-            // Where the selected segments will land.
-            var (dx, dy) = MoveDelta(layout, _dragCurrent);
+            // Where the selected segments will land, or the two tiles that will swap places.
+            var ((dx, dy), swapWith) = PreviewDrop(layout, _dragCurrent);
+            SegmentNode? partner = swapWith >= 0 && layout.Nodes.Any(n => n.VisualIndex == swapWith)
+                ? layout.Nodes.First(n => n.VisualIndex == swapWith)
+                : null;
             foreach (var node in layout.Nodes)
             {
-                if (selectedSet.Contains(node.VisualIndex))
+                if (!selectedSet.Contains(node.VisualIndex))
+                {
+                    continue;
+                }
+
+                if (partner is { } other)
+                {
+                    DrawNode(context, node, MapNodeRect(other.Bounds, canvas).Inflate(2), MarqueeFillBrush, MovingPen);
+                    DrawNode(context, other, MapNodeRect(node.Bounds, canvas).Inflate(2), SwapFillBrush, SwapPen);
+                }
+                else
                 {
                     var target = MapNodeRect(new RectN(node.Bounds.X + dx, node.Bounds.Y + dy, node.Bounds.W, node.Bounds.H), canvas);
                     DrawNode(context, node, target, MarqueeFillBrush, MovingPen);
                 }
             }
         }
-        else if (_isDragging && !IsCalibrationTargetMode)
+        else if (_isDragging && !IsCalibrationTargetMode && !IsPlacing)
         {
             var marquee = NormalizeRect(_pressPoint, _dragCurrent);
             context.DrawRectangle(MarqueeFillBrush, MarqueePen, marquee, 3, 3);
+        }
+    }
+
+    /// <summary>Merged segments: a dot in their group's colour on each, joined by a faint dashed line in number order.</summary>
+    private static void DrawGroups(DrawingContext context, DevicePhysicalLayout layout, Rect canvas, IReadOnlyList<int> groupIds)
+    {
+        var last = new Dictionary<int, Point>();
+        var rects = new List<(Rect Rect, int Group)>();
+        foreach (var node in layout.Nodes.OrderBy(n => n.VisualIndex))
+        {
+            if ((uint)node.VisualIndex >= (uint)groupIds.Count || groupIds[node.VisualIndex] is var group && group < 0)
+            {
+                continue;
+            }
+
+            var rect = MapNodeRect(node.Bounds, canvas);
+            var colour = group % GroupColors.Length;
+            if (last.TryGetValue(group, out var previous))
+            {
+                context.DrawLine(GroupLinePens[colour], previous, rect.Center);
+            }
+
+            last[group] = rect.Center;
+            rects.Add((rect, colour));
+        }
+
+        foreach (var (rect, colour) in rects)
+        {
+            var radius = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.16, 2.5, 4.5);
+            context.DrawEllipse(GroupBrushes[colour], NodePen, new Point(rect.Right - radius - 1, rect.Top + radius + 1), radius, radius);
         }
     }
 
@@ -724,20 +1081,11 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             }
             case DeviceShapeKind.Custom:
             {
-                // A free canvas: a dot grid to place segments on, plus a faint frame.
+                // A free canvas with a faint frame; while arranging, the grid the tiles snap to.
                 context.DrawRectangle(null, HousingPen, canvas.Inflate(3), 8, 8);
-                if (AllowNodeDragging)
+                if (AllowNodeDragging && GridColumns > 0 && GridRows > 0)
                 {
-                    const int steps = 20;
-                    var dot = Math.Max(1.0, Math.Min(canvas.Width, canvas.Height) / 240);
-                    for (var gx = 1; gx < steps; gx++)
-                    {
-                        for (var gy = 1; gy < steps; gy++)
-                        {
-                            var p = new Point(canvas.X + (canvas.Width * gx / steps), canvas.Y + (canvas.Height * gy / steps));
-                            context.DrawEllipse(GridDotBrush, null, p, dot, dot);
-                        }
-                    }
+                    context.DrawGeometry(null, GridLinePen, GridLines(canvas, GridColumns, GridRows));
                 }
 
                 break;
@@ -758,6 +1106,38 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
                 break;
             }
         }
+    }
+
+    /// <summary>The grid's lines for this canvas, built once and redrawn as they are until the canvas or grid changes.</summary>
+    private Geometry GridLines(Rect canvas, int columns, int rows)
+    {
+        if (_gridLines.Lines is { } cached && _gridLines.Canvas == canvas && _gridLines.Columns == columns && _gridLines.Rows == rows)
+        {
+            return cached;
+        }
+
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            for (var c = 1; c < columns; c++)
+            {
+                var x = canvas.X + (canvas.Width * c / columns);
+                ctx.BeginFigure(new Point(x, canvas.Y), false);
+                ctx.LineTo(new Point(x, canvas.Bottom));
+                ctx.EndFigure(false);
+            }
+
+            for (var r = 1; r < rows; r++)
+            {
+                var y = canvas.Y + (canvas.Height * r / rows);
+                ctx.BeginFigure(new Point(canvas.X, y), false);
+                ctx.LineTo(new Point(canvas.Right, y));
+                ctx.EndFigure(false);
+            }
+        }
+
+        _gridLines = (canvas, columns, rows, geometry);
+        return geometry;
     }
 
     /// <summary>White outline and a "1" badge at the outer corner of segment 1 (visual index 0).</summary>
@@ -794,7 +1174,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         var badge = new Rect(cx - radius, cy - radius, diameter, diameter);
         context.DrawEllipse(Brushes.White, FirstSegmentBadgePen, badge);
 
-        var ft = new FormattedText("1", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, diameter * 0.68, FirstSegmentBadgeTextBrush);
+        var ft = _text.Get("1", diameter * 0.68, FirstSegmentBadgeTextBrush);
         context.DrawText(ft, new Point(cx - (ft.Width * 0.5), cy - (ft.Height * 0.5)));
     }
 
@@ -838,12 +1218,12 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             var hw = node.VisualIndex < assignments.Count ? assignments[node.VisualIndex] : null;
             if (hw is int h)
             {
-                text = $"#{h + 1}";
+                text = string.Create(CultureInfo.InvariantCulture, $"#{h + 1}");
                 textBrush = LabelBrush;
             }
             else
             {
-                text = (node.VisualIndex + 1).ToString(CultureInfo.InvariantCulture);
+                text = TextLayoutCache.Number(node.VisualIndex + 1);
                 textBrush = MutedLabelBrush;
             }
         }
@@ -852,24 +1232,22 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             var v2h = VisualToHardware;
             var hw = v2h is not null && node.VisualIndex < v2h.Count ? v2h[node.VisualIndex] : node.VisualIndex;
             text = hw != node.VisualIndex && rect.Width >= 28 && rect.Height >= 22
-                ? $"{node.VisualIndex + 1}→{hw + 1}"
-                : (node.VisualIndex + 1).ToString(CultureInfo.InvariantCulture);
+                ? string.Create(CultureInfo.InvariantCulture, $"{node.VisualIndex + 1}→{hw + 1}")
+                : TextLayoutCache.Number(node.VisualIndex + 1);
             textBrush = LabelBrush;
         }
 
         var fontSize = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.42, 8.5, 13.0);
-        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, fontSize, textBrush);
+        var ft = _text.Get(text, fontSize, textBrush);
         if (ft.Width > rect.Width - 2)
         {
             // Fall back to short visual number if combined arrow badge doesn't fit cleanly.
-            var shortText = (node.VisualIndex + 1).ToString(CultureInfo.InvariantCulture);
-            ft = new FormattedText(shortText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, fontSize, textBrush);
-            text = shortText;
+            text = TextLayoutCache.Number(node.VisualIndex + 1);
+            ft = _text.Get(text, fontSize, textBrush);
         }
 
         var origin = new Point(rect.Center.X - (ft.Width * 0.5), rect.Center.Y - (ft.Height * 0.5));
-        var shadow = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, fontSize, LabelShadowBrush);
-        context.DrawText(shadow, origin + new Point(1, 1));
+        context.DrawText(_text.Get(text, fontSize, LabelShadowBrush), origin + new Point(1, 1));
         context.DrawText(ft, origin);
     }
 

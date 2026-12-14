@@ -206,6 +206,11 @@ public sealed partial class LayoutPageViewModel
         {
             if (SetProperty(ref _isArrangeMode, value))
             {
+                if (!value)
+                {
+                    StopPlacing();
+                }
+
                 OnPropertyChanged(nameof(IsStageScreen));
                 OnPropertyChanged(nameof(ArrangeHost));
                 OnPropertyChanged(nameof(IsWalkPanelVisible));
@@ -289,15 +294,44 @@ public sealed partial class LayoutPageViewModel
         OnPropertyChanged(nameof(HasCustomArrangement));
     }
 
+    /// <summary>
+    /// Moves tiles dragged (or nudged with the arrow keys) on the arrange canvas. One tile dropped on another swaps
+    /// places with it; with <see cref="SnapToGrid"/> on, dragged tiles land on whole grid cells. Arrow keys move exactly
+    /// one cell (Shift: a quarter of one), and a run of them is one undo step.
+    /// </summary>
     [RelayCommand]
     private void MoveNodes(NodeMove? move)
     {
-        if (move is null || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        if (move is null || move.Nodes.Count == 0 || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
         {
             return;
         }
 
-        custom.Move(move.Nodes, move.Dx, move.Dy);
+        if (move.Nudge)
+        {
+            custom.Move(move.Nodes, move.Dx, move.Dy);
+            AsOneStep(NudgeStep, () => CommitCalibrationChange(device));
+            return;
+        }
+
+        var visible = Math.Max(1, device.Model.EffectiveSegmentCount);
+        if (move.Nodes.Count == 1)
+        {
+            var node = move.Nodes[0];
+            var swapped = custom.Drop(node, move.Dx, move.Dy, SnapToGrid, visible);
+            ArrangeStatus = swapped >= 0 ? $"Segments {node + 1} and {swapped + 1} swapped places." : string.Empty;
+        }
+        else if (SnapToGrid)
+        {
+            custom.MoveSnapped(move.Nodes, move.Dx, move.Dy, move.Anchor);
+            ArrangeStatus = string.Empty;
+        }
+        else
+        {
+            custom.Move(move.Nodes, move.Dx, move.Dy);
+            ArrangeStatus = string.Empty;
+        }
+
         CommitCalibrationChange(device);
     }
 
@@ -511,29 +545,6 @@ public sealed partial class LayoutPageViewModel
         _main.NotifyDeviceChanged(device);
     }
 
-    /// <summary>The selected segments in the order they sit along the spread axis on the light's drawing.</summary>
-    private List<int> OrderAlong(IReadOnlyList<int> sorted, bool horizontal)
-    {
-        if (DeviceLayout is not { } layout || sorted.Count < 2)
-        {
-            return [.. sorted];
-        }
-
-        var centre = new Dictionary<int, double>(layout.Nodes.Count);
-        foreach (var node in layout.Nodes)
-        {
-            centre[node.VisualIndex] = horizontal
-                ? node.Bounds.X + (node.Bounds.W * 0.5)
-                : node.Bounds.Y + (node.Bounds.H * 0.5);
-        }
-
-        // Segments level with each other keep their number order.
-        return sorted
-            .OrderBy(i => centre.TryGetValue(i, out var c) ? Math.Round(c, 4) : double.MaxValue)
-            .ThenBy(i => i)
-            .ToList();
-    }
-
     private static RectN FitInside(RectN area)
     {
         var w = Math.Clamp(double.IsFinite(area.W) ? area.W : 0.01, 0.01, 1.0);
@@ -548,6 +559,7 @@ public sealed partial class LayoutPageViewModel
     {
         OnPropertyChanged(nameof(CanMergeSelection));
         OnPropertyChanged(nameof(CanSplitSelection));
+        OnPropertyChanged(nameof(HasSeveralSelected));
         RequestSelectionLight();
     }
 }

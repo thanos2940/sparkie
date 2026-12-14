@@ -1,0 +1,694 @@
+using CommunityToolkit.Mvvm.Input;
+using Sparkie.App.Controls;
+using Sparkie.Core.Layout;
+
+namespace Sparkie.App.ViewModels;
+
+/// <summary>
+/// The Layout page's arranging tools (the grid, lines in number order, mirroring and turning, repeating a bar's shape
+/// for the next one, placing segments by lighting them one at a time), picking segments by number, and undo and redo
+/// for every layout change.
+/// </summary>
+public sealed partial class LayoutPageViewModel
+{
+    private const string NudgeStep = "nudge";
+    private const string PlacingStep = "placing";
+
+    private readonly Dictionary<string, LayoutHistory> _histories = new(StringComparer.Ordinal);
+    private string? _undoMergeKey;
+    private bool _snapToGrid = true;
+    private string _arrangeStatus = string.Empty;
+    private string _segmentRangeText = string.Empty;
+    private string _rangeError = string.Empty;
+    private IReadOnlyList<int> _segmentGroupIds = [];
+    private IReadOnlyList<int> _unplacedSegments = [];
+
+    // Placing by lighting: the segments still to place, and what each step changed so Back can put it back.
+    private bool _isPlacing;
+    private List<int> _placeQueue = [];
+    private int _placePosition;
+    private int _placedCount;
+    private readonly Stack<PlacementStep> _placeSteps = new();
+    private (int Column, int Row)? _previousPlacedCell;
+    private (int Column, int Row)? _lastPlacedCell;
+    private RectN? _placementGhost;
+    private string _placementPrompt = string.Empty;
+
+    /// <summary>One placement: the node and where it was, the node it swapped with (or -1), and the cells placed before.</summary>
+    private readonly record struct PlacementStep(
+        int Node,
+        RectN? Before,
+        int Other,
+        RectN? OtherBefore,
+        (int Column, int Row)? PreviousCell,
+        (int Column, int Row)? LastCell);
+
+    // ---- Undo and redo ----------------------------------------------------------------------------------------
+
+    /// <summary>The selected light's last layout change can be undone (Ctrl+Z).</summary>
+    public bool CanUndo => CanStepHistory && _histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanUndo;
+
+    /// <summary>An undone change can be made again (Ctrl+Y).</summary>
+    public bool CanRedo => CanStepHistory && _histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanRedo;
+
+    private bool CanStepHistory => SelectedDevice is not null && !IsPlacing && !IsSegmentCalibrationActive;
+
+    [RelayCommand]
+    private void Undo() => StepHistory(undo: true);
+
+    [RelayCommand]
+    private void Redo() => StepHistory(undo: false);
+
+    private void StepHistory(bool undo)
+    {
+        if (!CanStepHistory || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var history = HistoryOf(device);
+        if (!(undo ? history.Undo(device.Model) : history.Redo(device.Model)))
+        {
+            NotifyHistory();
+            return;
+        }
+
+        _lastEdgePreset = null;
+        if (device.Model.CustomLayout is null)
+        {
+            IsArrangeMode = false;
+        }
+
+        // The runs, merged segments and arrangement are new objects now: rebuild everything that shows them.
+        RebuildRuns();
+        DetectShapePreset();
+        OnPropertyChanged(nameof(HasCustomArrangement));
+        ArrangeStatus = undo ? "Undid the last change." : "Made the change again.";
+        _main.NotifyDeviceChanged(device);
+        NotifyHistory();
+    }
+
+    /// <summary>The light's history, started from its layout as it is now the first time it is asked for.</summary>
+    private LayoutHistory HistoryOf(DeviceViewModel device)
+    {
+        if (!_histories.TryGetValue(device.Id, out var history))
+        {
+            history = new LayoutHistory();
+            history.Reset(device.Model);
+            _histories[device.Id] = history;
+        }
+
+        return history;
+    }
+
+    /// <summary>Looks at a light's layout after it changed, so the change can be undone.</summary>
+    private void ObserveLayout(DeviceViewModel device)
+    {
+        HistoryOf(device).Observe(device.Model, _undoMergeKey);
+        if (device == SelectedDevice)
+        {
+            NotifyHistory();
+        }
+    }
+
+    /// <summary>Makes <paramref name="change"/>, and the changes right before it made with the same key, one undo step.</summary>
+    private void AsOneStep(string key, Action change)
+    {
+        var previous = _undoMergeKey;
+        _undoMergeKey = key;
+        try
+        {
+            change();
+        }
+        finally
+        {
+            _undoMergeKey = previous;
+        }
+    }
+
+    /// <summary>The next change is an undo step of its own (another selection was picked, so it is another edit).</summary>
+    private void BreakUndoStep()
+    {
+        if (SelectedDevice is { } device && _histories.TryGetValue(device.Id, out var history))
+        {
+            history.BreakMerge();
+        }
+    }
+
+    private void NotifyHistory()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+    }
+
+    private void ForgetRemovedHistories()
+    {
+        foreach (var id in _histories.Keys.Where(id => !Devices.Any(d => d.Id == id)).ToList())
+        {
+            _histories.Remove(id);
+        }
+    }
+
+    // ---- The arranging grid -----------------------------------------------------------------------------------
+
+    /// <summary>Dragged tiles land on whole grid cells. Off: they go exactly where they are dropped.</summary>
+    public bool SnapToGrid
+    {
+        get => _snapToGrid;
+        set => SetProperty(ref _snapToGrid, value);
+    }
+
+    private ArrangeGrid? CurrentGrid => SelectedDevice?.Model.CustomLayout is { Nodes.Count: > 0 } custom ? custom.Grid : null;
+
+    /// <summary>Columns of the arranging grid (0 when the light isn't arranged by hand).</summary>
+    public int ArrangeGridColumns => CurrentGrid?.Columns ?? 0;
+
+    /// <summary>Rows of the arranging grid (0 when the light isn't arranged by hand).</summary>
+    public int ArrangeGridRows => CurrentGrid?.Rows ?? 0;
+
+    /// <summary>"20 × 13": the grid's columns and rows.</summary>
+    public string GridSizeText => CurrentGrid is { } grid ? $"{grid.Columns} × {grid.Rows}" : string.Empty;
+
+    /// <summary>Smaller cells, for small segments or more of them.</summary>
+    [RelayCommand]
+    private void FinerGrid() => ResizeGrid(finer: true);
+
+    /// <summary>Bigger cells, easier to hit.</summary>
+    [RelayCommand]
+    private void CoarserGrid() => ResizeGrid(finer: false);
+
+    private void ResizeGrid(bool finer)
+    {
+        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var rows = custom.Grid.Rows;
+        var next = finer
+            ? Math.Max(rows + 1, (int)Math.Round(rows * 1.25))
+            : Math.Min(rows - 1, (int)Math.Round(rows / 1.25));
+        next = Math.Clamp(next, CustomSegmentLayout.MinGridRows, CustomSegmentLayout.MaxGridRows);
+        if (next == rows)
+        {
+            return;
+        }
+
+        custom.GridRows = next;
+        ArrangeStatus = $"The grid has {custom.Grid.Columns} × {custom.Grid.Rows} cells now.";
+        CommitCalibrationChange(device);
+    }
+
+    private void NotifyArrangeGrid()
+    {
+        OnPropertyChanged(nameof(ArrangeGridColumns));
+        OnPropertyChanged(nameof(ArrangeGridRows));
+        OnPropertyChanged(nameof(GridSizeText));
+    }
+
+    // ---- Arranging tools --------------------------------------------------------------------------------------
+
+    /// <summary>What the last arranging tool did, or how to use it.</summary>
+    public string ArrangeStatus
+    {
+        get => _arrangeStatus;
+        private set
+        {
+            if (SetProperty(ref _arrangeStatus, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(HasArrangeStatus));
+            }
+        }
+    }
+
+    public bool HasArrangeStatus => ArrangeStatus.Length > 0;
+
+    /// <summary>Two or more segments are selected, for the tools that lay out, mirror or repeat several.</summary>
+    public bool HasSeveralSelected => SelectedSegments.Count >= 2;
+
+    /// <summary>
+    /// Lays the selected segments out in a line of grid cells in number order, running the given way (a
+    /// <see cref="ArrangeDirection"/> name): the quickest way to set up a bar or one side of one.
+    /// </summary>
+    [RelayCommand]
+    private void ArrangeInLine(string? direction)
+    {
+        if (!Enum.TryParse<ArrangeDirection>(direction, out var way) || !Enum.IsDefined(way) || SelectedSegments.Count < 2 ||
+            EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        custom.ArrangeInLine(SelectedSegments, way);
+        ArrangeStatus = $"Segments {SegmentGroups.Ranges(SelectedSegments)} run {Describe(way)} now.";
+        CommitCalibrationChange(device);
+    }
+
+    /// <summary>Mirrors the selected segments left to right ("Horizontal") or top to bottom ("Vertical").</summary>
+    [RelayCommand]
+    private void MirrorSelection(string? axis)
+    {
+        if (SelectedSegments.Count < 2 || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var horizontal = !string.Equals(axis, "Vertical", StringComparison.OrdinalIgnoreCase);
+        custom.Mirror(SelectedSegments, horizontal);
+        ArrangeStatus = horizontal ? "Mirrored left to right." : "Mirrored top to bottom.";
+        CommitCalibrationChange(device);
+    }
+
+    /// <summary>Turns the selected segments a quarter turn clockwise: a row becomes a column.</summary>
+    [RelayCommand]
+    private void TurnSelection()
+    {
+        if (SelectedSegments.Count == 0 || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        custom.Rotate90(SelectedSegments);
+        ArrangeStatus = "Turned a quarter turn clockwise.";
+        CommitCalibrationChange(device);
+    }
+
+    /// <summary>Gives the selected segments (or all of them, with none selected) a grid cell each, nearest where they are.</summary>
+    [RelayCommand]
+    private void TidyToGrid()
+    {
+        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        IReadOnlyList<int> nodes = SelectedSegments.Count > 0 ? SelectedSegments : Enumerable.Range(0, count).ToArray();
+        custom.FitToGrid(nodes, count);
+        ArrangeStatus = SelectedSegments.Count > 0
+            ? "The selected segments sit in grid cells of their own now."
+            : "Every segment sits in a grid cell of its own now.";
+        CommitCalibrationChange(device);
+    }
+
+    /// <summary>
+    /// Lays out the segments after the selected ones the same way, beside them (a second bar wired like the first),
+    /// and selects them, so pressing again does the next ones.
+    /// </summary>
+    [RelayCommand]
+    private void RepeatShape()
+    {
+        if (SelectedSegments.Count == 0 || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var source = SelectedSegments.Where(i => i < count).ToArray();
+        var targets = custom.RepeatShape(source);
+        var moved = targets.Where(i => i < count).ToArray();
+        if (moved.Length == 0)
+        {
+            ArrangeStatus = "There are no segments after these to lay out the same way.";
+            return;
+        }
+
+        ArrangeStatus = $"Segments {SegmentGroups.Ranges(moved)} are laid out like {SegmentGroups.Ranges(source)} now. Press again for the next ones.";
+        CommitCalibrationChange(device);
+        SelectedSegments = moved;
+    }
+
+    private static string Describe(ArrangeDirection way) => way switch
+    {
+        ArrangeDirection.RightToLeft => "right to left",
+        ArrangeDirection.TopToBottom => "top to bottom",
+        ArrangeDirection.BottomToTop => "bottom to top",
+        _ => "left to right",
+    };
+
+    // ---- Picking segments by number and by state --------------------------------------------------------------
+
+    /// <summary>The selection as segment numbers ("1–6, 9"); typing numbers here and pressing Select picks them.</summary>
+    public string SegmentRangeText
+    {
+        get => _segmentRangeText;
+        set
+        {
+            if (SetProperty(ref _segmentRangeText, value ?? string.Empty))
+            {
+                RangeError = string.Empty;
+            }
+        }
+    }
+
+    /// <summary>Why the typed segment numbers couldn't be picked, or empty.</summary>
+    public string RangeError
+    {
+        get => _rangeError;
+        private set
+        {
+            if (SetProperty(ref _rangeError, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(HasRangeError));
+            }
+        }
+    }
+
+    public bool HasRangeError => RangeError.Length > 0;
+
+    /// <summary>Selects the segments typed in <see cref="SegmentRangeText"/>, like "1-6, 9" or "12 to 15".</summary>
+    [RelayCommand]
+    private void SelectRange()
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var count = DeviceLayout?.Nodes.Count ?? Math.Max(1, device.Model.EffectiveSegmentCount);
+        if (!SegmentGroups.TryParseRanges(SegmentRangeText, count, out var segments, out var error))
+        {
+            RangeError = error;
+            return;
+        }
+
+        SelectedSegments = segments;
+        ShowSelectionAsRanges();
+    }
+
+    /// <summary>Shows the selection in the segment-number box (unless it already says the same).</summary>
+    private void ShowSelectionAsRanges()
+    {
+        var text = SelectedSegments.Count == 0 ? string.Empty : SegmentGroups.Ranges(SelectedSegments);
+        if (SetProperty(ref _segmentRangeText, text, nameof(SegmentRangeText)))
+        {
+            RangeError = string.Empty;
+        }
+    }
+
+    /// <summary>Segments with no screen area to follow: they stay dark until they get one.</summary>
+    public IReadOnlyList<int> UnplacedSegments
+    {
+        get => _unplacedSegments;
+        private set
+        {
+            if (!_unplacedSegments.SequenceEqual(value))
+            {
+                _unplacedSegments = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasUnplacedSegments));
+                OnPropertyChanged(nameof(SelectUnplacedText));
+            }
+        }
+    }
+
+    public bool HasUnplacedSegments => _unplacedSegments.Count > 0;
+
+    public string SelectUnplacedText => $"Unplaced ({_unplacedSegments.Count})";
+
+    /// <summary>Selects the segments that have no screen area yet, ready to give them one.</summary>
+    [RelayCommand]
+    private void SelectUnplaced()
+    {
+        if (_unplacedSegments.Count > 0)
+        {
+            SelectedSegments = _unplacedSegments;
+        }
+    }
+
+    /// <summary>For each segment (by visual index), the merged group it belongs to (in the order they are listed), or -1.</summary>
+    public IReadOnlyList<int> SegmentGroupIds => _segmentGroupIds;
+
+    private void RebuildSegmentGroupIds()
+    {
+        var count = DeviceLayout?.Nodes.Count ?? 0;
+        int[] ids = [];
+        if (SelectedDevice is { } device && count > 0 && device.Model.Groups.Count > 0)
+        {
+            ids = new int[count];
+            Array.Fill(ids, -1);
+            var next = 0;
+            foreach (var group in device.Model.Groups.OrderBy(g => g.Start))
+            {
+                var used = false;
+                for (var i = 0; i < count; i++)
+                {
+                    if (ids[i] < 0 && group.Contains(i))
+                    {
+                        ids[i] = next;
+                        used = true;
+                    }
+                }
+
+                if (used)
+                {
+                    next++;
+                }
+            }
+        }
+
+        if (!_segmentGroupIds.SequenceEqual(ids))
+        {
+            _segmentGroupIds = ids;
+            OnPropertyChanged(nameof(SegmentGroupIds));
+        }
+    }
+
+    // ---- Placing segments by lighting them ---------------------------------------------------------------------
+
+    /// <summary>
+    /// Placing segments one at a time: each lights up white on the real light and a click on the grid says where it
+    /// is. The fastest way to arrange a light nothing is known about.
+    /// </summary>
+    public bool IsPlacing
+    {
+        get => _isPlacing;
+        private set
+        {
+            if (SetProperty(ref _isPlacing, value))
+            {
+                OnPropertyChanged(nameof(IsNotPlacing));
+                NotifyHistory();
+            }
+        }
+    }
+
+    public bool IsNotPlacing => !IsPlacing;
+
+    /// <summary>"Segment 5 is lit white on your light…": what to do for the segment being placed.</summary>
+    public string PlacementPrompt
+    {
+        get => _placementPrompt;
+        private set => SetProperty(ref _placementPrompt, value);
+    }
+
+    /// <summary>"3 of 20".</summary>
+    public string PlacementProgress => IsPlacing ? $"{Math.Min(_placePosition + 1, _placeQueue.Count)} of {_placeQueue.Count}" : string.Empty;
+
+    /// <summary>Where the next segment probably is (the line the last two continued), drawn dashed; Enter takes it.</summary>
+    public RectN? PlacementGhost
+    {
+        get => _placementGhost;
+        private set
+        {
+            if (SetProperty(ref _placementGhost, value))
+            {
+                OnPropertyChanged(nameof(HasPlacementGhost));
+            }
+        }
+    }
+
+    public bool HasPlacementGhost => PlacementGhost is not null;
+
+    public bool CanPlacementGoBack => IsPlacing && _placeSteps.Count > 0;
+
+    /// <summary>
+    /// Starts placing: the selected segments (two or more), else every segment from the selected one (or segment 1)
+    /// on, in number order.
+    /// </summary>
+    [RelayCommand]
+    private void StartPlacing()
+    {
+        if (!IsArrangeMode || EditableArrangement() is null || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var selected = SelectedSegments.Where(i => i < count).ToList();
+        var first = selected.Count == 1 ? selected[0] : 0;
+        _placeQueue = selected.Count >= 2 ? selected : Enumerable.Range(first, count - first).ToList();
+        _placePosition = 0;
+        _placedCount = 0;
+        _placeSteps.Clear();
+        _previousPlacedCell = null;
+        _lastPlacedCell = null;
+        BreakUndoStep();
+
+        // The whole point is seeing each segment on the light.
+        ShowSelectionOnLight = true;
+        ArrangeStatus = string.Empty;
+        IsPlacing = true;
+        ShowPlacement();
+    }
+
+    /// <summary>Puts the lit segment in the grid cell clicked on the canvas.</summary>
+    [RelayCommand]
+    private void PlaceAt(CanvasPoint? point)
+    {
+        if (IsPlacing && point is not null && CurrentGrid is { } grid)
+        {
+            PlaceCurrent(grid.CellAt(point.X, point.Y));
+        }
+    }
+
+    /// <summary>Puts the lit segment where the dashed guess is (Enter).</summary>
+    [RelayCommand]
+    private void AcceptPlacementGuess()
+    {
+        if (IsPlacing && PredictedCell() is { } cell)
+        {
+            PlaceCurrent(cell);
+        }
+    }
+
+    /// <summary>Leaves the lit segment where it is and goes on to the next one.</summary>
+    [RelayCommand]
+    private void SkipPlacement()
+    {
+        if (!IsPlacing || _placePosition >= _placeQueue.Count)
+        {
+            return;
+        }
+
+        _placeSteps.Push(new PlacementStep(_placeQueue[_placePosition], null, -1, null, _previousPlacedCell, _lastPlacedCell));
+        _placePosition++;
+        ShowPlacement();
+    }
+
+    /// <summary>Goes back to the previous segment, putting it back where it was (Backspace).</summary>
+    [RelayCommand]
+    private void PlacementBack()
+    {
+        if (!IsPlacing || !_placeSteps.TryPop(out var step) || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        if (step.Before is { } before && (uint)step.Node < (uint)custom.Nodes.Count)
+        {
+            custom.Nodes[step.Node].Bounds = before;
+            if (step.OtherBefore is { } otherBefore && (uint)step.Other < (uint)custom.Nodes.Count)
+            {
+                custom.Nodes[step.Other].Bounds = otherBefore;
+            }
+
+            _placedCount = Math.Max(0, _placedCount - 1);
+            AsOneStep(PlacingStep, () => CommitCalibrationChange(device));
+        }
+
+        _previousPlacedCell = step.PreviousCell;
+        _lastPlacedCell = step.LastCell;
+        _placePosition = Math.Max(0, _placePosition - 1);
+        ShowPlacement();
+    }
+
+    /// <summary>Stops placing (Esc); what was placed stays, and Undo takes it all back in one step.</summary>
+    [RelayCommand]
+    private void FinishPlacing()
+    {
+        if (!IsPlacing)
+        {
+            return;
+        }
+
+        var placed = _placedCount;
+        StopPlacing();
+        ArrangeStatus = PlacedMessage(placed);
+    }
+
+    private static string PlacedMessage(int placed) => placed switch
+    {
+        0 => string.Empty,
+        1 => "Placed 1 segment. Undo takes it back.",
+        _ => $"Placed {placed} segments. Undo takes them all back.",
+    };
+
+    /// <summary>Ends placing without a word (leaving arrange mode, switching light).</summary>
+    private void StopPlacing()
+    {
+        if (!IsPlacing)
+        {
+            return;
+        }
+
+        IsPlacing = false;
+        _placeSteps.Clear();
+        _placeQueue = [];
+        PlacementGhost = null;
+        PlacementPrompt = string.Empty;
+        BreakUndoStep();
+        OnPropertyChanged(nameof(PlacementProgress));
+        OnPropertyChanged(nameof(CanPlacementGoBack));
+    }
+
+    private void PlaceCurrent((int Column, int Row) cell)
+    {
+        if (_placePosition >= _placeQueue.Count || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var node = _placeQueue[_placePosition];
+        if ((uint)node >= (uint)custom.Nodes.Count)
+        {
+            return;
+        }
+
+        // A segment already in that cell makes room: it takes this one's place, as when a tile is dropped on another.
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var target = custom.Grid.Tile(cell.Column, cell.Row);
+        var before = custom.Nodes[node].Bounds;
+        var tiles = custom.Nodes.Take(count).Select(n => n?.Bounds ?? default).ToList();
+        var other = CustomSegmentLayout.TileAt(tiles, target.X + (target.W * 0.5), target.Y + (target.H * 0.5), except: node);
+        RectN? otherBefore = null;
+        if (other >= 0)
+        {
+            otherBefore = custom.Nodes[other].Bounds;
+            custom.Nodes[other].Bounds = before;
+        }
+
+        custom.PlaceInCell(node, cell.Column, cell.Row);
+        _placeSteps.Push(new PlacementStep(node, before, other, otherBefore, _previousPlacedCell, _lastPlacedCell));
+        _previousPlacedCell = _lastPlacedCell;
+        _lastPlacedCell = cell;
+        _placedCount++;
+        _placePosition++;
+        AsOneStep(PlacingStep, () => CommitCalibrationChange(device));
+        ShowPlacement();
+    }
+
+    /// <summary>Lights the segment to place next and asks where it is; ends placing after the last one.</summary>
+    private void ShowPlacement()
+    {
+        if (_placePosition >= _placeQueue.Count)
+        {
+            var placed = _placedCount;
+            StopPlacing();
+            ArrangeStatus = PlacedMessage(placed);
+            return;
+        }
+
+        var node = _placeQueue[_placePosition];
+        PlacementGhost = PredictedCell() is { } guess && CurrentGrid is { } grid ? grid.Tile(guess.Column, guess.Row) : null;
+        PlacementPrompt = $"Segment {node + 1} is lit white on your light. Click where it is on the grid.";
+        OnPropertyChanged(nameof(PlacementProgress));
+        OnPropertyChanged(nameof(CanPlacementGoBack));
+        SelectedSegments = [node];
+    }
+
+    private (int Column, int Row)? PredictedCell() =>
+        _previousPlacedCell is { } previous && _lastPlacedCell is { } last && CurrentGrid is { } grid
+            ? grid.PredictNext(previous, last)
+            : null;
+}

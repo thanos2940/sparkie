@@ -1518,7 +1518,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        Volatile.Write(ref _latest, snapshot);
+        // A snapshot replaced before the UI got to it was never shown: its preview buffer can be reused.
+        if (Interlocked.Exchange(ref _latest, snapshot) is { Frame: { } skipped })
+        {
+            Host.Engine.ReturnPreviewFrame(skipped);
+        }
+
         if (Interlocked.Exchange(ref _snapshotPosted, 1) == 0)
         {
             Dispatcher.UIThread.Post(ApplyLatestSnapshot, DispatcherPriority.Background);
@@ -1531,6 +1536,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var snapshot = Interlocked.Exchange(ref _latest, null);
         if (snapshot is null || !IsSyncing || _disposed)
         {
+            Host.Engine.ReturnPreviewFrame(snapshot?.Frame);
             return;
         }
 
@@ -1546,6 +1552,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var needVisualColors = showPreview || statusDue || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
         if (!statusDue && !needVisualColors)
         {
+            Host.Engine.ReturnPreviewFrame(snapshot.Frame);
             return;
         }
 
@@ -1616,15 +1623,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (showPreview)
         {
-            // Frames only come while a preview is on screen; keep the last one rather than blanking it.
+            // Frames only come while a preview is on screen; keep the last one rather than blanking it. The previews
+            // copy a new frame's pixels as soon as they get it, so the one it replaces can go back to the engine.
             if (snapshot.Frame is not null || snapshot.CaptureError is not null)
             {
+                var shown = Preview.Frame;
                 Preview.Frame = snapshot.Frame;
+                if (shown is not null && !ReferenceEquals(shown, snapshot.Frame))
+                {
+                    Host.Engine.ReturnPreviewFrame(shown);
+                }
             }
 
             Preview.Content = snapshot.Content;
             Preview.ScreenAverage = snapshot.ScreenAverage;
             RebuildLayers(byId);
+        }
+        else
+        {
+            Host.Engine.ReturnPreviewFrame(snapshot.Frame);
         }
     }
 

@@ -377,6 +377,481 @@ public class ArrangementAndSegmentCountTests
         Assert.Null(edited.Devices[1].CustomLayout);
     }
 
+    // ---- Arranging on the grid ---------------------------------------------------------------------------------
+
+    /// <summary>A 1.5-wide canvas with a 10-row grid (15 × 10 square cells) and <paramref name="count"/> nodes in a corner.</summary>
+    private static CustomSegmentLayout GridLayout(int count) => new()
+    {
+        AspectRatio = 1.5,
+        GridRows = 10,
+        Nodes = Enumerable.Range(0, count).Select(_ => new CustomSegmentNode { Bounds = new RectN(0.01, 0.01, 0.05, 0.08) }).ToList(),
+    };
+
+    private static (int Column, int Row) CellOf(CustomSegmentLayout layout, int node) => layout.Grid.CellOf(layout.Nodes[node].Bounds);
+
+    [Fact]
+    public void The_arranging_grid_has_square_cells_and_snaps_tiles_onto_whole_cells()
+    {
+        var layout = GridLayout(4);
+        var grid = layout.Grid;
+        Assert.Equal((15, 10), (grid.Columns, grid.Rows));
+        Assert.Equal(grid.CellWidth * layout.AspectRatio, grid.CellHeight, 9);
+
+        // Without a size the grid suits the segment count, within 12–40 rows; sizes are kept in range.
+        Assert.Equal(12, CustomSegmentLayout.AutoGridRows(1));
+        Assert.Equal(13, CustomSegmentLayout.AutoGridRows(20));
+        Assert.Equal(34, CustomSegmentLayout.AutoGridRows(132));
+        Assert.Equal(40, CustomSegmentLayout.AutoGridRows(10_000));
+        layout.GridRows = 0;
+        Assert.Equal(12, layout.Grid.Rows);
+        layout.GridRows = 500;
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.Grid.Rows);
+        layout.Normalize();
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.GridRows);
+        layout.GridRows = -3;
+        layout.Normalize();
+        Assert.Equal(0, layout.GridRows);
+
+        // A tile fills the middle of its cell; points off the grid belong to the nearest edge cell.
+        var tile = grid.Tile(3, 2);
+        var cell = grid.Cell(3, 2);
+        Assert.Equal(cell.X + (cell.W * 0.1), tile.X, 9);
+        Assert.Equal(cell.H * ArrangeGrid.TileFill, tile.H, 9);
+        Assert.Equal((3, 2), grid.CellOf(tile));
+        Assert.Equal((0, 9), grid.CellAt(-1, 5));
+        Assert.Equal((14, 0), grid.CellAt(double.PositiveInfinity, double.NaN));
+
+        // Snapping: a one-cell tile is centred in the nearest cell; a two-cell tile on the line between two cells.
+        var small = new RectN(grid.CellWidth * 3.3, grid.CellHeight * 2.4, grid.CellWidth * 0.8, grid.CellHeight * 0.8);
+        Assert.Equal(Round(grid.Tile(3, 2)), Round(grid.Snap(small)));
+        var wide = new RectN(grid.CellWidth * 4.3, grid.CellHeight * 6.1, grid.CellWidth * 1.9, grid.CellHeight * 0.8);
+        var snapped = grid.Snap(wide);
+        Assert.Equal(grid.CellWidth * 5, snapped.X + (snapped.W / 2), 9);
+        Assert.Equal(grid.CellHeight * 6.5, snapped.Y + (snapped.H / 2), 9);
+        Assert.Equal(wide.W, snapped.W, 9);
+
+        // The next segment is predicted one more step along the line, while the steps stay small and on the grid.
+        Assert.Equal((4, 3), grid.PredictNext((2, 3), (3, 3)));
+        Assert.Equal((5, 1), grid.PredictNext((5, 5), (5, 3)));
+        Assert.Null(grid.PredictNext((2, 3), (2, 3)));
+        Assert.Null(grid.PredictNext((0, 0), (5, 0)));
+        Assert.Null(grid.PredictNext((13, 0), (14, 0)));
+    }
+
+    [Fact]
+    public void Arranging_in_a_line_places_segments_in_number_order_from_the_selections_corner()
+    {
+        var layout = GridLayout(30);
+        var grid = layout.Grid;
+        layout.Nodes[4].Bounds = grid.Tile(6, 5);
+        layout.Nodes[1].Bounds = grid.Tile(9, 3);
+        layout.Nodes[2].Bounds = grid.Tile(2, 8);
+
+        // The line starts at the cell at the top-left of the selection: column 2, row 3.
+        layout.ArrangeInLine([4, 1, 2], ArrangeDirection.LeftToRight);
+        Assert.Equal((2, 3), CellOf(layout, 1));
+        Assert.Equal((3, 3), CellOf(layout, 2));
+        Assert.Equal((4, 3), CellOf(layout, 4));
+        Assert.Equal(Round(grid.Tile(2, 3)), Round(layout.Nodes[1].Bounds));
+
+        layout.ArrangeInLine([1, 2, 4], ArrangeDirection.RightToLeft);
+        Assert.Equal(new[] { (4, 3), (3, 3), (2, 3) }, new[] { 1, 2, 4 }.Select(i => CellOf(layout, i)));
+
+        layout.ArrangeInLine([1, 2, 4], ArrangeDirection.TopToBottom);
+        Assert.Equal(new[] { (2, 3), (2, 4), (2, 5) }, new[] { 1, 2, 4 }.Select(i => CellOf(layout, i)));
+
+        layout.ArrangeInLine([1, 2, 4], ArrangeDirection.BottomToTop);
+        Assert.Equal(new[] { (2, 5), (2, 4), (2, 3) }, new[] { 1, 2, 4 }.Select(i => CellOf(layout, i)));
+
+        // Near the edge the line starts earlier so it fits.
+        layout.Nodes[5].Bounds = grid.Tile(13, 9);
+        layout.Nodes[6].Bounds = grid.Tile(14, 9);
+        layout.Nodes[7].Bounds = grid.Tile(14, 8);
+        layout.ArrangeInLine([5, 6, 7], ArrangeDirection.LeftToRight);
+        Assert.Equal(new[] { (12, 8), (13, 8), (14, 8) }, new[] { 5, 6, 7 }.Select(i => CellOf(layout, i)));
+
+        // More segments than cells across: squeezed along the whole canvas, still in order and apart.
+        var all = Enumerable.Range(0, 30).ToList();
+        layout.ArrangeInLine(all, ArrangeDirection.LeftToRight);
+        var row = all.Select(i => layout.Nodes[i].Bounds).ToList();
+        Assert.All(row, b => AssertInside(b));
+        Assert.All(row, b => Assert.Equal(row[0].Y, b.Y, 9));
+        for (var i = 1; i < row.Count; i++)
+        {
+            Assert.True(row[i - 1].Right <= row[i].X + 1e-9, $"Tiles {i - 1} and {i} overlap.");
+        }
+    }
+
+    [Fact]
+    public void Mirroring_and_turning_a_selection_keep_its_shape_on_the_canvas()
+    {
+        var layout = GridLayout(6);
+        var grid = layout.Grid;
+        for (var i = 0; i < 4; i++)
+        {
+            layout.Nodes[i].Bounds = grid.Tile(5 + i, 4);
+        }
+
+        layout.Mirror([0, 1, 2, 3], horizontal: true);
+        Assert.Equal(new[] { (8, 4), (7, 4), (6, 4), (5, 4) }, Enumerable.Range(0, 4).Select(i => CellOf(layout, i)));
+        layout.Mirror([0, 1, 2, 3], horizontal: true);
+        Assert.Equal(new[] { (5, 4), (6, 4), (7, 4), (8, 4) }, Enumerable.Range(0, 4).Select(i => CellOf(layout, i)));
+        layout.Mirror([0, 1, 2, 3], horizontal: false);
+        Assert.All(Enumerable.Range(0, 4), i => Assert.Equal(4, CellOf(layout, i).Row));
+
+        // A quarter turn clockwise: the row (1→4 left to right) becomes a column (1→4 top to bottom), with square
+        // tiles still square on the canvas; four turns bring it back.
+        var before = layout.Nodes.Select(n => n.Bounds).ToList();
+        layout.Rotate90([0, 1, 2, 3]);
+        var column = Enumerable.Range(0, 4).Select(i => layout.Nodes[i].Bounds).ToList();
+        Assert.All(column, b => Assert.Equal(column[0].X, b.X, 9));
+        Assert.True(column[0].Y < column[1].Y && column[1].Y < column[2].Y && column[2].Y < column[3].Y);
+        Assert.All(column, b => Assert.Equal(b.W * layout.AspectRatio, b.H, 9));
+        layout.Rotate90([0, 1, 2, 3]);
+        layout.Rotate90([0, 1, 2, 3]);
+        layout.Rotate90([0, 1, 2, 3]);
+        Assert.Equal(before.Select(Round), layout.Nodes.Select(n => Round(n.Bounds)));
+
+        // Turned at the edge, the group is kept on the canvas.
+        for (var i = 0; i < 6; i++)
+        {
+            layout.Nodes[i].Bounds = grid.Tile(i, 0);
+        }
+
+        layout.Rotate90([0, 1, 2, 3, 4, 5]);
+        Assert.All(layout.Nodes, n => AssertInside(n.Bounds));
+        Assert.Equal(0, CellOf(layout, 0).Row);
+    }
+
+    [Fact]
+    public void Dropping_a_tile_on_another_swaps_them_and_moves_land_on_the_grid()
+    {
+        var layout = GridLayout(3);
+        var grid = layout.Grid;
+        layout.Nodes[0].Bounds = grid.Tile(1, 1);
+        layout.Nodes[1].Bounds = grid.Tile(4, 1);
+        layout.Nodes[2].Bounds = grid.Tile(1, 5);
+
+        // Dropped onto segment 2's tile: the two swap places.
+        Assert.Equal(1, layout.Drop(0, grid.CellWidth * 3.2, 0.01, snap: true));
+        Assert.Equal((4, 1), CellOf(layout, 0));
+        Assert.Equal((1, 1), CellOf(layout, 1));
+
+        // Dropped on empty canvas: snapped into the nearest cell, or exactly where it was let go.
+        Assert.Equal(-1, layout.Drop(0, grid.CellWidth * 2.3, grid.CellHeight * 1.4, snap: true));
+        Assert.Equal(Round(grid.Tile(6, 2)), Round(layout.Nodes[0].Bounds));
+        var free = layout.Nodes[0].Bounds;
+        Assert.Equal(-1, layout.Drop(0, 0.013, 0.021, snap: false));
+        Assert.Equal(Round(new RectN(free.X + 0.013, free.Y + 0.021, free.W, free.H)), Round(layout.Nodes[0].Bounds));
+        Assert.Equal(-1, layout.Drop(7, 0.1, 0.1, snap: true));
+
+        // A group keeps its shape and its grabbed tile lands on the grid.
+        layout.Nodes[0].Bounds = grid.Tile(1, 1);
+        layout.MoveSnapped([0, 2], grid.CellWidth * 2.4, grid.CellHeight * 0.7, anchor: 2);
+        Assert.Equal((3, 2), CellOf(layout, 0));
+        Assert.Equal((3, 6), CellOf(layout, 2));
+        Assert.Equal(Round(grid.Tile(3, 6)), Round(layout.Nodes[2].Bounds));
+
+        // The edge stops the group as Move does.
+        layout.MoveSnapped([0, 2], 5, 5, anchor: 0);
+        Assert.All(layout.Nodes, n => AssertInside(n.Bounds));
+        Assert.Equal(4, CellOf(layout, 2).Row - CellOf(layout, 0).Row);
+        Assert.Equal(-1, CustomSegmentLayout.TileAt([new RectN(0, 0, 0.1, 0.1)], 0.5, 0.5));
+        Assert.Equal(1, CustomSegmentLayout.TileAt([new RectN(0, 0, 0.5, 0.5), new RectN(0.1, 0.1, 0.2, 0.2)], 0.2, 0.2));
+        Assert.Equal(0, CustomSegmentLayout.TileAt([new RectN(0, 0, 0.5, 0.5), new RectN(0.1, 0.1, 0.2, 0.2)], 0.2, 0.2, except: 1));
+    }
+
+    [Fact]
+    public void Fitting_to_the_grid_gives_every_tile_its_own_nearest_cell()
+    {
+        var device = Bars();
+        var custom = CustomSegmentLayout.FromLayout(DeviceGeometryBuilder.Build(device));
+        var before = custom.Nodes.Select(n => n.Bounds).ToList();
+        var all = Enumerable.Range(0, 20).ToList();
+        custom.FitToGrid(all);
+        var grid = custom.Grid;
+        var cells = all.Select(i => CellOf(custom, i)).ToList();
+        Assert.Equal(20, cells.Distinct().Count());
+        foreach (var i in all)
+        {
+            Assert.Equal(Round(grid.Tile(cells[i].Column, cells[i].Row)), Round(custom.Nodes[i].Bounds));
+
+            // Each tile moves at most a couple of cells.
+            var was = grid.CellOf(before[i]);
+            Assert.True(Math.Abs(was.Column - cells[i].Column) <= 2 && Math.Abs(was.Row - cells[i].Row) <= 2, $"Tile {i} moved from {was} to {cells[i]}.");
+        }
+
+        // Each bar is still a straight column, in its drawn order.
+        Assert.Single(cells.Take(10).Select(c => c.Column).Distinct());
+        Assert.Equal(cells.Take(10).OrderBy(c => c.Row), cells.Take(10));
+
+        // Two tiles wanting one cell: the nearer one keeps it, the other takes the closest free cell; cells under
+        // other tiles count as taken.
+        var layout = GridLayout(3);
+        var g = layout.Grid;
+        layout.Nodes[0].Bounds = g.Tile(5, 5);
+        layout.Nodes[1].Bounds = new RectN(g.Cell(5, 5).X + (g.CellWidth * 0.3), g.Cell(5, 5).Y, g.CellWidth * 0.5, g.CellHeight * 0.5);
+        layout.Nodes[2].Bounds = new RectN(g.Cell(5, 5).X + (g.CellWidth * 0.4), g.Cell(5, 5).Y + (g.CellHeight * 0.4), g.CellWidth * 0.5, g.CellHeight * 0.5);
+        layout.FitToGrid([1, 2]);
+        Assert.Equal((5, 5), CellOf(layout, 0));
+        Assert.NotEqual((5, 5), CellOf(layout, 1));
+        Assert.NotEqual((5, 5), CellOf(layout, 2));
+        Assert.NotEqual(CellOf(layout, 1), CellOf(layout, 2));
+        Assert.All(new[] { 1, 2 }, i => Assert.True(Math.Abs(CellOf(layout, i).Column - 5) <= 1 && Math.Abs(CellOf(layout, i).Row - 5) <= 1));
+
+        // Placing one segment puts it in exactly that cell.
+        layout.PlaceInCell(2, 9, 9);
+        Assert.Equal(Round(g.Tile(9, 9)), Round(layout.Nodes[2].Bounds));
+        layout.PlaceInCell(2, 99, -4);
+        Assert.Equal((14, 0), CellOf(layout, 2));
+    }
+
+    [Fact]
+    public void Repeating_a_shape_lays_out_the_next_segments_the_same_way_beside_it()
+    {
+        // A bar of 5 front segments (column, bottom to top) and 5 back segments (column beside it, top to bottom).
+        var layout = GridLayout(24);
+        var grid = layout.Grid;
+        for (var k = 0; k < 5; k++)
+        {
+            layout.Nodes[k].Bounds = grid.Tile(0, k);
+            layout.Nodes[5 + k].Bounds = grid.Tile(1, k);
+        }
+
+        layout.ArrangeInLine([0, 1, 2, 3, 4], ArrangeDirection.BottomToTop);
+        layout.ArrangeInLine([5, 6, 7, 8, 9], ArrangeDirection.TopToBottom);
+        var front = CellOf(layout, 0);
+        Assert.Equal((0, 4), front);
+        Assert.Equal((1, 0), CellOf(layout, 5));
+
+        var moved = layout.RepeatShape(Enumerable.Range(0, 10));
+        Assert.Equal(Enumerable.Range(10, 10), moved);
+        for (var i = 0; i < 10; i++)
+        {
+            var (c, r) = CellOf(layout, i);
+            Assert.Equal((c + 3, r), CellOf(layout, i + 10));
+            Assert.Equal(layout.Nodes[i].Bounds.W, layout.Nodes[i + 10].Bounds.W, 9);
+        }
+
+        Assert.Equal((front.Column + 3, front.Row), CellOf(layout, 10));
+
+        // The pattern repeats one selection-span on: 0–1 and 3 give 4–5 and 7; only segments that exist are moved.
+        Assert.Equal(new[] { 4, 5, 7 }, layout.RepeatShape([0, 1, 3]));
+        Assert.Equal(new[] { 23 }, layout.RepeatShape([22, 21]).Where(i => i == 23));
+        Assert.Empty(layout.RepeatShape([23]));
+        Assert.Empty(layout.RepeatShape([99]));
+
+        // No room to the right: the copy goes below.
+        layout.Nodes[20].Bounds = grid.Tile(14, 0);
+        layout.Nodes[21].Bounds = grid.Tile(14, 1);
+        layout.RepeatShape([20, 21]);
+        Assert.Equal((14, 3), CellOf(layout, 22));
+        Assert.Equal((14, 4), CellOf(layout, 23));
+        Assert.All(layout.Nodes, n => AssertInside(n.Bounds));
+    }
+
+    [Fact]
+    public void The_grid_size_is_saved_with_the_arrangement_and_copied_with_it()
+    {
+        var device = Bars();
+        device.CustomLayout = CustomSegmentLayout.FromLayout(DeviceGeometryBuilder.Build(device));
+        device.CustomLayout.GridRows = 18;
+        var json = ConfigStore.Serialize(new AppConfig { Devices = [device] });
+        Assert.Contains("\"gridRows\": 18", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"grid\":", json, StringComparison.Ordinal);
+        var loaded = ConfigStore.Deserialize(json).Devices[0].CustomLayout!;
+        Assert.Equal(18, loaded.GridRows);
+        Assert.Equal(device.CustomLayout.Grid, loaded.Grid);
+        Assert.Equal(18, device.Clone().CustomLayout!.GridRows);
+    }
+
+    // ---- Spreading an area over segments -----------------------------------------------------------------------
+
+    [Fact]
+    public void Segments_level_with_each_other_share_a_slice_when_an_area_is_spread()
+    {
+        // Front (1–5, bottom to top) and back (6–10, top to bottom) of a bar side by side, two base segments below.
+        var layout = GridLayout(12);
+        var grid = layout.Grid;
+        for (var k = 0; k < 5; k++)
+        {
+            layout.Nodes[k].Bounds = grid.Tile(2, 5 - k);
+            layout.Nodes[5 + k].Bounds = grid.Tile(3, 1 + k);
+        }
+
+        layout.Nodes[10].Bounds = grid.Tile(2, 7);
+        layout.Nodes[11].Bounds = grid.Tile(3, 7);
+        var drawing = layout.ToLayout(12);
+
+        // Down the screen: front and back at each height share a slice, the base takes the bottom one.
+        var levels = SegmentSpread.Levels(drawing, Enumerable.Range(0, 12), horizontal: false);
+        Assert.Equal(6, levels.Count);
+        Assert.Equal(new[] { 4, 5 }, levels[0]);
+        Assert.Equal(new[] { 0, 9 }, levels[4]);
+        Assert.Equal(new[] { 10, 11 }, levels[5]);
+
+        // Across: the front column, then the back column and the base segment under each.
+        var across = SegmentSpread.Levels(drawing, Enumerable.Range(0, 12), horizontal: true);
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 10 }, across[0]);
+        Assert.Equal(new[] { 5, 6, 7, 8, 9, 11 }, across[1]);
+
+        // A single column spread across: the drawing gives no order, so each segment gets its own slice in number order.
+        var column = SegmentSpread.Levels(drawing, [3, 0, 2, 1], horizontal: true);
+        Assert.Equal(new[] { 0, 1, 2, 3 }, column.Select(l => Assert.Single(l)));
+
+        // Segments the drawing doesn't show come last, one slice each.
+        var undrawn = SegmentSpread.Levels(drawing, [40, 0, 4], horizontal: false);
+        Assert.Equal(new[] { new[] { 4 }, new[] { 0 }, new[] { 40 } }, undrawn.Select(l => l.ToArray()));
+        Assert.Empty(SegmentSpread.Levels(drawing, [], horizontal: false));
+
+        Assert.Equal(new RectN(0.25, 0, 0.25, 1), SegmentSpread.Slice(new RectN(0, 0, 1, 1), 1, 4, horizontal: true));
+        Assert.Equal(new RectN(0, 0.5, 0.2, 0.25), SegmentSpread.Slice(new RectN(0, 0, 0.2, 1), 2, 4, horizontal: false));
+    }
+
+    // ---- Undo and redo -----------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Layout_history_undoes_and_redoes_every_kind_of_layout_change()
+    {
+        var device = Bars();
+        device.Runs = [new SegmentRun { Start = 0, Count = 20, Edge = EdgePreset.FullScreen }];
+        device.CustomLayout = CustomSegmentLayout.FromLayout(DeviceGeometryBuilder.Build(device));
+        for (var i = 0; i < 20; i++)
+        {
+            device.CustomLayout.Nodes[i].Bounds = new RectN(0.1 + (i * 0.02), 0.3, 0.015, 0.1);
+        }
+
+        var history = new LayoutHistory();
+        history.Reset(device);
+        Assert.False(history.CanUndo);
+        Assert.False(history.Undo(device));
+
+        // The history looks at the layout after each change and keeps the layout from before it.
+        var original = device.CustomLayout.Nodes[3].Bounds;
+        var originalPart = device.CustomLayout.Nodes[0].Part;
+        device.CustomLayout.Move([3], 0.1, 0.05);
+        Assert.True(history.Observe(device));
+        var moved = device.CustomLayout.Nodes[3].Bounds;
+
+        SegmentGroups.Merge(device.Groups, [1, 7]);
+        device.SegmentRegions.Add(new SegmentRegionMapping { SegmentIndex = 2, Area = new RectN(0, 0, 0.2, 1) });
+        device.Calibration.VisualToHardware = [.. Enumerable.Range(0, 20).Reverse()];
+        device.CustomLayout.SetPart([0], "Base");
+        Assert.True(history.Observe(device));
+        Assert.False(history.Observe(device));
+
+        Assert.True(history.Undo(device));
+        Assert.Empty(device.Groups);
+        Assert.Empty(device.SegmentRegions);
+        Assert.Null(device.Calibration.VisualToHardware);
+        Assert.Equal(originalPart, device.CustomLayout!.Nodes[0].Part);
+        Assert.Equal(moved, device.CustomLayout.Nodes[3].Bounds);
+        Assert.True(history.CanRedo);
+
+        Assert.True(history.Undo(device));
+        Assert.Equal(original, device.CustomLayout!.Nodes[3].Bounds);
+        Assert.False(history.CanUndo);
+
+        Assert.True(history.Redo(device));
+        Assert.True(history.Redo(device));
+        Assert.Equal(new[] { 1, 7 }, Assert.Single(device.Groups).Members!);
+        Assert.Equal(19, device.Calibration.VisualToHardware![0]);
+        Assert.Equal("Base", device.CustomLayout!.Nodes[0].Part);
+        Assert.Equal(20, device.Runs.Single().Count);
+        Assert.False(history.Redo(device));
+
+        // A new change forgets what could be redone; dropping the arrangement can be undone too.
+        history.Undo(device);
+        device.CustomLayout = null;
+        Assert.True(history.Observe(device));
+        Assert.False(history.CanRedo);
+        history.Undo(device);
+        Assert.NotNull(device.CustomLayout);
+
+        // A change nobody reported is still a step of its own.
+        var unreported = device.CustomLayout!.Nodes[4].Bounds;
+        device.CustomLayout.Move([4], 0.05, 0);
+        Assert.True(history.Undo(device));
+        Assert.Equal(unreported, device.CustomLayout!.Nodes[4].Bounds);
+
+        // Changes in a row with the same key (a slider being dragged) are one step; picking something else starts the next.
+        history.Reset(device);
+        var start = device.CustomLayout!.Nodes[0].Bounds;
+        for (var i = 1; i <= 5; i++)
+        {
+            device.CustomLayout!.Move([0], 0.01, 0);
+            Assert.True(history.Observe(device, mergeKey: "slider"));
+        }
+
+        var afterSlider = device.CustomLayout!.Nodes[0].Bounds;
+        Assert.NotEqual(start, afterSlider);
+        history.BreakMerge();
+        device.CustomLayout.Move([0], 0.01, 0);
+        history.Observe(device, mergeKey: "slider");
+        Assert.True(history.Undo(device));
+        Assert.Equal(afterSlider, device.CustomLayout!.Nodes[0].Bounds);
+        Assert.True(history.Undo(device));
+        Assert.Equal(start, device.CustomLayout!.Nodes[0].Bounds);
+        Assert.False(history.CanUndo);
+
+        // A new segment count starts afresh: the older layouts were made for another number of segments.
+        device.CustomLayout!.Move([2], 0.02, 0);
+        Assert.True(history.Observe(device));
+        device.SegmentCount = 24;
+        device.CustomLayout.Move([2], 0.02, 0);
+        Assert.False(history.Observe(device));
+        Assert.False(history.CanUndo);
+        Assert.False(history.CanRedo);
+
+        // Only the newest steps are kept.
+        var short_ = new LayoutHistory(capacity: 3);
+        short_.Reset(device);
+        for (var i = 0; i < 6; i++)
+        {
+            device.CustomLayout!.Move([5], 0.01, 0);
+            Assert.True(short_.Observe(device));
+        }
+
+        var undone = 0;
+        while (short_.Undo(device))
+        {
+            undone++;
+        }
+
+        Assert.Equal(3, undone);
+    }
+
+    // ---- Picking segments by number ----------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("1-6, 9", "0,1,2,3,4,5,8")]
+    [InlineData("12–15", "11,12,13,14")]
+    [InlineData("3 to 5", "2,3,4")]
+    [InlineData("5-3", "2,3,4")]
+    [InlineData(" 1 - 3; 7 ", "0,1,2,6")]
+    [InlineData("9 9 1..2", "0,1,8")]
+    [InlineData("20", "19")]
+    public void Typed_segment_numbers_are_read_like_people_write_them(string text, string expected)
+    {
+        Assert.True(SegmentGroups.TryParseRanges(text, 20, out var segments, out var error), error);
+        Assert.Equal(expected, string.Join(",", segments));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("abc")]
+    [InlineData("0")]
+    [InlineData("21")]
+    [InlineData("1-2-3")]
+    [InlineData("4-")]
+    public void Unreadable_segment_numbers_are_refused_with_a_reason(string text)
+    {
+        Assert.False(SegmentGroups.TryParseRanges(text, 20, out var segments, out var error));
+        Assert.Empty(segments);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
     // ---- Merged segments ---------------------------------------------------------------------------------------
 
     [Fact]

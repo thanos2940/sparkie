@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
 using Avalonia;
@@ -167,7 +168,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
+    // Which edge each zone of a light sits along, worked out once per zone list (a light's zones only change when its
+    // layout does, and the stage redraws them with every preview frame).
+    private static readonly ConditionalWeakTable<IReadOnlyList<RectN?>, int[]> ZoneEdges = new();
+
     private FormattedText? _firstBadgeText;
+    private readonly TextLayoutCache _text = new(LabelTypeface);
     private DragMode _mode;
     private int _resizeCorner;
     private RectN _editFrom;
@@ -1153,6 +1159,17 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     /// the left or right, slices side by side (same Y and height) on the top or bottom; full-height columns or
     /// full-width rows split the whole screen, and zones far from every edge are detached.
     /// </summary>
+    private static int[] EdgesOf(IReadOnlyList<RectN?> zones) => ZoneEdges.GetValue(zones, static z =>
+    {
+        var edges = new int[z.Count];
+        for (var i = 0; i < edges.Length; i++)
+        {
+            edges[i] = ClassifyZone(z, i);
+        }
+
+        return edges;
+    });
+
     private static int ClassifyZone(IReadOnlyList<RectN?> zones, int index)
     {
         if (zones[index] is not RectN zone)
@@ -1227,7 +1244,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             {
                 if (zones[i] is RectN)
                 {
-                    var edge = ClassifyZone(zones, i);
+                    var edge = EdgesOf(zones)[i];
                     if (edge == DetachedEdge)
                     {
                         detached++;
@@ -1293,7 +1310,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var edge = ClassifyZone(zones, i);
+            var edge = EdgesOf(zones)[i];
             Rect block;
             if (edge == DetachedEdge)
             {
@@ -1600,7 +1617,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
                 var brush = GetBrush(alpha, rgb.R, rgb.G, rgb.B);
                 var text = end - i == 1
-                    ? (i + 1).ToString(CultureInfo.InvariantCulture)
+                    ? TextLayoutCache.Number(i + 1)
                     : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
                 var labelRect = DrawGroup(context, buffer, brush, pen);
                 if (labels && labelRect.Width >= 16 && labelRect.Height >= 14)
@@ -1707,13 +1724,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return largest.Deflate(0.5);
     }
 
-    private static void DrawLabel(DrawingContext context, string text, Rect rect)
+    private void DrawLabel(DrawingContext context, string text, Rect rect)
     {
         var size = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.45, 9, 15);
-        var label = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, size, LabelBrush);
+        var label = _text.Get(text, size, LabelBrush);
         var origin = new Point(rect.Center.X - (label.Width / 2), rect.Center.Y - (label.Height / 2));
-        var shadow = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, LabelTypeface, size, LabelShadowBrush);
-        context.DrawText(shadow, origin + new Point(1, 1));
+        context.DrawText(_text.Get(text, size, LabelShadowBrush), origin + new Point(1, 1));
         context.DrawText(label, origin);
     }
 

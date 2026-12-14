@@ -426,6 +426,44 @@ public sealed class EngineTests : IDisposable
     }
 
     [Fact]
+    public async Task Preview_frames_given_back_are_reused_and_hold_the_new_screen()
+    {
+        var config = TwoSegmentConfig();
+        config.Devices.Clear();
+        await using var engine = new SyncEngine(new SplitScreenProvider { Alternate = true }, new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        var given = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        int fresh = 0, reused = 0, wrong = 0;
+        engine.SnapshotReady += s =>
+        {
+            if (s.Frame is not { } frame)
+            {
+                return;
+            }
+
+            // Every copy shows a whole split screen (red|blue or blue|red), whichever buffer it landed in.
+            var left = frame.GetPixel(0, 0);
+            var right = frame.GetPixel(frame.Width - 1, 0);
+            if (!((left == new Rgb(255, 0, 0) && right == new Rgb(0, 0, 255)) || (left == new Rgb(0, 0, 255) && right == new Rgb(255, 0, 0))))
+            {
+                Interlocked.Increment(ref wrong);
+            }
+
+            Interlocked.Increment(ref given.Add(frame.Bgra) ? ref fresh : ref reused);
+            engine.ReturnPreviewFrame(frame);
+            engine.ReturnPreviewFrame(frame);
+        };
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reused) >= 5, 5000), "Returned frames weren't reused.");
+        await engine.StopAsync();
+
+        // Given back straight away (twice, which is harmless), one buffer serves every snapshot.
+        Assert.Equal(1, Volatile.Read(ref fresh));
+        Assert.Equal(0, Volatile.Read(ref wrong));
+        engine.ReturnPreviewFrame(null);
+    }
+
+    [Fact]
     public async Task BluetoothDeviceWithoutPlatform_IsReportedUnavailable()
     {
         var config = new AppConfig();

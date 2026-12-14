@@ -243,6 +243,401 @@ public sealed class ArrangeAndSegmentToolsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Arrange_tools_lay_segments_out_on_the_grid_and_every_step_can_be_undone()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.ShowSelectionOnLight = false;
+        Assert.False(layout.CanUndo);
+
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var grid = bars.Model.CustomLayout!.Grid;
+        var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        Assert.Equal((grid.Columns, grid.Rows), (layout.ArrangeGridColumns, layout.ArrangeGridRows));
+        Assert.Equal((grid.Columns, grid.Rows), (view.GridColumns, view.GridRows));
+        Assert.Equal($"{grid.Columns} × {grid.Rows}", layout.GridSizeText);
+        Assert.True(view.SnapToGrid);
+        Assert.True(layout.CanUndo);
+        var texts = ui.VisibleTexts().ToList();
+        foreach (var expected in new[] { "Place by lighting…", "Row →", "Column ↑", "Mirror ↔", "Turn 90°", "Repeat for next segments", "Snap to grid", "Tidy onto the grid", "Undo", "Redo" })
+        {
+            Assert.Contains(expected, texts);
+        }
+
+        ui.Screenshot("layout-arrange-tools");
+
+        // Typed segment numbers pick segments; numbers the light doesn't have are refused, saying why.
+        layout.SegmentRangeText = "1-40";
+        layout.SelectRangeCommand.Execute(null);
+        Assert.Equal("Segments go from 1 to 12.", layout.RangeError);
+        Assert.Empty(layout.SelectedSegments);
+        layout.SegmentRangeText = "6 to 1";
+        Assert.False(layout.HasRangeError);
+        layout.SelectRangeCommand.Execute(null);
+        Assert.Equal([0, 1, 2, 3, 4, 5], layout.SelectedSegments);
+        Assert.Equal("1–6", layout.SegmentRangeText);
+
+        // In number order: a grid cell each, left to right, from where they were.
+        var before = Bounds(bars);
+        layout.ArrangeInLineCommand.Execute("LeftToRight");
+        var row = Bounds(bars);
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.Equal(row[0].Y, row[i].Y, 6);
+            Assert.Equal(row[0].X + (i * grid.CellWidth), row[i].X, 6);
+            Assert.Equal(grid.CellWidth * ArrangeGrid.TileFill, row[i].W, 6);
+        }
+
+        Assert.Equal(before.Skip(6), row.Skip(6));
+        Assert.StartsWith("Segments 1–6 run left to right", layout.ArrangeStatus);
+
+        // Ctrl+Z undoes it and Ctrl+Y does it again.
+        view.Focus();
+        ui.Window.KeyPress(Key.Z, RawInputModifiers.Control, PhysicalKey.Z, "z");
+        UiHarness.Pump();
+        Assert.Equal(before, Bounds(bars));
+        Assert.True(layout.CanRedo);
+        ui.Window.KeyPress(Key.Y, RawInputModifiers.Control, PhysicalKey.Y, "y");
+        UiHarness.Pump();
+        Assert.Equal(row, Bounds(bars));
+        Assert.False(layout.CanRedo);
+
+        // Mirror: the numbers run the other way.
+        layout.MirrorSelectionCommand.Execute("Horizontal");
+        var mirrored = Bounds(bars);
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.Equal(row[5 - i].X, mirrored[i].X, 6);
+        }
+
+        // Repeat: the next six take the same shape beside them, and are picked so the next press does the ones after.
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal([6, 7, 8, 9, 10, 11], layout.SelectedSegments);
+        var repeated = Bounds(bars);
+        var dx = repeated[6].X - mirrored[0].X;
+        var dy = repeated[6].Y - mirrored[0].Y;
+        Assert.True(Math.Abs(dx) > 1e-6 || Math.Abs(dy) > 1e-6);
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.Equal(mirrored[i].X + dx, repeated[i + 6].X, 6);
+            Assert.Equal(mirrored[i].Y + dy, repeated[i + 6].Y, 6);
+        }
+
+        Assert.StartsWith("Segments 7–12 are laid out like 1–6 now.", layout.ArrangeStatus);
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        Assert.Equal(repeated, Bounds(bars));
+
+        // Turn: the row becomes a column.
+        layout.TurnSelectionCommand.Execute(null);
+        var turned = Bounds(bars);
+        for (var i = 6; i < 12; i++)
+        {
+            Assert.Equal(turned[6].X + (turned[6].W / 2), turned[i].X + (turned[i].W / 2), 6);
+        }
+
+        Assert.Equal(6, turned.Skip(6).Select(b => Math.Round(b.Y, 6)).Distinct().Count());
+
+        // Tidy: with nothing picked, every segment gets a grid cell of its own.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.TidyToGridCommand.Execute(null);
+        var tidy = Bounds(bars);
+        Assert.Equal(12, tidy.Select(grid.CellOf).Distinct().Count());
+        Assert.All(tidy, b => AssertClose(grid.Tile(grid.CellOf(b).Column, grid.CellOf(b).Row), b));
+
+        // Finer and coarser cells are kept with the arrangement.
+        layout.FinerGridCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.ArrangeGridRows > grid.Rows);
+        Assert.Equal(layout.ArrangeGridRows, view.GridRows);
+        Assert.Equal(layout.ArrangeGridRows, bars.Model.CustomLayout!.GridRows);
+        layout.CoarserGridCommand.Execute(null);
+        layout.CoarserGridCommand.Execute(null);
+        Assert.True(layout.ArrangeGridRows < grid.Rows);
+
+        // Undo walks all the way back to before arranging, which ends arrange mode; Redo brings everything back.
+        var undone = 0;
+        while (layout.CanUndo)
+        {
+            layout.UndoCommand.Execute(null);
+            undone++;
+        }
+
+        Assert.Equal(9, undone);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.IsArrangeMode);
+        Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+        while (layout.CanRedo)
+        {
+            layout.RedoCommand.Execute(null);
+        }
+
+        Assert.Equal(tidy, Bounds(bars));
+        Assert.True(bars.Model.CustomLayout!.Grid.Rows < grid.Rows);
+        Assert.Equal(DeviceShapeKind.Custom, layout.DeviceLayout!.Shape);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Tiles_dropped_on_each_other_swap_places_and_arrow_keys_nudge_them_a_cell_at_a_time()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.ShowSelectionOnLight = false;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        var grid = bars.Model.CustomLayout!.Grid;
+
+        // Start from all twelve in a row.
+        layout.SelectAllSegmentsCommand.Execute(null);
+        layout.ArrangeInLineCommand.Execute("LeftToRight");
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        var start = Bounds(bars);
+        var cell = view.GetCanvasPoint(grid.CellWidth, grid.CellHeight)!.Value - view.GetCanvasPoint(0, 0)!.Value;
+
+        // A tile dropped on another swaps places with it.
+        DragAcross(ui.Window, view, view.GetNodeRenderRect(2)!.Value.Center, view.GetNodeRenderRect(5)!.Value.Center);
+        var swapped = Bounds(bars);
+        Assert.Equal(start[5], swapped[2]);
+        Assert.Equal(start[2], swapped[5]);
+        Assert.Equal([2], layout.SelectedSegments);
+        Assert.Equal("Segments 3 and 6 swapped places.", layout.ArrangeStatus);
+
+        // Dropped on empty canvas, it lands on whole grid cells.
+        var tile = view.GetNodeRenderRect(8)!.Value;
+        DragAcross(ui.Window, view, tile.Center, tile.Center + new Point(cell.X * 0.3, cell.Y * 3.4));
+        var snapped = bars.Model.CustomLayout!.Nodes[8].Bounds;
+        Assert.Equal(start[8].X, snapped.X, 6);
+        Assert.Equal(start[8].Y + (3 * grid.CellHeight), snapped.Y, 6);
+
+        // With snapping off, it goes exactly where it is dropped.
+        layout.SnapToGrid = false;
+        UiHarness.Pump();
+        Assert.False(view.SnapToGrid);
+        tile = view.GetNodeRenderRect(9)!.Value;
+        DragAcross(ui.Window, view, tile.Center, tile.Center + new Point(cell.X * 0.3, cell.Y * 2.4));
+        var free = bars.Model.CustomLayout!.Nodes[9].Bounds;
+        Assert.Equal(start[9].X + (grid.CellWidth * 0.3), free.X, 3);
+        Assert.Equal(start[9].Y + (grid.CellHeight * 2.4), free.Y, 3);
+        layout.SnapToGrid = true;
+
+        // Arrow keys nudge the picked tiles a cell (Shift: a quarter of one); a run of nudges is one undo step.
+        Click(ui.Window, view, view.GetNodeRenderRect(0)!.Value.Center);
+        Assert.Equal([0], layout.SelectedSegments);
+        Assert.True(view.IsFocused);
+        var at = bars.Model.CustomLayout!.Nodes[0].Bounds;
+        ui.Window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+        ui.Window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+        ui.Window.KeyPress(Key.Right, RawInputModifiers.Shift, PhysicalKey.ArrowRight, null);
+        UiHarness.Pump();
+        var nudged = bars.Model.CustomLayout!.Nodes[0].Bounds;
+        Assert.Equal(at.Y + (2 * grid.CellHeight), nudged.Y, 6);
+        Assert.Equal(at.X + (grid.CellWidth / 4), nudged.X, 6);
+        layout.UndoCommand.Execute(null);
+        Assert.Equal(at, bars.Model.CustomLayout!.Nodes[0].Bounds);
+        Assert.Equal(free, bars.Model.CustomLayout.Nodes[9].Bounds);
+
+        // Esc picks nothing; Ctrl+A picks everything.
+        ui.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+        Assert.Empty(layout.SelectedSegments);
+        ui.Window.KeyPress(Key.A, RawInputModifiers.Control, PhysicalKey.A, "a");
+        Assert.Equal(Enumerable.Range(0, 12), layout.SelectedSegments);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Placing_by_lighting_lights_each_segment_in_turn_and_puts_it_where_it_is_clicked()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        var grid = bars.Model.CustomLayout!.Grid;
+        var v2h = layout.VisualToHardware;
+        var start = Bounds(bars);
+        Point Cell(int column, int row) => view.GetCanvasPoint((column + 0.5) * grid.CellWidth, (row + 0.5) * grid.CellHeight)!.Value;
+        RectN Node(int i) => bars.Model.CustomLayout!.Nodes[i].Bounds;
+
+        // With nothing picked, placing goes through every segment from 1, lighting each white on the light.
+        layout.StartPlacingCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsPlacing);
+        Assert.True(view.IsPlacing);
+        Assert.True(view.IsFocused);
+        Assert.False(layout.CanUndo);
+        Assert.Equal([0], layout.SelectedSegments);
+        Assert.Equal("Segment 1 is lit white on your light. Click where it is on the grid.", layout.PlacementPrompt);
+        Assert.Equal("1 of 12", layout.PlacementProgress);
+        Assert.True(await WaitForFrameAsync(ui, f => OnlyWhite(f, 12, v2h[0])), "Segment 1 wasn't lit.");
+        Assert.Contains("Put it on the guess", ui.VisibleTexts());
+
+        // A click on the grid puts it in that cell, and the next segment lights up.
+        Click(ui.Window, view, Cell(2, 3));
+        AssertClose(grid.Tile(2, 3), Node(0));
+        Assert.Equal([1], layout.SelectedSegments);
+        Assert.True(await WaitForFrameAsync(ui, f => OnlyWhite(f, 12, v2h[1])), "Segment 2 wasn't lit.");
+        Assert.Null(layout.PlacementGhost);
+
+        // After two, the next one is guessed along their line, and Enter puts it there.
+        Click(ui.Window, view, Cell(3, 3));
+        Assert.Equal((RectN?)grid.Tile(4, 3), layout.PlacementGhost);
+        UiHarness.Pump();
+        Assert.Equal((RectN?)grid.Tile(4, 3), view.PlacementGhost);
+        ui.Screenshot("layout-arrange-placing");
+        ui.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        UiHarness.Pump();
+        AssertClose(grid.Tile(4, 3), Node(2));
+        Assert.Equal([3], layout.SelectedSegments);
+        Assert.Equal("4 of 12", layout.PlacementProgress);
+
+        // Skip leaves a segment where it is; Back (or Backspace) steps back, putting the last one placed back.
+        layout.SkipPlacementCommand.Execute(null);
+        Assert.Equal([4], layout.SelectedSegments);
+        Assert.Equal(start[3], Node(3));
+        layout.PlacementBackCommand.Execute(null);
+        Assert.Equal([3], layout.SelectedSegments);
+        ui.Window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+        UiHarness.Pump();
+        Assert.Equal([2], layout.SelectedSegments);
+        Assert.Equal(start[2], Node(2));
+
+        // Clicking a cell another segment is in: that one takes this one's place (and Back undoes both).
+        Click(ui.Window, view, Cell(2, 3));
+        AssertClose(grid.Tile(2, 3), Node(2));
+        Assert.Equal(start[2], Node(0));
+        layout.PlacementBackCommand.Execute(null);
+        AssertClose(grid.Tile(2, 3), Node(0));
+        Assert.Equal(start[2], Node(2));
+
+        // Esc stops: what was placed stays, and one Undo takes all of it back.
+        ui.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+        UiHarness.Pump();
+        Assert.False(layout.IsPlacing);
+        Assert.False(view.IsPlacing);
+        Assert.Equal("Placed 2 segments. Undo takes them all back.", layout.ArrangeStatus);
+        Assert.True(layout.CanUndo);
+        layout.UndoCommand.Execute(null);
+        Assert.Equal(start, Bounds(bars));
+        Assert.True(layout.IsArrangeMode);
+
+        // Leaving arrange mode stops placing too.
+        layout.StartPlacingCommand.Execute(null);
+        Assert.True(layout.IsPlacing);
+        layout.FinishArrangeCommand.Execute(null);
+        Assert.False(layout.IsPlacing);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step_3_picks_segments_by_number_merged_group_or_missing_area_and_level_segments_share_a_slice()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+        var shape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+
+        // Segment numbers typed in the box are picked with Enter.
+        var box = ui.Window.GetVisualDescendants().OfType<TextBox>().Single(t => t.IsEffectivelyVisible && t.Classes.Contains("segmentRange"));
+        box.Focus();
+        box.Text = "2, 4-5";
+        ui.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        UiHarness.Pump();
+        Assert.Equal([1, 3, 4], layout.SelectedSegments);
+        Assert.Equal("2, 4–5", box.Text);
+
+        // Segments without an area are dashed on the shape and picked with one button.
+        Assert.False(layout.HasUnplacedSegments);
+        layout.RemoveRunCommand.Execute(layout.Runs[1]);
+        UiHarness.Pump();
+        Assert.Equal([6, 7, 8, 9, 10, 11], layout.UnplacedSegments);
+        Assert.Equal(layout.UnplacedSegments, shape.UnplacedSegments);
+        Assert.Contains("Unplaced (6)", ui.VisibleTexts());
+        ui.Screenshot("layout-step3-unplaced");
+        layout.SelectUnplacedCommand.Execute(null);
+        Assert.Equal([6, 7, 8, 9, 10, 11], layout.SelectedSegments);
+        layout.ApplyRegionPresetCommand.Execute("RightEdge");
+        Assert.False(layout.HasUnplacedSegments);
+        Assert.DoesNotContain(ui.VisibleTexts(), t => t.StartsWith("Unplaced", StringComparison.Ordinal));
+
+        // Merged segments are marked on the shape and listed; a click on one picks the group, Ctrl+click just it.
+        layout.SelectedSegments = [3, 10];
+        layout.MergeSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(new[] { -1, -1, -1, 0, -1, -1, -1, -1, -1, -1, 0, -1 }, layout.SegmentGroupIds);
+        Assert.Equal(layout.SegmentGroupIds, shape.GroupIds);
+        Assert.Contains("Segments 4, 11", ui.VisibleTexts());
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        Click(ui.Window, shape, shape.GetNodeRenderRect(10)!.Value.Center);
+        Assert.Equal([3, 10], layout.SelectedSegments);
+        Click(ui.Window, shape, shape.GetNodeRenderRect(3)!.Value.Center, RawInputModifiers.Control);
+        Assert.Equal([10], layout.SelectedSegments);
+        layout.Groups.Single().SelectCommand.Execute(null);
+        Assert.Equal([3, 10], layout.SelectedSegments);
+        ui.Screenshot("layout-step3-picking");
+
+        // A bar's front and back level with each other share a slice when an area is spread over them.
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        var custom = bars.Model.CustomLayout!;
+        for (var i = 0; i < 6; i++)
+        {
+            custom.PlaceInCell(i, 2, 2 + i);
+            custom.PlaceInCell(6 + i, 5, 2 + i);
+        }
+
+        ui.Main.NotifyDeviceChanged(bars);
+        layout.FinishArrangeCommand.Execute(null);
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectAllSegmentsCommand.Execute(null);
+        layout.ApplyRegionPresetCommand.Execute("LeftEdge");
+        var areas = bars.Model.SegmentRegions.ToDictionary(r => r.SegmentIndex, r => r.Area);
+        Assert.Equal(12, areas.Count);
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.Equal(areas[i], areas[i + 6]);
+            Assert.Equal(i / 6.0, areas[i].Y, 6);
+            Assert.Equal(1 / 6.0, areas[i].H, 6);
+        }
+
+        // Ctrl+Z takes the spread back; a slider dragged through several values is one undo step.
+        UiHarness.Pump();
+        shape.Focus();
+        ui.Window.KeyPress(Key.Z, RawInputModifiers.Control, PhysicalKey.Z, "z");
+        UiHarness.Pump();
+        Assert.Equal(6, bars.Model.SegmentRegions.Count);
+        layout.SelectedSegments = [0];
+        layout.RegionXPercent = 10;
+        layout.RegionXPercent = 20;
+        layout.RegionXPercent = 30;
+        Assert.Equal(0.3, bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 0).Area.X, 6);
+        layout.UndoCommand.Execute(null);
+        Assert.Equal(6, bars.Model.SegmentRegions.Count);
+        Assert.DoesNotContain(bars.Model.SegmentRegions, r => r.SegmentIndex == 0);
+
+        AssertNoBindingErrors(ui);
+    }
+
     // ---- Editing screen areas on the stage ---------------------------------------------------------------------
 
     [AvaloniaFact]
@@ -575,6 +970,17 @@ public sealed class ArrangeAndSegmentToolsTests
         UiHarness.Pump();
         window.MouseUp(p2, MouseButton.Left);
         UiHarness.Pump();
+    }
+
+    private static RectN[] Bounds(DeviceViewModel device) =>
+        [.. device.Model.CustomLayout!.Nodes.Take(device.Model.EffectiveSegmentCount).Select(n => n.Bounds)];
+
+    private static void AssertClose(RectN expected, RectN actual)
+    {
+        Assert.Equal(expected.X, actual.X, 6);
+        Assert.Equal(expected.Y, actual.Y, 6);
+        Assert.Equal(expected.W, actual.W, 6);
+        Assert.Equal(expected.H, actual.H, 6);
     }
 
     private static void AssertNoBindingErrors(UiHarness ui) =>

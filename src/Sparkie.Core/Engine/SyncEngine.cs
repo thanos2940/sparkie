@@ -35,6 +35,10 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly RateCounter _captureRate = new();
     private readonly RateCounter _loopRate = new();
     private readonly List<Task> _pendingStops = [];
+
+    // Preview copies handed out with snapshots come back through ReturnPreviewFrame once shown, so a visible preview
+    // reuses a few screen-sized buffers instead of allocating one for every snapshot.
+    private readonly Stack<byte[]> _previewPool = new();
     private volatile Pipeline? _pipeline;
     private volatile bool _stopRequested;
     private volatile bool _previewFrames = true;
@@ -68,6 +72,29 @@ public sealed class SyncEngine : IAsyncDisposable
     }
 
     public bool IsRunning => _thread is not null;
+
+    /// <summary>Most preview buffers kept for reuse.</summary>
+    public const int MaxPooledPreviewFrames = 4;
+
+    /// <summary>
+    /// Gives back a snapshot's preview frame once its pixels have been copied out (or it was skipped), so a later
+    /// snapshot can reuse the buffer. The frame must not be read afterwards. Frames never given back are simply collected.
+    /// </summary>
+    public void ReturnPreviewFrame(ScreenFrame? frame)
+    {
+        if (frame?.Bgra is not { Length: > 0 } pixels)
+        {
+            return;
+        }
+
+        lock (_previewPool)
+        {
+            if (_previewPool.Count < MaxPooledPreviewFrames && !_previewPool.Contains(pixels))
+            {
+                _previewPool.Push(pixels);
+            }
+        }
+    }
 
     public IReadOnlyList<ILightOutput> Outputs
     {
@@ -499,9 +526,7 @@ public sealed class SyncEngine : IAsyncDisposable
         var devices = pipeline.Slots.Select(s => s.Snapshot()).ToArray();
 
         // Captures reuse their pixel buffers, so the preview gets its own copy (only while a preview is shown).
-        var copy = frame is null || !_previewFrames
-            ? null
-            : new ScreenFrame(frame.Width, frame.Height, (byte[])frame.Bgra.Clone(), frame.Sequence);
+        var copy = frame is null || !_previewFrames ? null : CopyForPreview(frame);
         try
         {
             handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage));
@@ -513,6 +538,23 @@ public sealed class SyncEngine : IAsyncDisposable
                 _log.Warn(Source, "Preview update failed", ex);
             }
         }
+    }
+
+    private ScreenFrame CopyForPreview(ScreenFrame frame)
+    {
+        byte[]? pixels = null;
+        lock (_previewPool)
+        {
+            // Buffers of another size (the capture size changed) are dropped.
+            while (pixels is null && _previewPool.TryPop(out var pooled))
+            {
+                pixels = pooled.Length == frame.Bgra.Length ? pooled : null;
+            }
+        }
+
+        pixels ??= new byte[frame.Bgra.Length];
+        Buffer.BlockCopy(frame.Bgra, 0, pixels, 0, pixels.Length);
+        return new ScreenFrame(frame.Width, frame.Height, pixels, frame.Sequence);
     }
 
     private static bool SameSource(CaptureSettings? a, CaptureSettings b) =>

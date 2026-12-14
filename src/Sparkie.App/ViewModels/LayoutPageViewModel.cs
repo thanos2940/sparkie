@@ -95,6 +95,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 SelectedDevice = main.Devices.FirstOrDefault();
             }
 
+            ForgetRemovedHistories();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
         };
@@ -165,8 +166,10 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
                 _lastEdgePreset = null;
                 _walkPlayed = false;
+                StopPlacing();
                 IsArrangeMode = false;
                 ShowAreaDetails = false;
+                ArrangeStatus = string.Empty;
                 OnPropertyChanged(nameof(HasCustomArrangement));
                 OnPropertyChanged(nameof(WalkButtonText));
                 SaveStatus = string.Empty;
@@ -180,10 +183,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 OnPropertyChanged(nameof(HasSelection));
                 OnPropertyChanged(nameof(SelectedDeviceId));
                 OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+                ShowSelectionAsRanges();
                 if (value is not null)
                 {
                     SeedPerimeter(value.Model.SegmentCount);
+
+                    // Undo starts from the layout the light has when it is first picked.
+                    HistoryOf(value);
                 }
+
+                NotifyHistory();
 
                 RebuildRuns();
                 RebuildDeviceGeometry();
@@ -240,9 +249,18 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             {
                 _selectedSegments = normalized;
                 _lastEdgePreset = null;
+
+                // Picking other segments starts another edit, so sliders and nudges after it are an undo step of their
+                // own. While placing, the page picks each segment itself and the whole placing stays one step.
+                if (!IsPlacing)
+                {
+                    BreakUndoStep();
+                }
+
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasSelectedSegments));
                 OnPropertyChanged(nameof(SelectionSummary));
+                ShowSelectionAsRanges();
                 SyncRegionSlidersFromSelection();
                 NotifySelectionTools();
             }
@@ -279,6 +297,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             {
                 OnPropertyChanged(nameof(IsSegmentCalibrationActive));
                 OnPropertyChanged(nameof(CanUseQuickCalibration));
+                NotifyHistory();
             }
         }
     }
@@ -888,7 +907,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             if (SetProperty(ref _regionDepthPercent, clamped) && !_updatingRegionSliders &&
                 HasSelectedSegments && _lastEdgePreset is { } preset)
             {
-                ApplyRegionPreset(preset);
+                AsOneStep("area-depth", () => ApplyRegionPreset(preset));
             }
         }
     }
@@ -1262,19 +1281,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                              (SpreadMode == RegionSpreadAxis.Auto && clamped.W >= clamped.H);
 
             // Slices go to segments in the order they sit on the light, so a strip counted bottom-to-top still has
-            // its lowest segment take the lowest slice.
-            sorted = OrderAlong(sorted, horizontal);
-            var count = sorted.Count;
-            for (var i = 0; i < count; i++)
+            // its lowest segment take the lowest slice. Segments level with each other (a bar's front and back at the
+            // same height) share a slice.
+            var levels = SegmentSpread.Levels(DeviceLayout, sorted, horizontal);
+            for (var i = 0; i < levels.Count; i++)
             {
-                var slice = horizontal
-                    ? new RectN(clamped.X + (i * (clamped.W / count)), clamped.Y, clamped.W / count, clamped.H)
-                    : new RectN(clamped.X, clamped.Y + (i * (clamped.H / count)), clamped.W, clamped.H / count);
-                device.Model.SegmentRegions.Add(new SegmentRegionMapping
+                var slice = SegmentSpread.Slice(clamped, i, levels.Count, horizontal).Clamped();
+                foreach (var segment in levels[i])
                 {
-                    SegmentIndex = sorted[i],
-                    Area = slice.Clamped(),
-                });
+                    device.Model.SegmentRegions.Add(new SegmentRegionMapping { SegmentIndex = segment, Area = slice });
+                }
             }
         }
 
@@ -1446,6 +1462,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     internal void OnDeviceModelChanged(DeviceViewModel device)
     {
+        // Every layout change comes through here, so every one of them can be undone.
+        ObserveLayout(device);
         if (device == SelectedDevice)
         {
             SaveStatus = string.Empty;
@@ -1481,11 +1499,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void OnVisualColorsChanged() => OnPropertyChanged(nameof(SelectedDeviceVisualColors));
 
-    private void CommitCalibrationChange(DeviceViewModel device)
-    {
-        RebuildDeviceGeometry();
-        _main.NotifyDeviceChanged(device);
-    }
+    /// <summary>
+    /// Saves a change to the light's drawing or wiring. Telling the app rebuilds the drawing too (through
+    /// <see cref="OnDeviceModelChanged"/>), so it is done once rather than again here.
+    /// </summary>
+    private void CommitCalibrationChange(DeviceViewModel device) => _main.NotifyDeviceChanged(device);
 
     private void RebuildDeviceGeometry()
     {
@@ -1493,6 +1511,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             DeviceLayout = null;
             VisualToHardware = [];
+            RebuildSegmentGroupIds();
+            NotifyArrangeGrid();
             OnPropertyChanged(nameof(CalibrationSummary));
             OnPropertyChanged(nameof(SelectionSummary));
             return;
@@ -1505,6 +1525,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnPropertyChanged(nameof(SelectedSegments));
         OnPropertyChanged(nameof(HasSelectedSegments));
         OnPropertyChanged(nameof(SelectionSummary));
+        ShowSelectionAsRanges();
+        RebuildSegmentGroupIds();
+        NotifyArrangeGrid();
         OnPropertyChanged(nameof(CalibrationSummary));
         OnPropertyChanged(nameof(SupportsOrientationToggle));
         OnPropertyChanged(nameof(IsOrientationVertical));
@@ -1585,7 +1608,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var y = Math.Clamp(_regionYPercent / 100.0, 0, 0.99);
         var w = Math.Clamp(_regionWPercent / 100.0, 0.01, 1.0 - x);
         var h = Math.Clamp(_regionHPercent / 100.0, 0.01, 1.0 - y);
-        AssignRegionToSelection(new RectN(x, y, w, h).Clamped());
+        AsOneStep("area-sliders", () => AssignRegionToSelection(new RectN(x, y, w, h).Clamped()));
     }
 
     private void Separate(GroupViewModel group)
@@ -1598,6 +1621,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         device.Model.Groups.Remove(group.Model);
         GroupStatus = $"{group.Description} show their own colours again.";
         OnGroupsChanged(device);
+    }
+
+    private void SelectGroup(GroupViewModel group)
+    {
+        var count = DeviceLayout?.Nodes.Count ?? 0;
+        SelectedSegments = Enumerable.Range(0, count).Where(group.Model.Contains).ToArray();
     }
 
     private void OnGroupsChanged(DeviceViewModel device)
@@ -1619,7 +1648,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             foreach (var group in device.Model.Groups.OrderBy(g => g.Start))
             {
-                Groups.Add(new GroupViewModel(group, Separate));
+                Groups.Add(new GroupViewModel(group, Separate, SelectGroup));
             }
         }
 
@@ -1632,8 +1661,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         device.Model.Groups.Clear();
         device.Model.SegmentRegions.Clear();
         RebuildRuns();
-        RebuildDeviceGeometry();
-        SyncRegionSlidersFromSelection();
+
+        // Rebuilds the drawing, the summary and the sliders (OnDeviceModelChanged).
         _main.NotifyDeviceChanged(device);
     }
 
@@ -1797,10 +1826,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             ClearConflictingSegmentRegions(device, run.Start, run.Count);
         }
 
-        UpdateSummary();
-        RebuildDeviceGeometry();
-        SyncRegionSlidersFromSelection();
-        OnPropertyChanged(nameof(HasCustomRegions));
+        // Rebuilds the drawing, the summary and the sliders (OnDeviceModelChanged).
         _main.NotifyDeviceChanged(device);
     }
 
@@ -1810,6 +1836,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             MappingSummary = string.Empty;
             HasMappingWarning = false;
+            UnplacedSegments = [];
             return;
         }
 
@@ -1833,9 +1860,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             .Select(r => r.SegmentIndex)
             .ToHashSet();
 
-        var unmapped = count == 1
-            ? (resolvedZones.Any(z => z is not null) ? string.Empty : "1")
-            : Ranges(Enumerable.Range(0, count).Where(i => i >= resolvedZones.Length || resolvedZones[i] is null));
+        int[] unplaced = count == 1
+            ? (resolvedZones.Any(z => z is not null) ? [] : [0])
+            : [.. Enumerable.Range(0, count).Where(i => i >= resolvedZones.Length || resolvedZones[i] is null)];
+        UnplacedSegments = unplaced;
+        var unmapped = Ranges(unplaced);
         var overlapping = Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1 && !customSet.Contains(i)));
         var beyond = device.Model.Runs.Any(r => r.Start + r.Count > device.Model.SegmentCount);
         var problems = new List<string>();

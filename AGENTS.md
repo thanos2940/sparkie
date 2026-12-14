@@ -13,7 +13,7 @@ Build the fastest, most responsive, and easiest-to-calibrate screen-synced light
   - `Ble/`, `Lan/`, `Protocol/`: Govee BLE 20-byte XOR frames, AES-128-GCM v2 handshake, LAN JSON, DreamView Razer `BB ... B0/B1/B2`, `ptReal` batching.
   - `Color/`: Linear-light `Srgb`, `ColorProcessor`, `OneEuroFilter`, `ColorTemperature`, `CalibrationPresets`, `RelativeBrightness`.
   - `Capture/`: `FrameSampler` (zero-alloc summed-area table), `ScRgb` HDR conversion, `LetterboxDetector`.
-  - `Layout/`: `DeviceGeometry` (natural shapes for all 20 SKUs), `SegmentCalibration` (`VisualToHardware` permutation), `SegmentRegionMapping`, `LayoutBuilder`.
+  - `Layout/`: `DeviceGeometry` (natural shapes for all 20 SKUs), `SegmentCalibration` (`VisualToHardware` permutation), `SegmentRegionMapping`, `LayoutBuilder`, `CustomSegmentLayout` + `ArrangeGrid` (hand-arranged segments and their snapping grid tools), `SegmentGroup` (merges, typed segment ranges), `SegmentSpread` (level-aware area slicing), `LayoutHistory` (undo/redo of a light's layout).
   - `Devices/`: `ModelCatalog`, `DeviceConfig`, `SegmentScheduler`, `LightOutputBase`.
   - `Engine/`: `SyncEngine`, `DeviceTestRunner`, `EngineSnapshot`.
   - `Cloud/`: Govee developer API light-name import & matcher.

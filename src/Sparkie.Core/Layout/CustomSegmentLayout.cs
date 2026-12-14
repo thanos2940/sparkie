@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Sparkie.Core.Layout;
 
 /// <summary>One segment of a hand-arranged light, in normalized [0..1] device-canvas coordinates.</summary>
@@ -26,11 +28,39 @@ public sealed class CustomSegmentLayout
 
     public List<CustomSegmentNode> Nodes { get; set; } = [];
 
+    /// <summary>Rows of the arranging grid, or 0 to size it from the number of segments (see <see cref="Grid"/>).</summary>
+    public int GridRows { get; set; }
+
+    /// <summary>Coarsest grid the arrange tools offer.</summary>
+    public const int MinGridRows = 4;
+
+    /// <summary>Finest grid the arrange tools offer.</summary>
+    public const int MaxGridRows = 60;
+
     public CustomSegmentLayout Clone() => new()
     {
         AspectRatio = AspectRatio,
+        GridRows = GridRows,
         Nodes = Nodes.Select(n => n.Clone()).ToList(),
     };
+
+    /// <summary>
+    /// The arranging grid: <see cref="GridRows"/> rows (or as many as suit the number of segments) and as many columns
+    /// as make its cells square on this canvas.
+    /// </summary>
+    [JsonIgnore]
+    public ArrangeGrid Grid
+    {
+        get
+        {
+            var rows = GridRows > 0 ? Math.Clamp(GridRows, MinGridRows, MaxGridRows) : AutoGridRows(Nodes?.Count ?? 0);
+            return new ArrangeGrid(Math.Max(1, (int)Math.Round(rows * SafeAspect(AspectRatio))), rows);
+        }
+    }
+
+    /// <summary>A grid with room for every segment that still keeps its cells big enough to hit.</summary>
+    public static int AutoGridRows(int segmentCount) =>
+        Math.Clamp((int)Math.Round(Math.Sqrt(Math.Max(1, segmentCount)) * 3), 12, 40);
 
     /// <summary>Narrowest arranging canvas: room beside a tall light (bars, lamps) for segments on its back or sides.</summary>
     public const double MinArrangeAspect = 1.5;
@@ -178,6 +208,272 @@ public sealed class CustomSegmentLayout
         }
     }
 
+    /// <summary>
+    /// Moves the given nodes together like <see cref="Move"/>, but lands <paramref name="anchor"/> (the grabbed tile;
+    /// the whole group when it isn't one of them) on the <see cref="Grid"/>.
+    /// </summary>
+    public void MoveSnapped(IEnumerable<int> indices, double dx, double dy, int anchor = -1)
+    {
+        var selected = ValidIndices(indices);
+        if (selected.Count == 0 || !double.IsFinite(dx) || !double.IsFinite(dy))
+        {
+            return;
+        }
+
+        var union = Union(selected);
+        var reference = selected.Contains(anchor) ? Nodes[anchor].Bounds : union;
+        var (sx, sy) = Grid.SnapMove(reference, union, dx, dy);
+        Move(selected, sx, sy);
+    }
+
+    /// <summary>
+    /// Drops one node moved by (<paramref name="dx"/>, <paramref name="dy"/>). Dropped onto another node's tile, the
+    /// two swap places (so a segment can be put where another one is); anywhere else it just moves, landing on the
+    /// grid when <paramref name="snap"/>. Only the first <paramref name="visible"/> nodes (the light's segments) can
+    /// be swapped with. Returns the node it swapped with, or -1.
+    /// </summary>
+    public int Drop(int node, double dx, double dy, bool snap, int visible = int.MaxValue)
+    {
+        if ((uint)node >= (uint)Nodes.Count || Nodes[node] is null || !double.IsFinite(dx) || !double.IsFinite(dy))
+        {
+            return -1;
+        }
+
+        var bounds = Nodes[node].Bounds;
+        var moved = new RectN(bounds.X + dx, bounds.Y + dy, bounds.W, bounds.H);
+        var landed = snap ? Grid.Snap(moved) : moved;
+        var (cx, cy) = Center(landed);
+        var other = TileAt(Nodes.Take(Math.Max(0, visible)).Select(n => n?.Bounds ?? default).ToList(), cx, cy, except: node);
+        if (other >= 0)
+        {
+            Nodes[node].Bounds = Nodes[other].Bounds;
+            Nodes[other].Bounds = bounds;
+            return other;
+        }
+
+        if (snap)
+        {
+            MoveSnapped([node], dx, dy, node);
+        }
+        else
+        {
+            Move([node], dx, dy);
+        }
+
+        return -1;
+    }
+
+    /// <summary>The tile holding the canvas point (the one drawn on top, i.e. the highest number), or -1.</summary>
+    public static int TileAt(IReadOnlyList<RectN> tiles, double x, double y, int except = -1)
+    {
+        ArgumentNullException.ThrowIfNull(tiles);
+        for (var i = tiles.Count - 1; i >= 0; i--)
+        {
+            var b = tiles[i];
+            if (i != except && b.W > 0 && b.H > 0 && x >= b.X && x <= b.Right && y >= b.Y && y <= b.Bottom)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Places the given nodes one per grid cell in a straight line, in segment-number order running
+    /// <paramref name="direction"/>. The line starts in the cell at the top-left of the space they take now (moved back
+    /// if it would run off the canvas); with more segments than the canvas has cells across, they are squeezed to fit.
+    /// </summary>
+    public void ArrangeInLine(IEnumerable<int> indices, ArrangeDirection direction)
+    {
+        var selected = ValidIndices(indices);
+        selected.Sort();
+        var n = selected.Count;
+        if (n == 0)
+        {
+            return;
+        }
+
+        var grid = Grid;
+        var union = Union(selected);
+        var (c0, r0) = grid.CellAt(union.X + 1e-9, union.Y + 1e-9);
+        var horizontal = direction is ArrangeDirection.LeftToRight or ArrangeDirection.RightToLeft;
+        var reversed = direction is ArrangeDirection.RightToLeft or ArrangeDirection.BottomToTop;
+        var length = horizontal ? grid.Columns : grid.Rows;
+        var start = Math.Max(0, Math.Min(horizontal ? c0 : r0, length - n));
+        var step = 1.0 / n;
+        for (var k = 0; k < n; k++)
+        {
+            var slot = reversed ? n - 1 - k : k;
+            RectN tile;
+            if (n <= length)
+            {
+                tile = horizontal ? grid.Tile(start + slot, r0) : grid.Tile(c0, start + slot);
+            }
+            else
+            {
+                var cell = grid.Tile(c0, r0);
+                var along = step * ArrangeGrid.TileFill;
+                var at = (slot * step) + ((step - along) * 0.5);
+                tile = horizontal ? new RectN(at, cell.Y, along, cell.H) : new RectN(cell.X, at, cell.W, along);
+            }
+
+            Nodes[selected[k]].Bounds = Sanitize(tile);
+        }
+    }
+
+    /// <summary>
+    /// Gives each of the given nodes a one-cell tile in the free cell nearest to where it is now, tidying a
+    /// hand-placed (or preset-shaped) arrangement onto the grid. Cells the other nodes among the first
+    /// <paramref name="visible"/> (the light's segments) sit on count as taken.
+    /// </summary>
+    public void FitToGrid(IEnumerable<int> indices, int visible = int.MaxValue)
+    {
+        var selected = ValidIndices(indices);
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        var grid = Grid;
+        var chosen = selected.ToHashSet();
+        var taken = new HashSet<(int, int)>();
+        for (var i = 0; i < Math.Min(Nodes.Count, Math.Max(0, visible)); i++)
+        {
+            if (Nodes[i] is { } other && !chosen.Contains(i))
+            {
+                MarkCells(grid, other.Bounds, taken);
+            }
+        }
+
+        // The tile nearest a cell's middle gets that cell first; ties go by segment number.
+        var order = selected
+            .Select(i => (Index: i, Want: CellPoint(grid, Nodes[i].Bounds)))
+            .OrderBy(t => Math.Pow(t.Want.X - (Math.Floor(t.Want.X) + 0.5), 2) + Math.Pow(t.Want.Y - (Math.Floor(t.Want.Y) + 0.5), 2))
+            .ThenBy(t => t.Index)
+            .ToList();
+        foreach (var (index, want) in order)
+        {
+            var cell = NearestFreeCell(grid, want, taken) ?? grid.CellOf(Nodes[index].Bounds);
+            taken.Add(cell);
+            Nodes[index].Bounds = Sanitize(grid.Tile(cell.Column, cell.Row));
+        }
+    }
+
+    /// <summary>Puts one node in the grid cell (<paramref name="column"/>, <paramref name="row"/>) as a one-cell tile.</summary>
+    public void PlaceInCell(int node, int column, int row)
+    {
+        if ((uint)node >= (uint)Nodes.Count || Nodes[node] is null)
+        {
+            return;
+        }
+
+        var grid = Grid;
+        Nodes[node].Bounds = Sanitize(grid.Tile(Math.Clamp(column, 0, grid.Columns - 1), Math.Clamp(row, 0, grid.Rows - 1)));
+    }
+
+    /// <summary>
+    /// Mirrors where the given nodes sit within the space they take, left to right (<paramref name="horizontal"/>) or
+    /// top to bottom: a run of segments then counts the other way.
+    /// </summary>
+    public void Mirror(IEnumerable<int> indices, bool horizontal)
+    {
+        var selected = ValidIndices(indices);
+        if (selected.Count < 2)
+        {
+            return;
+        }
+
+        var union = Union(selected);
+        foreach (var i in selected)
+        {
+            var b = Nodes[i].Bounds;
+            Nodes[i].Bounds = Sanitize(horizontal
+                ? new RectN(union.X + (union.Right - b.Right), b.Y, b.W, b.H)
+                : new RectN(b.X, union.Y + (union.Bottom - b.Bottom), b.W, b.H));
+        }
+    }
+
+    /// <summary>
+    /// Turns the given nodes a quarter turn clockwise about the middle of the space they take, as they look on the
+    /// canvas: a row counting left to right becomes a column counting top to bottom. The turned group is kept on the canvas.
+    /// </summary>
+    public void Rotate90(IEnumerable<int> indices)
+    {
+        var selected = ValidIndices(indices);
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        // Turn in canvas units (x stretched by the aspect ratio) so squares stay square.
+        var aspect = SafeAspect(AspectRatio);
+        var (ux, uy) = Center(Union(selected));
+        var turned = new List<(int Index, RectN Bounds)>(selected.Count);
+        foreach (var i in selected)
+        {
+            var b = Nodes[i].Bounds;
+            var (cx, cy) = Center(b);
+            var du = (cx - ux) * aspect;
+            var dv = cy - uy;
+            var w = Math.Clamp(b.H / aspect, MinNodeSize, 1.0);
+            var h = Math.Clamp(b.W * aspect, MinNodeSize, 1.0);
+            var nx = ux - (dv / aspect);
+            var ny = uy + du;
+            turned.Add((i, new RectN(nx - (w * 0.5), ny - (h * 0.5), w, h)));
+        }
+
+        var x0 = turned.Min(t => t.Bounds.X);
+        var y0 = turned.Min(t => t.Bounds.Y);
+        var x1 = turned.Max(t => t.Bounds.Right);
+        var y1 = turned.Max(t => t.Bounds.Bottom);
+        var shiftX = x0 < 0 ? -x0 : x1 > 1.0 ? Math.Max(-x0, 1.0 - x1) : 0.0;
+        var shiftY = y0 < 0 ? -y0 : y1 > 1.0 ? Math.Max(-y0, 1.0 - y1) : 0.0;
+        foreach (var (index, bounds) in turned)
+        {
+            Nodes[index].Bounds = Sanitize(new RectN(bounds.X + shiftX, bounds.Y + shiftY, bounds.W, bounds.H));
+        }
+    }
+
+    /// <summary>
+    /// Gives the segments after the given ones the same shape, beside them (to the right, else below, left or above,
+    /// whichever has room): for a second light bar wired like the first. The given segments' pattern repeats one
+    /// selection-span further on: from 1–5 and 11–15, segments 16–20 and 26–30 take their places. Returns the segments moved.
+    /// </summary>
+    public IReadOnlyList<int> RepeatShape(IEnumerable<int> indices)
+    {
+        var source = ValidIndices(indices);
+        source.Sort();
+        if (source.Count == 0)
+        {
+            return [];
+        }
+
+        var offset = source[^1] - source[0] + 1;
+        var pairs = source.Where(i => i + offset < Nodes.Count && Nodes[i + offset] is not null).Select(i => (From: i, To: i + offset)).ToList();
+        if (pairs.Count == 0)
+        {
+            return [];
+        }
+
+        var grid = Grid;
+        var union = Union(pairs.Select(p => p.From).ToList());
+        var dx = Math.Ceiling((union.W / grid.CellWidth) + 0.5) * grid.CellWidth;
+        var dy = Math.Ceiling((union.H / grid.CellHeight) + 0.5) * grid.CellHeight;
+        (double X, double Y)[] tries = [(dx, 0), (0, dy), (-dx, 0), (0, -dy)];
+        (double X, double Y) fallback = (Math.Max(0, Math.Min(dx, 1.0 - union.Right)), 0.0);
+        var (ox, oy) = tries.FirstOrDefault(
+            t => union.X + t.X >= -1e-9 && union.Right + t.X <= 1.0 + 1e-9 && union.Y + t.Y >= -1e-9 && union.Bottom + t.Y <= 1.0 + 1e-9,
+            fallback);
+        foreach (var (from, to) in pairs)
+        {
+            var b = Nodes[from].Bounds;
+            Nodes[to].Bounds = Sanitize(new RectN(b.X + ox, b.Y + oy, b.W, b.H));
+        }
+
+        return pairs.Select(p => p.To).ToList();
+    }
+
     /// <summary>Names the part the given nodes belong to (empty clears it), so they can be picked together.</summary>
     public void SetPart(IEnumerable<int> indices, string? part)
     {
@@ -209,6 +505,7 @@ public sealed class CustomSegmentLayout
         Nodes ??= [];
         Nodes.RemoveAll(n => n is null);
         AspectRatio = SafeAspect(AspectRatio);
+        GridRows = GridRows <= 0 ? 0 : Math.Clamp(GridRows, MinGridRows, MaxGridRows);
         foreach (var node in Nodes)
         {
             node.Bounds = Sanitize(node.Bounds);
@@ -252,6 +549,72 @@ public sealed class CustomSegmentLayout
     }
 
     private static (double X, double Y) Center(RectN r) => (r.X + (r.W * 0.5), r.Y + (r.H * 0.5));
+
+    /// <summary>The centre of <paramref name="bounds"/> in cell units (cell (c, r) spans c..c+1, r..r+1).</summary>
+    private static (double X, double Y) CellPoint(ArrangeGrid grid, RectN bounds)
+    {
+        var (cx, cy) = Center(bounds);
+        return (cx / grid.CellWidth, cy / grid.CellHeight);
+    }
+
+    /// <summary>Marks the cells a tile covers: its own cell and every cell whose middle it covers.</summary>
+    private static void MarkCells(ArrangeGrid grid, RectN bounds, HashSet<(int, int)> taken)
+    {
+        taken.Add(grid.CellOf(bounds));
+        var (c0, r0) = grid.CellAt(bounds.X, bounds.Y);
+        var (c1, r1) = grid.CellAt(bounds.Right, bounds.Bottom);
+        for (var r = r0; r <= r1; r++)
+        {
+            for (var c = c0; c <= c1; c++)
+            {
+                var mx = (c + 0.5) * grid.CellWidth;
+                var my = (r + 0.5) * grid.CellHeight;
+                if (mx >= bounds.X && mx <= bounds.Right && my >= bounds.Y && my <= bounds.Bottom)
+                {
+                    taken.Add((c, r));
+                }
+            }
+        }
+    }
+
+    /// <summary>The free cell whose middle is nearest <paramref name="want"/> (in cell units), or null when every cell is taken.</summary>
+    private static (int Column, int Row)? NearestFreeCell(ArrangeGrid grid, (double X, double Y) want, HashSet<(int, int)> taken)
+    {
+        var (wc, wr) = (Math.Clamp((int)Math.Floor(want.X), 0, grid.Columns - 1), Math.Clamp((int)Math.Floor(want.Y), 0, grid.Rows - 1));
+        (int Column, int Row)? best = null;
+        var bestDistance = double.MaxValue;
+        var maxRing = Math.Max(grid.Columns, grid.Rows);
+        for (var ring = 0; ring <= maxRing; ring++)
+        {
+            // A cell in this ring is at least (ring - 1) cells away: stop once nothing here can beat the best.
+            if (best is not null && ring - 1 > Math.Sqrt(bestDistance))
+            {
+                break;
+            }
+
+            for (var r = wr - ring; r <= wr + ring; r++)
+            {
+                // Whole rows at the ring's top and bottom, only its two ends in between.
+                var edge = Math.Abs(r - wr) == ring;
+                for (var c = wc - ring; c <= wc + ring; c += edge || ring == 0 ? 1 : 2 * ring)
+                {
+                    if (!grid.Contains(c, r) || taken.Contains((c, r)))
+                    {
+                        continue;
+                    }
+
+                    var distance = Math.Pow(c + 0.5 - want.X, 2) + Math.Pow(r + 0.5 - want.Y, 2);
+                    if (distance < bestDistance - 1e-12)
+                    {
+                        bestDistance = distance;
+                        best = (c, r);
+                    }
+                }
+            }
+        }
+
+        return best;
+    }
 
     private static double SafeAspect(double aspect) => double.IsFinite(aspect) ? Math.Clamp(aspect, 0.3, 4.0) : 1.6;
 

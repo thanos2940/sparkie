@@ -236,4 +236,61 @@ public static class SegmentGroups
 
         static string Format(int a, int b) => a == b ? $"{a + 1}" : $"{a + 1}–{b + 1}";
     }
+
+    /// <summary>
+    /// Reads segment numbers as people type them, 1-based ("1-6, 9", "12–15", "3 to 5"), into sorted 0-based indices
+    /// below <paramref name="count"/>. False with a short <paramref name="error"/> when something can't be read or
+    /// names a segment the light doesn't have.
+    /// </summary>
+    public static bool TryParseRanges(string? text, int count, out IReadOnlyList<int> segments, out string error)
+    {
+        segments = [];
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            error = "Type segment numbers, like 1-6, 9.";
+            return false;
+        }
+
+        var normalized = text
+            .Replace('–', '-').Replace('—', '-').Replace('‒', '-').Replace('−', '-')
+            .Replace("..", "-", StringComparison.Ordinal);
+        normalized = System.Text.RegularExpressions.Regex.Replace(normalized, @"\s*(-|\bto\b)\s*", "-", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var result = new SortedSet<int>();
+        foreach (var token in normalized.Split([',', ';', ' ', '\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = token.Split('-');
+            if (parts.Length is < 1 or > 2 || !int.TryParse(parts[0], out var first) ||
+                !int.TryParse(parts[^1], out var last))
+            {
+                error = $"Couldn't read \"{token}\". Type segment numbers, like 1-6, 9.";
+                return false;
+            }
+
+            if (first > last)
+            {
+                (first, last) = (last, first);
+            }
+
+            if (first < 1 || last > count)
+            {
+                error = count <= 1 ? "This light has only segment 1." : $"Segments go from 1 to {count}.";
+                return false;
+            }
+
+            for (var n = first; n <= last; n++)
+            {
+                result.Add(n - 1);
+            }
+        }
+
+        if (result.Count == 0)
+        {
+            error = "Type segment numbers, like 1-6, 9.";
+            return false;
+        }
+
+        segments = [.. result];
+        return true;
+    }
 }
