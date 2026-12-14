@@ -22,7 +22,7 @@ public sealed class UiHarness : IAsyncDisposable
 {
     private static readonly BindingErrorSink Sink = new();
 
-    private UiHarness(AppConfig config, HttpMessageHandler? updateHandler = null)
+    private UiHarness(AppConfig config, HttpMessageHandler? updateHandler, bool canInstallUpdates, bool updateFolderNeedsPermission)
     {
         Logger.Sink = Sink;
         Sink.Clear();
@@ -38,12 +38,22 @@ public sealed class UiHarness : IAsyncDisposable
         }
 
         ConfigStore.Save(config, ConfigPath);
+
+        // The Sparkie.exe an update would replace. A folder that isn't there can't be written to, as a protected one can't.
+        var appFolder = Path.Combine(Directory, updateFolderNeedsPermission ? "protected" : "app");
+        if (!updateFolderNeedsPermission)
+        {
+            System.IO.Directory.CreateDirectory(appFolder);
+        }
+
+        UpdateTarget = Path.Combine(appFolder, "Sparkie.exe");
         Bluetooth = new FakeBluetooth();
         Cloud = new FakeGoveeCloud();
         Host = AppHost.Create(new AppHostOptions
         {
             CloudHandler = Cloud,
             UpdateHandler = updateHandler ?? new EmptyUpdateHandler(),
+            Updater = new AppUpdater(Path.Combine(Directory, "local"), UpdateTarget, canInstallUpdates),
             ConfigPath = ConfigPath,
             LogPath = null,
             LanOptions = new GoveeLanOptions
@@ -66,6 +76,9 @@ public sealed class UiHarness : IAsyncDisposable
 
     public string ConfigPath { get; }
 
+    /// <summary>The Sparkie.exe a downloaded update would replace (never the test runner itself).</summary>
+    public string UpdateTarget { get; }
+
     public FakeGoveeLanDevice Light { get; }
 
     public FakeBluetooth Bluetooth { get; }
@@ -81,7 +94,12 @@ public sealed class UiHarness : IAsyncDisposable
 
     public IReadOnlyList<string> BindingErrors => Sink.Snapshot();
 
-    public static UiHarness Create(AppConfig config, HttpMessageHandler? updateHandler = null) => new(config, updateHandler);
+    public static UiHarness Create(
+        AppConfig config,
+        HttpMessageHandler? updateHandler = null,
+        bool canInstallUpdates = true,
+        bool updateFolderNeedsPermission = false) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

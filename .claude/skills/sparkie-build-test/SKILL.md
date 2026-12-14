@@ -48,6 +48,16 @@ dotnet publish src/Sparkie.App -c Release -r win-x64 -p:SparkieTargetWindows=tru
 ```
 Remind the user to **right-click the Sparkie system-tray icon → Quit** before launching the new exe (closing the window minimizes to tray and keeps the old process alive).
 
+### Checking self-update by hand
+Tests cover the installer with fakes (`UpdateInstallerTests`, `UpdateUiTests`); only Windows can show the real swap, UAC prompt and relaunch. The release being installed must itself contain the installer (0.2.0 or later): Sparkie 0.1.x ignores `--install-update`. To try the installer without GitHub, publish two versions (`-p:Version=0.2.0 -o $env:TEMP\sp-old` and `-p:Version=0.2.1 -o $env:TEMP\sp-new`), write a ticket and run the new exe:
+```powershell
+@{ stagedPath = "$env:TEMP\sp-new\Sparkie.exe"; targetPath = "$env:TEMP\sp-old\Sparkie.exe"; processId = 999999
+   fromVersion = "0.2.0"; toVersion = "0.2.1"; relaunch = $true; allowElevation = $true
+   outcomePath = "$env:LOCALAPPDATA\Sparkie\update-result.json" } | ConvertTo-Json | Set-Content "$env:TEMP\ticket.json"
+& "$env:TEMP\sp-new\Sparkie.exe" --install-update "$env:TEMP\ticket.json"
+```
+`processId` 999999 is a process that doesn't exist, so the installer doesn't wait. Sparkie 0.2.1 should open from `sp-old` and say *Sparkie is updated to 0.2.1*.
+
 ## 5. Testing Standards
 - Keep tests deterministic: avoid tight wall-clock timing assertions or tie-dependent ordering assertions.
 - Never delete or weaken existing tests to make CI green; fix the underlying cause.

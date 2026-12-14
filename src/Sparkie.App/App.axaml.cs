@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -8,6 +9,7 @@ using Sparkie.App.Services;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Updates;
 
 namespace Sparkie.App;
 
@@ -18,6 +20,7 @@ public partial class App : Application
     private MainWindow? _window;
     private TrayIcon? _tray;
     private NativeMenuItem? _syncItem;
+    private NativeMenuItem? _updateItem;
     private TrayFlyoutWindow? _flyout;
     private bool _quitting;
     private int _shutdownCleaned;
@@ -32,8 +35,18 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            AppUpdater.CleanupStaleFiles();
             _host = AppHost.Create();
+
+            // Left by the installer when an update started this Sparkie: say how it went, and carry on as the old one was.
+            // A success note is only for the version it installed (not another copy of Sparkie opened later).
+            var updateOutcome = _host.Updater.TakeOutcome();
+            if (updateOutcome is { Status: UpdateInstallStatus.Installed } installed &&
+                !string.Equals(installed.ToVersion, MainViewModel.CurrentVersion.ToString(3), StringComparison.Ordinal))
+            {
+                updateOutcome = null;
+            }
+
+            var resume = updateOutcome?.IsFresh(DateTimeOffset.UtcNow) == true ? updateOutcome : null;
             var log = _host.Log;
             Dispatcher.UIThread.UnhandledException += (_, e) =>
             {
@@ -47,13 +60,13 @@ public partial class App : Application
                 e.SetObserved();
             };
             _main = new MainViewModel(_host);
-            _main.RestartForUpdateRequested += stagedPath => Quit(stagedPath);
+            _main.RestartForUpdateRequested += RestartForUpdate;
             _window = new MainWindow { DataContext = _main };
             _window.Closing += OnWindowClosing;
             CreateTray();
 
             var startHidden = _tray is not null &&
-                (desktop.Args?.Contains("--minimized", StringComparer.OrdinalIgnoreCase) == true || _host.Config.StartMinimized);
+                (resume?.StartHidden ?? (desktop.Args?.Contains("--minimized", StringComparer.OrdinalIgnoreCase) == true || _host.Config.StartMinimized));
             if (startHidden)
             {
                 _main.IsWindowVisible = false;
@@ -66,15 +79,18 @@ public partial class App : Application
             desktop.ShutdownRequested += OnShutdownRequested;
             // ShowWindow also hides the tray flyout, so a second launch never leaves it floating over the window.
             Instance?.Listen(() => Dispatcher.UIThread.Post(ShowWindow));
-            if (_host.Config.StartSyncOnLaunch)
+            if (resume?.ResumeSync ?? _host.Config.StartSyncOnLaunch)
             {
                 Dispatcher.UIThread.Post(() => _ = _main.StartSyncAsync(), DispatcherPriority.Background);
             }
 
-            if (_host.Config.CheckForUpdatesOnLaunch)
+            if (updateOutcome is not null)
             {
-                _ = CheckForUpdatesAfterDelayAsync(_main);
+                _main.ShowUpdateOutcome(updateOutcome);
             }
+
+            _main.StartAutomaticUpdateChecks();
+            _ = CleanUpUpdatesLaterAsync(_host.Updater);
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -94,6 +110,8 @@ public partial class App : Application
             open.Click += (_, _) => ShowWindow();
             _syncItem = new NativeMenuItem(_main.SyncButtonText);
             _syncItem.Click += (_, _) => _main.ToggleSyncCommand.Execute(null);
+            _updateItem = new NativeMenuItem(_main.TrayUpdateText) { IsVisible = _main.IsUpdateReadyToInstall };
+            _updateItem.Click += (_, _) => _main.InstallUpdateCommand.Execute(null);
             var quit = new NativeMenuItem("Quit");
             quit.Click += (_, _) => Quit();
 
@@ -101,13 +119,14 @@ public partial class App : Application
             {
                 Icon = new WindowIcon(stream),
                 ToolTipText = TrayToolTip(),
-                Menu = [open, _syncItem, new NativeMenuItemSeparator(), quit],
+                Menu = [open, _syncItem, _updateItem, new NativeMenuItemSeparator(), quit],
                 IsVisible = true,
             };
             // Left-click opens the quick-controls flyout; right-click still shows the native menu above.
             _tray.Clicked += (_, _) => ToggleFlyout();
             TrayIcon.SetIcons(this, [_tray]);
             _main.SyncStateChanged += UpdateTray;
+            _main.PropertyChanged += OnMainPropertyChanged;
         }
         catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or IOException)
         {
@@ -125,6 +144,19 @@ public partial class App : Application
 
         _syncItem.Header = _main.SyncButtonText;
         _tray.ToolTipText = TrayToolTip();
+        if (_updateItem is not null)
+        {
+            _updateItem.Header = _main.TrayUpdateText;
+            _updateItem.IsVisible = _main.IsUpdateReadyToInstall;
+        }
+    }
+
+    private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.IsUpdateReadyToInstall) or nameof(MainViewModel.TrayUpdateText))
+        {
+            UpdateTray();
+        }
     }
 
     private string TrayToolTip() => "Sparkie · " + (_main?.IsSyncing == true ? "On" : "Off");
@@ -299,25 +331,30 @@ public partial class App : Application
         }
     }
 
-    private static async Task CheckForUpdatesAfterDelayAsync(MainViewModel main)
+    /// <summary>
+    /// Removes what earlier updates left, a minute in: by then the installer that started this Sparkie has finished
+    /// watching it start, and lets go of its files.
+    /// </summary>
+    private static async Task CleanUpUpdatesLaterAsync(AppUpdater updater)
     {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(2.5));
-            await Dispatcher.UIThread.InvokeAsync(() => main.CheckForUpdatesAsync(silent: true));
-        }
-        catch (Exception)
-        {
-        }
+        await Task.Delay(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+        updater.CleanUp(MainViewModel.CurrentVersion);
     }
 
-    private async void Quit() => await QuitCoreAsync(null);
+    private async void Quit() => await QuitCoreAsync(restartForUpdate: false);
 
-    private async void Quit(string stagedUpdatePath) => await QuitCoreAsync(stagedUpdatePath);
+    private async void RestartForUpdate() => await QuitCoreAsync(restartForUpdate: true);
 
-    private async Task QuitCoreAsync(string? stagedUpdatePath)
+    private async Task QuitCoreAsync(bool restartForUpdate)
     {
         if (_quitting)
+        {
+            return;
+        }
+
+        // The installer starts before anything closes: it waits for Sparkie to exit, and a Restart & update whose
+        // installer can't start leaves Sparkie running as it was.
+        if (!StartUpdateInstaller(restartForUpdate))
         {
             return;
         }
@@ -325,6 +362,12 @@ public partial class App : Application
         _quitting = true;
         Interlocked.Exchange(ref _shutdownCleaned, 1);
         _flyout?.HideFlyout();
+        if (restartForUpdate)
+        {
+            // Out of the way at once: the new version opens in a few seconds.
+            _window?.Hide();
+        }
+
         try
         {
             _main?.FlushSave();
@@ -352,19 +395,49 @@ public partial class App : Application
             _tray = null;
             Instance?.Dispose();
             Instance = null;
-            if (!string.IsNullOrEmpty(stagedUpdatePath))
+            (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// Starts the downloaded update's installer: for Restart &amp; update, or quietly as Sparkie quits when an update is
+    /// ready (and needs no permission from Windows). False when Restart &amp; update couldn't start it.
+    /// </summary>
+    private bool StartUpdateInstaller(bool restart)
+    {
+        if (_host is null || _main is null)
+        {
+            return !restart;
+        }
+
+        if (_main.TakeUpdateTicket(restart) is not { } ticket)
+        {
+            if (restart)
             {
-                try
-                {
-                    AppUpdater.LaunchSwapAndRelaunch(stagedUpdatePath);
-                }
-                catch (Exception ex)
-                {
-                    _host?.Log.Error("App", "Couldn't launch updater", ex);
-                }
+                _main.UpdateCouldNotStart("the downloaded update is missing. Check for updates to fetch it again.");
             }
 
-            (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
+            return !restart;
+        }
+
+        try
+        {
+            _host.Updater.StartInstaller(ticket);
+            _host.Log.Info("App", restart
+                ? $"Restarting to install Sparkie {ticket.ToVersion}"
+                : $"Installing Sparkie {ticket.ToVersion} as Sparkie quits");
+            return true;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            _host.Log.Error("App", "Couldn't start the update", ex);
+            if (restart)
+            {
+                _main.UpdateCouldNotStart(ex.Message);
+                return false;
+            }
+
+            return true;
         }
     }
 }

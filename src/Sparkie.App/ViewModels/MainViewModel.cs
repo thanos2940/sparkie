@@ -13,7 +13,6 @@ using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
-using Sparkie.Core.Updates;
 
 namespace Sparkie.App.ViewModels;
 
@@ -81,15 +80,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _isWindowVisible = true;
     private bool _isTrayFlyoutVisible;
     private IReadOnlyList<Rgb> _screenStripColors = [];
-    private UpdateRelease? _availableUpdate;
-    private bool _updateBannerDismissed;
-    private bool _isCheckingForUpdates;
-    private bool _isDownloadingUpdate;
-    private double _downloadProgressPercent;
-    private string? _updateStatusText;
-    private string? _updateError;
-    private string? _stagedUpdatePath;
-    private CancellationTokenSource? _updateCts;
 
     /// <summary>The tray strip's colours alternate between two reused arrays: no churn at 30 updates a second, and the
     /// reference still changes each time so the bound ColorStrip redraws.</summary>
@@ -451,231 +441,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ConfigChanged();
         return StartSyncAsync();
     }
-
-    public event Action<string>? RestartForUpdateRequested;
-
-    public UpdateRelease? AvailableUpdate
-    {
-        get => _availableUpdate;
-        private set
-        {
-            if (SetProperty(ref _availableUpdate, value))
-            {
-                OnPropertyChanged(nameof(HasAvailableUpdate));
-                OnPropertyChanged(nameof(ShowUpdateBanner));
-                OnPropertyChanged(nameof(UpdateBannerTitle));
-            }
-        }
-    }
-
-    public bool HasAvailableUpdate => AvailableUpdate is not null;
-
-    public bool UpdateBannerDismissed
-    {
-        get => _updateBannerDismissed;
-        private set
-        {
-            if (SetProperty(ref _updateBannerDismissed, value))
-            {
-                OnPropertyChanged(nameof(ShowUpdateBanner));
-            }
-        }
-    }
-
-    public bool ShowUpdateBanner => HasAvailableUpdate && !UpdateBannerDismissed;
-
-    public string UpdateBannerTitle => AvailableUpdate is { } u
-        ? $"Sparkie {u.Version.ToString(3)} is available"
-        : string.Empty;
-
-    public bool IsCheckingForUpdates
-    {
-        get => _isCheckingForUpdates;
-        private set => SetProperty(ref _isCheckingForUpdates, value);
-    }
-
-    public bool IsDownloadingUpdate
-    {
-        get => _isDownloadingUpdate;
-        private set => SetProperty(ref _isDownloadingUpdate, value);
-    }
-
-    public double DownloadProgressPercent
-    {
-        get => _downloadProgressPercent;
-        private set => SetProperty(ref _downloadProgressPercent, value);
-    }
-
-    public string? UpdateStatusText
-    {
-        get => _updateStatusText;
-        private set
-        {
-            if (SetProperty(ref _updateStatusText, value))
-            {
-                OnPropertyChanged(nameof(HasUpdateStatus));
-            }
-        }
-    }
-
-    public bool HasUpdateStatus => !string.IsNullOrWhiteSpace(UpdateStatusText);
-
-    public string? UpdateError
-    {
-        get => _updateError;
-        private set
-        {
-            if (SetProperty(ref _updateError, value))
-            {
-                OnPropertyChanged(nameof(HasUpdateError));
-            }
-        }
-    }
-
-    public bool HasUpdateError => !string.IsNullOrWhiteSpace(UpdateError);
-
-    public string? StagedUpdatePath
-    {
-        get => _stagedUpdatePath;
-        private set
-        {
-            if (SetProperty(ref _stagedUpdatePath, value))
-            {
-                OnPropertyChanged(nameof(IsUpdateReadyToInstall));
-            }
-        }
-    }
-
-    public bool IsUpdateReadyToInstall => !string.IsNullOrEmpty(StagedUpdatePath);
-
-    public bool CanApplyInPlace { get; } = AppUpdater.CanApplyInPlace();
-
-    public string UpdateInstallButtonText => CanApplyInPlace ? "Update & restart" : "Download";
-
-    [RelayCommand]
-    private Task CheckForUpdates() => CheckForUpdatesAsync(silent: false);
-
-    public async Task CheckForUpdatesAsync(bool silent = false)
-    {
-        if (IsCheckingForUpdates || IsDownloadingUpdate || _disposed)
-        {
-            return;
-        }
-
-        IsCheckingForUpdates = true;
-        UpdateError = null;
-        if (!silent)
-        {
-            UpdateStatusText = "Checking GitHub Releases…";
-        }
-
-        try
-        {
-            var current = GitHubReleaseClient.CurrentAppVersion(typeof(MainViewModel).Assembly);
-            var result = await Host.Updates.CheckForUpdateAsync(current);
-            if (_disposed)
-            {
-                return;
-            }
-
-            if (result.IsUpdateAvailable && result.Release is { } release)
-            {
-                AvailableUpdate = release;
-                UpdateBannerDismissed = false;
-                UpdateStatusText = $"Sparkie {release.Version.ToString(3)} is ready to download.";
-                Host.Log.Info(Source, $"Update available: {release.TagName}");
-            }
-            else
-            {
-                AvailableUpdate = null;
-                UpdateStatusText = silent ? null : $"You're up to date ({current.ToString(3)}).";
-            }
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
-        {
-            if (silent)
-            {
-                Host.Log.Debug(Source, $"Background update check skipped: {ex.Message}");
-            }
-            else
-            {
-                UpdateStatusText = null;
-                UpdateError = $"Couldn't check for updates: {ex.Message}";
-            }
-        }
-        finally
-        {
-            IsCheckingForUpdates = false;
-        }
-    }
-
-    [RelayCommand]
-    private async Task DownloadAndInstallUpdateAsync()
-    {
-        if (AvailableUpdate is not { } release || IsDownloadingUpdate || _disposed)
-        {
-            return;
-        }
-
-        if (!CanApplyInPlace)
-        {
-            var url = string.IsNullOrWhiteSpace(release.ReleasePageUrl) ? release.DownloadUrl : release.ReleasePageUrl;
-            ShellLauncher.Open(url);
-            UpdateStatusText = "Opened the release page in your browser (in-place self-update requires running Sparkie.exe directly).";
-            return;
-        }
-
-        _updateCts?.Cancel();
-        _updateCts?.Dispose();
-        _updateCts = new CancellationTokenSource();
-        var ct = _updateCts.Token;
-
-        IsDownloadingUpdate = true;
-        UpdateError = null;
-        DownloadProgressPercent = 0;
-        UpdateStatusText = $"Downloading Sparkie {release.Version.ToString(3)}…";
-
-        try
-        {
-            var staged = AppUpdater.StagedPathFor(release.Version);
-            var progress = new Progress<double>(p => DownloadProgressPercent = Math.Round(p * 100, 1));
-            await Host.Updates.DownloadAndVerifyAsync(release, staged, progress, ct);
-            if (_disposed)
-            {
-                return;
-            }
-
-            StagedUpdatePath = staged;
-            UpdateStatusText = $"Sparkie {release.Version.ToString(3)} verified. Restarting…";
-            RestartForUpdateRequested?.Invoke(staged);
-        }
-        catch (OperationCanceledException)
-        {
-            UpdateStatusText = "Update download cancelled.";
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            UpdateStatusText = null;
-            UpdateError = $"Update failed: {ex.Message}";
-            Host.Log.Warn(Source, "Update download/verification failed", ex);
-        }
-        finally
-        {
-            IsDownloadingUpdate = false;
-        }
-    }
-
-    [RelayCommand]
-    private void OpenReleaseNotes()
-    {
-        if (AvailableUpdate is { ReleasePageUrl.Length: > 0 } release)
-        {
-            ShellLauncher.Open(release.ReleasePageUrl);
-        }
-    }
-
-    [RelayCommand]
-    private void DismissUpdateBanner() => UpdateBannerDismissed = true;
 
     [RelayCommand]
     private void DismissNotice() => Notice = null;
@@ -1297,8 +1062,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
-        _updateCts?.Cancel();
-        _updateCts?.Dispose();
+        DisposeUpdates();
         _applyTimer.Stop();
         _applyTimer.Tick -= OnApplyTick;
         _saveTimer.Stop();

@@ -134,12 +134,15 @@
           <TextBlock Classes="h2" Text="About" />
           <TextBlock Classes="caption" Text="{Binding Version, StringFormat='Sparkie {0}. Not affiliated with Govee.'}" />
           <TextBlock Classes="caption" Text="{Binding ConfigPath, StringFormat='Settings file: {0}'}" />
-          <CheckBox Content="Check for updates when Sparkie opens" IsChecked="{Binding CheckForUpdatesOnLaunch}" />
+          <CheckBox Content="Check for updates automatically" IsChecked="{Binding CheckForUpdatesOnLaunch}" />
+          <TextBlock Classes="caption" TextWrapping="Wrap"
+                     Text="Sparkie looks for a new version when it opens and twice a day, downloads it in the background, and installs it in place when you restart or quit Sparkie." />
           <WrapPanel>
             <Button Margin="0,0,8,6" Content="Check for updates" IsEnabled="{Binding !Main.IsCheckingForUpdates}" Command="{Binding Main.CheckForUpdatesCommand}" />
-            <Button Margin="0,0,8,6" Classes="accent" Content="{Binding Main.UpdateInstallButtonText}"
-                    IsVisible="{Binding Main.HasAvailableUpdate}" IsEnabled="{Binding !Main.IsDownloadingUpdate}"
-                    Command="{Binding Main.DownloadAndInstallUpdateCommand}" />
+            <Button Margin="0,0,8,6" Classes="accent" Content="Restart &amp; update"
+                    IsVisible="{Binding Main.ShowInstallUpdateButton}" IsEnabled="{Binding !Main.IsWaitingToInstall}"
+                    Command="{Binding Main.InstallUpdateCommand}"
+                    ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
             <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
           </WrapPanel>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />

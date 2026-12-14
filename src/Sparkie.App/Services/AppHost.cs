@@ -24,6 +24,9 @@ public sealed class AppHostOptions
 
     /// <summary>Answers requests to GitHub Releases in place of the internet (tests).</summary>
     public HttpMessageHandler? UpdateHandler { get; init; }
+
+    /// <summary>Where downloaded updates are kept and which exe they replace (tests use a temporary folder).</summary>
+    public AppUpdater? Updater { get; init; }
 }
 
 /// <summary>Creates and owns the long-lived services: log, config, LAN client, sync engine and test runner.</summary>
@@ -71,6 +74,7 @@ public sealed class AppHost : IAsyncDisposable
         _updateHttp.Timeout = TimeSpan.FromMinutes(5);
         _updateHttp.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         Updates = new GitHubReleaseClient(_updateHttp);
+        Updater = options.Updater ?? AppUpdater.CreateDefault();
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
         Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing);
         Tests = new DeviceTestRunner(Factory);
@@ -103,6 +107,9 @@ public sealed class AppHost : IAsyncDisposable
     public GoveeCloudClient Cloud { get; }
 
     public GitHubReleaseClient Updates { get; }
+
+    /// <summary>Keeps downloaded updates and starts the installer that puts one in place of this Sparkie.exe.</summary>
+    public AppUpdater Updater { get; }
 
     public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
 

@@ -20,8 +20,9 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 - **Sync settings** right on the Live sync page: **Reaction speed** (*Smooth* to *Instant*) with **Smooth blend** for Govee-style fades, **Brightness**, **Relative brightness** and **Saturation**, with **More colour settings →** leading to Settings.
 - **Light cards:** select a light's card on the Live sync page to use or skip it while syncing; its gear button opens the light on the Lights page. A card only shows a note when something is wrong (such as *Reconnecting…*), or its model, connection and updates per second when **Details** is on.
 - Built-in tests: solid colours, rainbow, **Identify** (blinks the light white for a few seconds), and a **segment walk** to count segments and find where a strip starts.
-- **Tray icon:** left-click it for quick controls (Sync on/off, Part/All, Brightness, a switch per light, **Open Sparkie** and **Quit**); right-click it for the menu. Its tooltip says *Sparkie · On* or *Sparkie · Off*.
+- **Tray icon:** left-click it for quick controls (Sync on/off, Part/All, Brightness, a switch per light, **Restart & update** when an update is ready, **Open Sparkie** and **Quit**); right-click it for the menu. Its tooltip says *Sparkie · On* or *Sparkie · Off*.
 - Start with Windows, and start sync on launch.
+- **Updates itself:** a new version downloads in the background and installs in place in a few seconds, then Sparkie opens again where you left off (see [Updates](#updates)).
 
 ## Will it work with my lights?
 
@@ -46,7 +47,7 @@ Limits worth knowing:
 
 ## Getting started
 
-1. Get `Sparkie.exe`. On GitHub, open **Actions → Build**, pick the latest successful run and download the *Sparkie-win-x64* artifact (a zip containing `Sparkie.exe`), or build it yourself (see below). It's a single file and needs no installation.
+1. Get `Sparkie.exe` from the latest release on GitHub (**Releases**), or build it yourself (see below). It's a single file and needs no installation. Keep it in a folder of your own (Documents, for example) and it [updates itself](#updates) without asking; in *Program Files*, Windows asks for permission at each update. The latest development build is under **Actions → Build** (the *Sparkie-win-x64* artifact).
 2. In the **Govee Home** app, for each Wi-Fi light: open the light, tap the settings gear and turn on **LAN Control** if it's there.
 3. Run `Sparkie.exe`. The exe isn't signed, so Windows SmartScreen may warn about it: select *More info → Run anyway*. When Windows Firewall asks, **allow Sparkie on the type of network your PC is on**: usually *Private* at home, but check *Settings → Network & internet → (your connection)*, since Windows sometimes marks a home network *Public*. Lights send their replies to UDP port 4002 on this PC. If the firewall blocks them, colours still go out but Sparkie can't find lights or check on them.
 4. **Lights → Find lights**. While Sparkie is *Looking for nearby lights…* the button reads **Stop searching**; select **Add** next to each light you want (it changes to *Added ✓*). Each light is listed by its model's name and number (for example H6199), which the Govee Home app also shows; lights of the same model are told apart by the last four characters of their address. To see the names from the Govee Home app instead, see [Light names](#light-names). If a light is missing, use **Add by address** with its IP address or Bluetooth address.
@@ -114,6 +115,20 @@ The names you gave your lights in the Govee Home app are only kept in Govee's cl
 Lights still called by a Bluetooth name or their model's name take their Govee Home names, and lights you find later are added under them. Names you typed in Sparkie are kept. Sparkie saves the names but not the key, and never sends colours through the cloud. Govee's list is meant for lights that connect to Wi-Fi, so **lights that only have Bluetooth are often missing** and keep their model names: type a name for them under **Name** on the Lights page (**Overview** tab, **About this light**).
 
 A name is matched to a light by its Wi-Fi device ID; by its Bluetooth address, which some models' device IDs contain; by the model and the last four characters of the address; or, when you have one light of a model and Govee lists one, by the model alone. A light that can't be matched keeps its model name.
+
+### Updates
+
+Sparkie looks for a new version on GitHub Releases when it opens and twice a day while it runs. A new version downloads in the background and is checked (it must be a Windows program, and match the release's SHA-256 checksum). Nothing is shown until it's ready; then a banner says *Sparkie x.y.z is ready to install*:
+
+- **Restart & update** closes Sparkie, puts the new version in place of the old `Sparkie.exe` and opens it again as it was: syncing if it was syncing, in the tray if it was hidden there. It takes a few seconds, and a note then says *Sparkie is updated to x.y.z*. The tray flyout and the tray menu offer it too.
+- **Later** hides the banner. The update installs as you quit Sparkie, and the next start is the new version.
+- **What's new** opens the release notes. Installing never needs the web page.
+
+*Settings → About* has **Check for updates** (it downloads a new version straight away) and **Check for updates automatically**, which turns the checks off.
+
+The downloaded `Sparkie.exe` installs itself: the closing Sparkie starts it, it waits for Sparkie to exit, copies itself next to the old exe and renames the copy over it in one step, so there's always a whole `Sparkie.exe`. If the new version closes with an error as it starts, the previous one is put back and opened. When Sparkie's folder needs permission to change (such as *Program Files*), Windows asks when you choose **Restart & update**; an update never asks as Sparkie quits, it waits for **Restart & update**. If Windows says no, the old version opens again and says so. Downloads wait in `%LOCALAPPDATA%\Sparkie\Updates` until they're installed. A copy that can't replace itself (`dotnet run`, or a build folder with `Sparkie.dll` beside the exe) only shows the release page.
+
+Sparkie 0.1 installs its first update the old way: it needs a folder it can change, and otherwise opens the release page.
 
 ## How colours reach your lights
 
@@ -200,6 +215,7 @@ These come from how other Govee and lighting projects solved the same problems (
 | Everything is black while watching video | That's protected video (see Limits). Test with the *Test pattern: coloured edges* capture method to check the rest of the setup. |
 | Colours look washed out or too dark with HDR on | Select **Details** on the Live sync page and check that it lists *HDR*. If it lists *GDI* instead, set *Settings → Capture method* to *Desktop Duplication* (rotated displays always use GDI). Lights follow Windows' *SDR content brightness* slider, as SDR content on the screen does. |
 | A light says *Up to date* instead of *updates/s* (Lights page, or its Live sync card with **Details** on) | That's normal while the picture isn't changing: Sparkie only sends colours when they change, plus a keep-alive. |
+| An update doesn't install | *Settings → About* and the note after the restart say why. If Windows didn't let Sparkie replace itself (*Controlled folder access* or another antivirus can block it), move `Sparkie.exe` to another folder. If downloads are blocked, download `Sparkie.exe` from the release page and replace the old one. |
 
 The **Log** page (select *Show details* for more) shows connection attempts and errors. Please include it when reporting a problem.
 
@@ -229,13 +245,15 @@ On Linux and macOS the app builds without screen capture and Bluetooth: it runs 
   - Protocols: Govee LAN JSON, DreamView/Razer packets, Bluetooth frames and the Bluetooth AES-GCM session.
   - Colour pipeline (linear-light zone sampling, HDR conversion), layout model and combined segments, Bluetooth update scheduler, sync engine and settings.
   - Reading light names from Govee's developer API, and matching them to lights.
+  - Checking GitHub Releases for updates, and the installer the downloaded `Sparkie.exe` runs (`--install-update`) to put itself in place of the old one.
 - `src/Sparkie.Platform.Windows` has the DXGI Desktop Duplication and GDI capture (including the HDR path and Windows' SDR white level), and WinRT Bluetooth LE.
 - `src/Sparkie.App` is the Avalonia desktop UI.
 - `tests/Sparkie.Core.Tests` holds protocol vectors, colour, sampling, HDR and layout tests, and end-to-end tests:
   - against a simulated UDP light: packet spacing, the repeated streaming commands, and following a light to a new address;
   - against a simulated Bluetooth light: even message spacing, one-at-a-time connections, reconnects and encryption;
-  - of settings that change during a sync without reconnecting, and of still screens not being re-sent.
-- `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync (including Part and All), discovery, light names, tests, Identify, guided colour calibration, the three Layout steps and the segment walk, combined and merged segments, arranging segments (lights with a hundred segments included: zooming, numbers, drawing a line, parts and tidying), the selection lit on the light, editing areas on the stage, the segment counter, and the tray flyout. Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
+  - of settings that change during a sync without reconnecting, and of still screens not being re-sent;
+  - of the update installer: replacing the exe, asking Windows for permission, a locked exe, and putting the old version back.
+- `tests/Sparkie.App.Tests` holds headless UI tests that render every page with Skia and drive sync (including Part and All), discovery, light names, tests, Identify, guided colour calibration, the three Layout steps and the segment walk, combined and merged segments, arranging segments (lights with a hundred segments included: zooming, numbers, drawing a line, parts and tidying), the selection lit on the light, editing areas on the stage, the segment counter, the tray flyout, and updates (downloading in the background, **Restart & update**, installing on quit). Set `SPARKIE_SCREENSHOTS=<folder>` to keep the screenshots.
 
 ## Protocol notes and credits
 

@@ -68,17 +68,24 @@
     </Border>
 
     <DockPanel Grid.Column="1">
+      <!-- Updates download in the background; this asks only once there's something to do. -->
       <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding ShowUpdateBanner}">
         <StackPanel Spacing="8">
           <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
-            <TextBlock Text="{Binding UpdateBannerTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <Button Grid.Column="1" Classes="accent" Content="{Binding UpdateInstallButtonText}"
-                    IsEnabled="{Binding !IsDownloadingUpdate}" Command="{Binding DownloadAndInstallUpdateCommand}" />
-            <Button Grid.Column="2" Content="Release notes" Command="{Binding OpenReleaseNotesCommand}" />
-            <Button Grid.Column="3" Content="Later" Command="{Binding DismissUpdateBannerCommand}" />
+            <StackPanel Spacing="2" VerticalAlignment="Center">
+              <TextBlock Text="{Binding UpdateBannerTitle}" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="{Binding UpdateBannerCaption}" TextWrapping="Wrap" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
+                    IsVisible="{Binding CanInstallUpdates}" IsEnabled="{Binding !IsWaitingToInstall}"
+                    Command="{Binding InstallUpdateCommand}"
+                    ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+            <Button Grid.Column="2" Content="What's new" VerticalAlignment="Center" IsVisible="{Binding HasReleaseNotes}"
+                    Command="{Binding OpenReleaseNotesCommand}" ToolTip.Tip="Read about this version on its release page" />
+            <Button Grid.Column="3" Content="Later" VerticalAlignment="Center" Command="{Binding DismissUpdateBannerCommand}" />
           </Grid>
-          <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgressPercent}" IsVisible="{Binding IsDownloadingUpdate}" />
-          <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding HasUpdateError}" />
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgressPercent}" IsVisible="{Binding IsWaitingToInstall}" />
+          <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding HasUpdateError}" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
       <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding HasNotice}">

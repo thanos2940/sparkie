@@ -17,8 +17,9 @@ Build the fastest, most responsive, and easiest-to-calibrate screen-synced light
   - `Devices/`: `ModelCatalog`, `DeviceConfig`, `SegmentScheduler`, `LightOutputBase`.
   - `Engine/`: `SyncEngine`, `DeviceTestRunner`, `EngineSnapshot`.
   - `Cloud/`: Govee developer API light-name import & matcher.
+  - `Updates/`: `GitHubReleaseClient` (latest release, download, `MZ` + SHA-256 verification) and `UpdateInstaller` (the downloaded exe's own install mode; see *Self-update* below).
 - `src/Sparkie.Platform.Windows` — DXGI Desktop Duplication (with HDR & automatic recovery from transient interruptions), GDI fallback, `DisplayConfig` SDR white level, WinRT Bluetooth LE (`WinRtBleLink`, `WinRtBleScanner`), and 1 ms timer / power-throttling opt-out.
-- `src/Sparkie.App` — Avalonia 12 desktop UI with **compiled bindings** (`x:DataType`) and `CommunityToolkit.Mvvm`.
+- `src/Sparkie.App` — Avalonia 12 desktop UI with **compiled bindings** (`x:DataType`) and `CommunityToolkit.Mvvm`. `Services/AppUpdater` keeps downloads in `%LOCALAPPDATA%\Sparkie\Updates` and starts the installer; `Services/SystemUpdateProcesses` is its Windows side (PID wait, UAC `runas`, relaunch); `ViewModels/MainViewModel.Updates.cs` drives background download, the banner and **Restart & update**.
 - `tests/Sparkie.Core.Tests` — Protocol vectors, colour math, geometry/calibration, latency/performance, and simulated LAN/BLE end-to-end tests.
 - `tests/Sparkie.App.Tests` — Avalonia Headless Skia UI tests (supports `SPARKIE_SCREENSHOTS=<dir>`).
 
@@ -36,6 +37,12 @@ See `.claude/memory/hardware-findings.md` for full real-hardware evidence. Key n
 3. **Continuous `AA 01` keep-alive:** Send `AA 01` every ~1.5 s **even while colour frames are actively streaming**; Govee BLE firmware drops clients after 10–55 s without it, and `AA 01` notifications also power the live RTT queue-drain fence.
 4. **BLE anti-lag flow control:** Keep `PrepareAsync` (passive shared watcher) and `NegotiateAsync` outside `_connectGate`; switch to `Balanced` when `>= 3` BLE links are active; throttle sibling BLE lights during GATT paging; use `WriteValueAsync` for `WriteWithoutResponse` and post-write backpressure spacing.
 5. **DXGI Auto recovery:** Never permanently downgrade DXGI HDR to SDR GDI on transient `DXGI_ERROR_ACCESS_LOST` / `E_ACCESSDENIED` interruptions.
+
+## Self-update (Do Not Regress!)
+1. **Install in place, never via the browser.** A release must publish `Sparkie.exe` and `Sparkie.exe.sha256` (`release.yml`). The app downloads in the background; **Restart & update** (or quitting with an update ready) starts the *downloaded* exe as `Sparkie.exe --install-update <ticket.json>`, which waits for the old PID, copies itself to `Sparkie.exe.new` and renames it over the exe in one step (keeps `Sparkie.exe.old` until the new one has run 15 s without failing), relaunches non-elevated, and writes `update-result.json` for the next start.
+2. **The installer protocol crosses versions:** the old version writes the ticket, the new version reads it. Keep `--install-update <ticket> [--elevated]` and the camelCase `UpdateTicket`/`UpdateOutcome` JSON backward compatible: only add optional fields.
+3. `Program.Main` handles `--install-update` **before** `SingleInstance` and Avalonia. The closing Sparkie starts the installer **before** it tears down (so a failed start leaves it running), and a protected folder's UAC prompt is requested at once (while Sparkie is still in front); the elevated run waits for the old PID itself.
+4. Quitting with an update ready installs silently only when the folder needs no permission; a UAC prompt only ever follows **Restart & update**.
 
 ## Project Memory & Skills
 - `.claude/memory/vision-and-architecture.md` — Product vision, UX principles, and architectural boundaries.
