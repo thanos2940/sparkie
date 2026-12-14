@@ -209,7 +209,10 @@ public sealed partial class LayoutPageViewModel
                 if (!value)
                 {
                     StopPlacing();
+                    StopDrawingPath(restoreSelection: false);
                 }
+
+                ZoomToFit();
 
                 OnPropertyChanged(nameof(IsStageScreen));
                 OnPropertyChanged(nameof(ArrangeHost));

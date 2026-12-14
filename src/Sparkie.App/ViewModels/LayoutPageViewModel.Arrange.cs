@@ -51,7 +51,7 @@ public sealed partial class LayoutPageViewModel
     /// <summary>An undone change can be made again (Ctrl+Y).</summary>
     public bool CanRedo => CanStepHistory && _histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanRedo;
 
-    private bool CanStepHistory => SelectedDevice is not null && !IsPlacing && !IsSegmentCalibrationActive;
+    private bool CanStepHistory => SelectedDevice is not null && !IsPickingPoints && !IsSegmentCalibrationActive;
 
     [RelayCommand]
     private void Undo() => StepHistory(undo: true);
@@ -273,7 +273,10 @@ public sealed partial class LayoutPageViewModel
         CommitCalibrationChange(device);
     }
 
-    /// <summary>Gives the selected segments (or all of them, with none selected) a grid cell each, nearest where they are.</summary>
+    /// <summary>
+    /// Gives the selected segments (or all of them, with none selected) a grid cell each, nearest where they are. When
+    /// they sit closer together than the grid's cells (a long strip), the grid gets finer first so they keep their lines.
+    /// </summary>
     [RelayCommand]
     private void TidyToGrid()
     {
@@ -284,10 +287,18 @@ public sealed partial class LayoutPageViewModel
 
         var count = Math.Max(1, device.Model.EffectiveSegmentCount);
         IReadOnlyList<int> nodes = SelectedSegments.Count > 0 ? SelectedSegments : Enumerable.Range(0, count).ToArray();
+        var rows = custom.RowsToFit(nodes);
+        var finer = rows > custom.Grid.Rows;
+        if (finer)
+        {
+            custom.GridRows = rows;
+        }
+
         custom.FitToGrid(nodes, count);
-        ArrangeStatus = SelectedSegments.Count > 0
+        ArrangeStatus = (SelectedSegments.Count > 0
             ? "The selected segments sit in grid cells of their own now."
-            : "Every segment sits in a grid cell of its own now.";
+            : "Every segment sits in a grid cell of its own now.") +
+            (finer ? $" The grid got finer ({custom.Grid.Columns} × {custom.Grid.Rows}) to keep them in line." : string.Empty);
         CommitCalibrationChange(device);
     }
 
@@ -467,13 +478,10 @@ public sealed partial class LayoutPageViewModel
         {
             if (SetProperty(ref _isPlacing, value))
             {
-                OnPropertyChanged(nameof(IsNotPlacing));
-                NotifyHistory();
+                NotifyPickingPoints();
             }
         }
     }
-
-    public bool IsNotPlacing => !IsPlacing;
 
     /// <summary>"Segment 5 is lit white on your light…": what to do for the segment being placed.</summary>
     public string PlacementPrompt

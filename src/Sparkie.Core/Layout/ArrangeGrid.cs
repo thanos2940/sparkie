@@ -33,6 +33,16 @@ public readonly record struct ArrangeGrid(int Columns, int Rows)
     /// <summary>The whole cell at (<paramref name="column"/>, <paramref name="row"/>).</summary>
     public RectN Cell(int column, int row) => new(column * CellWidth, row * CellHeight, CellWidth, CellHeight);
 
+    /// <summary>The middle of the cell at (<paramref name="column"/>, <paramref name="row"/>).</summary>
+    public (double X, double Y) CellCentre(int column, int row) => ((column + 0.5) * CellWidth, (row + 0.5) * CellHeight);
+
+    /// <summary>The middle of the cell holding the canvas point (<paramref name="x"/>, <paramref name="y"/>).</summary>
+    public (double X, double Y) SnapPoint(double x, double y)
+    {
+        var (column, row) = CellAt(x, y);
+        return CellCentre(column, row);
+    }
+
     /// <summary>A tile filling the cell at (<paramref name="column"/>, <paramref name="row"/>), with the gap around it.</summary>
     public RectN Tile(int column, int row)
     {

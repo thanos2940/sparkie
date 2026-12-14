@@ -20,8 +20,11 @@ public sealed class CustomSegmentNode
 /// </summary>
 public sealed class CustomSegmentLayout
 {
-    /// <summary>Smallest node edge, so a node never collapses to nothing.</summary>
-    public const double MinNodeSize = 0.02;
+    /// <summary>
+    /// Smallest node edge, so a node never collapses to nothing; small enough that the most segments a light can have
+    /// (255) fit side by side across the canvas, and that a tile still fits a cell of the finest grid.
+    /// </summary>
+    public const double MinNodeSize = 0.002;
 
     /// <summary>Width over height of the arranging canvas.</summary>
     public double AspectRatio { get; set; } = 1.6;
@@ -34,8 +37,11 @@ public sealed class CustomSegmentLayout
     /// <summary>Coarsest grid the arrange tools offer.</summary>
     public const int MinGridRows = 4;
 
-    /// <summary>Finest grid the arrange tools offer.</summary>
-    public const int MaxGridRows = 60;
+    /// <summary>
+    /// Finest grid the arrange tools offer: fine enough that the most segments a light can have (255) each get a cell
+    /// of their own in one line across the canvas.
+    /// </summary>
+    public const int MaxGridRows = 200;
 
     public CustomSegmentLayout Clone() => new()
     {
@@ -370,6 +376,168 @@ public sealed class CustomSegmentLayout
 
         var grid = Grid;
         Nodes[node].Bounds = Sanitize(grid.Tile(Math.Clamp(column, 0, grid.Columns - 1), Math.Clamp(row, 0, grid.Rows - 1)));
+    }
+
+    /// <summary>
+    /// Spreads the given nodes evenly along the line through <paramref name="points"/> (canvas units: where the first
+    /// segment is, the corners where the light turns, where the last one is) in segment-number order, one grid cell
+    /// thick: the quickest way to lay out a long strip, however many segments it has.
+    /// </summary>
+    public void LayAlongPath(IEnumerable<int> indices, IReadOnlyList<(double X, double Y)> points)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        var selected = ValidIndices(indices);
+        selected.Sort();
+        var tiles = SpreadAlongPath(points, selected.Count, Grid.CellHeight * ArrangeGrid.TileFill, AspectRatio);
+        if (tiles.Length != selected.Count)
+        {
+            return;
+        }
+
+        for (var k = 0; k < tiles.Length; k++)
+        {
+            Nodes[selected[k]].Bounds = Sanitize(tiles[k]);
+        }
+    }
+
+    /// <summary>
+    /// Tiles for <paramref name="count"/> segments spread evenly along the line through <paramref name="points"/>
+    /// (canvas units): the first tile centred on the first point, the last on the last point, the rest evenly spaced
+    /// between them along the line, round its corners. Each tile is <paramref name="thickness"/> (in canvas heights)
+    /// across the line and most of the spacing along it. Empty when there are no points or no segments.
+    /// </summary>
+    public static RectN[] SpreadAlongPath(IReadOnlyList<(double X, double Y)> points, int count, double thickness, double aspectRatio)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        // Measure with x stretched by the aspect ratio, so spacing and tile shapes are true on the canvas.
+        var aspect = SafeAspect(aspectRatio);
+        var path = new List<(double X, double Y)>(points.Count);
+        foreach (var (x, y) in points)
+        {
+            if (!double.IsFinite(x) || !double.IsFinite(y))
+            {
+                continue;
+            }
+
+            var point = (X: Math.Clamp(x, 0, 1) * aspect, Y: Math.Clamp(y, 0, 1));
+            if (path.Count == 0 || Math.Abs(point.X - path[^1].X) + Math.Abs(point.Y - path[^1].Y) > 1e-9)
+            {
+                path.Add(point);
+            }
+        }
+
+        if (path.Count == 0)
+        {
+            return [];
+        }
+
+        var lengths = new double[path.Count - 1];
+        var total = 0.0;
+        for (var i = 0; i < lengths.Length; i++)
+        {
+            lengths[i] = Math.Sqrt(Math.Pow(path[i + 1].X - path[i].X, 2) + Math.Pow(path[i + 1].Y - path[i].Y, 2));
+            total += lengths[i];
+        }
+
+        var across = double.IsFinite(thickness) && thickness > 0 ? Math.Min(thickness, 1.0) : 0.05;
+        var spacing = count > 1 ? total / (count - 1) : 0.0;
+        var along = spacing > 0 ? spacing * ArrangeGrid.TileFill : across;
+        var tiles = new RectN[count];
+        var leg = 0;
+        var walked = 0.0;
+        for (var k = 0; k < count; k++)
+        {
+            var distance = k * spacing;
+            while (leg < lengths.Length - 1 && walked + lengths[leg] < distance - 1e-12)
+            {
+                walked += lengths[leg];
+                leg++;
+            }
+
+            (double X, double Y) centre = path[0];
+            (double X, double Y) direction = (1.0, 0.0);
+            if (lengths.Length > 0 && lengths[leg] > 0)
+            {
+                var (a, b) = (path[leg], path[leg + 1]);
+                var f = Math.Clamp((distance - walked) / lengths[leg], 0, 1);
+                centre = (a.X + ((b.X - a.X) * f), a.Y + ((b.Y - a.Y) * f));
+                direction = ((b.X - a.X) / lengths[leg], (b.Y - a.Y) / lengths[leg]);
+            }
+
+            // The box round a tile lying along the line: long along it, the thickness across it.
+            var w = (Math.Abs(direction.X) * along) + (Math.Abs(direction.Y) * across);
+            var h = (Math.Abs(direction.Y) * along) + (Math.Abs(direction.X) * across);
+            tiles[k] = new RectN((centre.X - (w * 0.5)) / aspect, centre.Y - (h * 0.5), w / aspect, h);
+        }
+
+        return tiles;
+    }
+
+    /// <summary>
+    /// Rows of a grid fine enough to give each of the given tiles a cell of its own where it sits: more than now when
+    /// consecutive segments sit closer than a cell apart (a long strip drawn small), so tidying them onto the grid
+    /// keeps their lines instead of pushing them out of line. At most <see cref="MaxGridRows"/>; the current rows when
+    /// they already fit, or when they are piled on one spot (no grid would pull those apart).
+    /// </summary>
+    public int RowsToFit(IEnumerable<int> indices)
+    {
+        var selected = ValidIndices(indices);
+        selected.Sort();
+        var grid = Grid;
+        var pitches = new List<double>(selected.Count);
+        for (var k = 1; k < selected.Count; k++)
+        {
+            if (selected[k] != selected[k - 1] + 1)
+            {
+                continue;
+            }
+
+            // Centres at least a cell apart along x or y can never share a cell.
+            var (ax, ay) = Center(Nodes[selected[k - 1]].Bounds);
+            var (bx, by) = Center(Nodes[selected[k]].Bounds);
+            pitches.Add(Math.Max(Math.Abs(bx - ax) / grid.CellWidth, Math.Abs(by - ay) / grid.CellHeight));
+        }
+
+        if (pitches.Count < 2)
+        {
+            return grid.Rows;
+        }
+
+        pitches.Sort();
+        var median = pitches[pitches.Count / 2];
+        return median >= 0.98 || median < 1e-6
+            ? grid.Rows
+            : Math.Clamp((int)Math.Ceiling(grid.Rows * 1.1 / median), grid.Rows, MaxGridRows);
+    }
+
+    /// <summary>
+    /// Splits the given nodes, in segment-number order, into parts of <paramref name="size"/> named by their numbers
+    /// ("1–10", "11–20", …), so a long light can be picked and moved a block at a time. Returns the parts' names.
+    /// </summary>
+    public IReadOnlyList<string> SplitIntoParts(IEnumerable<int> indices, int size)
+    {
+        var selected = ValidIndices(indices);
+        selected.Sort();
+        if (selected.Count == 0 || size < 1)
+        {
+            return [];
+        }
+
+        var names = new List<string>((selected.Count + size - 1) / size);
+        for (var start = 0; start < selected.Count; start += size)
+        {
+            var chunk = selected.GetRange(start, Math.Min(size, selected.Count - start));
+            var name = SegmentGroups.Ranges(chunk);
+            SetPart(chunk, name);
+            names.Add(name);
+        }
+
+        return names;
     }
 
     /// <summary>

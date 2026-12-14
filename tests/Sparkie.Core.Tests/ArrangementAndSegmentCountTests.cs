@@ -665,6 +665,145 @@ public class ArrangementAndSegmentCountTests
         Assert.Equal(18, device.Clone().CustomLayout!.GridRows);
     }
 
+    // ---- Lights with many segments -----------------------------------------------------------------------------
+
+    private static (double X, double Y) Centre(RectN r) => (r.X + (r.W * 0.5), r.Y + (r.H * 0.5));
+
+    [Fact]
+    public void Segments_spread_evenly_along_a_drawn_path_and_round_its_corners()
+    {
+        // Up a side and along the top of a 2-wide canvas: 0.8 up and 1.6 across (in canvas heights), 9 segments.
+        var tiles = CustomSegmentLayout.SpreadAlongPath([(0.1, 0.9), (0.1, 0.1), (0.9, 0.1)], 9, thickness: 0.04, aspectRatio: 2.0);
+        Assert.Equal(9, tiles.Length);
+        (double X, double Y)[] expected =
+            [(0.1, 0.9), (0.1, 0.6), (0.1, 0.3), (0.15, 0.1), (0.3, 0.1), (0.45, 0.1), (0.6, 0.1), (0.75, 0.1), (0.9, 0.1)];
+        for (var k = 0; k < 9; k++)
+        {
+            var (x, y) = Centre(tiles[k]);
+            Assert.Equal(expected[k].X, x, 9);
+            Assert.Equal(expected[k].Y, y, 9);
+        }
+
+        // Each lies along its stretch of the line: long that way (most of the 0.3 spacing), the thickness across.
+        Assert.Equal((0.02, 0.24), (Math.Round(tiles[0].W, 9), Math.Round(tiles[0].H, 9)));
+        Assert.Equal((0.12, 0.04), (Math.Round(tiles[8].W, 9), Math.Round(tiles[8].H, 9)));
+
+        // One segment sits on the first point; no points or no segments give nothing.
+        var single = Assert.Single(CustomSegmentLayout.SpreadAlongPath([(0.4, 0.6), (0.9, 0.6)], 1, 0.1, 1.0));
+        Assert.Equal((0.4, 0.6), (Math.Round(Centre(single).X, 9), Math.Round(Centre(single).Y, 9)));
+        Assert.Empty(CustomSegmentLayout.SpreadAlongPath([], 5, 0.1, 1.0));
+        Assert.Empty(CustomSegmentLayout.SpreadAlongPath([(0.1, 0.1), (0.5, 0.5)], 0, 0.1, 1.0));
+    }
+
+    [Fact]
+    public void Laying_segments_along_a_path_puts_them_in_number_order_one_cell_thick()
+    {
+        var layout = GridLayout(12);
+        var untouched = layout.Nodes[0].Bounds;
+        layout.LayAlongPath([11, 10, 9, 8, 7, 6, 5, 4, 3, 2], [(0.1, 0.5), (0.9, 0.5)]);
+
+        // Segment 3 (node 2) starts the line, node 11 ends it, the rest evenly between, a grid cell's tile thick.
+        for (var node = 2; node < 12; node++)
+        {
+            var (x, y) = Centre(layout.Nodes[node].Bounds);
+            Assert.Equal(0.1 + ((node - 2) * 0.8 / 9), x, 9);
+            Assert.Equal(0.5, y, 9);
+            Assert.Equal(layout.Grid.CellHeight * ArrangeGrid.TileFill, layout.Nodes[node].Bounds.H, 9);
+        }
+
+        Assert.Equal(untouched, layout.Nodes[0].Bounds);
+        Assert.Equal(untouched, layout.Nodes[1].Bounds);
+    }
+
+    [Fact]
+    public void A_strip_of_255_segments_fits_side_by_side_without_overlapping()
+    {
+        var layout = GridLayout(255);
+        layout.LayAlongPath(Enumerable.Range(0, 255), [(0.005, 0.5), (0.995, 0.5)]);
+        for (var k = 0; k < 255; k++)
+        {
+            var b = layout.Nodes[k].Bounds;
+            Assert.True(b.W >= CustomSegmentLayout.MinNodeSize && b.X >= 0 && b.Right <= 1.0, $"Segment {k + 1} is {b}.");
+            if (k > 0)
+            {
+                Assert.True(layout.Nodes[k - 1].Bounds.Right < b.X, $"Segments {k} and {k + 1} overlap.");
+            }
+        }
+
+        // Tidied onto the grid they stay in that line: the finest grid has a cell for each of them.
+        var all = Enumerable.Range(0, 255).ToList();
+        layout.GridRows = layout.RowsToFit(all);
+        Assert.InRange(layout.GridRows, 11, CustomSegmentLayout.MaxGridRows);
+        layout.FitToGrid(all);
+        Assert.Single(all.Select(k => CellOf(layout, k).Row).Distinct());
+        for (var k = 1; k < 255; k++)
+        {
+            Assert.True(CellOf(layout, k).Column > CellOf(layout, k - 1).Column, $"Segment {k + 1} isn't right of segment {k}.");
+            Assert.True(layout.Nodes[k - 1].Bounds.Right < layout.Nodes[k].Bounds.X, $"Segments {k} and {k + 1} overlap.");
+        }
+    }
+
+    [Fact]
+    public void A_grid_too_coarse_for_a_dense_strip_gets_finer_so_tidying_keeps_the_strip_in_line()
+    {
+        // 20 segments up a column, 0.04 apart: closer than the 0.1-high cells of a 10-row grid.
+        var layout = GridLayout(20);
+        for (var k = 0; k < 20; k++)
+        {
+            layout.Nodes[k].Bounds = new RectN(0.48, 0.09 + (k * 0.04), 0.04, 0.02);
+        }
+
+        // Tidied as it is, half of them would be pushed out of the column.
+        var coarse = layout.Clone();
+        coarse.FitToGrid(Enumerable.Range(0, 20));
+        Assert.True(Enumerable.Range(0, 20).Select(k => CellOf(coarse, k).Column).Distinct().Count() > 1);
+
+        // A grid fine enough to give each its own cell keeps them in one column, in order.
+        var rows = layout.RowsToFit(Enumerable.Range(0, 20));
+        Assert.Equal(28, rows);
+        layout.GridRows = rows;
+        layout.FitToGrid(Enumerable.Range(0, 20));
+        Assert.Single(Enumerable.Range(0, 20).Select(k => CellOf(layout, k).Column).Distinct());
+        for (var k = 1; k < 20; k++)
+        {
+            Assert.True(CellOf(layout, k).Row > CellOf(layout, k - 1).Row, $"Segment {k + 1} isn't below segment {k}.");
+        }
+
+        // Segments already a cell or more apart, or piled on one spot, keep the grid; it never passes the finest one.
+        var bars = GridLayout(6);
+        for (var k = 0; k < 6; k++)
+        {
+            bars.Nodes[k].Bounds = bars.Grid.Tile(2, 1 + k);
+        }
+
+        Assert.Equal(10, bars.RowsToFit(Enumerable.Range(0, 6)));
+        Assert.Equal(10, GridLayout(6).RowsToFit(Enumerable.Range(0, 6)));
+        var dense = GridLayout(60);
+        dense.GridRows = 60;
+        for (var k = 0; k < 60; k++)
+        {
+            dense.Nodes[k].Bounds = new RectN(0.5, 0.2 + (k * 0.004), 0.002, 0.002);
+        }
+
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, dense.RowsToFit(Enumerable.Range(0, 60)));
+    }
+
+    [Fact]
+    public void A_long_light_splits_into_parts_named_by_their_segment_numbers()
+    {
+        var layout = GridLayout(25);
+        Assert.Equal(new[] { "1–10", "11–20", "21–25" }, layout.SplitIntoParts(Enumerable.Range(0, 25), 10));
+        Assert.Equal("1–10", layout.Nodes[9].Part);
+        Assert.Equal("11–20", layout.Nodes[10].Part);
+        Assert.Equal(new[] { "1–10", "11–20", "21–25" }, layout.ToLayout(25).PartHeaders);
+
+        // Only the given segments, in number order; nothing for a size below one.
+        Assert.Equal(new[] { "1–2", "3, 8", "9" }, layout.SplitIntoParts([8, 0, 1, 2, 7], 2));
+        Assert.Equal("3, 8", layout.Nodes[7].Part);
+        Assert.Empty(layout.SplitIntoParts([0, 1], 0));
+        Assert.Equal("1–2", layout.Nodes[0].Part);
+    }
+
     // ---- Spreading an area over segments -----------------------------------------------------------------------
 
     [Fact]

@@ -126,7 +126,7 @@
                       <StackPanel Spacing="2" VerticalAlignment="Center">
                         <TextBlock Classes="h2" Text="Arrange segments" />
                         <TextBlock Classes="caption" TextWrapping="Wrap"
-                                   Text="Click a tile: that segment lights up white on your light. Drag it to where it really is, or onto another tile to swap the two. Double-click picks a whole part; Ctrl+click or a box picks several; arrow keys nudge." />
+                                   Text="Click a tile: that segment lights up white on your light. Drag it to where it really is, or onto another tile to swap the two. Double-click picks a whole part; Ctrl+click or a box picks several; arrow keys nudge; ‹ and › pick the block before or after." />
                       </StackPanel>
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0" VerticalAlignment="Center">
                         <Button Padding="9,4" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
@@ -138,8 +138,8 @@
                     </Grid>
 
                     <!-- Picking: buttons, segment numbers, and the light's parts -->
-                    <StackPanel Spacing="6" IsVisible="{Binding IsNotPlacing}">
-                      <Grid ColumnDefinitions="Auto,*,Auto">
+                    <StackPanel Spacing="6" IsVisible="{Binding IsArrangeIdle}">
+                      <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                           <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
                           <Button Padding="9,4" Content="None" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
@@ -149,6 +149,12 @@
                                  PlaceholderText="Segment numbers, e.g. 1-6, 9" AutomationProperties.Name="Segment numbers" />
                         <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
                                 ToolTip.Tip="Pick the segments typed on the left (Enter)" />
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" Margin="6,0,0,0" IsEnabled="{Binding HasSelectedSegments}">
+                          <Button Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}"
+                                  ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
+                          <Button Padding="10,4" Content="›" Command="{Binding PickNextCommand}"
+                                  ToolTip.Tip="Pick as many segments again, just after these: work through a long light a block at a time" AutomationProperties.Name="Next segments" />
+                        </StackPanel>
                       </Grid>
                       <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
                       <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}">
@@ -188,6 +194,23 @@
                       </StackPanel>
                     </Border>
 
+                    <!-- Drawing a line: the picked segments are spread evenly along it -->
+                    <Border Classes="notice" IsVisible="{Binding IsDrawingPath}">
+                      <StackPanel Spacing="8">
+                        <TextBlock Text="{Binding PathPrompt}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap"
+                                   Text="The segments are spread evenly along the line in number order, as the dashed tiles show. Enter lays them along it, Backspace takes back the last corner, Esc stops without changing anything." />
+                        <!-- Not focusable, so the keyboard stays with the canvas. -->
+                        <WrapPanel>
+                          <Button Margin="0,0,6,0" Classes="accent" Focusable="False" Content="Lay them along the line" IsEnabled="{Binding CanFinishPath}"
+                                  Command="{Binding FinishPathCommand}" />
+                          <Button Margin="0,0,6,0" Focusable="False" Content="Take back a corner" IsEnabled="{Binding CanRemovePathPoint}"
+                                  Command="{Binding RemovePathPointCommand}" />
+                          <Button Focusable="False" Content="Cancel" Command="{Binding CancelPathCommand}" />
+                        </WrapPanel>
+                      </StackPanel>
+                    </Border>
+
                     <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="8">
                       <c:DeviceShapeView x:Name="ArrangeView"
                                          Height="420"
@@ -202,11 +225,29 @@
                                          GridRows="{Binding ArrangeGridRows}"
                                          SnapToGrid="{Binding SnapToGrid}"
                                          GroupIds="{Binding SegmentGroupIds}"
-                                         IsPlacing="{Binding IsPlacing}"
+                                         IsPlacing="{Binding IsPickingPoints}"
                                          PlacementGhost="{Binding PlacementGhost}"
-                                         CanvasClickedCommand="{Binding PlaceAtCommand}"
+                                         PathDraft="{Binding PathDraft}"
+                                         Zoom="{Binding ArrangeZoom, Mode=TwoWay}"
+                                         ViewCenter="{Binding ArrangeViewCenter, Mode=TwoWay}"
+                                         CanvasClickedCommand="{Binding CanvasClickCommand}"
                                          NodesMovedCommand="{Binding MoveNodesCommand}" />
                     </Border>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Classes="caption" TextWrapping="Wrap" VerticalAlignment="Center"
+                                 Text="Ctrl+wheel zooms; zoomed in, the wheel scrolls and the middle button drags." />
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" Margin="12,0,0,0" VerticalAlignment="Center">
+                        <Button Padding="10,4" Content="−" Command="{Binding ZoomOutCommand}" IsEnabled="{Binding IsZoomedIn}"
+                                ToolTip.Tip="Zoom out (Ctrl+−)" AutomationProperties.Name="Zoom out" />
+                        <TextBlock VerticalAlignment="Center" MinWidth="44" TextAlignment="Center" Text="{Binding ZoomText}" />
+                        <Button Padding="10,4" Content="+" Command="{Binding ZoomInCommand}"
+                                ToolTip.Tip="Zoom in (Ctrl++)" AutomationProperties.Name="Zoom in" />
+                        <Button Padding="9,4" Content="Picked" Command="{Binding ZoomToPickedCommand}" IsEnabled="{Binding HasSelectedSegments}"
+                                ToolTip.Tip="Zoom in on the picked segments" />
+                        <Button Padding="9,4" Content="Whole light" Command="{Binding ZoomToFitCommand}" IsEnabled="{Binding IsZoomedIn}"
+                                ToolTip.Tip="Show all of it again (Ctrl+0)" />
+                      </StackPanel>
+                    </Grid>
                     <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding ArrangeStatus}" IsVisible="{Binding HasArrangeStatus}" />
                     <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding GroupStatus}" IsVisible="{Binding HasGroupStatus}" />
                   </StackPanel>
@@ -329,7 +370,7 @@
                 <TextBlock Classes="muted" TextWrapping="Wrap"
                            Text="Place every segment where it is on the real light: front, back, underneath, anywhere. Selected tiles light up white on your light and the rest of it goes dark, so you can see which one you are holding." />
 
-                <StackPanel Spacing="6" IsEnabled="{Binding IsNotPlacing}">
+                <StackPanel Spacing="6" IsEnabled="{Binding IsArrangeIdle}">
                   <TextBlock Classes="label" Text="Find them one by one" />
                   <Button Classes="accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                           Content="Place by lighting…" Command="{Binding StartPlacingCommand}"
@@ -338,10 +379,19 @@
                              Text="Lights each segment in turn (the selected ones, or all from the selected one on); click where you see it." />
                 </StackPanel>
 
+                <StackPanel Spacing="6" IsEnabled="{Binding IsArrangeIdle}">
+                  <TextBlock Classes="label" Text="Many segments in a row" />
+                  <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                          Content="Draw where they run…" Command="{Binding StartPathCommand}"
+                          ToolTip.Tip="Click where the first segment is, each corner, and double-click where the last one is" />
+                  <TextBlock Classes="caption" TextWrapping="Wrap"
+                             Text="For a strip round a TV, a desk or a room: click where the first picked segment is (it lights up), each corner where the strip turns, then double-click at the last one. They are spread evenly along the line. With none picked, all of them." />
+                </StackPanel>
+
                 <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding !HasSelectedSegments}"
                            Text="Pick tiles first (click, Ctrl+click, drag a box, or type their numbers); these tools work on the picked ones." />
 
-                <StackPanel Spacing="4" IsEnabled="{Binding IsNotPlacing}">
+                <StackPanel Spacing="4" IsEnabled="{Binding IsArrangeIdle}">
                   <TextBlock Classes="label" Text="Put the selected segments in number order" />
                   <WrapPanel IsEnabled="{Binding HasSeveralSelected}">
                     <Button Margin="0,0,6,6" Padding="9,4" Content="Row →" Command="{Binding ArrangeInLineCommand}" CommandParameter="LeftToRight"
@@ -355,7 +405,7 @@
                   </WrapPanel>
                 </StackPanel>
 
-                <StackPanel Spacing="4" IsEnabled="{Binding IsNotPlacing}">
+                <StackPanel Spacing="4" IsEnabled="{Binding IsArrangeIdle}">
                   <TextBlock Classes="label" Text="Shape the selection" />
                   <WrapPanel IsEnabled="{Binding HasSelectedSegments}">
                     <Button Margin="0,0,6,6" Padding="9,4" Content="Mirror ↔" Command="{Binding MirrorSelectionCommand}" CommandParameter="Horizontal"
@@ -373,7 +423,7 @@
                   </WrapPanel>
                 </StackPanel>
 
-                <StackPanel Spacing="4" IsEnabled="{Binding IsNotPlacing}">
+                <StackPanel Spacing="4" IsEnabled="{Binding IsArrangeIdle}">
                   <TextBlock Classes="label" Text="Grid" />
                   <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                     <CheckBox Content="Snap to grid" IsChecked="{Binding SnapToGrid}" VerticalAlignment="Center"
@@ -388,7 +438,7 @@
                           ToolTip.Tip="Give each selected segment (or every segment, with none selected) its own cell, nearest where it is" />
                 </StackPanel>
 
-                <StackPanel Spacing="4" IsEnabled="{Binding IsNotPlacing}">
+                <StackPanel Spacing="4" IsEnabled="{Binding IsArrangeIdle}">
                   <TextBlock Classes="label" Text="Merge and name" />
                   <WrapPanel>
                     <Button Margin="0,0,6,6" Padding="9,4" Content="Merge" IsEnabled="{Binding CanMergeSelection}"
@@ -402,11 +452,18 @@
                     <Button Grid.Column="2" Content="Name part" Command="{Binding NamePartCommand}"
                             ToolTip.Tip="Named parts get their own button for picking them together" />
                   </Grid>
+                  <Grid ColumnDefinitions="Auto,8,*,8,Auto">
+                    <TextBlock VerticalAlignment="Center" Text="Parts of" />
+                    <NumericUpDown Grid.Column="2" Value="{Binding PartSize}" Minimum="1" Maximum="255" Increment="1" FormatString="0"
+                                   AutomationProperties.Name="Segments per part" />
+                    <Button Grid.Column="4" Content="Make parts" Command="{Binding MakePartsCommand}"
+                            ToolTip.Tip="Split the picked segments (or all of them) into parts of this many, in number order: each part gets a button, and a double-click picks the part of the tile clicked" />
+                  </Grid>
                 </StackPanel>
 
                 <CheckBox Content="Light the selected segments on my light" IsChecked="{Binding ShowSelectionOnLight}" />
                 <Button Classes="link" Content="Back to the model's shape" IsVisible="{Binding HasCustomArrangement}"
-                        IsEnabled="{Binding IsNotPlacing}" Command="{Binding ResetArrangementCommand}"
+                        IsEnabled="{Binding IsArrangeIdle}" Command="{Binding ResetArrangementCommand}"
                         ToolTip.Tip="Forget the hand-made arrangement and draw the light in its model's shape again (Undo brings it back)" />
                 <Button Classes="accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                         Content="Done arranging" Command="{Binding FinishArrangeCommand}" />
@@ -510,11 +567,15 @@
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
                 </WrapPanel>
-                <Grid ColumnDefinitions="*,6,Auto">
+                <Grid ColumnDefinitions="*,6,Auto,4,Auto,4,Auto">
                   <TextBox Classes="segmentRange" Text="{Binding SegmentRangeText}" PlaceholderText="Segment numbers, e.g. 1-6, 9"
                            AutomationProperties.Name="Segment numbers" />
                   <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
                           ToolTip.Tip="Pick the segments typed on the left (Enter)" />
+                  <Button Grid.Column="4" Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}" IsEnabled="{Binding HasSelectedSegments}"
+                          ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
+                  <Button Grid.Column="6" Padding="10,4" Content="›" Command="{Binding PickNextCommand}" IsEnabled="{Binding HasSelectedSegments}"
+                          ToolTip.Tip="Pick as many segments again, just after these: give a long light its areas a block at a time" AutomationProperties.Name="Next segments" />
                 </Grid>
                 <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
               </StackPanel>

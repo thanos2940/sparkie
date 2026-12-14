@@ -77,6 +77,17 @@ public partial class LayoutPage : UserControl
             return layout.SelectRangeCommand;
         }
 
+        if (layout.IsDrawingPath)
+        {
+            return e.Key switch
+            {
+                Key.Enter => layout.FinishPathCommand,
+                Key.Back => layout.RemovePathPointCommand,
+                Key.Escape => layout.CancelPathCommand,
+                _ => null,
+            };
+        }
+
         return !layout.IsPlacing ? null : e.Key switch
         {
             Key.Enter => layout.AcceptPlacementGuessCommand,
@@ -88,9 +99,10 @@ public partial class LayoutPage : UserControl
 
     private void OnLayoutPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(LayoutPageViewModel.IsPlacing) && _layout is { IsPlacing: true })
+        if (e.PropertyName == nameof(LayoutPageViewModel.IsPickingPoints) && _layout is { IsPickingPoints: true })
         {
-            // Placing is driven from the arrange canvas, and its keys (Enter, Backspace, Esc) reach the page through it.
+            // Placing and drawing a line are driven from the arrange canvas, and their keys (Enter, Backspace, Esc)
+            // reach the page through it.
             Dispatcher.UIThread.Post(() => this.GetVisualDescendants()
                 .OfType<DeviceShapeView>()
                 .FirstOrDefault(view => view.Name == "ArrangeView")?

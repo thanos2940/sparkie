@@ -167,7 +167,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 _lastEdgePreset = null;
                 _walkPlayed = false;
                 StopPlacing();
+                StopDrawingPath(restoreSelection: false);
                 IsArrangeMode = false;
+                ZoomToFit();
                 ShowAreaDetails = false;
                 ArrangeStatus = string.Empty;
                 OnPropertyChanged(nameof(HasCustomArrangement));
@@ -251,8 +253,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 _lastEdgePreset = null;
 
                 // Picking other segments starts another edit, so sliders and nudges after it are an undo step of their
-                // own. While placing, the page picks each segment itself and the whole placing stays one step.
-                if (!IsPlacing)
+                // own. While placing or drawing a line, the page picks segments itself (to light them) and the whole
+                // placing stays one step.
+                if (!IsPickingPoints)
                 {
                     BreakUndoStep();
                 }

@@ -16,7 +16,18 @@ public sealed record NodeMove(IReadOnlyList<int> Nodes, double Dx, double Dy)
 }
 
 /// <summary>A point clicked on a <see cref="DeviceShapeView"/>'s canvas, in canvas units (0..1).</summary>
-public sealed record CanvasPoint(double X, double Y);
+public sealed record CanvasPoint(double X, double Y)
+{
+    /// <summary>1 for a click; 2 when it was the second click of a double-click.</summary>
+    public int Clicks { get; init; } = 1;
+}
+
+/// <summary>
+/// A line being drawn on the arrange canvas for segments <paramref name="First"/> to <paramref name="Last"/> (numbers
+/// as shown, <paramref name="Count"/> of them) to be spread along: the corners clicked so far, in canvas units, and
+/// how thick their tiles will be (in canvas heights). See <see cref="CustomSegmentLayout.SpreadAlongPath"/>.
+/// </summary>
+public sealed record PathDraft(IReadOnlyList<CanvasPoint> Points, int Count, double Thickness, int First, int Last);
 
 /// <summary>
 /// Screen areas moved or resized on a <see cref="ScreenPreview"/>: every listed segment's area is mapped from

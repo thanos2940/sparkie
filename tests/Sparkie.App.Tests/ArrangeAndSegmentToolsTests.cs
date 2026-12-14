@@ -892,6 +892,342 @@ public sealed class ArrangeAndSegmentToolsTests
         AssertNoBindingErrors(ui);
     }
 
+    // ---- Lights with many segments ----------------------------------------------------------------------------
+
+    [AvaloniaFact]
+    public async Task A_light_with_a_hundred_segments_can_be_zoomed_into_and_scrolled_round()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100));
+        var (layout, _, view) = await ArrangeAsync(ui);
+        Assert.Equal(1.0, layout.ArrangeZoom);
+        Assert.Equal("100%", layout.ZoomText);
+        Assert.False(layout.IsZoomedIn);
+        var whole = view.GetNodeRenderRect(9)!.Value;
+
+        // Zooming to the picked segments makes them big enough to see and hit.
+        layout.SelectedSegments = [.. Enumerable.Range(5, 10)];
+        layout.ZoomToPickedCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsZoomedIn);
+        Assert.Equal(layout.ArrangeZoom, view.Zoom, 9);
+        var zoomed = view.GetNodeRenderRect(9)!.Value;
+        Assert.Equal(whole.Height * layout.ArrangeZoom, zoomed.Height, 6);
+        Assert.True(new Rect(view.Bounds.Size).Contains(zoomed), "The picked tiles aren't in view.");
+        ui.Screenshot("layout-arrange-many-zoomed");
+
+        // Clicking a tile still picks it.
+        Click(ui.Window, view, view.GetNodeRenderRect(12)!.Value.Center);
+        Assert.Equal([12], layout.SelectedSegments);
+
+        // Zoomed in, the wheel scrolls the drawing (Shift+wheel sideways) and the middle button drags it.
+        Point OnWindow(Point p) => view.TranslatePoint(p, ui.Window)!.Value;
+        var before = view.GetNodeRenderRect(12)!.Value;
+        ui.Window.MouseWheel(OnWindow(before.Center), new Vector(0, -1));
+        UiHarness.Pump();
+        var after = view.GetNodeRenderRect(12)!.Value;
+        Assert.True(after.Y < before.Y, "The wheel didn't scroll the drawing.");
+        Assert.Equal(before.X, after.X, 6);
+        before = after;
+        ui.Window.MouseWheel(OnWindow(before.Center), new Vector(0, -1), RawInputModifiers.Shift);
+        UiHarness.Pump();
+        after = view.GetNodeRenderRect(12)!.Value;
+        Assert.True(after.X < before.X, "Shift+wheel didn't scroll the drawing sideways.");
+        Assert.Equal(before.Y, after.Y, 6);
+        before = after;
+        var grab = OnWindow(before.Center);
+        ui.Window.MouseDown(grab, MouseButton.Middle);
+        ui.Window.MouseMove(grab + new Point(0, 30));
+        ui.Window.MouseUp(grab + new Point(0, 30), MouseButton.Middle);
+        UiHarness.Pump();
+        Assert.Equal(before.Y + 30, view.GetNodeRenderRect(12)!.Value.Y, 6);
+        Assert.Equal([12], layout.SelectedSegments);
+
+        // Ctrl+wheel zooms about the pointer: the tile under it stays under it.
+        layout.ZoomToFitCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal("100%", layout.ZoomText);
+        var tile = view.GetNodeRenderRect(85)!.Value;
+        ui.Window.MouseWheel(OnWindow(tile.Center), new Vector(0, 3), RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.Equal(Math.Pow(1.25, 3), layout.ArrangeZoom, 6);
+        Assert.Equal("195%", layout.ZoomText);
+        Assert.True(view.GetNodeRenderRect(85)!.Value.Contains(tile.Center), "The tile under the pointer moved away.");
+
+        // The buttons and Ctrl with + and 0 zoom too, never out past the whole light.
+        layout.ZoomOutCommand.Execute(null);
+        layout.ZoomOutCommand.Execute(null);
+        Assert.Equal(1.0, layout.ArrangeZoom);
+        Assert.False(layout.IsZoomedIn);
+        layout.ZoomInCommand.Execute(null);
+        Assert.Equal("150%", layout.ZoomText);
+        view.Focus();
+        ui.Window.KeyPress(Key.OemPlus, RawInputModifiers.Control, PhysicalKey.Equal, null);
+        UiHarness.Pump();
+        Assert.Equal(2.25, layout.ArrangeZoom, 6);
+        ui.Window.KeyPress(Key.D0, RawInputModifiers.Control, PhysicalKey.Digit0, null);
+        UiHarness.Pump();
+        Assert.Equal(1.0, layout.ArrangeZoom);
+
+        // Leaving arrange mode shows the whole light again.
+        layout.ZoomInCommand.Execute(null);
+        layout.FinishArrangeCommand.Execute(null);
+        Assert.Equal(1.0, layout.ArrangeZoom);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Tiles_too_small_for_their_number_are_numbered_every_few_segments_and_under_the_pointer()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100));
+        var (layout, _, view) = await ArrangeAsync(ui);
+        bool Small(int i) => view.GetNodeRenderRect(i) is { } r && (r.Width < 14 || r.Height < 12);
+        var small = Enumerable.Range(0, 100).Where(Small).ToList();
+        Assert.Contains(40, small);
+
+        // Not every small tile gets its number, but every few do, and the first and last of each part.
+        var tags = view.NumberTags.ToList();
+        Assert.NotEmpty(tags);
+        Assert.All(tags, i => Assert.Contains(i, small));
+        Assert.True(tags.Count < small.Count / 2, $"{tags.Count} of {small.Count} small tiles were numbered.");
+        Assert.Contains(25, tags);
+        Assert.Contains(74, tags);
+        ui.Screenshot("layout-arrange-many-numbers");
+
+        // The tile under the pointer always shows its number.
+        var hovered = Enumerable.Range(30, 40).First(i => !tags.Contains(i));
+        ui.Window.MouseMove(view.TranslatePoint(view.GetNodeRenderRect(hovered)!.Value.Center, ui.Window)!.Value);
+        UiHarness.Pump();
+        Assert.Contains(hovered, view.NumberTags);
+
+        // So do a few picked ones.
+        var untagged = Enumerable.Range(34, 36).Where(i => !view.NumberTags.Contains(i)).ToList();
+        int[] few = [untagged[0], untagged[untagged.Count / 2], untagged[^1]];
+        layout.SelectedSegments = few;
+        UiHarness.Pump();
+        Assert.All(few, i => Assert.Contains(i, view.NumberTags));
+
+        // Zoomed in on, tiles get room for their own numbers.
+        layout.SelectedSegments = [40, 41, 42];
+        layout.ZoomToPickedCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsZoomedIn);
+        Assert.False(Small(41));
+        Assert.DoesNotContain(41, view.NumberTags);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task A_run_of_segments_is_laid_along_a_line_drawn_on_the_grid_in_number_order_as_one_undo_step()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100));
+        var (layout, strip, view) = await ArrangeAsync(ui);
+        var v2h = layout.VisualToHardware;
+        var start = Bounds(strip);
+        int[] top = [.. Enumerable.Range(25, 50)];
+        void ClickAt(double x, double y) => Click(ui.Window, view, view.GetCanvasPoint(x, y)!.Value);
+        void Press(Key key, PhysicalKey physical)
+        {
+            ui.Window.KeyPress(key, RawInputModifiers.None, physical, null);
+            UiHarness.Pump();
+        }
+
+        // Drawing a line starts at the first picked segment, lit on the light to show where to click.
+        layout.SelectPartCommand.Execute("Top");
+        Assert.Equal(top, layout.SelectedSegments);
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsDrawingPath);
+        Assert.False(layout.IsArrangeIdle);
+        Assert.True(view.IsPlacing);
+        Assert.True(view.IsFocused);
+        Assert.False(layout.CanUndo);
+        Assert.False(layout.CanFinishPath);
+        Assert.Equal("Segment 26 is lit white on your light: click where it is.", layout.PathPrompt);
+        Assert.Equal([25], layout.SelectedSegments);
+        Assert.True(await WaitForFrameAsync(ui, f => OnlyWhite(f, 100, v2h[25])), "Segment 26 wasn't lit.");
+        Assert.Contains("Lay them along the line", ui.VisibleTexts());
+
+        // Clicks snap to the middle of a grid cell; after the first, the last segment lights up.
+        var grid = strip.Model.CustomLayout!.Grid;
+        ClickAt(0.2, 0.62);
+        Assert.Equal([74], layout.SelectedSegments);
+        Assert.StartsWith("Segment 75 is lit now", layout.PathPrompt);
+        Assert.True(await WaitForFrameAsync(ui, f => OnlyWhite(f, 100, v2h[74])), "Segment 75 wasn't lit.");
+        var first = grid.SnapPoint(0.2, 0.62);
+        Assert.Equal(new CanvasPoint(first.X, first.Y), layout.PathDraft!.Points.Single());
+
+        // Backspace takes the corner back; Esc stops without changing anything and gives the picked segments back.
+        Press(Key.Back, PhysicalKey.Backspace);
+        Assert.Empty(layout.PathDraft!.Points);
+        Assert.Equal([25], layout.SelectedSegments);
+        Press(Key.Escape, PhysicalKey.Escape);
+        Assert.False(layout.IsDrawingPath);
+        Assert.Null(layout.PathDraft);
+        Assert.Equal(top, layout.SelectedSegments);
+        Assert.Equal(start, Bounds(strip));
+
+        // Down from the first, round a corner and along to a double-click on the last: the run is laid along it.
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        ClickAt(0.2, 0.62);
+        ClickAt(0.2, 0.88);
+        Assert.True(layout.CanFinishPath);
+        ui.Window.MouseMove(view.TranslatePoint(view.GetCanvasPoint(0.8, 0.88)!.Value, ui.Window)!.Value);
+        UiHarness.Pump();
+        ui.Screenshot("layout-arrange-many-line");
+        ClickAt(0.8, 0.88);
+        ClickAt(0.8, 0.88);
+        Assert.False(layout.IsDrawingPath);
+        Assert.True(layout.IsArrangeIdle);
+        Assert.Equal("Segments 26–75 run along the line now.", layout.ArrangeStatus);
+        Assert.Equal(top, layout.SelectedSegments);
+
+        // In number order and evenly spaced along the line (measured with the canvas's width as wide as it looks).
+        var aspect = layout.DeviceLayout!.AspectRatio;
+        var corner = grid.SnapPoint(0.2, 0.88);
+        var last = grid.SnapPoint(0.8, 0.88);
+        var length = (corner.Y - first.Y) + ((last.X - corner.X) * aspect);
+        var laid = Bounds(strip);
+        for (var k = 0; k < top.Length; k++)
+        {
+            var (x, y) = (laid[top[k]].X + (laid[top[k]].W * 0.5), laid[top[k]].Y + (laid[top[k]].H * 0.5));
+            var along = Math.Abs(x - first.X) < 1e-9 && y <= corner.Y + 1e-9
+                ? y - first.Y
+                : (corner.Y - first.Y) + ((x - corner.X) * aspect);
+            Assert.True(Math.Abs(x - first.X) < 1e-9 || Math.Abs(y - corner.Y) < 1e-9, $"Segment {top[k] + 1} is off the line.");
+            Assert.Equal(k * length / (top.Length - 1), along, 6);
+        }
+
+        Assert.All(Enumerable.Range(0, 100).Except(top), i => Assert.Equal(start[i], laid[i]));
+        ui.Screenshot("layout-arrange-many-line-laid");
+
+        // The whole line is one step to undo.
+        Assert.True(layout.CanUndo);
+        layout.UndoCommand.Execute(null);
+        Assert.Equal(start, Bounds(strip));
+        layout.RedoCommand.Execute(null);
+        Assert.Equal(laid, Bounds(strip));
+
+        // With nothing picked the line is for every segment, and Enter lays them along it.
+        layout.SelectedSegments = [];
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal("Segment 1 is lit white on your light: click where it is.", layout.PathPrompt);
+        ClickAt(0.05, 0.52);
+        Assert.StartsWith("Segment 100 is lit now", layout.PathPrompt);
+        ClickAt(0.95, 0.52);
+        Press(Key.Enter, PhysicalKey.Enter);
+        Assert.False(layout.IsDrawingPath);
+        Assert.Equal("Segments 1–100 run along the line now.", layout.ArrangeStatus);
+        laid = Bounds(strip);
+        Assert.All(laid, b => Assert.Equal(laid[0].Y, b.Y, 9));
+        Assert.All(Enumerable.Range(1, 99), i => Assert.True(laid[i].X > laid[i - 1].X, $"Segment {i + 1} is out of order."));
+
+        // A line needs two segments or more to lay along it.
+        layout.SelectedSegments = [3];
+        layout.StartPathCommand.Execute(null);
+        Assert.False(layout.IsDrawingPath);
+        Assert.Equal("Pick two or more segments (or none, for all of them) to lay along a line.", layout.ArrangeStatus);
+
+        // Leaving arrange mode stops a line being drawn.
+        layout.SelectedSegments = [];
+        layout.StartPathCommand.Execute(null);
+        Assert.True(layout.IsDrawingPath);
+        layout.FinishArrangeCommand.Execute(null);
+        Assert.False(layout.IsDrawingPath);
+        Assert.False(layout.IsPickingPoints);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task A_long_light_is_picked_a_block_at_a_time_and_split_into_parts_named_by_their_numbers()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100));
+        var (layout, strip, _) = await ArrangeAsync(ui);
+        static int[] Block(int from, int count) => [.. Enumerable.Range(from, count)];
+
+        // ‹ and › pick as many segments again just before or after the picked ones.
+        layout.SelectedSegments = Block(0, 10);
+        layout.PickNextCommand.Execute(null);
+        Assert.Equal(Block(10, 10), layout.SelectedSegments);
+        var next = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "›"));
+        Click(ui.Window, next, new Point(next.Bounds.Width / 2, next.Bounds.Height / 2));
+        Assert.Equal(Block(20, 10), layout.SelectedSegments);
+        layout.PickPreviousCommand.Execute(null);
+        Assert.Equal(Block(10, 10), layout.SelectedSegments);
+
+        // At the end of the light, what is left is picked, and past it nothing changes.
+        layout.SelectedSegments = Block(90, 7);
+        layout.PickNextCommand.Execute(null);
+        Assert.Equal(Block(97, 3), layout.SelectedSegments);
+        layout.PickNextCommand.Execute(null);
+        Assert.Equal(Block(97, 3), layout.SelectedSegments);
+
+        // Parts of 10: each gets a button named by its numbers, and picks its segments.
+        layout.SelectedSegments = [];
+        layout.PartSize = 10;
+        layout.MakePartsCommand.Execute(null);
+        Assert.Equal("Made 10 parts of up to 10 segments. Pick one with its button, or double-click any of its tiles.", layout.ArrangeStatus);
+        string[] names = [.. Enumerable.Range(0, 10).Select(p => $"{(p * 10) + 1}–{(p * 10) + 10}")];
+        Assert.Equal(names, layout.PartHeaders);
+        UiHarness.Pump();
+        Assert.Contains("41–50", ui.VisibleTexts());
+        layout.SelectPartCommand.Execute("41–50");
+        Assert.Equal(Block(40, 10), layout.SelectedSegments);
+        ui.Screenshot("layout-arrange-many-parts");
+
+        // The picked segments alone can be made one part, and splitting is one step to undo.
+        layout.SelectedSegments = Block(0, 25);
+        layout.PartSize = 25;
+        layout.MakePartsCommand.Execute(null);
+        Assert.Equal("Segments 1–25 are one part now.", layout.ArrangeStatus);
+        Assert.Equal("1–25", layout.PartHeaders[0]);
+        layout.UndoCommand.Execute(null);
+        Assert.Equal(names, layout.PartHeaders);
+        Assert.Equal(100, strip.Model.CustomLayout!.Nodes.Count);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Tidying_a_dense_strip_makes_the_grid_finer_so_the_strip_stays_in_one_line()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100, topOnly: true));
+        var (layout, strip, view) = await ArrangeAsync(ui);
+        var rows = layout.ArrangeGridRows;
+
+        // A hundred segments laid along a line across the grid sit closer together than its cells.
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        Click(ui.Window, view, view.GetCanvasPoint(0.05, 0.12)!.Value);
+        Click(ui.Window, view, view.GetCanvasPoint(0.95, 0.12)!.Value);
+        ui.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        UiHarness.Pump();
+        Assert.False(layout.IsDrawingPath);
+        layout.SelectedSegments = [];
+
+        // Tidying them onto the grid makes it finer to fit them, so they stay in line.
+        layout.TidyToGridCommand.Execute(null);
+        UiHarness.Pump();
+        var grid = strip.Model.CustomLayout!.Grid;
+        Assert.True(grid.Rows > rows, $"The grid stayed {grid.Columns} × {grid.Rows}.");
+        Assert.Equal($"Every segment sits in a grid cell of its own now. The grid got finer ({grid.Columns} × {grid.Rows}) to keep them in line.", layout.ArrangeStatus);
+        Assert.Equal(grid.Rows, layout.ArrangeGridRows);
+        Assert.Equal(grid.Rows, view.GridRows);
+
+        // Still one line, in number order, each in a cell of its own.
+        var tidied = Bounds(strip);
+        Assert.All(tidied, b => Assert.Equal(tidied[0].Y, b.Y, 9));
+        Assert.All(Enumerable.Range(1, 99), i => Assert.True(tidied[i].X > tidied[i - 1].X, $"Segment {i + 1} is out of order."));
+        Assert.Equal(100, tidied.Select(b => grid.CellAt(b.X + (b.W * 0.5), b.Y + (b.H * 0.5))).Distinct().Count());
+        ui.Screenshot("layout-arrange-many-tidy");
+
+        // Undo takes the finer grid back with the tidying.
+        layout.UndoCommand.Execute(null);
+        Assert.Equal(rows, layout.ArrangeGridRows);
+        Assert.Equal(rows, strip.Model.CustomLayout!.Grid.Rows);
+        AssertNoBindingErrors(ui);
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------
 
     private static AppConfig BarsConfig()
@@ -925,6 +1261,52 @@ public sealed class ArrangeAndSegmentToolsTests
             Capture = { Backend = CaptureBackendKind.TestEdges },
             Devices = [bars, bulb],
         };
+    }
+
+    /// <summary>
+    /// A strip with <paramref name="count"/> segments up the left of the screen, across the top and down the right
+    /// (or all across the top).
+    /// </summary>
+    private static AppConfig StripConfig(int count, bool topOnly = false)
+    {
+        var side = count / 4;
+        var strip = new DeviceConfig
+        {
+            Name = "Long strip",
+            Sku = "H619A",
+            Transport = TransportKind.Lan,
+            Address = "LAN",
+            SegmentCount = count,
+            RazerStartDelayMs = 0,
+            Runs = topOnly
+                ? [new SegmentRun { Start = 0, Count = count, Edge = EdgePreset.Top }]
+                :
+                [
+                    new SegmentRun { Start = 0, Count = side, Edge = EdgePreset.Left, Reverse = true },
+                    new SegmentRun { Start = side, Count = count - (2 * side), Edge = EdgePreset.Top },
+                    new SegmentRun { Start = count - side, Count = side, Edge = EdgePreset.Right },
+                ],
+        };
+        return new AppConfig
+        {
+            Capture = { Backend = CaptureBackendKind.TestEdges },
+            Devices = [strip],
+        };
+    }
+
+    /// <summary>Opens the Layout page with the first light arranged by hand.</summary>
+    private static async Task<(LayoutPageViewModel Layout, DeviceViewModel Device, DeviceShapeView View)> ArrangeAsync(UiHarness ui)
+    {
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var device = ui.Main.Devices[0];
+        layout.SelectedDevice = device;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        view.BringIntoView();
+        UiHarness.Pump();
+        return (layout, device, view);
     }
 
     private static bool OnlyWhite(Rgb[] frame, int length, params int[] lit) =>

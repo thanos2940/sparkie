@@ -17,7 +17,7 @@ namespace Sparkie.App.Controls;
 /// Renders each segment in its canonical physical geometry with live colours, index/assignment badges,
 /// selection highlights, and pointer click / Ctrl+Click / Shift+Click / swipe-marquee selection.
 /// </summary>
-public sealed class DeviceShapeView : Control, ICustomHitTest
+public sealed partial class DeviceShapeView : Control, ICustomHitTest
 {
     public static readonly StyledProperty<DevicePhysicalLayout?> LayoutProperty =
         AvaloniaProperty.Register<DeviceShapeView, DevicePhysicalLayout?>(nameof(Layout));
@@ -158,6 +158,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     private HashSet<int> _preDragSelection = [];
     private bool _isMovingNodes;
     private bool _selectedOnPress;
+    private int _pressClicks = 1;
     private (Rect Canvas, int Columns, int Rows, Geometry? Lines) _gridLines;
 
     static DeviceShapeView()
@@ -179,7 +180,10 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             GroupIdsProperty,
             UnplacedSegmentsProperty,
             IsPlacingProperty,
-            PlacementGhostProperty);
+            PlacementGhostProperty,
+            ZoomProperty,
+            ViewCenterProperty,
+            PathDraftProperty);
         AffectsMeasure<DeviceShapeView>(LayoutProperty, CompactProperty);
     }
 
@@ -339,7 +343,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         }
 
         var canvas = ComputeCanvasRect(Bounds.Size, layout.AspectRatio);
-        if (canvas.Width <= 0 || canvas.Height <= 0)
+        if (canvas.Width <= 0 || canvas.Height <= 0 || (IsZoomed && !Viewport(layout).Inflate(2).Contains(point)))
         {
             return null;
         }
@@ -424,7 +428,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (!Interactive || Layout is null)
+        if (!Interactive || Layout is null || TryStartPan(e))
         {
             return;
         }
@@ -468,7 +472,8 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         _selectedOnPress = false;
         if (IsPlacing)
         {
-            // Placing by lighting: the click says where the lit segment is (handled on release).
+            // Placing by lighting or drawing a line: the click says where (handled on release).
+            _pressClicks = Math.Max(1, e.ClickCount);
             e.Pointer.Capture(this);
             e.Handled = true;
             return;
@@ -503,12 +508,22 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_isPointerDown || IsCalibrationTargetMode || Layout is null)
+        if (ContinuePan(e) || Layout is null)
         {
             return;
         }
 
         var pos = e.GetPosition(this);
+        if (!_isPointerDown)
+        {
+            UpdateHover(pos);
+            return;
+        }
+
+        if (IsCalibrationTargetMode)
+        {
+            return;
+        }
         var dx = pos.X - _pressPoint.X;
         var dy = pos.Y - _pressPoint.Y;
         if (!_isDragging && ((dx * dx) + (dy * dy)) >= (DragThresholdPx * DragThresholdPx))
@@ -534,6 +549,12 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         {
             _dragCurrent = pos;
             var marquee = NormalizeRect(_pressPoint, _dragCurrent);
+            if (IsZoomed)
+            {
+                // Only what can be seen gets picked.
+                marquee = marquee.Intersect(Viewport(Layout));
+            }
+
             var canvas = ComputeCanvasRect(Bounds.Size, Layout.AspectRatio);
             var next = _pressModifiers.HasFlag(KeyModifiers.Control) ? new HashSet<int>(_preDragSelection) : [];
             foreach (var node in Layout.Nodes)
@@ -554,7 +575,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        if (!_isPointerDown)
+        if (EndPan(e) || !_isPointerDown)
         {
             return;
         }
@@ -577,8 +598,8 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
 
         if (IsPlacing)
         {
-            if (!wasDragging && Layout is not null && CanvasPointAt(Layout, pos) is { } clicked &&
-                CanvasClickedCommand?.CanExecute(clicked) == true)
+            if (!wasDragging && Layout is not null && CanvasPointAt(Layout, pos) is { } at &&
+                at with { Clicks = _pressClicks } is var clicked && CanvasClickedCommand?.CanExecute(clicked) == true)
             {
                 CanvasClickedCommand.Execute(clicked);
             }
@@ -613,6 +634,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        _isPanning = false;
         _isPointerDown = false;
         _isDragging = false;
         _isMovingNodes = false;
@@ -685,7 +707,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     private CanvasPoint? CanvasPointAt(DevicePhysicalLayout layout, Point pos)
     {
         var canvas = ComputeCanvasRect(Bounds.Size, layout.AspectRatio);
-        if (canvas.Width <= 0 || canvas.Height <= 0 || !canvas.Inflate(6).Contains(pos))
+        if (canvas.Width <= 0 || canvas.Height <= 0 || !canvas.Inflate(6).Contains(pos) || !Viewport(layout).Inflate(6).Contains(pos))
         {
             return null;
         }
@@ -718,7 +740,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.Handled || !Interactive || IsCalibrationTargetMode || IsPlacing || Layout is not { Nodes.Count: > 0 } layout)
+        if (e.Handled || HandleZoomKey(e) || !Interactive || IsCalibrationTargetMode || IsPlacing || Layout is not { Nodes.Count: > 0 } layout)
         {
             return;
         }
@@ -848,6 +870,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
 
     public override void Render(DrawingContext context)
     {
+        _numberTags.Clear();
         var bounds = new Rect(Bounds.Size);
         if (bounds.Width < 16 || bounds.Height < 16 || Layout is not { Nodes.Count: > 0 } layout)
         {
@@ -855,6 +878,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         }
 
         var canvas = ComputeCanvasRect(bounds.Size, layout.AspectRatio);
+        using var zoomClip = IsZoomed ? context.PushClip(Viewport(layout).Inflate(3)) : (DrawingContext.PushedState?)null;
         DrawShapeBackdrop(context, layout, canvas);
 
         var selectedSet = SelectedSegments is { Count: > 0 } sel ? new HashSet<int>(sel) : null;
@@ -864,6 +888,11 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         var colors = Colors;
         var count = layout.Nodes.Count;
         var unplaced = UnplacedSegments is { Count: > 0 } missing ? new HashSet<int>(missing) : null;
+        List<(SegmentNode Node, Rect Rect)>? small = null;
+        if (AllowNodeDragging && !Compact && !isCalMode)
+        {
+            DrawPartLines(context, layout, canvas);
+        }
 
         for (var i = 0; i < count; i++)
         {
@@ -906,15 +935,28 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
                 DrawNode(context, node, rect.Inflate(2.5), null, UnplacedPen);
             }
 
-            if (!Compact && ShowLabels && rect.Width >= 14 && rect.Height >= 12)
+            if (!Compact && ShowLabels)
             {
-                DrawNodeLabel(context, node, rect, isCalMode, assignments);
+                if (rect.Width >= 14 && rect.Height >= 12)
+                {
+                    DrawNodeLabel(context, node, rect, isCalMode, assignments);
+                }
+                else if (!isCalMode)
+                {
+                    // Too small for its number: some get a tag once every tile is drawn.
+                    (small ??= []).Add((node, rect));
+                }
             }
         }
 
         if (!isCalMode && GroupIds is { Count: > 0 } groupIds)
         {
             DrawGroups(context, layout, canvas, groupIds);
+        }
+
+        if (small is not null)
+        {
+            DrawNumberTags(context, layout, small, selectedSet);
         }
 
         if (ShowFirstSegmentMarker)
@@ -926,6 +968,11 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         {
             // Where the next segment probably is: Enter puts it there.
             context.DrawRectangle(GhostFillBrush, GhostPen, MapNodeRect(ghost, canvas), 3, 3);
+        }
+
+        if (IsPlacing && PathDraft is { } draft)
+        {
+            DrawPathDraft(context, layout, canvas, draft);
         }
 
         if (_isDragging && _isMovingNodes && selectedSet is not null)
@@ -1108,7 +1155,10 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         }
     }
 
-    /// <summary>The grid's lines for this canvas, built once and redrawn as they are until the canvas or grid changes.</summary>
+    /// <summary>
+    /// The grid's lines for this canvas, built once and redrawn as they are until the canvas or grid changes. Cells
+    /// smaller than a few pixels (a fine grid, zoomed out) get a line every so many cells instead of a grey wash.
+    /// </summary>
     private Geometry GridLines(Rect canvas, int columns, int rows)
     {
         if (_gridLines.Lines is { } cached && _gridLines.Canvas == canvas && _gridLines.Columns == columns && _gridLines.Rows == rows)
@@ -1116,10 +1166,13 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
             return cached;
         }
 
+        const double minSpacing = 5.0;
+        var cell = Math.Min(canvas.Width / columns, canvas.Height / rows);
+        var every = cell >= minSpacing ? 1 : (int)Math.Ceiling(minSpacing / Math.Max(cell, 0.01));
         var geometry = new StreamGeometry();
         using (var ctx = geometry.Open())
         {
-            for (var c = 1; c < columns; c++)
+            for (var c = every; c < columns; c += every)
             {
                 var x = canvas.X + (canvas.Width * c / columns);
                 ctx.BeginFigure(new Point(x, canvas.Y), false);
@@ -1127,7 +1180,7 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
                 ctx.EndFigure(false);
             }
 
-            for (var r = 1; r < rows; r++)
+            for (var r = every; r < rows; r += every)
             {
                 var y = canvas.Y + (canvas.Height * r / rows);
                 ctx.BeginFigure(new Point(canvas.X, y), false);
@@ -1249,22 +1302,6 @@ public sealed class DeviceShapeView : Control, ICustomHitTest
         var origin = new Point(rect.Center.X - (ft.Width * 0.5), rect.Center.Y - (ft.Height * 0.5));
         context.DrawText(_text.Get(text, fontSize, LabelShadowBrush), origin + new Point(1, 1));
         context.DrawText(ft, origin);
-    }
-
-    private Rect ComputeCanvasRect(Size size, double aspectRatio)
-    {
-        var pad = Compact ? 6.0 : 12.0;
-        var ratio = aspectRatio > 0.1 ? aspectRatio : 1.0;
-        var availW = Math.Max(0, size.Width - (2 * pad));
-        var availH = Math.Max(0, size.Height - (2 * pad));
-        if (availW <= 0 || availH <= 0)
-        {
-            return default;
-        }
-
-        var width = Math.Min(availW, availH * ratio);
-        var height = width / ratio;
-        return new Rect((size.Width - width) * 0.5, (size.Height - height) * 0.5, width, height);
     }
 
     private static Rect MapNodeRect(RectN bounds, Rect canvas) => new(
