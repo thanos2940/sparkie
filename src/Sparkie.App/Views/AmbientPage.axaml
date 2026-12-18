@@ -4,6 +4,17 @@
              xmlns:c="using:Sparkie.App.Controls"
              x:Class="Sparkie.App.Views.AmbientPage"
              x:DataType="vm:AmbientPageViewModel">
+  <UserControl.Resources>
+    <LinearGradientBrush x:Key="HueSpectrumBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+      <GradientStop Color="#FF0000" Offset="0.000" />
+      <GradientStop Color="#FFFF00" Offset="0.167" />
+      <GradientStop Color="#00FF00" Offset="0.333" />
+      <GradientStop Color="#00FFFF" Offset="0.500" />
+      <GradientStop Color="#0000FF" Offset="0.667" />
+      <GradientStop Color="#FF00FF" Offset="0.833" />
+      <GradientStop Color="#FF0000" Offset="1.000" />
+    </LinearGradientBrush>
+  </UserControl.Resources>
   <UserControl.Styles>
     <Style Selector="Button.selected">
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
@@ -13,6 +24,73 @@
     <Style Selector="Button.selected:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <Style Selector="TextBox.invalid">
+      <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+    </Style>
+    <Style Selector="TextBox.invalid:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+    </Style>
+    <Style Selector="TextBox.invalid:focus /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+    </Style>
+
+    <Style Selector="Slider.gradient">
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate TargetType="Slider">
+          <Grid Height="28" VerticalAlignment="Center">
+            <Border Height="6" CornerRadius="3" VerticalAlignment="Center"
+                    Background="{TemplateBinding Background}"
+                    IsHitTestVisible="False" />
+            <Track Name="PART_Track"
+                   Orientation="Horizontal"
+                   Minimum="{TemplateBinding Minimum}"
+                   Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}"
+                   IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+              <Track.DecreaseButton>
+                <RepeatButton Name="PART_DecreaseButton" Focusable="False" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton">
+                      <Border Background="Transparent" />
+                    </ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.DecreaseButton>
+              <Track.IncreaseButton>
+                <RepeatButton Name="PART_IncreaseButton" Focusable="False" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton">
+                      <Border Background="Transparent" />
+                    </ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.IncreaseButton>
+              <Track.Thumb>
+                <Thumb Name="thumb" Width="18" Height="18"
+                       Background="{TemplateBinding Foreground}"
+                       BorderBrush="#FFFFFF"
+                       BorderThickness="2.5">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border Width="{TemplateBinding Width}"
+                              Height="{TemplateBinding Height}"
+                              CornerRadius="9"
+                              Background="{TemplateBinding Background}"
+                              BorderBrush="{TemplateBinding BorderBrush}"
+                              BorderThickness="{TemplateBinding BorderThickness}"
+                              BoxShadow="0 1 4 0 #A6000000" />
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
     </Style>
   </UserControl.Styles>
   <ScrollViewer>
@@ -56,11 +134,24 @@
       <Border Classes="card" IsVisible="{Binding IsSolidMode}">
         <StackPanel Spacing="18">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="24">
-            <StackPanel Spacing="8" Width="160">
-              <Border Height="110" CornerRadius="14" Background="{Binding PreviewBrush}"
+            <StackPanel Spacing="6" Width="160">
+              <Border Height="104" CornerRadius="14" Background="{Binding PreviewBrush}"
                       BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" />
-              <TextBox Text="{Binding HexColor}" FontFamily="{StaticResource MonoFont}" HorizontalContentAlignment="Center"
+              <TextBox Name="HexColorInput"
+                       Text="{Binding HexColor}"
+                       Classes.invalid="{Binding IsHexColorInvalid}"
+                       FontFamily="{StaticResource MonoFont}"
+                       HorizontalContentAlignment="Center"
+                       MaxLength="9"
+                       LostFocus="OnHexColorLostFocus"
+                       KeyDown="OnHexColorKeyDown"
+                       AutomationProperties.Name="Hex colour code"
                        ToolTip.Tip="Hex colour code, e.g. #FFA85C" />
+              <TextBlock Classes="caption"
+                         Classes.error="{Binding IsHexColorInvalid}"
+                         FontSize="11"
+                         Text="{Binding HexColorHint}"
+                         TextAlignment="Center" />
             </StackPanel>
 
             <StackPanel Grid.Column="1" Spacing="14" VerticalAlignment="Center">
@@ -77,7 +168,13 @@
                   <TextBlock Classes="sliderName" Text="Hue" />
                   <TextBlock Grid.Column="1" Classes="value" Text="{Binding Hue, StringFormat='{}{0:0}°'}" />
                 </Grid>
-                <Slider Minimum="0" Maximum="360" Value="{Binding Hue}" />
+                <Slider Name="HueSlider"
+                        Classes="gradient"
+                        Minimum="0" Maximum="360"
+                        Value="{Binding Hue}"
+                        Background="{StaticResource HueSpectrumBrush}"
+                        Foreground="{Binding HueBrush}"
+                        AutomationProperties.Name="Hue" />
               </StackPanel>
 
               <StackPanel Spacing="2">
@@ -85,7 +182,13 @@
                   <TextBlock Classes="sliderName" Text="Saturation" />
                   <TextBlock Grid.Column="1" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
-                <Slider Minimum="0" Maximum="100" Value="{Binding SaturationPercent}" />
+                <Slider Name="SaturationSlider"
+                        Classes="gradient"
+                        Minimum="0" Maximum="100"
+                        Value="{Binding SaturationPercent}"
+                        Background="{Binding SaturationTrackBrush}"
+                        Foreground="{Binding PreviewBrush}"
+                        AutomationProperties.Name="Saturation" />
               </StackPanel>
             </StackPanel>
           </Grid>
@@ -139,7 +242,7 @@
 
       <!-- SCENES & EFFECTS -->
       <Border Classes="card" IsVisible="{Binding IsSceneMode}">
-        <StackPanel Spacing="18">
+        <StackPanel Spacing="16">
           <Grid ColumnDefinitions="*,*" ColumnSpacing="24">
             <StackPanel Spacing="2">
               <Grid ColumnDefinitions="*,Auto">
@@ -157,21 +260,22 @@
             </StackPanel>
           </Grid>
 
-          <ItemsControl ItemsSource="{Binding Scenes}">
+          <ItemsControl Name="ScenesList" ItemsSource="{Binding Scenes}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
-                <WrapPanel />
+                <c:ResponsiveUniformGrid MinColumnWidth="190" MaxColumns="5" ColumnSpacing="10" RowSpacing="10" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:LightingSceneItemViewModel">
-                <Button Margin="0,0,12,12" Padding="14" Width="268" HorizontalContentAlignment="Stretch"
+                <Button Classes="sceneCard" Padding="12" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"
                         Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
-                  <StackPanel Spacing="8">
-                    <c:ColorStrip Height="14" Colors="{Binding PreviewColors}" />
+                  <StackPanel Spacing="6">
+                    <c:ColorStrip Height="12" Colors="{Binding PreviewColors}" />
                     <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <Border Grid.Column="1" Classes="badge" Margin="8,0,0,0">
+                      <Border Grid.Column="1" Classes="badge" Margin="6,0,0,0">
                         <TextBlock Text="{Binding Category}" />
                       </Border>
                     </Grid>
@@ -185,40 +289,7 @@
       </Border>
 
       <!-- LIGHTS -->
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Classes="h2" Text="Lights" VerticalAlignment="Center" />
-        <Button Grid.Column="1" Content="Manage lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
-      </Grid>
-
-      <ItemsControl ItemsSource="{Binding Main.Devices}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <WrapPanel />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:DeviceViewModel">
-            <Panel Width="356" Margin="0,0,14,14">
-              <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
-                            ToolTip.Tip="Click to include or skip this light">
-                <StackPanel Spacing="10">
-                  <Grid ColumnDefinitions="Auto,*,Auto,Auto,38" ColumnSpacing="8">
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
-                      <TextBlock Text="{Binding TransportBadge}" />
-                    </Border>
-                    <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
-                                  VerticalAlignment="Center" />
-                  </Grid>
-                  <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
-                </StackPanel>
-              </ToggleButton>
-            </Panel>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <c:LightCardList Main="{Binding Main}" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>

@@ -228,59 +228,7 @@
         </Border>
       </Grid>
 
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Classes="h2" Text="Lights" VerticalAlignment="Center" />
-        <Button Grid.Column="1" Content="Manage lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
-      </Grid>
-
-      <Border Classes="card" IsVisible="{Binding !Main.Devices.Count}">
-        <StackPanel Spacing="10">
-          <TextBlock Classes="h2" Text="No lights yet" />
-          <TextBlock Classes="muted" Text="Find your Govee lights on the Lights page. Sparkie can use Wi-Fi lights with LAN Control turned on, and Bluetooth lights within range of this PC." />
-          <Button Classes="accent" Content="Find lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
-        </StackPanel>
-      </Border>
-
-      <ItemsControl ItemsSource="{Binding Main.Devices}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <WrapPanel />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:DeviceViewModel">
-            <!-- The card toggles whether the light is used; the gear is a sibling laid over it, never nested inside. -->
-            <Panel Width="356" Margin="0,0,14,14">
-              <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
-                            ToolTip.Tip="Click to use or skip this light while syncing"
-                            AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}">
-                <StackPanel Spacing="10">
-                  <Grid ColumnDefinitions="Auto,*,Auto,Auto,38" ColumnSpacing="8">
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
-                      <TextBlock Text="{Binding TransportBadge}" />
-                    </Border>
-                    <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
-                                  VerticalAlignment="Center" />
-                  </Grid>
-                  <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
-                  <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                             Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                  <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                             IsVisible="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).ShowDetails}" />
-                </StackPanel>
-              </ToggleButton>
-              <Button Classes="cardIcon" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,16,0"
-                      Command="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).Main.OpenLightCommand}" CommandParameter="{Binding}"
-                      ToolTip.Tip="Light settings" AutomationProperties.Name="{Binding Title, StringFormat='Light settings for {0}'}">
-                <PathIcon Width="14" Height="14" Data="{StaticResource IconGear}" />
-              </Button>
-            </Panel>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <c:LightCardList Main="{Binding Main}" ShowDetails="{Binding ShowDetails}" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>
