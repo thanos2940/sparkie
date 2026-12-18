@@ -74,7 +74,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             _device = device;
             _context = context;
 
-            _duplication = Duplicate(_output, _device, Supports(_device, Format.R16G16B16A16_Float));
+            _duplication = Duplicate(_output, _device, Supports(_device, Format.R16G16B16A16_Float), _hdrOutput);
             var mode = _duplication.Description.ModeDescription;
             _fullWidth = mode.Width;
             _fullHeight = mode.Height;
@@ -338,7 +338,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         }
     }
 
-    private static IDXGIOutputDuplication Duplicate(IDXGIOutput output, ID3D11Device device, bool acceptHdr)
+    private static IDXGIOutputDuplication Duplicate(IDXGIOutput output, ID3D11Device device, bool acceptHdr, bool isHdrOutput)
     {
         // DuplicateOutput1 needs per-monitor DPI awareness. Listing FP16 gets HDR desktops in their own format;
         // with only 8-bit listed, Windows clips them and everything brighter than 80 nits turns white.
@@ -353,10 +353,17 @@ internal sealed class DxgiScreenCapture : IScreenCapture
                         : [Format.B8G8R8A8_UNorm];
                     return output5.DuplicateOutput1(device, formats);
                 }
-                catch (SharpGen.Runtime.SharpGenException)
+                catch (SharpGen.Runtime.SharpGenException ex)
                 {
-                    // Fall back to the original API below.
+                    if (!DxgiCapturePolicy.ShouldFallbackToSdrDuplicateOutput(isHdrOutput, ex.ResultCode.Code))
+                    {
+                        throw;
+                    }
                 }
+            }
+            else if (!DxgiCapturePolicy.ShouldFallbackToSdrDuplicateOutput(isHdrOutput, duplicateOutput1HResult: null))
+            {
+                throw new InvalidOperationException("HDR Desktop Duplication requires IDXGIOutput5.");
             }
         }
 

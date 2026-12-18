@@ -428,7 +428,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
 
                 PublishSnapshot(pipeline, null, RectN.Full, null);
-                Thread.Sleep(Math.Min(2000, 200 * failures));
+                SleepWhileRunning(DxgiCapturePolicy.GetCaptureRecreateDelay(failures, ex is IOException));
                 continue;
             }
 
@@ -513,6 +513,27 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         capture?.Dispose();
+    }
+
+    private void SleepWhileRunning(TimeSpan delay)
+    {
+        if (delay <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var start = Stopwatch.GetTimestamp();
+        while (!_stopRequested)
+        {
+            var remaining = delay - Stopwatch.GetElapsedTime(start);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var sliceMs = Math.Clamp((int)Math.Ceiling(remaining.TotalMilliseconds), 1, 50);
+            Thread.Sleep(sliceMs);
+        }
     }
 
     private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content, Rgb? screenAverage)
