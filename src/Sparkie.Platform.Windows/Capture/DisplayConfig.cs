@@ -1,9 +1,10 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Sparkie.Platform.Windows.Capture;
 
 /// <summary>Reads the "SDR content brightness" Windows uses for a monitor in HDR mode (Settings, Display, HDR).</summary>
-internal static class DisplayConfig
+internal static partial class DisplayConfig
 {
     private const uint QdcOnlyActivePaths = 0x2;
     private const int ErrorSuccess = 0;
@@ -23,17 +24,17 @@ internal static class DisplayConfig
             {
                 var source = new SourceDeviceName
                 {
-                    Header = new Header { Type = GetSourceName, Size = (uint)Marshal.SizeOf<SourceDeviceName>(), AdapterId = path.SourceAdapter, Id = path.SourceId },
+                    Header = new Header { Type = GetSourceName, Size = (uint)Unsafe.SizeOf<SourceDeviceName>(), AdapterId = path.SourceAdapter, Id = path.SourceId },
                 };
                 if (DisplayConfigGetDeviceInfo(ref source) != ErrorSuccess ||
-                    !string.Equals(source.ViewGdiDeviceName, gdiDeviceName, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(source.GetViewGdiDeviceName(), gdiDeviceName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
                 var white = new SdrWhiteLevel
                 {
-                    Header = new Header { Type = GetSdrWhiteLevel, Size = (uint)Marshal.SizeOf<SdrWhiteLevel>(), AdapterId = path.TargetAdapter, Id = path.TargetId },
+                    Header = new Header { Type = GetSdrWhiteLevel, Size = (uint)Unsafe.SizeOf<SdrWhiteLevel>(), AdapterId = path.TargetAdapter, Id = path.TargetId },
                 };
                 if (DisplayConfigGetDeviceInfo(ref white) != ErrorSuccess || white.Level == 0)
                 {
@@ -77,20 +78,24 @@ internal static class DisplayConfig
         return [];
     }
 
-    [DllImport("user32.dll")]
-    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
 
-    [DllImport("user32.dll")]
-    private static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] PathInfo[] paths, ref uint modeCount, [Out] ModeInfo[] modes, IntPtr currentTopologyId);
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] PathInfo[] paths, ref uint modeCount, [Out] ModeInfo[] modes, IntPtr currentTopologyId);
 
-    [DllImport("user32.dll")]
-    private static extern int DisplayConfigGetDeviceInfo(ref SourceDeviceName request);
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int DisplayConfigGetDeviceInfo(ref SourceDeviceName request);
 
-    [DllImport("user32.dll")]
-    private static extern int DisplayConfigGetDeviceInfo(ref SdrWhiteLevel request);
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int DisplayConfigGetDeviceInfo(ref SdrWhiteLevel request);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Luid
+    internal struct Luid
     {
         public uint LowPart;
         public int HighPart;
@@ -122,7 +127,7 @@ internal static class DisplayConfig
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Header
+    internal struct Header
     {
         public int Type;
         public uint Size;
@@ -130,13 +135,23 @@ internal static class DisplayConfig
         public uint Id;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct SourceDeviceName
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe struct SourceDeviceName
     {
-        public Header Header;
+        public const int DeviceNameLength = 32;
 
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string ViewGdiDeviceName;
+        public Header Header;
+        public fixed ushort ViewGdiDeviceName[DeviceNameLength];
+
+        public readonly string GetViewGdiDeviceName()
+        {
+            fixed (ushort* ptr = ViewGdiDeviceName)
+            {
+                var span = new ReadOnlySpan<char>(ptr, DeviceNameLength);
+                var nullIndex = span.IndexOf('\0');
+                return new string(nullIndex >= 0 ? span[..nullIndex] : span);
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

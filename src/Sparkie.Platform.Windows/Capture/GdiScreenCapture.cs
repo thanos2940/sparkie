@@ -34,7 +34,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         var screen = NativeMethods.GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero)
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "GetDC failed");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "GetDC failed");
         }
 
         try
@@ -42,7 +42,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
             _memoryDc = NativeMethods.CreateCompatibleDC(screen);
             if (_memoryDc == IntPtr.Zero)
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateCompatibleDC failed");
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "CreateCompatibleDC failed");
             }
 
             var header = new NativeMethods.BitmapInfoHeader
@@ -56,11 +56,15 @@ internal sealed class GdiScreenCapture : IScreenCapture
             _bitmap = NativeMethods.CreateDIBSection(screen, ref header, 0, out _bits, IntPtr.Zero, 0);
             if (_bitmap == IntPtr.Zero || _bits == IntPtr.Zero)
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateDIBSection failed");
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "CreateDIBSection failed");
             }
 
             _previous = NativeMethods.SelectObject(_memoryDc, _bitmap);
-            NativeMethods.SetStretchBltMode(_memoryDc, NativeMethods.Halftone);
+            if (NativeMethods.SetStretchBltMode(_memoryDc, NativeMethods.Halftone) == 0)
+            {
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "SetStretchBltMode failed");
+            }
+
             NativeMethods.SetBrushOrgEx(_memoryDc, 0, 0, IntPtr.Zero);
         }
         catch
@@ -84,7 +88,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
         finally
         {
-            NativeMethods.ReleaseDC(IntPtr.Zero, screen);
+            _ = NativeMethods.ReleaseDC(IntPtr.Zero, screen);
         }
     }
 
@@ -96,19 +100,19 @@ internal sealed class GdiScreenCapture : IScreenCapture
         var screen = NativeMethods.GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero)
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "GetDC failed");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "GetDC failed");
         }
 
         try
         {
             if (!NativeMethods.StretchBlt(_memoryDc, 0, 0, _width, _height, screen, _monitor.Left, _monitor.Top, _monitor.Width, _monitor.Height, NativeMethods.Srccopy))
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "StretchBlt failed");
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "StretchBlt failed");
             }
         }
         finally
         {
-            NativeMethods.ReleaseDC(IntPtr.Zero, screen);
+            _ = NativeMethods.ReleaseDC(IntPtr.Zero, screen);
         }
 
         NativeMethods.GdiFlush();
