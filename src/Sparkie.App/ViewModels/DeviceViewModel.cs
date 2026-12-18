@@ -199,8 +199,6 @@ public sealed class DeviceViewModel : ObservableObject
         _changed(this);
     }
 
-    public IReadOnlyList<Choice<TransportKind>> TransportChoices => Choices.Transports;
-
     public IReadOnlyList<Choice<LanStreamMode>> LanModeChoices => Choices.LanModes;
 
     public IReadOnlyList<Choice<BleStreamMode>> BleModeChoices => Choices.BleModes;
