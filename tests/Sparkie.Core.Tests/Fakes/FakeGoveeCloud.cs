@@ -15,9 +15,11 @@ public sealed class FakeGoveeCloud : HttpMessageHandler
 
     public Func<Uri, (HttpStatusCode Status, string Body)> Respond { get; set; } = _ => (HttpStatusCode.OK, DevicesJson());
 
+    public Func<Uri, CancellationToken, Task<(HttpStatusCode Status, string Body)>>? RespondAsync { get; set; }
+
     public List<(Uri Uri, string? Key)> Requests { get; } = [];
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var key = request.Headers.TryGetValues("Govee-API-Key", out var values) ? values.FirstOrDefault() : null;
         lock (Requests)
@@ -25,7 +27,9 @@ public sealed class FakeGoveeCloud : HttpMessageHandler
             Requests.Add((request.RequestUri!, key));
         }
 
-        var (status, body) = Respond(request.RequestUri!);
-        return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        var (status, body) = RespondAsync is not null
+            ? await RespondAsync(request.RequestUri!, cancellationToken).ConfigureAwait(false)
+            : Respond(request.RequestUri!);
+        return new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 }

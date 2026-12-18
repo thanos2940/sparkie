@@ -12,6 +12,40 @@
         <TextBlock Classes="muted" Text="{Binding LightsCountSummary}" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button x:Name="GoveeNamesButton"
+                Content="Govee names"
+                IsVisible="{Binding ShowGoveeNamesButton}"
+                ToolTip.Tip="{Binding NamesSummary}">
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedRight"
+                    VerticalOffset="6"
+                    FlyoutPresenterClasses="goveeNames">
+              <StackPanel Width="326" Spacing="10">
+                <TextBlock Text="Names from Govee Home" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Classes="caption"
+                           Text="In Govee Home, open Profile, Settings, Apply for API Key. Sparkie uses it once and never saves it." />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBox x:Name="GoveeApiKeyBox"
+                           Text="{Binding ApiKey}"
+                           PasswordChar="•"
+                           PlaceholderText="Paste your Govee API key">
+                    <TextBox.KeyBindings>
+                      <KeyBinding Gesture="Enter" Command="{Binding GetNamesCommand}" />
+                    </TextBox.KeyBindings>
+                  </TextBox>
+                  <Button Grid.Column="1"
+                          Margin="8,0,0,0"
+                          Classes="accent"
+                          Content="Read names"
+                          IsEnabled="{Binding !IsFetchingNames}"
+                          Command="{Binding GetNamesCommand}" />
+                </Grid>
+                <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
+                <TextBlock Classes="caption error" Text="{Binding NamesStatus}" IsVisible="{Binding HasNamesError}" />
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
         <Button Command="{Binding AddManuallyCommand}" ToolTip.Tip="Add a light by its IP address or Bluetooth address">
           <StackPanel Orientation="Horizontal" Spacing="8">
             <PathIcon Width="12" Height="12" Data="{StaticResource IconPlus}" />
@@ -32,6 +66,14 @@
         </Button>
       </StackPanel>
     </Grid>
+
+    <!-- Govee name import status banner -->
+    <Border DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasNamesBanner}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <TextBlock Text="{Binding NamesStatus}" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="Dismiss" VerticalAlignment="Center" Command="{Binding DismissNamesStatusCommand}" />
+      </Grid>
+    </Border>
 
     <!-- Inline discovery -->
     <Border DockPanel.Dock="Top" Classes="card" Padding="18,16" Margin="0,0,0,16" IsVisible="{Binding ShowDiscovery}">
@@ -84,29 +126,6 @@
       <DockPanel Grid.Column="0">
         <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding HasNoDevices}" Margin="2,0,0,10"
                    Text="No lights yet. Use Find lights, or Add by address if you know the light's IP or Bluetooth address." />
-
-        <Border DockPanel.Dock="Bottom" Classes="card" Padding="14" Margin="0,12,0,0">
-          <StackPanel Spacing="8">
-            <Grid ColumnDefinitions="*,Auto">
-              <StackPanel Spacing="2">
-                <TextBlock Text="Names from Govee Home" FontWeight="SemiBold" TextWrapping="Wrap" />
-                <TextBlock Classes="caption" Text="{Binding NamesSummary}" />
-              </StackPanel>
-              <Button Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0" Content="{Binding NamesButtonText}"
-                      Command="{Binding ToggleNameImportCommand}" />
-            </Grid>
-            <StackPanel Spacing="8" IsVisible="{Binding ShowNameImport}">
-              <TextBlock Classes="caption"
-                         Text="This needs a Govee API key. In the Govee Home app, open Profile, then Settings (the gear), then Apply for API Key; Govee emails it to you. Sparkie uses it once to read names, doesn't save it, and never sends colours through the cloud." />
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBox Text="{Binding ApiKey}" PasswordChar="•" PlaceholderText="Paste your Govee API key" />
-                <Button Grid.Column="1" Margin="8,0,0,0" Classes="accent" Content="Read names" Command="{Binding GetNamesCommand}" />
-              </Grid>
-              <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
-            </StackPanel>
-            <TextBlock Classes="caption" Classes.error="{Binding IsNamesError}" Text="{Binding NamesStatus}" IsVisible="{Binding HasNamesStatus}" />
-          </StackPanel>
-        </Border>
 
         <ListBox Classes="lightRows" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}">
           <ListBox.ItemTemplate>
