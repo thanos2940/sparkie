@@ -70,17 +70,68 @@ public class GoveeCloudClientTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Unauthorized, "didn't accept that API key")]
-    [InlineData(HttpStatusCode.Forbidden, "didn't accept that API key")]
-    [InlineData(HttpStatusCode.TooManyRequests, "limiting requests")]
-    [InlineData(HttpStatusCode.InternalServerError, "Govee answered 500")]
-    public async Task GetNames_ExplainsRefusals(HttpStatusCode status, string expected)
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Gone)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    public async Task GetNames_FallsBackOnEndpointErrors(HttpStatusCode status)
+    {
+        var cloud = new FakeGoveeCloud
+        {
+            Respond = uri => uri == GoveeCloudClient.DevicesUri
+                ? (status, "")
+                : (HttpStatusCode.OK, """{"code":200,"data":{"devices":[{"device":"AA:BB","model":"H6056","deviceName":"Desk bars"}]}}"""),
+        };
+        using var http = new HttpClient(cloud);
+        var names = await new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken);
+        Assert.Equal("Desk bars", Assert.Single(names).Name);
+        Assert.Equal([GoveeCloudClient.DevicesUri, GoveeCloudClient.LegacyDevicesUri], cloud.Requests.Select(r => r.Uri));
+    }
+
+    [Fact]
+    public async Task GetNames_ReportsFirstErrorWhenFallbackAlsoFails()
+    {
+        var cloud = new FakeGoveeCloud
+        {
+            Respond = uri => uri == GoveeCloudClient.DevicesUri
+                ? (HttpStatusCode.BadGateway, "")
+                : (HttpStatusCode.Unauthorized, ""),
+        };
+        using var http = new HttpClient(cloud);
+        var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
+        Assert.Contains("Govee answered 502", problem.Message);
+        Assert.Equal([GoveeCloudClient.DevicesUri, GoveeCloudClient.LegacyDevicesUri], cloud.Requests.Select(r => r.Uri));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "didn't accept that API key", 1)]
+    [InlineData(HttpStatusCode.Forbidden, "didn't accept that API key", 1)]
+    [InlineData(HttpStatusCode.TooManyRequests, "limiting requests", 1)]
+    [InlineData(HttpStatusCode.BadRequest, "Govee answered 400", 1)]
+    [InlineData(HttpStatusCode.InternalServerError, "Govee answered 500", 2)]
+    public async Task GetNames_ExplainsRefusals(HttpStatusCode status, string expected, int expectedRequests)
     {
         var cloud = new FakeGoveeCloud { Respond = _ => (status, "") };
         using var http = new HttpClient(cloud);
         var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
             new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
         Assert.Contains(expected, problem.Message);
+        Assert.Equal(expectedRequests, cloud.Requests.Count);
+        Assert.Equal(GoveeCloudClient.DevicesUri, cloud.Requests[0].Uri);
+    }
+
+    [Theory]
+    [InlineData("""{"code":401,"message":"Invalid API Key"}""", "didn't accept that API key")]
+    [InlineData("""{"code":403,"message":"Forbidden"}""", "didn't accept that API key")]
+    [InlineData("""{"code":429,"message":"Too many requests"}""", "limiting requests")]
+    public async Task GetNames_DoesNotRetryJsonErrorCodes(string json, string expected)
+    {
+        var cloud = new FakeGoveeCloud { Respond = _ => (HttpStatusCode.OK, json) };
+        using var http = new HttpClient(cloud);
+        var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
+        Assert.Contains(expected, problem.Message);
+        Assert.Equal(GoveeCloudClient.DevicesUri, Assert.Single(cloud.Requests).Uri);
     }
 
     [Theory]
@@ -104,6 +155,18 @@ public class GoveeCloudClientTests
         var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
             new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
         Assert.Contains("Couldn't reach Govee (No such host is known.)", problem.Message);
+        Assert.Equal(GoveeCloudClient.DevicesUri, Assert.Single(cloud.Requests).Uri);
+    }
+
+    [Fact]
+    public async Task GetNames_StopsAfterOneRequestOnTimeout()
+    {
+        var cloud = new FakeGoveeCloud { Respond = _ => throw new TaskCanceledException("Request timed out.") };
+        using var http = new HttpClient(cloud);
+        var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
+        Assert.Contains("didn't answer in time", problem.Message);
+        Assert.Equal(GoveeCloudClient.DevicesUri, Assert.Single(cloud.Requests).Uri);
     }
 }
 

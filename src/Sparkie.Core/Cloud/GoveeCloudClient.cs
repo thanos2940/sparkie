@@ -21,7 +21,10 @@ public sealed class GoveeName
 }
 
 /// <summary>Why the names couldn't be fetched, worded for people.</summary>
-public sealed class GoveeCloudException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class GoveeCloudException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    internal bool CanFallback { get; init; }
+}
 
 /// <summary>
 /// Reads the lights on a Govee account, with the names they were given in the Govee Home app, through Govee's developer
@@ -63,6 +66,11 @@ public sealed class GoveeCloudClient(HttpClient http)
             }
             catch (GoveeCloudException ex)
             {
+                if (problem is null && !ex.CanFallback)
+                {
+                    throw;
+                }
+
                 // Report the first answer: it comes from the API that lists the most lights.
                 problem ??= ex;
             }
@@ -166,7 +174,13 @@ public sealed class GoveeCloudClient(HttpClient http)
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new GoveeCloudException($"Govee answered {(int)response.StatusCode} {response.ReasonPhrase}. Try again later.");
+                var statusCode = (int)response.StatusCode;
+                var canFallback = statusCode is >= 500 and < 600
+                    || response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone;
+                throw new GoveeCloudException($"Govee answered {statusCode} {response.ReasonPhrase}. Try again later.")
+                {
+                    CanFallback = canFallback,
+                };
             }
 
             string body;
