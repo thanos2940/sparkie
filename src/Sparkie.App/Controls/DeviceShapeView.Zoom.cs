@@ -104,7 +104,7 @@ public sealed partial class DeviceShapeView
     }
 
     /// <summary>The middle of the view as it is drawn (after keeping the canvas filling the window).</summary>
-    private (double X, double Y) EffectiveCentre(Rect fit, Rect canvas) =>
+    private static (double X, double Y) EffectiveCentre(Rect fit, Rect canvas) =>
         canvas.Width > 0 && canvas.Height > 0
             ? ((fit.Center.X - canvas.X) / canvas.Width, (fit.Center.Y - canvas.Y) / canvas.Height)
             : (0.5, 0.5);

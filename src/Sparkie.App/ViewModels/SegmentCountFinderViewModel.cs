@@ -9,7 +9,7 @@ namespace Sparkie.App.ViewModels;
 /// "Find the number of segments" on the Lights page: lights one segment at a time and asks whether it can be seen,
 /// homing in on the light's real segment count (see <see cref="SegmentCountProbe"/>) in a handful of questions.
 /// </summary>
-public sealed partial class SegmentCountFinderViewModel : ObservableObject
+public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDisposable
 {
     private readonly MainViewModel _main;
     private readonly Func<Task> _close;
@@ -17,6 +17,7 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
     private SegmentCountProbe _probe;
     private bool _isBusy;
     private bool _closed;
+    private bool _disposed;
     private bool _isReading;
     private int? _reportedCount;
 
@@ -153,7 +154,23 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
     internal void Abort()
     {
         _closed = true;
+        if (!_disposed)
+        {
+            _cts.Cancel();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _closed = true;
         _cts.Cancel();
+        _cts.Dispose();
     }
 
     private async Task CloseAsync()
@@ -204,7 +221,7 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
         Notify();
         try
         {
-            await _main.RunStaticFrameAsync(Device, frame, _cts.Token, model, "Finding the number of segments.");
+            await _main.RunStaticFrameAsync(Device, frame, model, "Finding the number of segments.", _cts.Token);
         }
         finally
         {

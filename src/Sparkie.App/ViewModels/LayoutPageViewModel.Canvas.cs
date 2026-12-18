@@ -23,6 +23,7 @@ public sealed partial class LayoutPageViewModel
     private readonly CancellationTokenSource _lightCts = new();
     private bool _lightDirty;
     private bool _lightCancelled;
+    private bool _disposed;
     private Task? _lightPump;
     private DeviceViewModel? _litDevice;
     private bool _litViaEngine;
@@ -80,7 +81,28 @@ public sealed partial class LayoutPageViewModel
     internal void CancelSelectionLight()
     {
         _lightCancelled = true;
+        if (!_disposed)
+        {
+            _lightCts.Cancel();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        CancelWalk();
+        _lightCancelled = true;
         _lightCts.Cancel();
+        var session = SegmentCalibration;
+        SegmentCalibration = null;
+        session?.AbortAndRestoreSnapshot();
+        session?.Dispose();
+        _lightCts.Dispose();
     }
 
     private async Task PumpSelectionLightAsync()
@@ -168,7 +190,7 @@ public sealed partial class LayoutPageViewModel
         }
 
         _selectionLightOwner = next.Device;
-        await _main.RunStaticFrameAsync(next.Device, next.Frame, _lightCts.Token, description: "Showing the selected segments in white.");
+        await _main.RunStaticFrameAsync(next.Device, next.Frame, description: "Showing the selected segments in white.", ct: _lightCts.Token);
         if (_main.TestingDevice == next.Device && _selectionLightOwner == next.Device)
         {
             SetLit(next.Device, false, next.Frame);

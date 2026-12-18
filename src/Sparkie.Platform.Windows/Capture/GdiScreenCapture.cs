@@ -60,8 +60,10 @@ internal sealed class GdiScreenCapture : IScreenCapture
             }
 
             _previous = NativeMethods.SelectObject(_memoryDc, _bitmap);
-            NativeMethods.SetStretchBltMode(_memoryDc, NativeMethods.Halftone);
-            NativeMethods.SetBrushOrgEx(_memoryDc, 0, 0, IntPtr.Zero);
+            if (NativeMethods.SetStretchBltMode(_memoryDc, NativeMethods.Halftone) != 0)
+            {
+                NativeMethods.SetBrushOrgEx(_memoryDc, 0, 0, IntPtr.Zero);
+            }
         }
         catch
         {
@@ -84,7 +86,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
         finally
         {
-            NativeMethods.ReleaseDC(IntPtr.Zero, screen);
+            _ = NativeMethods.ReleaseDC(IntPtr.Zero, screen);
         }
     }
 
@@ -108,7 +110,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
         finally
         {
-            NativeMethods.ReleaseDC(IntPtr.Zero, screen);
+            _ = NativeMethods.ReleaseDC(IntPtr.Zero, screen);
         }
 
         NativeMethods.GdiFlush();

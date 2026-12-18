@@ -78,7 +78,12 @@ public sealed class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
 
         if (_resolutionRaised)
         {
-            timeEndPeriod(Resolution);
+            var result = timeEndPeriod(Resolution);
+            if (result != 0)
+            {
+                log.Debug(Source, $"Couldn't restore the timer resolution (error {result}).");
+            }
+
             _resolutionRaised = false;
         }
     }

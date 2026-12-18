@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -23,6 +24,7 @@ public sealed class RunViewModel : ObservableObject
 
     public SegmentRun Model { get; }
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<EdgePreset>> EdgeChoices => Choices.Edges;
 
     /// <summary>1-based number of the run's first segment, as shown to people.</summary>

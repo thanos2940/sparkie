@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -13,6 +14,10 @@ using Sparkie.Core.Updates;
 
 namespace Sparkie.App;
 
+[SuppressMessage(
+    "Design",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Avalonia Application lifecycle disposes _main and _tray in OnShutdownRequested.")]
 public partial class App : Application
 {
     private AppHost? _host;

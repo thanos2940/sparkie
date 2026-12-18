@@ -122,7 +122,7 @@ public static class DeviceGeometryBuilder
         return DeviceShapeKind.LedStrip;
     }
 
-    private static bool HasOpposingEdgeRuns(int n, IReadOnlyList<SegmentRun>? runs)
+    private static bool HasOpposingEdgeRuns(int n, List<SegmentRun>? runs)
     {
         if (runs is null || runs.Count < 2 || n < 2)
         {

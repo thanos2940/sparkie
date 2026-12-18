@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -28,6 +29,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
     public IReadOnlyList<Choice<CaptureBackendKind>> Backends { get; }
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<int>> SampleWidths => Choices.SampleWidths;
 
     public IReadOnlyList<Choice<string?>> Monitors { get; private set; } = [];
@@ -353,6 +355,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
     public string ConfigPath => _main.Host.ConfigPath;
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public string Version => typeof(SettingsPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "dev";
 
     private AppConfig Config => _main.Host.Config;

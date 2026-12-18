@@ -19,10 +19,10 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Test
-        run: dotnet test Sparkie.sln -c Release
+        run: dotnet test Sparkie.sln -c Release -p:TreatWarningsAsErrors=true
 
       - name: Publish Sparkie.exe
-        run: dotnet publish src/Sparkie.App -c Release -r win-x64 -o publish
+        run: dotnet publish src/Sparkie.App -c Release -r win-x64 -o publish -p:TreatWarningsAsErrors=true
 
       - uses: actions/upload-artifact@v4
         with:

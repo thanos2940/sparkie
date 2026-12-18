@@ -108,7 +108,7 @@ public sealed class DeviceConfig
     public float Gamma { get; set; } = 1.0f;
 
     /// <summary>Per-light relative brightness boost combined with global ColorSettings.RelativeBrightness (0.0..1.0; 0.0 = neutral).</summary>
-    public float RelativeBrightness { get; set; } = 0.0f;
+    public float RelativeBrightness { get; set; }
 
     public List<SegmentRun> Runs { get; set; } = [];
 

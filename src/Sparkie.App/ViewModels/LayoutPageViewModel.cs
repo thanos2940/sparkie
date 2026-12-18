@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
@@ -24,7 +25,7 @@ public enum ShapePresetKind
 }
 
 /// <summary>The Layout page: natural-shape segment visualization, interactive calibration, and screen-region mapping.</summary>
-public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
+public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping, IDisposable
 {
     private readonly MainViewModel _main;
     private DeviceViewModel? _selectedDevice;
@@ -145,6 +146,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     public bool HasGroupStatus => GroupStatus.Length > 0;
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<StartCorner>> CornerChoices => Choices.Corners;
 
     public bool HasDevices => Devices.Count > 0;
@@ -650,6 +652,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
     }
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<EdgePreset>> OneEdgeChoices => OneEdgeChoiceList;
 
     /// <summary>The edge used by the "One edge" preset.</summary>
@@ -871,7 +874,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                     var hardware = v < v2h.Length && (uint)v2h[v] < (uint)count ? v2h[v] : v;
                     var frame = new Rgb[count];
                     frame[hardware] = v == 0 ? new Rgb(255, 0, 0) : Rgb.White;
-                    await _main.RunStaticFrameAsync(device, frame, ct);
+                    await _main.RunStaticFrameAsync(device, frame, ct: ct);
                     ct.ThrowIfCancellationRequested();
                     WalkVisualIndex = v;
                     WalkHardwareIndex = hardware;
@@ -1160,6 +1163,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
         finally
         {
+            session.Dispose();
             if (ReferenceEquals(_pendingCancelTask, stopTask))
             {
                 _pendingCancelTask = null;
@@ -1169,6 +1173,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private async Task OnSegmentCalibrationClosedAsync(bool saved)
     {
+        var session = SegmentCalibration;
         SegmentCalibration = null;
         RequestSelectionLight();
         if (saved)
@@ -1179,6 +1184,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         RebuildDeviceGeometry();
         await _main.StopTestAsync();
+        session?.Dispose();
     }
 
     [RelayCommand]
@@ -1540,7 +1546,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         NotifySelectionTools();
     }
 
-    private IReadOnlyList<int> NormalizeSelection(IReadOnlyList<int>? raw)
+    private int[] NormalizeSelection(IReadOnlyList<int>? raw)
     {
         if (raw is null || raw.Count == 0 || SelectedDevice is null)
         {
@@ -1728,7 +1734,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     }
 
     /// <summary>Fills the strip settings from runs made by <see cref="LayoutBuilder.Perimeter"/>; false when they don't match one.</summary>
-    private bool ReadPerimeterFromRuns(IReadOnlyList<SegmentRun> runs)
+    private bool ReadPerimeterFromRuns(List<SegmentRun> runs)
     {
         int Count(EdgePreset edge) => runs.Where(r => r.Edge == edge).Sum(r => r.Count);
         var left = Count(EdgePreset.Left);
