@@ -26,7 +26,7 @@
             <TextBlock Text="Details" VerticalAlignment="Center" />
           </StackPanel>
         </ToggleButton>
-        <Button Grid.Column="2" Classes="power" Classes.on="{Binding Main.IsSyncing}" VerticalAlignment="Center"
+        <Button Grid.Column="2" Classes="power" Classes.on="{Binding Main.IsScreenSyncActive}" VerticalAlignment="Center"
                 Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}"
                 ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal.">
           <StackPanel Orientation="Horizontal" Spacing="10">
@@ -207,8 +207,8 @@
           <StackPanel Spacing="10">
             <TextBlock Classes="h2" Text="Live preview" />
             <Grid>
-              <!-- While sync is off the layout zones are dimmed so the "Sync is off" note reads clearly over them. -->
-              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding !Main.IsSyncing}"
+              <!-- While screen sync is not active, dim the layout zones so the status overlay reads clearly over them. -->
+              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding !Main.IsScreenSyncActive}"
                                ShowZones="{Binding Main.SettingsPage.IsPartMode}"
                                ShowAverageGlow="{Binding Main.SettingsPage.IsAllMode}"
                                AverageGlowColor="{Binding Main.Preview.ScreenAverage}"
@@ -220,6 +220,17 @@
                 <StackPanel Spacing="2">
                   <TextBlock Text="Sync is off" FontWeight="SemiBold" HorizontalAlignment="Center" />
                   <TextBlock Classes="caption" Text="Turn sync on to see your screen here." HorizontalAlignment="Center" TextAlignment="Center" />
+                </StackPanel>
+              </Border>
+              <Border Background="#F214171F" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
+                      CornerRadius="14" Padding="20,16" MaxWidth="310" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      IsVisible="{Binding Main.IsAmbientActive}">
+                <StackPanel Spacing="8" HorizontalAlignment="Center">
+                  <TextBlock Text="Ambient lighting is active" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                  <TextBlock Classes="caption" Text="{Binding Main.AmbientPreviewOverlayText}" HorizontalAlignment="Center" TextAlignment="Center" />
+                  <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,4,0,0"
+                          Padding="14,8" FontWeight="SemiBold"
+                          Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}" />
                 </StackPanel>
               </Border>
             </Grid>

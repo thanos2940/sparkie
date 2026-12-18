@@ -108,9 +108,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private LightingSettings Lighting => _main.Host.Config.Lighting;
 
-    public bool IsAmbientActive => _main.IsSyncing && Lighting.Mode != LightingMode.ScreenSync;
+    public bool IsAmbientActive => _main.IsAmbientActive;
 
-    public string AmbientPowerText => IsAmbientActive ? "Lights on" : "Lights off";
+    public string AmbientPowerText => IsAmbientActive ? "Ambient on"
+        : _main.IsScreenSyncActive ? "Switch to ambient"
+        : "Ambient off";
 
     public string AmbientHeadline
     {
@@ -340,7 +342,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
 
-        if (_main.IsSyncing)
+        if (IsAmbientActive)
         {
             Lighting.Mode = mode;
             _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
@@ -360,7 +362,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void SetSolidColor(Rgb color, bool activateIfRunning, bool updateHsb = true)
     {
         Lighting.SolidColor = color;
-        if (activateIfRunning && _main.IsSyncing)
+        if (activateIfRunning && IsAmbientActive)
         {
             Lighting.Mode = LightingMode.SolidColor;
             _main.RefreshLightingStatus();
