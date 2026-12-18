@@ -60,7 +60,6 @@ public sealed class GoveeLanClient : IDisposable
     private long _nextWaiterId;
     private long _lastCoalescedScan;
     private int _scanCount;
-    private int _lastScanInterfaceCount;
     private int _loggedNoInterfaces;
     private bool _started;
     private bool _networkSubscribed;
@@ -90,9 +89,6 @@ public sealed class GoveeLanClient : IDisposable
 
     /// <summary>Human-readable diagnostic when the discovery listen port could not be opened cleanly; null when healthy.</summary>
     public string? ListenWarning => _listenWarning;
-
-    /// <summary>Number of active IPv4 interfaces scanned on the most recent <see cref="Scan"/> call.</summary>
-    public int LastScanInterfaceCount => Volatile.Read(ref _lastScanInterfaceCount);
 
     /// <summary>
     /// Addresses every scan also goes to directly: lights on another subnet or VLAN, or behind access points
@@ -268,7 +264,6 @@ public sealed class GoveeLanClient : IDisposable
         var interfaces = (_options.UseMulticast || _options.UseBroadcast)
             ? LocalInterfaces().ToArray()
             : [];
-        Volatile.Write(ref _lastScanInterfaceCount, interfaces.Length);
 
         var targets = _extraScanTargets.Concat(directTargets ?? []).Distinct().ToArray();
         if (interfaces.Length == 0 && targets.Length == 0 && (_options.UseMulticast || _options.UseBroadcast) &&

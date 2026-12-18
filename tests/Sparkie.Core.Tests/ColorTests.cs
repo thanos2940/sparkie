@@ -12,7 +12,7 @@ public class ColorTemperatureTests
     public void Neutral6500K_ReturnsExactUnityGains()
     {
         Assert.Equal(Vector3.One, ColorTemperature.ToRgbGains(ColorTemperature.NeutralKelvin));
-        Assert.Equal(Vector3.One, ColorTemperature.ToLinearGains(ColorTemperature.NeutralKelvin));
+        Assert.Equal(Vector3.One, CoreTestHelpers.ToLinearGains(ColorTemperature.NeutralKelvin));
     }
 
     [Fact]
@@ -703,7 +703,7 @@ public class ColorScienceUpgradeTests
     [Fact]
     public void WhiteBalance_IsInvariantAcrossGammaChanges()
     {
-        var wbLinear = ColorTemperature.ToLinearGains(3500);
+        var wbLinear = CoreTestHelpers.ToLinearGains(3500);
         var midGrey = new Rgb(128, 128, 128);
 
         var c1 = ColorProcessor.Correct(midGrey, 0, 1.0f, 1.0f, wbLinear, 0f);

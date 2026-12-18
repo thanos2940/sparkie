@@ -26,8 +26,6 @@ public interface ILightOutput : IAsyncDisposable
 
     double PacketsPerSecond { get; }
 
-    event EventHandler? StatusChanged;
-
     /// <summary>Raised when the light turned up at a new address (its IP changed); the argument is that address.</summary>
     event EventHandler<string>? AddressChanged;
 
@@ -132,7 +130,7 @@ public abstract class LightOutputBase : ILightOutput
 
     public double PacketsPerSecond => _packets.Rate;
 
-    public event EventHandler? StatusChanged;
+    internal event EventHandler? StatusChanged;
 
     public event EventHandler<string>? AddressChanged;
 
@@ -434,12 +432,6 @@ public sealed class UnavailableOutput(DeviceConfig device, string reason) : ILig
     public double FramesPerSecond => 0;
 
     public double PacketsPerSecond => 0;
-
-    public event EventHandler? StatusChanged
-    {
-        add { }
-        remove { }
-    }
 
     public event EventHandler<string>? AddressChanged
     {

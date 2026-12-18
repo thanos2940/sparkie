@@ -45,9 +45,6 @@ public static class GoveeBle
     /// <summary>Most segments a single <see cref="SegmentColor"/> mask can address.</summary>
     public const int MaxMaskSegments = 32;
 
-    /// <summary>Maximum brightness byte for Govee BLE models using the 0..254 range (e.g. H6008, H6199, H6054); 0xFF is rejected as out-of-range.</summary>
-    public const byte MaxBrightness254 = 0xFE;
-
     public static byte Checksum(ReadOnlySpan<byte> data)
     {
         byte x = 0;
@@ -88,7 +85,7 @@ public static class GoveeBle
 
     public static byte[] Power(bool on) => Frame(Command, CmdPower, (byte)(on ? 1 : 0));
 
-    /// <summary>Brightness command; Govee BLE models use either 0..100 (0x64) or 0..254 (0xFE).</summary>
+    /// <summary>Brightness command; Govee BLE models use 0..100 (0x64).</summary>
     public static byte[] Brightness(byte value) => Frame(Command, CmdBrightness, value);
 
     /// <summary>Community-reported keep-alive (AA 01 ... AB), sent every ~1.5-2 s by the official app.</summary>
@@ -158,9 +155,6 @@ public static class GoveeBle
         return frame;
     }
 
-    public static uint AllSegmentsMask(int count) =>
-        count >= MaxMaskSegments ? uint.MaxValue : count <= 0 ? 0u : (1u << count) - 1;
-
     /// <summary>Query for page <paramref name="page"/> (1-based) of the light's segment readback: AA A5 [page].</summary>
     public static byte[] SegmentReadbackQuery(int page) => Frame(HeadQuery, CmdSegmentReadback, (byte)page);
 
@@ -202,7 +196,4 @@ public static class GoveeBle
 
         return false;
     }
-
-    public static bool IsValidFrame(ReadOnlySpan<byte> frame) =>
-        frame.Length == FrameLength && Checksum(frame[..^1]) == frame[^1];
 }

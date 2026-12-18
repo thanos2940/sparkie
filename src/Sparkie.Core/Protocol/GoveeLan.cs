@@ -124,47 +124,6 @@ public static class GoveeLan
         }
     }
 
-    /// <summary>Tunnels 20-byte BLE frames over Wi-Fi.</summary>
-    public static byte[] PtReal(IEnumerable<byte[]> frames)
-    {
-        var list = frames as IReadOnlyCollection<byte[]> ?? frames.ToArray();
-        if (list.Count == 0)
-        {
-            var empty = new byte[PtRealPrefix.Length + PtRealSuffix.Length];
-            PtRealPrefix.CopyTo(empty);
-            PtRealSuffix.CopyTo(empty.AsSpan(PtRealPrefix.Length));
-            return empty;
-        }
-
-        var totalBytes = PtRealPrefix.Length + PtRealSuffix.Length + Math.Max(0, list.Count - 1);
-        foreach (var frame in list)
-        {
-            totalBytes += 2 + (((frame.Length + 2) / 3) * 4);
-        }
-
-        var result = new byte[totalBytes];
-        PtRealPrefix.CopyTo(result);
-        var pos = PtRealPrefix.Length;
-        var first = true;
-        foreach (var frame in list)
-        {
-            if (!first)
-            {
-                result[pos++] = (byte)',';
-            }
-
-            result[pos++] = (byte)'"';
-            var maxLen = ((frame.Length + 2) / 3) * 4;
-            Base64.EncodeToUtf8(frame, result.AsSpan(pos, maxLen), out _, out var written);
-            pos += written;
-            result[pos++] = (byte)'"';
-            first = false;
-        }
-
-        PtRealSuffix.CopyTo(result.AsSpan(pos));
-        return result;
-    }
-
     /// <summary>
     /// Tunnels packed fixed-size BLE frames (each <paramref name="frameLength"/> bytes, e.g. 20 bytes)
     /// over Wi-Fi without per-frame array or string allocations.

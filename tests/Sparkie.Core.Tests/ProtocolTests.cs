@@ -32,16 +32,16 @@ public class GoveeBleFrameTests
     {
         var frame = GoveeBle.ManualColor(new Rgb(0x12, 0x34, 0x56));
         Assert.Equal("33050212345600000000000000000000000000", Hex(frame)[..38]);
-        Assert.True(GoveeBle.IsValidFrame(frame));
+        Assert.True(CoreTestHelpers.IsValidFrame(frame));
     }
 
     [Fact]
     public void SegmentColor_AllFifteenSegments_MatchesBeshelmekLayout()
     {
         // Beshelmek/govee_ble_lights: [0x33, 0x05, 0x15, 0x01, r, g, b, 0, 0, 0, 0, 0, 0xFF, 0x7F]
-        var frame = GoveeBle.SegmentColor(new Rgb(255, 0, 0), GoveeBle.AllSegmentsMask(15));
+        var frame = GoveeBle.SegmentColor(new Rgb(255, 0, 0), CoreTestHelpers.AllSegmentsMask(15));
         Assert.Equal("33051501FF00000000000000FF7F0000000000", Hex(frame)[..38]);
-        Assert.True(GoveeBle.IsValidFrame(frame));
+        Assert.True(CoreTestHelpers.IsValidFrame(frame));
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public class GoveeBleFrameTests
     [InlineData(15, 0x7FFFu)]
     [InlineData(32, 0xFFFF_FFFFu)]
     [InlineData(40, 0xFFFF_FFFFu)]
-    public void AllSegmentsMask(int count, uint expected) => Assert.Equal(expected, GoveeBle.AllSegmentsMask(count));
+    public void AllSegmentsMask(int count, uint expected) => Assert.Equal(expected, CoreTestHelpers.AllSegmentsMask(count));
 
     internal static string Hex(byte[] data) => Convert.ToHexString(data);
 }
@@ -128,7 +128,10 @@ public class GoveeLanTests
     [Fact]
     public void PtReal_WrapsEachFrameAsBase64()
     {
-        var json = S(GoveeLan.PtReal([GoveeBle.Power(true), GoveeBle.KeepAlive()]));
+        Span<byte> packed = stackalloc byte[2 * GoveeBle.FrameLength];
+        GoveeBle.Power(true).CopyTo(packed);
+        GoveeBle.KeepAlive().CopyTo(packed[GoveeBle.FrameLength..]);
+        var json = S(GoveeLan.PtRealPacked(packed));
         Assert.Equal("""{"msg":{"cmd":"ptReal","data":{"command":["MwEBAAAAAAAAAAAAAAAAAAAAADM=","qgEAAAAAAAAAAAAAAAAAAAAAAKs="]}}}""", json);
     }
 
