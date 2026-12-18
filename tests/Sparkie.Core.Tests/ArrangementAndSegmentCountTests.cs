@@ -1574,4 +1574,117 @@ public class PerceptualBlendTests
         // Eye-comfort damping softens upward luminance spikes so it rises more gently than uniform damping.
         Assert.True(comfortOut[0].R < rawOut[0].R, $"Expected comfort {comfortOut[0].R} < raw {rawOut[0].R}");
     }
+
+    [Theory]
+    [InlineData(255, 0, 0)]
+    [InlineData(0, 255, 0)]
+    [InlineData(255, 255, 0)]
+    [InlineData(255, 0, 255)]
+    [InlineData(0, 255, 255)]
+    public void EyeComfortDamping_fade_to_black_preserves_hue_line_with_zero_off_channel_bleed(byte r, byte g, byte b)
+    {
+        var start = new Rgb(r, g, b);
+        var settings = Blend(smoothingMs: 200, deadband: 0f);
+        settings.EyeComfortDamping = true;
+
+        var processor = new ColorProcessor();
+        var output = new Rgb[1];
+
+        // Start settled on the pure primary or secondary colour.
+        processor.Process([start], output, settings, DeviceColorAdjust.Neutral, 1 / 60.0);
+        Assert.Equal(start, output[0]);
+
+        for (var frame = 0; frame < 180; frame++)
+        {
+            processor.Process([Rgb.Black], output, settings, DeviceColorAdjust.Neutral, 1 / 60.0);
+            var c = output[0];
+
+            if (r == 0) Assert.Equal(0, c.R);
+            if (g == 0) Assert.Equal(0, c.G);
+            if (b == 0) Assert.Equal(0, c.B);
+        }
+
+        Assert.Equal(Rgb.Black, output[0]);
+        Assert.True(processor.IsSettled);
+    }
+
+    [Fact]
+    public void EyeComfortDamping_settles_cleanly_on_mid_fade_reversal()
+    {
+        var settings = Blend(smoothingMs: 200, deadband: 0f);
+        settings.EyeComfortDamping = true;
+
+        var processor = new ColorProcessor();
+        var output = new Rgb[2];
+        Rgb[] start = [new(255, 0, 0), new(0, 255, 255)];
+        Rgb[] blacks = [Rgb.Black, Rgb.Black];
+        Rgb[] reversed = [new(0, 255, 0), new(255, 0, 255)];
+
+        processor.Process(start, output, settings, DeviceColorAdjust.Neutral, 1 / 60.0);
+
+        // Fade partway toward black, then reverse to vivid targets.
+        for (var i = 0; i < 15; i++)
+        {
+            processor.Process(blacks, output, settings, DeviceColorAdjust.Neutral, 1 / 60.0);
+        }
+
+        Assert.False(processor.IsSettled);
+
+        for (var i = 0; i < 240; i++)
+        {
+            processor.Process(reversed, output, settings, DeviceColorAdjust.Neutral, 1 / 60.0);
+        }
+
+        Assert.Equal(reversed, output);
+        Assert.True(processor.IsSettled);
+
+        // Now fade cleanly to black and verify full settling.
+        for (var i = 0; i < 240; i++)
+        {
+            processor.Process(blacks, output, settings, DeviceColorAdjust.Neutral, 1 / 60.0);
+        }
+
+        Assert.Equal(blacks, output);
+        Assert.True(processor.IsSettled);
+    }
+
+    [Fact]
+    public void EyeComfortDamping_keeps_fast_chroma_on_constant_lightness_shift()
+    {
+        var comfort = Blend(smoothingMs: 250, deadband: 0f);
+        comfort.EyeComfortDamping = true;
+        var raw = Blend(smoothingMs: 250, deadband: 0f);
+        raw.EyeComfortDamping = false;
+
+        // Two vivid colours with matching OKLab lightness (both L ≈ 0.63).
+        var from = new Rgb(255, 0, 0);
+        var to = new Rgb(0, 145, 255);
+
+        var comfortProc = new ColorProcessor();
+        var rawProc = new ColorProcessor();
+        var comfortOut = new Rgb[1];
+        var rawOut = new Rgb[1];
+
+        comfortProc.Process([from], comfortOut, comfort, DeviceColorAdjust.Neutral, 1 / 60.0);
+        rawProc.Process([from], rawOut, raw, DeviceColorAdjust.Neutral, 1 / 60.0);
+
+        for (var i = 0; i < 10; i++)
+        {
+            comfortProc.Process([to], comfortOut, comfort, DeviceColorAdjust.Neutral, 1 / 60.0);
+            rawProc.Process([to], rawOut, raw, DeviceColorAdjust.Neutral, 1 / 60.0);
+        }
+
+        // Faster 1.25x chroma omega means the comfort blend moves closer to the new hue than uniform 1.0x damping.
+        var toLab = OkLab.FromSrgb(new System.Numerics.Vector3(to.R / 255f, to.G / 255f, to.B / 255f));
+        var comfortLab = OkLab.FromSrgb(new System.Numerics.Vector3(comfortOut[0].R / 255f, comfortOut[0].G / 255f, comfortOut[0].B / 255f));
+        var rawLab = OkLab.FromSrgb(new System.Numerics.Vector3(rawOut[0].R / 255f, rawOut[0].G / 255f, rawOut[0].B / 255f));
+        var comfortAbDist = System.Numerics.Vector2.Distance(
+            new System.Numerics.Vector2(comfortLab.Y, comfortLab.Z),
+            new System.Numerics.Vector2(toLab.Y, toLab.Z));
+        var rawAbDist = System.Numerics.Vector2.Distance(
+            new System.Numerics.Vector2(rawLab.Y, rawLab.Z),
+            new System.Numerics.Vector2(toLab.Y, toLab.Z));
+
+        Assert.True(comfortAbDist < rawAbDist, $"Expected comfort chroma distance {comfortAbDist:0.0000} < raw {rawAbDist:0.0000}");
+    }
 }
