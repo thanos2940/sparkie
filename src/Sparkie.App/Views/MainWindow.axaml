@@ -9,6 +9,16 @@
         Icon="/Assets/sparkie.ico"
         Width="1280" Height="840" MinWidth="1000" MinHeight="640"
         WindowStartupLocation="CenterScreen">
+  <Window.KeyBindings>
+    <KeyBinding Gesture="Ctrl+D1" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Sync}" />
+    <KeyBinding Gesture="Ctrl+D2" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Ambient}" />
+    <KeyBinding Gesture="Ctrl+D3" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
+    <KeyBinding Gesture="Ctrl+D4" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Layout}" />
+    <KeyBinding Gesture="Ctrl+D5" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}" />
+    <KeyBinding Gesture="Ctrl+D6" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Log}" />
+    <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding ToggleSyncCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+D" Command="{Binding SyncPage.ToggleDetailsCommand}" />
+  </Window.KeyBindings>
   <Window.DataTemplates>
     <DataTemplate DataType="vm:SyncPageViewModel"><views:SyncPage /></DataTemplate>
     <DataTemplate DataType="vm:AmbientPageViewModel"><views:AmbientPage /></DataTemplate>
@@ -26,38 +36,38 @@
           <Image Source="/Assets/sparkie-256.png" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
 
-        <ListBox Classes="nav" SelectedIndex="{Binding CurrentPageIndex}">
-          <ListBoxItem ToolTip.Tip="Live sync: turn sync on or off and adjust it">
+        <ListBox Classes="nav" SelectedIndex="{Binding CurrentPageIndex}" AutomationProperties.Name="Navigation">
+          <ListBoxItem AutomationProperties.Name="Sync" ToolTip.Tip="Live sync: turn sync on or off and adjust it (Ctrl+1)">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconScreen}" />
               <TextBlock Text="Sync" FontSize="11" HorizontalAlignment="Center" />
             </StackPanel>
           </ListBoxItem>
-          <ListBoxItem ToolTip.Tip="Solid colours, white warmth, and animated scenes">
+          <ListBoxItem AutomationProperties.Name="Ambient" ToolTip.Tip="Solid colours, white warmth, and animated scenes (Ctrl+2)">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconPalette}" />
               <TextBlock Text="Ambient" FontSize="11" HorizontalAlignment="Center" />
             </StackPanel>
           </ListBoxItem>
-          <ListBoxItem ToolTip.Tip="Find, test and set up your lights">
+          <ListBoxItem AutomationProperties.Name="Lights" ToolTip.Tip="Find, test and set up your lights (Ctrl+3)">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconBulb}" />
               <TextBlock Text="Lights" FontSize="11" HorizontalAlignment="Center" />
             </StackPanel>
           </ListBoxItem>
-          <ListBoxItem ToolTip.Tip="Where each light sits around the screen">
+          <ListBoxItem AutomationProperties.Name="Layout" ToolTip.Tip="Where each light sits around the screen (Ctrl+4)">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconLayout}" />
               <TextBlock Text="Layout" FontSize="11" HorizontalAlignment="Center" />
             </StackPanel>
           </ListBoxItem>
-          <ListBoxItem ToolTip.Tip="Colour, capture and app settings">
+          <ListBoxItem AutomationProperties.Name="Settings" ToolTip.Tip="Colour, capture and app settings (Ctrl+5)">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconSliders}" />
               <TextBlock Text="Settings" FontSize="11" HorizontalAlignment="Center" />
             </StackPanel>
           </ListBoxItem>
-          <ListBoxItem ToolTip.Tip="What Sparkie has been doing">
+          <ListBoxItem AutomationProperties.Name="Log" ToolTip.Tip="What Sparkie has been doing (Ctrl+6)">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconLog}" />
               <TextBlock Text="Log" FontSize="11" HorizontalAlignment="Center" />

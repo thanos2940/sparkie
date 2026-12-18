@@ -275,28 +275,32 @@
 
               <Grid ColumnDefinitions="*,8,*" RowDefinitions="Auto,8,Auto">
                 <RadioButton Grid.Row="0" Grid.Column="0" Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutShapePreset"
-                             IsChecked="{Binding IsPresetStripAround}" VerticalAlignment="Stretch">
+                             IsChecked="{Binding IsPresetStripAround}" VerticalAlignment="Stretch"
+                             AutomationProperties.Name="Strip around screen">
                   <StackPanel Spacing="2">
                     <TextBlock Text="Strip around screen" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock Classes="caption" Text="TV and monitor backlights" TextWrapping="Wrap" />
                   </StackPanel>
                 </RadioButton>
                 <RadioButton Grid.Row="0" Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutShapePreset"
-                             IsChecked="{Binding IsPresetSideBars}" VerticalAlignment="Stretch">
+                             IsChecked="{Binding IsPresetSideBars}" VerticalAlignment="Stretch"
+                             AutomationProperties.Name="Bars on both sides">
                   <StackPanel Spacing="2">
                     <TextBlock Text="Bars on both sides" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock Classes="caption" Text="Light bars left and right" TextWrapping="Wrap" />
                   </StackPanel>
                 </RadioButton>
                 <RadioButton Grid.Row="2" Grid.Column="0" Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutShapePreset"
-                             IsChecked="{Binding IsPresetOneEdge}" VerticalAlignment="Stretch">
+                             IsChecked="{Binding IsPresetOneEdge}" VerticalAlignment="Stretch"
+                             AutomationProperties.Name="One edge">
                   <StackPanel Spacing="2">
                     <TextBlock Text="One edge" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock Classes="caption" Text="A bar or strip on one side" TextWrapping="Wrap" />
                   </StackPanel>
                 </RadioButton>
                 <RadioButton Grid.Row="2" Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutShapePreset"
-                             IsChecked="{Binding IsPresetWholeScreen}" VerticalAlignment="Stretch">
+                             IsChecked="{Binding IsPresetWholeScreen}" VerticalAlignment="Stretch"
+                             AutomationProperties.Name="Whole screen">
                   <StackPanel Spacing="2">
                     <TextBlock Text="Whole screen" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock Classes="caption" Text="Lamps and bulbs" TextWrapping="Wrap" />
@@ -326,14 +330,16 @@
                 <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding PerimeterTotalText}" />
                 <StackPanel Spacing="4">
                   <TextBlock Classes="label" Text="Segment 1 starts at" />
-                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding CornerChoices}" SelectedItem="{Binding PerimeterStart}" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding CornerChoices}" SelectedItem="{Binding PerimeterStart}"
+                            AutomationProperties.Name="Segment 1 starts at" />
                 </StackPanel>
                 <CheckBox Content="Clockwise (seen from the front)" IsChecked="{Binding PerimeterClockwise}" />
               </StackPanel>
 
               <StackPanel Spacing="4" IsVisible="{Binding IsPresetOneEdge}">
                 <TextBlock Classes="label" Text="Which edge" />
-                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding OneEdgeChoices}" SelectedItem="{Binding OneEdge}" />
+                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding OneEdgeChoices}" SelectedItem="{Binding OneEdge}"
+                          AutomationProperties.Name="Which edge" />
               </StackPanel>
               <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding IsPresetSideBars}"
                          Text="Half the segments go up the left side and half up the right, each counted from the bottom." />
@@ -697,9 +703,11 @@
                 <Grid ColumnDefinitions="*,8,*" Margin="0,4,0,0">
                   <RadioButton Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutSpread" HorizontalContentAlignment="Center"
                                IsChecked="{Binding IsSpreadAlongArea}" Content="Spread along area"
+                               AutomationProperties.Name="Spread along area"
                                ToolTip.Tip="The selected segments split the area between them, in order" />
                   <RadioButton Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutSpread" HorizontalContentAlignment="Center"
                                IsChecked="{Binding IsSameArea}" Content="Same area"
+                               AutomationProperties.Name="Same area"
                                ToolTip.Tip="Every selected segment follows the whole area" />
                 </Grid>
 
@@ -766,19 +774,19 @@
                   <TextBlock Classes="label" Text="Custom area for the selection" />
                   <Grid ColumnDefinitions="48,*,44" RowDefinitions="Auto,Auto,Auto,Auto">
                     <TextBlock Grid.Row="0" Classes="caption" Text="X" VerticalAlignment="Center" />
-                    <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionXPercent}" />
+                    <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionXPercent}" AutomationProperties.Name="Custom area X" />
                     <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding RegionXPercent, Converter={x:Static c:Converters.Percent}}" />
 
                     <TextBlock Grid.Row="1" Classes="caption" Text="Y" VerticalAlignment="Center" />
-                    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionYPercent}" />
+                    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionYPercent}" AutomationProperties.Name="Custom area Y" />
                     <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding RegionYPercent, Converter={x:Static c:Converters.Percent}}" />
 
                     <TextBlock Grid.Row="2" Classes="caption" Text="W" VerticalAlignment="Center" />
-                    <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionWPercent}" />
+                    <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionWPercent}" AutomationProperties.Name="Custom area width" />
                     <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RegionWPercent, Converter={x:Static c:Converters.Percent}}" />
 
                     <TextBlock Grid.Row="3" Classes="caption" Text="H" VerticalAlignment="Center" />
-                    <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionHPercent}" />
+                    <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionHPercent}" AutomationProperties.Name="Custom area height" />
                     <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RegionHPercent, Converter={x:Static c:Converters.Percent}}" />
                   </Grid>
                 </StackPanel>
@@ -816,31 +824,32 @@
                         </Grid>
                         <StackPanel>
                           <TextBlock Classes="label" Text="Where" />
-                          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding EdgeChoices}" SelectedItem="{Binding Edge}" />
+                          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding EdgeChoices}" SelectedItem="{Binding Edge}"
+                                    AutomationProperties.Name="Run screen area" />
                         </StackPanel>
                         <Grid ColumnDefinitions="64,*,44" RowDefinitions="Auto,Auto,Auto" IsVisible="{Binding IsEdge}">
                           <TextBlock Grid.Row="0" Classes="caption" Text="From" VerticalAlignment="Center" />
-                          <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding FromPercent}" />
+                          <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding FromPercent}" AutomationProperties.Name="From" />
                           <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding FromPercent, Converter={x:Static c:Converters.Percent}}" />
                           <TextBlock Grid.Row="1" Classes="caption" Text="To" VerticalAlignment="Center" />
-                          <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ToPercent}" />
+                          <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ToPercent}" AutomationProperties.Name="To" />
                           <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding ToPercent, Converter={x:Static c:Converters.Percent}}" />
                           <TextBlock Grid.Row="2" Classes="caption" Text="Depth" VerticalAlignment="Center" />
-                          <Slider Grid.Row="2" Grid.Column="1" Minimum="2" Maximum="50" Value="{Binding DepthPercent}" />
+                          <Slider Grid.Row="2" Grid.Column="1" Minimum="2" Maximum="50" Value="{Binding DepthPercent}" AutomationProperties.Name="Depth" />
                           <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding DepthPercent, Converter={x:Static c:Converters.Percent}}" />
                         </Grid>
                         <Grid ColumnDefinitions="64,*,44" RowDefinitions="Auto,Auto,Auto,Auto,Auto" IsVisible="{Binding IsCustom}">
                           <TextBlock Grid.Row="0" Classes="caption" Text="Left" VerticalAlignment="Center" />
-                          <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding CustomXPercent}" />
+                          <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding CustomXPercent}" AutomationProperties.Name="Custom left" />
                           <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding CustomXPercent, Converter={x:Static c:Converters.Percent}}" />
                           <TextBlock Grid.Row="1" Classes="caption" Text="Top" VerticalAlignment="Center" />
-                          <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding CustomYPercent}" />
+                          <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding CustomYPercent}" AutomationProperties.Name="Custom top" />
                           <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding CustomYPercent, Converter={x:Static c:Converters.Percent}}" />
                           <TextBlock Grid.Row="2" Classes="caption" Text="Width" VerticalAlignment="Center" />
-                          <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding CustomWidthPercent}" />
+                          <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding CustomWidthPercent}" AutomationProperties.Name="Custom width" />
                           <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding CustomWidthPercent, Converter={x:Static c:Converters.Percent}}" />
                           <TextBlock Grid.Row="3" Classes="caption" Text="Height" VerticalAlignment="Center" />
-                          <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding CustomHeightPercent}" />
+                          <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding CustomHeightPercent}" AutomationProperties.Name="Custom height" />
                           <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding CustomHeightPercent, Converter={x:Static c:Converters.Percent}}" />
                           <CheckBox Grid.Row="4" Grid.ColumnSpan="3" Content="Segments run vertically" IsChecked="{Binding CustomVertical}" />
                         </Grid>

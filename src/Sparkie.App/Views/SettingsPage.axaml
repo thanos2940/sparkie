@@ -15,26 +15,29 @@
             <StackPanel>
               <TextBlock Classes="label" Text="Display" />
               <Grid ColumnDefinitions="*,Auto">
-                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}" />
+                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}"
+                          AutomationProperties.Name="Display" />
                 <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" />
               </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2">
               <TextBlock Classes="label" Text="Capture method" />
-              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}" />
+              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}"
+                        AutomationProperties.Name="Capture method" />
             </StackPanel>
           </Grid>
           <TextBlock Classes="caption warning" IsVisible="{Binding IsTestPattern}"
                      Text="A test pattern replaces the screen: handy for checking the layout without a video playing." />
           <Grid ColumnDefinitions="150,*,60" RowDefinitions="Auto,Auto">
             <TextBlock Text="Frames per second" VerticalAlignment="Center" />
-            <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" />
+            <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" AutomationProperties.Name="Frames per second" />
             <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
           </Grid>
           <Grid ColumnDefinitions="*,16,*">
             <StackPanel>
               <TextBlock Classes="label" Text="Sampling resolution" />
-              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}" />
+              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}"
+                        AutomationProperties.Name="Sampling resolution" />
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
               <ToggleSwitch IsChecked="{Binding LetterboxDetection}" OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
@@ -52,41 +55,44 @@
           </Grid>
           <Grid ColumnDefinitions="170,*,64" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
             <TextBlock Grid.Row="0" Text="Saturation" VerticalAlignment="Center" />
-            <Slider Grid.Row="0" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding SaturationPercent}" />
+            <Slider Grid.Row="0" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding SaturationPercent}" AutomationProperties.Name="Saturation" />
             <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="1" Text="Gamma" VerticalAlignment="Center" />
-            <Slider Grid.Row="1" Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" />
+            <Slider Grid.Row="1" Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" AutomationProperties.Name="Gamma" />
             <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
             <TextBlock Grid.Row="2" Text="Brightness" VerticalAlignment="Center" />
-            <Slider Grid.Row="2" Grid.Column="1" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" />
+            <Slider Grid.Row="2" Grid.Column="1" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Brightness" />
             <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="3" Text="Relative brightness" VerticalAlignment="Center" />
-            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RelativeBrightnessPercent}" />
+            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RelativeBrightnessPercent}" AutomationProperties.Name="Relative brightness" />
             <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="4" Grid.ColumnSpan="3" Classes="caption" Margin="0,-2,0,6"
                        Text="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness)." />
             <TextBlock Grid.Row="5" Text="Black level" VerticalAlignment="Center" />
-            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" />
+            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" AutomationProperties.Name="Black level" />
             <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding BlackThreshold, Converter={x:Static c:Converters.Whole}}" />
             <TextBlock Grid.Row="6" Text="Minimum brightness" VerticalAlignment="Center" />
-            <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" />
+            <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" AutomationProperties.Name="Minimum brightness" />
             <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="7" Text="Smoothing" VerticalAlignment="Center" />
-            <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="500" Value="{Binding SmoothingMs}" />
+            <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="500" Value="{Binding SmoothingMs}" AutomationProperties.Name="Smoothing" />
             <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
             <TextBlock Grid.Row="8" Text="Snap on scene change" VerticalAlignment="Center" />
-            <Slider Grid.Row="8" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" />
+            <Slider Grid.Row="8" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" AutomationProperties.Name="Snap on scene change" />
             <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
             <TextBlock Grid.Row="9" Text="Chroma-weighted sampling" VerticalAlignment="Center" />
             <Slider Grid.Row="9" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}"
+                    AutomationProperties.Name="Chroma-weighted sampling"
                     ToolTip.Tip="Favours vivid saturated accents over neutral greys inside each screen zone" />
             <TextBlock Grid.Row="9" Grid.Column="2" Classes="value" Text="{Binding ChromaWeightPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="10" Text="Spatial segment blend" VerticalAlignment="Center" />
             <Slider Grid.Row="10" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}"
+                    AutomationProperties.Name="Spatial segment blend"
                     ToolTip.Tip="Blends adjacent segments slightly so colours flow smoothly across a strip" />
             <TextBlock Grid.Row="10" Grid.Column="2" Classes="value" Text="{Binding SpatialBlendPercent, Converter={x:Static c:Converters.Percent}}" />
             <TextBlock Grid.Row="11" Text="Screen edge inset" VerticalAlignment="Center" />
             <Slider Grid.Row="11" Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}"
+                    AutomationProperties.Name="Screen edge inset"
                     ToolTip.Tip="Trims outer screen margins before sampling to skip thin window borders or overscan" />
             <TextBlock Grid.Row="11" Grid.Column="2" Classes="value" Text="{Binding EdgeInsetPercent, Converter={x:Static c:Converters.Percent}}" />
           </Grid>
@@ -95,7 +101,7 @@
                         OffContent="Smooth blend: off (responsive: adaptive smoothing, instant scene cuts)" />
           <Grid ColumnDefinitions="Auto,*,64" IsVisible="{Binding IsBlendTransition}">
             <TextBlock Text="Ignore small changes" VerticalAlignment="Center" Margin="0,0,16,0" />
-            <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding IgnoreSmallChanges}" />
+            <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding IgnoreSmallChanges}" AutomationProperties.Name="Ignore small changes" />
             <TextBlock Grid.Column="2" Classes="value" Text="{Binding IgnoreSmallChangesText}" />
           </Grid>
           <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding IsBlendTransition}"
@@ -125,7 +131,8 @@
         <StackPanel Spacing="10">
           <TextBlock Classes="h2" Text="Network" />
           <TextBlock Classes="caption" Text="Extra light addresses to ask directly, one per line. Use this when Find lights misses a Wi-Fi light (for example on another subnet, or a router that blocks multicast)." />
-          <TextBox AcceptsReturn="True" MinHeight="70" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42" />
+          <TextBox AcceptsReturn="True" MinHeight="70" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42"
+                   AutomationProperties.Name="Extra light addresses" />
         </StackPanel>
       </Border>
 
