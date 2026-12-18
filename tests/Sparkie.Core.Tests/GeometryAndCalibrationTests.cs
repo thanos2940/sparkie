@@ -340,6 +340,85 @@ public class GeometryAndCalibrationTests
     }
 
     [Fact]
+    public void ResolveVisualZones_WithOverlapAndEdgeInset_HandlesMultiSegmentAndOverrides()
+    {
+        Assert.Throws<ArgumentNullException>(() => LayoutBuilder.ResolveVisualZones(null!));
+
+        var run = new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Top, Depth = 0.2 };
+        var device = new DeviceConfig
+        {
+            Sku = "H6054",
+            SegmentCount = 4,
+            Runs = [run],
+        };
+
+        // Default and explicit zero parameters produce identical zones matching ZoneAt(int)
+        var defaultZones = LayoutBuilder.ResolveVisualZones(device);
+        var zeroZones = LayoutBuilder.ResolveVisualZones(device, overlap: 0, edgeInset: 0);
+        Assert.Equal(defaultZones, zeroZones);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(run.ZoneAt(i), defaultZones[i]);
+        }
+
+        // Non-zero overlap and edgeInset forward to SegmentRun.ZoneAt(int, double, double)
+        const double overlap = 0.25;
+        const double edgeInset = 0.05;
+        var insetZones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
+        Assert.Equal(4, insetZones.Length);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(run.ZoneAt(i, overlap, edgeInset), insetZones[i]);
+        }
+
+        // SegmentRegions overrides still take precedence and clamp even with non-zero overlap/edgeInset
+        device.SegmentRegions =
+        [
+            new SegmentRegionMapping { SegmentIndex = 1, Area = new RectN(0.6, 0.2, 0.8, 0.4) },
+        ];
+        var overriddenZones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
+        Assert.Equal(run.ZoneAt(0, overlap, edgeInset), overriddenZones[0]);
+        Assert.Equal(new RectN(0.6, 0.2, 0.4, 0.4), overriddenZones[1]);
+        Assert.Equal(run.ZoneAt(2, overlap, edgeInset), overriddenZones[2]);
+        Assert.Equal(run.ZoneAt(3, overlap, edgeInset), overriddenZones[3]);
+    }
+
+    [Fact]
+    public void ResolveVisualZones_WithOverlapAndEdgeInset_HandlesSingleSegmentAndOverride()
+    {
+        var run = new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen };
+        var device = new DeviceConfig
+        {
+            Sku = "H6008",
+            SegmentCount = 1,
+            Runs = [run],
+        };
+
+        var defaultZones = LayoutBuilder.ResolveVisualZones(device);
+        var zeroZones = LayoutBuilder.ResolveVisualZones(device, overlap: 0, edgeInset: 0);
+        Assert.Equal(defaultZones, zeroZones);
+        Assert.Equal(run.ZoneAt(0), Assert.Single(defaultZones));
+
+        const double overlap = 0.2;
+        const double edgeInset = 0.05;
+        var insetZones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
+        var singleInset = Assert.Single(insetZones)!.Value;
+        Assert.Equal(run.ZoneAt(0, overlap, edgeInset), singleInset);
+        Assert.Equal(0.05, singleInset.X, 6);
+        Assert.Equal(0.05, singleInset.Y, 6);
+        Assert.Equal(0.9, singleInset.W, 6);
+        Assert.Equal(0.9, singleInset.H, 6);
+
+        // Single-segment SegmentIndex == 0 override takes precedence and clamps
+        device.SegmentRegions =
+        [
+            new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.75, 0.75, 0.5, 0.5) },
+        ];
+        var overriddenZones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
+        Assert.Equal(new RectN(0.75, 0.75, 0.25, 0.25), Assert.Single(overriddenZones));
+    }
+
+    [Fact]
     public void ConfigStore_PreservesV1Compatibility_AndNormalizesCalibrationAndRegions()
     {
         // Legacy v1 JSON lacking "calibration" and "segmentRegions"
