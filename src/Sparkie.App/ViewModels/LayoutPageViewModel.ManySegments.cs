@@ -72,7 +72,7 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void ZoomToPicked()
     {
-        if (DeviceLayout is not { } layout || SelectedSegments.Count == 0)
+        if ((ArrangeLayout ?? DeviceLayout) is not { } layout || SelectedSegments.Count == 0)
         {
             return;
         }
@@ -148,7 +148,7 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void StartPath()
     {
-        if (!IsArrangeMode || IsPickingPoints || EditableArrangement() is null || SelectedDevice is not { } device)
+        if (!IsArrangeMode || IsPickingPoints || DeviceLayout is null || SelectedDevice is not { } device)
         {
             return;
         }

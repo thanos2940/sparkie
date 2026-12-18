@@ -1048,6 +1048,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RebuildLayers();
     }
 
+    /// <summary>True while an auto-save from <see cref="ConfigChanged"/> is pending.</summary>
+    internal bool HasPendingSave => _saveTimer.IsEnabled;
+
     public void FlushSave()
     {
         _saveTimer.Stop();

@@ -139,6 +139,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             if (SetProperty(ref _groupStatus, value))
             {
                 OnPropertyChanged(nameof(HasGroupStatus));
+                OnPropertyChanged(nameof(ArrangeFooterText));
             }
         }
     }
@@ -169,6 +170,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 StopPlacing();
                 StopDrawingPath(restoreSelection: false);
                 IsArrangeMode = false;
+                OnPropertyChanged(nameof(ShowStepWorkspace));
                 ZoomToFit();
                 ShowAreaDetails = false;
                 ArrangeStatus = string.Empty;
@@ -541,7 +543,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                     _ = CancelSegmentCalibrationAsync();
                 }
 
-                if (value != LayoutStep.Orientation)
+                if (IsArrangeMode)
                 {
                     IsArrangeMode = false;
                 }
@@ -581,6 +583,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         if (Enum.TryParse<LayoutStep>(step, out var parsed) && Enum.IsDefined(parsed))
         {
+            if (IsArrangeMode)
+            {
+                IsArrangeMode = false;
+            }
+
             CurrentStep = parsed;
         }
     }
@@ -1514,6 +1521,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         {
             DeviceLayout = null;
             VisualToHardware = [];
+            RefreshArrangeLayout();
             RebuildSegmentGroupIds();
             NotifyArrangeGrid();
             OnPropertyChanged(nameof(CalibrationSummary));
@@ -1524,6 +1532,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var layout = DeviceGeometryBuilder.Build(device.Model);
         DeviceLayout = layout;
         VisualToHardware = device.Model.Calibration.ResolveVisualToHardware(layout);
+        RefreshArrangeLayout();
         _selectedSegments = NormalizeSelection(_selectedSegments);
         OnPropertyChanged(nameof(SelectedSegments));
         OnPropertyChanged(nameof(HasSelectedSegments));

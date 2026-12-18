@@ -15,6 +15,8 @@ public sealed partial class LayoutPageViewModel
     private const string Source = "Layout";
 
     private bool _isArrangeMode;
+    private LayoutStep? _arrangeOriginStep;
+    private DevicePhysicalLayout? _arrangeLayout;
     private bool _showSelectionOnLight = true;
     private bool _showAreaDetails;
     private string _partName = string.Empty;
@@ -208,14 +210,20 @@ public sealed partial class LayoutPageViewModel
             {
                 if (!value)
                 {
+                    _arrangeOriginStep = null;
                     StopPlacing();
                     StopDrawingPath(restoreSelection: false);
                 }
 
                 ZoomToFit();
+                RefreshArrangeLayout();
+                NotifyArrangeGrid();
 
                 OnPropertyChanged(nameof(IsStageScreen));
+                OnPropertyChanged(nameof(ShowStepWorkspace));
                 OnPropertyChanged(nameof(ArrangeHost));
+                OnPropertyChanged(nameof(ArrangeOriginText));
+                OnPropertyChanged(nameof(ArrangeFooterText));
                 OnPropertyChanged(nameof(IsWalkPanelVisible));
                 OnPropertyChanged(nameof(StepCaption));
                 RequestSelectionLight();
@@ -229,11 +237,66 @@ public sealed partial class LayoutPageViewModel
     /// <summary>The stage shows the screen (everything except arrange mode).</summary>
     public bool IsStageScreen => !IsArrangeMode;
 
+    /// <summary>The 3-step stepper and step cards are shown when a light is selected and not in Arrange mode.</summary>
+    public bool ShowStepWorkspace => HasSelection && !IsArrangeMode;
+
+    /// <summary>Which step Arrange mode was opened from (shown in the workspace header).</summary>
+    public string ArrangeOriginText => (_arrangeOriginStep ?? CurrentStep) switch
+    {
+        LayoutStep.Shape => "Opened from Step 1 · Shape",
+        LayoutStep.Orientation => "Opened from Step 2 · Orientation",
+        _ => "Opened from Step 3 · Screen areas",
+    };
+
+    /// <summary>The layout rendered in the Arrange canvas: uses a non-mutating custom-canvas projection until the first edit.</summary>
+    public DevicePhysicalLayout? ArrangeLayout => _arrangeLayout;
+
+    /// <summary>Status or hint shown on the left side of the pinned Arrange footer.</summary>
+    public string ArrangeFooterText
+    {
+        get
+        {
+            if (HasArrangeStatus && HasGroupStatus)
+            {
+                return $"{ArrangeStatus} {GroupStatus}";
+            }
+
+            if (HasArrangeStatus)
+            {
+                return ArrangeStatus;
+            }
+
+            if (HasGroupStatus)
+            {
+                return GroupStatus;
+            }
+
+            return "Drag tiles to move or swap · Ctrl+wheel to zoom";
+        }
+    }
+
     /// <summary>The walk and its fixes show on step 2 unless the segments are being arranged.</summary>
     public bool IsWalkPanelVisible => !IsArrangeMode;
 
     /// <summary>The light's segments were placed by hand rather than following its model's shape.</summary>
     public bool HasCustomArrangement => SelectedDevice?.Model.CustomLayout is not null;
+
+    private void RefreshArrangeLayout()
+    {
+        DevicePhysicalLayout? next = null;
+        if (IsArrangeMode && SelectedDevice is { } device && DeviceLayout is { } layout)
+        {
+            next = device.Model.CustomLayout is not null
+                ? layout
+                : CustomSegmentLayout.FromLayout(layout).ToLayout(Math.Max(1, device.Model.EffectiveSegmentCount));
+        }
+
+        if (!ReferenceEquals(_arrangeLayout, next))
+        {
+            _arrangeLayout = next;
+            OnPropertyChanged(nameof(ArrangeLayout));
+        }
+    }
 
     /// <summary>Name given to the selected segments' part (e.g. "Back") by <see cref="NamePartCommand"/>.</summary>
     public string PartName
@@ -262,26 +325,21 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
-        if (device.Model.CustomLayout is null)
-        {
-            // Flip and Rotate work out which segments swap from where the shape draws them. Moving the drawing must not
-            // rewire the light, so the order they give is written down before the drawing becomes the user's.
-            if (!IsIdentity(VisualToHardware))
-            {
-                device.Model.Calibration.VisualToHardware = [.. VisualToHardware];
-            }
-
-            device.Model.CustomLayout = CustomSegmentLayout.FromLayout(layout);
-            CommitCalibrationChange(device);
-        }
-
-        CurrentStep = LayoutStep.Orientation;
+        _arrangeOriginStep = CurrentStep;
         IsArrangeMode = true;
-        OnPropertyChanged(nameof(HasCustomArrangement));
+        OnPropertyChanged(nameof(ArrangeOriginText));
     }
 
     [RelayCommand]
-    private void FinishArrange() => IsArrangeMode = false;
+    private void FinishArrange()
+    {
+        var origin = _arrangeOriginStep;
+        IsArrangeMode = false;
+        if (origin is { } step)
+        {
+            CurrentStep = step;
+        }
+    }
 
     /// <summary>Drops the hand-made arrangement: the light is drawn in its model's shape again.</summary>
     [RelayCommand]
@@ -369,15 +427,37 @@ public sealed partial class LayoutPageViewModel
         CommitCalibrationChange(device);
     }
 
-    /// <summary>The selected light's hand-made arrangement with a node for every segment, or null.</summary>
+    /// <summary>The selected light's hand-made arrangement with a node for every segment, created lazily on first edit.</summary>
     private CustomSegmentLayout? EditableArrangement()
     {
-        if (SelectedDevice?.Model.CustomLayout is not { } custom)
+        if (SelectedDevice is not { } device)
         {
             return null;
         }
 
-        custom.EnsureCount(Math.Max(1, SelectedDevice.Model.EffectiveSegmentCount));
+        if (device.Model.CustomLayout is not { } custom)
+        {
+            if (DeviceLayout is not { } layout)
+            {
+                return null;
+            }
+
+            // Capture the pre-edit baseline (CustomLayout == null) in history before mutating the model.
+            HistoryOf(device);
+
+            // Flip and Rotate work out which segments swap from where the shape draws them. Moving the drawing must not
+            // rewire the light, so the order they give is written down before the drawing becomes the user's.
+            if (!IsIdentity(VisualToHardware))
+            {
+                device.Model.Calibration.VisualToHardware = [.. VisualToHardware];
+            }
+
+            custom = CustomSegmentLayout.FromLayout(layout);
+            device.Model.CustomLayout = custom;
+            OnPropertyChanged(nameof(HasCustomArrangement));
+        }
+
+        custom.EnsureCount(Math.Max(1, device.Model.EffectiveSegmentCount));
         return custom;
     }
 

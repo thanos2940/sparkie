@@ -74,10 +74,6 @@ public sealed partial class LayoutPageViewModel
         }
 
         _lastEdgePreset = null;
-        if (device.Model.CustomLayout is null)
-        {
-            IsArrangeMode = false;
-        }
 
         // The runs, merged segments and arrangement are new objects now: rebuild everything that shows them.
         RebuildRuns();
@@ -155,10 +151,32 @@ public sealed partial class LayoutPageViewModel
     public bool SnapToGrid
     {
         get => _snapToGrid;
-        set => SetProperty(ref _snapToGrid, value);
+        set
+        {
+            if (SetProperty(ref _snapToGrid, value))
+            {
+                OnPropertyChanged(nameof(GridExpanderHeader));
+            }
+        }
     }
 
-    private ArrangeGrid? CurrentGrid => SelectedDevice?.Model.CustomLayout is { Nodes.Count: > 0 } custom ? custom.Grid : null;
+    private ArrangeGrid? CurrentGrid
+    {
+        get
+        {
+            if (SelectedDevice?.Model.CustomLayout is { Nodes.Count: > 0 } custom)
+            {
+                return custom.Grid;
+            }
+
+            if (IsArrangeMode && DeviceLayout is { Nodes.Count: > 0 } layout)
+            {
+                return CustomSegmentLayout.FromLayout(layout).Grid;
+            }
+
+            return null;
+        }
+    }
 
     /// <summary>Columns of the arranging grid (0 when the light isn't arranged by hand).</summary>
     public int ArrangeGridColumns => CurrentGrid?.Columns ?? 0;
@@ -168,6 +186,11 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>"20 × 13": the grid's columns and rows.</summary>
     public string GridSizeText => CurrentGrid is { } grid ? $"{grid.Columns} × {grid.Rows}" : string.Empty;
+
+    /// <summary>"Grid (Snap on · 18×12)": compact summary shown in the Grid expander header.</summary>
+    public string GridExpanderHeader => CurrentGrid is { } grid
+        ? $"Grid ({(SnapToGrid ? "Snap on" : "Snap off")} · {grid.Columns}×{grid.Rows})"
+        : "Grid";
 
     /// <summary>Smaller cells, for small segments or more of them.</summary>
     [RelayCommand]
@@ -204,6 +227,7 @@ public sealed partial class LayoutPageViewModel
         OnPropertyChanged(nameof(ArrangeGridColumns));
         OnPropertyChanged(nameof(ArrangeGridRows));
         OnPropertyChanged(nameof(GridSizeText));
+        OnPropertyChanged(nameof(GridExpanderHeader));
     }
 
     // ---- Arranging tools --------------------------------------------------------------------------------------
@@ -217,6 +241,7 @@ public sealed partial class LayoutPageViewModel
             if (SetProperty(ref _arrangeStatus, value ?? string.Empty))
             {
                 OnPropertyChanged(nameof(HasArrangeStatus));
+                OnPropertyChanged(nameof(ArrangeFooterText));
             }
         }
     }
@@ -517,7 +542,7 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void StartPlacing()
     {
-        if (!IsArrangeMode || EditableArrangement() is null || SelectedDevice is not { } device)
+        if (!IsArrangeMode || DeviceLayout is null || SelectedDevice is not { } device)
         {
             return;
         }
@@ -578,12 +603,12 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void PlacementBack()
     {
-        if (!IsPlacing || !_placeSteps.TryPop(out var step) || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        if (!IsPlacing || !_placeSteps.TryPop(out var step) || SelectedDevice is not { } device)
         {
             return;
         }
 
-        if (step.Before is { } before && (uint)step.Node < (uint)custom.Nodes.Count)
+        if (step.Before is { } before && EditableArrangement() is { } custom && (uint)step.Node < (uint)custom.Nodes.Count)
         {
             custom.Nodes[step.Node].Bounds = before;
             if (step.OtherBefore is { } otherBefore && (uint)step.Other < (uint)custom.Nodes.Count)
