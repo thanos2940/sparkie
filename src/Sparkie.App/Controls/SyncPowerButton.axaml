@@ -1,0 +1,14 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             x:Class="Sparkie.App.Controls.SyncPowerButton"
+             x:DataType="vm:MainViewModel">
+  <Button Classes="power" Classes.on="{Binding IsSyncing}" HorizontalAlignment="Stretch"
+          Command="{Binding ToggleSyncCommand}" IsEnabled="{Binding !IsBusy}"
+          ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal.">
+    <StackPanel Orientation="Horizontal" Spacing="10">
+      <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
+      <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />
+    </StackPanel>
+  </Button>
+</UserControl>

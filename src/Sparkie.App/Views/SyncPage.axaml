@@ -26,14 +26,7 @@
             <TextBlock Text="Details" VerticalAlignment="Center" />
           </StackPanel>
         </ToggleButton>
-        <Button Grid.Column="2" Classes="power" Classes.on="{Binding Main.IsSyncing}" VerticalAlignment="Center"
-                Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal.">
-          <StackPanel Orientation="Horizontal" Spacing="10">
-            <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
-            <TextBlock Text="{Binding Main.PowerButtonText}" VerticalAlignment="Center" />
-          </StackPanel>
-        </Button>
+        <c:SyncPowerButton Grid.Column="2" DataContext="{Binding Main}" VerticalAlignment="Center" />
       </Grid>
 
       <!-- Problems are always shown, never hidden behind Details. -->
@@ -92,35 +85,7 @@
                         ToolTip.Tip="True-to-screen colours with minimal processing" />
               </WrapPanel>
             </Grid>
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-              <RadioButton Classes="segment" GroupName="SyncArea" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsChecked="{Binding Main.SettingsPage.IsPartMode}"
-                           ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                  <Grid ColumnDefinitions="6,6,6" RowDefinitions="6,6" ColumnSpacing="2" RowSpacing="2" VerticalAlignment="Center">
-                    <Border Grid.Row="0" Grid.Column="0" CornerRadius="1.5" Background="#FF6B6B" />
-                    <Border Grid.Row="0" Grid.Column="1" CornerRadius="1.5" Background="#FFA94D" />
-                    <Border Grid.Row="0" Grid.Column="2" CornerRadius="1.5" Background="#FFD43B" />
-                    <Border Grid.Row="1" Grid.Column="0" CornerRadius="1.5" Background="#4ADE80" />
-                    <Border Grid.Row="1" Grid.Column="1" CornerRadius="1.5" Background="#60A5FA" />
-                    <Border Grid.Row="1" Grid.Column="2" CornerRadius="1.5" Background="#A78BFA" />
-                  </Grid>
-                  <StackPanel Grid.Column="1" Spacing="2">
-                    <TextBlock Text="Part" FontWeight="SemiBold" />
-                    <TextBlock Classes="caption" Text="Each segment follows the screen area beside it" />
-                  </StackPanel>
-                </Grid>
-              </RadioButton>
-              <RadioButton Grid.Column="1" Classes="segment" GroupName="SyncArea" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsChecked="{Binding Main.SettingsPage.IsAllMode}"
-                           ToolTip.Tip="Every light and segment shows one colour: the screen's average">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                  <Border Width="18" Height="18" CornerRadius="4" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
-                  <StackPanel Grid.Column="1" Spacing="2">
-                    <TextBlock Text="All" FontWeight="SemiBold" />
-                    <TextBlock Classes="caption" Text="Every light shows the screen's average colour" />
-                  </StackPanel>
-                </Grid>
-              </RadioButton>
-            </Grid>
+            <c:SyncModeToggle DataContext="{Binding Main.SettingsPage}" GroupName="SyncArea" ShowDescriptions="True" />
 
             <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="24" RowSpacing="18">
               <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
@@ -249,35 +214,11 @@
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:DeviceViewModel">
-            <!-- The card toggles whether the light is used; the gear is a sibling laid over it, never nested inside. -->
-            <Panel Width="356" Margin="0,0,14,14">
-              <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
-                            ToolTip.Tip="Click to use or skip this light while syncing"
-                            AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}">
-                <StackPanel Spacing="10">
-                  <Grid ColumnDefinitions="Auto,*,Auto,Auto,38" ColumnSpacing="8">
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
-                      <TextBlock Text="{Binding TransportBadge}" />
-                    </Border>
-                    <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
-                                  VerticalAlignment="Center" />
-                  </Grid>
-                  <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
-                  <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                             Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                  <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                             IsVisible="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).ShowDetails}" />
-                </StackPanel>
-              </ToggleButton>
-              <Button Classes="cardIcon" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,16,0"
-                      Command="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).Main.OpenLightCommand}" CommandParameter="{Binding}"
-                      ToolTip.Tip="Light settings" AutomationProperties.Name="{Binding Title, StringFormat='Light settings for {0}'}">
-                <PathIcon Width="14" Height="14" Data="{StaticResource IconGear}" />
-              </Button>
-            </Panel>
+            <c:LightCardControl Width="356" Margin="0,0,14,14"
+                                ShowSettingsButton="True"
+                                OpenSettingsCommand="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).Main.OpenLightCommand}"
+                                ShowDetails="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).ShowDetails}"
+                                CardToolTip="Click to use or skip this light while syncing" />
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>

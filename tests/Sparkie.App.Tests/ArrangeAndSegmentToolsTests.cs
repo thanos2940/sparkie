@@ -567,6 +567,14 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal([1, 3, 4], layout.SelectedSegments);
         Assert.Equal("2, 4–5", box.Text);
 
+        // Screen areas uses the same "None" label and tooltip as Arrange mode, and clears the selection.
+        Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Clear"));
+        var noneButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "None"));
+        Assert.Equal("Pick nothing (Esc)", ToolTip.GetTip(noneButton));
+        noneButton.Command!.Execute(noneButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Empty(layout.SelectedSegments);
+
         // Segments without an area are dashed on the shape and picked with one button.
         Assert.False(layout.HasUnplacedSegments);
         layout.RemoveRunCommand.Execute(layout.Runs[1]);

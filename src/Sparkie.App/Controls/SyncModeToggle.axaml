@@ -1,0 +1,80 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Controls.SyncModeToggle"
+             x:Name="Root"
+             x:DataType="vm:SettingsPageViewModel">
+  <UserControl.Styles>
+    <Style Selector="Grid.modeToggle">
+      <Setter Property="ColumnSpacing" Value="10" />
+    </Style>
+    <Style Selector="c|SyncModeToggle.compact Grid.modeToggle">
+      <Setter Property="ColumnSpacing" Value="8" />
+    </Style>
+    <Style Selector="c|SyncModeToggle.compact RadioButton.segment">
+      <Setter Property="Padding" Value="12,8" />
+    </Style>
+    <Style Selector="Grid.modeInner">
+      <Setter Property="ColumnSpacing" Value="12" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="c|SyncModeToggle.compact Grid.modeInner">
+      <Setter Property="ColumnSpacing" Value="10" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.rainbowTile">
+      <Setter Property="Width" Value="6" />
+      <Setter Property="Height" Value="6" />
+      <Setter Property="CornerRadius" Value="1.5" />
+    </Style>
+    <Style Selector="c|SyncModeToggle.compact Border.rainbowTile">
+      <Setter Property="Width" Value="5" />
+      <Setter Property="Height" Value="5" />
+      <Setter Property="CornerRadius" Value="1" />
+    </Style>
+    <Style Selector="Border.allIcon">
+      <Setter Property="Width" Value="18" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="c|SyncModeToggle.compact Border.allIcon">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+      <Setter Property="CornerRadius" Value="3" />
+    </Style>
+  </UserControl.Styles>
+  <Grid Classes="modeToggle" ColumnDefinitions="*,*">
+    <RadioButton Classes="segment" GroupName="{Binding #Root.GroupName}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                 IsChecked="{Binding IsPartMode}"
+                 ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
+      <Grid Classes="modeInner" ColumnDefinitions="Auto,*">
+        <Grid ColumnDefinitions="Auto,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="2" RowSpacing="2" VerticalAlignment="Center">
+          <Border Grid.Row="0" Grid.Column="0" Classes="rainbowTile" Background="{StaticResource RainbowRedBrush}" />
+          <Border Grid.Row="0" Grid.Column="1" Classes="rainbowTile" Background="{StaticResource AccentBrush}" />
+          <Border Grid.Row="0" Grid.Column="2" Classes="rainbowTile" Background="{StaticResource RainbowYellowBrush}" />
+          <Border Grid.Row="1" Grid.Column="0" Classes="rainbowTile" Background="{StaticResource GoodBrush}" />
+          <Border Grid.Row="1" Grid.Column="1" Classes="rainbowTile" Background="{StaticResource RainbowBlueBrush}" />
+          <Border Grid.Row="1" Grid.Column="2" Classes="rainbowTile" Background="{StaticResource RainbowPurpleBrush}" />
+        </Grid>
+        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+          <TextBlock Text="Part" FontWeight="SemiBold" />
+          <TextBlock Classes="caption" Text="Each segment follows the screen area beside it"
+                     IsVisible="{Binding #Root.ShowDescriptions}" />
+        </StackPanel>
+      </Grid>
+    </RadioButton>
+    <RadioButton Grid.Column="1" Classes="segment" GroupName="{Binding #Root.GroupName}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                 IsChecked="{Binding IsAllMode}"
+                 ToolTip.Tip="Every light and segment shows one colour: the screen's average">
+      <Grid Classes="modeInner" ColumnDefinitions="Auto,*">
+        <Border Classes="allIcon" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+          <TextBlock Text="All" FontWeight="SemiBold" />
+          <TextBlock Classes="caption" Text="Every light shows the screen's average colour"
+                     IsVisible="{Binding #Root.ShowDescriptions}" />
+        </StackPanel>
+      </Grid>
+    </RadioButton>
+  </Grid>
+</UserControl>

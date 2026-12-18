@@ -28,6 +28,10 @@
       <SolidColorBrush x:Key="WifiTextBrush" Color="#93C5FD" />
       <SolidColorBrush x:Key="BleBadgeBrush" Color="#24A78BFA" />
       <SolidColorBrush x:Key="BleTextBrush" Color="#C4B5FD" />
+      <SolidColorBrush x:Key="RainbowRedBrush" Color="#FF6B6B" />
+      <SolidColorBrush x:Key="RainbowYellowBrush" Color="#FFD43B" />
+      <SolidColorBrush x:Key="RainbowBlueBrush" Color="#60A5FA" />
+      <SolidColorBrush x:Key="RainbowPurpleBrush" Color="#A78BFA" />
 
       <!-- Dark text on the orange accent: white on #FFA94D is hard to read (under 2:1), near-black is about 10:1. -->
       <StaticResource x:Key="AccentButtonForeground" ResourceKey="OnAccentBrush" />

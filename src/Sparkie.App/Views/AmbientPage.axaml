@@ -198,24 +198,8 @@
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:DeviceViewModel">
-            <Panel Width="356" Margin="0,0,14,14">
-              <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
-                            ToolTip.Tip="Click to include or skip this light">
-                <StackPanel Spacing="10">
-                  <Grid ColumnDefinitions="Auto,*,Auto,Auto,38" ColumnSpacing="8">
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
-                      <TextBlock Text="{Binding TransportBadge}" />
-                    </Border>
-                    <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
-                                  VerticalAlignment="Center" />
-                  </Grid>
-                  <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
-                </StackPanel>
-              </ToggleButton>
-            </Panel>
+            <c:LightCardControl Width="356" Margin="0,0,14,14"
+                                CardToolTip="Click to include or skip this light" />
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>

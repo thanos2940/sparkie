@@ -1,0 +1,37 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Controls.DeviceCalibrationSliders"
+             x:DataType="vm:DeviceViewModel">
+  <Grid ColumnDefinitions="150,*,130" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+    <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" />
+    <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding ColorTemperatureK}" />
+    <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding ColorTemperatureText}" />
+
+    <TextBlock Grid.Row="1" Text="Brightness" VerticalAlignment="Center" />
+    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BrightnessPercent}" />
+    <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+
+    <TextBlock Grid.Row="2" Text="Relative brightness" VerticalAlignment="Center" />
+    <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RelativeBrightnessPercent}"
+            ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
+    <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+
+    <TextBlock Grid.Row="3" Text="Gamma" VerticalAlignment="Center" />
+    <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Gamma}" />
+    <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
+
+    <TextBlock Grid.Row="4" Text="Red" VerticalAlignment="Center" />
+    <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RedGainPercent}" />
+    <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding RedGainPercent, Converter={x:Static c:Converters.Percent}}" />
+
+    <TextBlock Grid.Row="5" Text="Green" VerticalAlignment="Center" />
+    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding GreenGainPercent}" />
+    <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding GreenGainPercent, Converter={x:Static c:Converters.Percent}}" />
+
+    <TextBlock Grid.Row="6" Text="Blue" VerticalAlignment="Center" />
+    <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BlueGainPercent}" />
+    <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding BlueGainPercent, Converter={x:Static c:Converters.Percent}}" />
+  </Grid>
+</UserControl>
