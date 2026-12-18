@@ -55,7 +55,7 @@ public sealed class GoveeLanClient : IDisposable
     private readonly object _scanGate = new();
     private readonly object _scanSendGate = new();
     private Socket? _command;
-    private Socket? _listen;
+    private volatile Socket? _listen;
     private Timer? _listenRetry;
     private long _nextWaiterId;
     private long _lastCoalescedScan;
@@ -64,6 +64,7 @@ public sealed class GoveeLanClient : IDisposable
     private int _loggedNoInterfaces;
     private bool _started;
     private bool _networkSubscribed;
+    private volatile ListenBindMode _listenBindMode;
     private volatile bool _portContested;
     private volatile string? _listenWarning;
     private volatile bool _disposed;
@@ -83,7 +84,7 @@ public sealed class GoveeLanClient : IDisposable
     public IReadOnlyCollection<LanDeviceInfo> KnownDevices => _devices.Values.ToArray();
 
     /// <summary>False if UDP port 4002 couldn't be opened exclusively (another app holds it); discovery may miss replies.</summary>
-    public bool ListeningForBroadcasts => _listen is not null && !_portContested;
+    public bool ListeningForBroadcasts => _listen is not null && _listenBindMode == ListenBindMode.Exclusive && !_portContested;
 
     /// <summary>True when UDP port 4002 was already held by another process (e.g. Govee Desktop, SignalRGB, OpenRGB).</summary>
     public bool IsListenPortContested => _portContested;
@@ -106,6 +107,10 @@ public sealed class GoveeLanClient : IDisposable
 
     internal int ScanCount => Volatile.Read(ref _scanCount);
 
+    internal bool IsListenRetryActive => Volatile.Read(ref _listenRetry) is not null;
+
+    internal bool IsSharedListenFallback => _listenBindMode == ListenBindMode.SharedFallback;
+
     public void Start()
     {
         lock (_startGate)
@@ -122,7 +127,7 @@ public sealed class GoveeLanClient : IDisposable
             _command.Bind(new IPEndPoint(IPAddress.Any, 0));
             _ = ReceiveLoopAsync(_command, _cts.Token);
 
-            if (!TryBindListenLocked(logContention: true))
+            if (TryBindListenLocked(logContention: true) != ListenBindMode.Exclusive)
             {
                 // Another app holds the reply port. Keep trying: once it closes, replies reach Sparkie again
                 // without a restart.
@@ -131,35 +136,54 @@ public sealed class GoveeLanClient : IDisposable
         }
     }
 
-    /// <summary>Tries again for the reply port (timer callback while another app holds it).</summary>
+    /// <summary>Tries again for exclusive ownership of the reply port (timer callback while another app holds it).</summary>
     private void RetryListen()
     {
         lock (_startGate)
         {
-            if (_disposed || _listen is not null)
+            if (_disposed || _listenBindMode == ListenBindMode.Exclusive)
             {
                 return;
             }
 
-            if (TryBindListenLocked(logContention: false))
+            var previousMode = _listenBindMode;
+            if (_listen is not null)
+            {
+                // Release the shared fallback socket under synchronized locks before probing for an exclusive bind.
+                lock (_scanSendGate)
+                {
+                    _listen?.Dispose();
+                    _listen = null;
+                    _listenBindMode = ListenBindMode.Unavailable;
+                }
+            }
+
+            var mode = TryBindListenLocked(logContention: false);
+            if (mode == ListenBindMode.Exclusive)
             {
                 _listenRetry?.Dispose();
                 _listenRetry = null;
-                _portContested = false;
                 _listenWarning = null;
+                _portContested = false;
                 _log.Info(Source, $"UDP port {_options.ListenPort} is free again: Sparkie hears Wi-Fi lights' replies now.");
+            }
+            else if (mode != previousMode)
+            {
+                _log.Debug(Source, mode == ListenBindMode.SharedFallback
+                    ? $"UDP port {_options.ListenPort} is still shared with another app; listening on shared fallback."
+                    : $"UDP port {_options.ListenPort} is unavailable; will keep retrying.");
             }
         }
     }
 
     /// <summary>
-    /// Binds the reply port (exclusively when possible, else shared) and starts receiving on it. False when another
-    /// app holds it so that neither works. Call with <c>_startGate</c> held.
+    /// Binds the reply port (exclusively when possible, else shared fallback) and starts receiving on it.
+    /// Call with <c>_startGate</c> held.
     /// </summary>
-    private bool TryBindListenLocked(bool logContention)
+    private ListenBindMode TryBindListenLocked(bool logContention)
     {
         Socket? listen = null;
-        var contested = false;
+        var mode = ListenBindMode.Unavailable;
         try
         {
             // Bind exclusively first so another app already holding UDP 4002 (Govee Desktop, SignalRGB,
@@ -171,12 +195,12 @@ public sealed class GoveeLanClient : IDisposable
             }
 
             listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+            mode = ListenBindMode.Exclusive;
         }
         catch (SocketException ex)
         {
             listen?.Dispose();
             listen = null;
-            contested = true;
             _portContested = true;
             _listenWarning = $"UDP port {_options.ListenPort} is already in use by another app (such as Govee Desktop, SignalRGB, or OpenRGB). " +
                 "Wi-Fi discovery replies may be intercepted by that app; close it for reliable Wi-Fi discovery, or add lights by IP.";
@@ -186,20 +210,23 @@ public sealed class GoveeLanClient : IDisposable
             }
         }
 
-        if (listen is null && contested)
+        if (listen is null)
         {
             // Best-effort shared fallback: multicast replies may still arrive, though Windows delivers
             // unicast replies to only one listener.
+            Socket? shared = null;
             try
             {
-                var shared = CreateUdpSocket();
+                shared = CreateUdpSocket();
                 shared.ExclusiveAddressUse = false;
                 shared.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 shared.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
                 listen = shared;
+                mode = ListenBindMode.SharedFallback;
             }
             catch (SocketException ex)
             {
+                shared?.Dispose();
                 if (logContention)
                 {
                     _log.Debug(Source, $"Shared fallback bind on UDP {_options.ListenPort} also failed: {ex.SocketErrorCode}");
@@ -209,7 +236,13 @@ public sealed class GoveeLanClient : IDisposable
 
         if (listen is null)
         {
-            return false;
+            lock (_scanSendGate)
+            {
+                _listen = null;
+                _listenBindMode = ListenBindMode.Unavailable;
+            }
+
+            return ListenBindMode.Unavailable;
         }
 
         try
@@ -222,7 +255,12 @@ public sealed class GoveeLanClient : IDisposable
 
         JoinMulticastGroups(listen);
 
-        _listen = listen;
+        lock (_scanSendGate)
+        {
+            _listen = listen;
+            _listenBindMode = mode;
+        }
+
         _ = ReceiveLoopAsync(listen, _cts.Token);
         if (!_networkSubscribed)
         {
@@ -230,7 +268,7 @@ public sealed class GoveeLanClient : IDisposable
             _networkSubscribed = true;
         }
 
-        return true;
+        return mode;
     }
 
     /// <summary>Re-joins the Govee multicast group on all active adapters (e.g. after Wi-Fi reconnect or sleep/resume).</summary>
@@ -435,8 +473,12 @@ public sealed class GoveeLanClient : IDisposable
             _listenRetry = null;
             _command?.Dispose();
             _command = null;
-            _listen?.Dispose();
-            _listen = null;
+            lock (_scanSendGate)
+            {
+                _listen?.Dispose();
+                _listen = null;
+                _listenBindMode = ListenBindMode.Unavailable;
+            }
         }
 
         foreach (var (_, waiter) in _waiters)
@@ -622,25 +664,33 @@ public sealed class GoveeLanClient : IDisposable
         }
 
         Start();
-        var socket = _listen ?? _command;
-        if (socket is null)
+        lock (_scanSendGate)
         {
-            return false;
-        }
+            if (_disposed)
+            {
+                return false;
+            }
 
-        try
-        {
-            socket.SendTo(payload, new IPEndPoint(address, _options.ScanPort));
-            return true;
-        }
-        catch (SocketException ex)
-        {
-            _log.Debug(Source, $"Direct scan to {address}:{_options.ScanPort} failed: {ex.SocketErrorCode}");
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
+            var socket = _listen ?? _command;
+            if (socket is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                socket.SendTo(payload, new IPEndPoint(address, _options.ScanPort));
+                return true;
+            }
+            catch (SocketException ex)
+            {
+                _log.Debug(Source, $"Direct scan to {address}:{_options.ScanPort} failed: {ex.SocketErrorCode}");
+                return false;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
         }
     }
 
@@ -764,6 +814,10 @@ public sealed class GoveeLanClient : IDisposable
             {
                 return;
             }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.OperationAborted)
+            {
+                return;
+            }
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.MessageSize)
             {
                 continue;
@@ -845,6 +899,13 @@ public sealed class GoveeLanClient : IDisposable
         }
 
         MessageReceived?.Invoke(from, command, data);
+    }
+
+    private enum ListenBindMode
+    {
+        Unavailable,
+        SharedFallback,
+        Exclusive,
     }
 
     private sealed class ScanWaiter(Func<LanDeviceInfo, bool> match)

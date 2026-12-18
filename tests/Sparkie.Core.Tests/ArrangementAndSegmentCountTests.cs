@@ -1290,6 +1290,121 @@ public class LanReplyPortTests
         };
         Assert.Throws<System.Net.Sockets.SocketException>(() => probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port)));
     }
+
+    [Fact]
+    public async Task Shared_bind_contention_recovers_exclusive_ownership_when_other_app_exits()
+    {
+        // Another app holds the reply port with ReuseAddress when Sparkie starts, so Sparkie falls back to a shared bind.
+        var blocker = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        blocker.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        blocker.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)blocker.LocalEndPoint!).Port;
+
+        using var log = new MemoryLog { MinimumLevel = LogLevel.Debug };
+        var warningCount = 0;
+        log.EntryAdded += entry =>
+        {
+            if (entry.Level == LogLevel.Warning)
+            {
+                Interlocked.Increment(ref warningCount);
+            }
+        };
+
+        using var client = new GoveeLanClient(log, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(50),
+        });
+        client.Start();
+
+        Assert.True(client.IsListenPortContested);
+        Assert.False(client.ListeningForBroadcasts);
+        Assert.NotNull(client.ListenWarning);
+        Assert.True(client.IsListenRetryActive);
+        Assert.True(client.IsSharedListenFallback);
+
+        // Periodic retry ticks keep probing without spamming warnings while the shared blocker remains open.
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        Assert.True(client.IsListenPortContested);
+        Assert.False(client.ListeningForBroadcasts);
+        Assert.True(client.IsListenRetryActive);
+        Assert.Equal(1, Volatile.Read(ref warningCount));
+
+        // Once the shared-bind app exits, Sparkie reclaims UDP 4002 exclusively and stops retrying.
+        blocker.Dispose();
+        Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested, 5000), "Sparkie never reclaimed exclusive ownership of the reply port.");
+        Assert.True(client.ListeningForBroadcasts);
+        Assert.Null(client.ListenWarning);
+        Assert.False(client.IsListenRetryActive);
+
+        // Exclusive ownership is confirmed: a new exclusive probe cannot bind the same port.
+        using var probe = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp)
+        {
+            ExclusiveAddressUse = true,
+        };
+        Assert.Throws<System.Net.Sockets.SocketException>(() => probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port)));
+    }
+
+    [Fact]
+    public async Task Exclusive_blocker_replaced_by_shared_blocker_stays_contested_until_fully_free()
+    {
+        // Start with an exclusive blocker so Sparkie begins in Unavailable mode.
+        var exclusiveBlocker = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp)
+        {
+            ExclusiveAddressUse = true,
+        };
+        exclusiveBlocker.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)exclusiveBlocker.LocalEndPoint!).Port;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(100),
+        });
+        client.Start();
+        Assert.True(client.IsListenPortContested);
+        Assert.False(client.ListeningForBroadcasts);
+        Assert.NotNull(client.ListenWarning);
+        Assert.True(client.IsListenRetryActive);
+        Assert.False(client.IsSharedListenFallback);
+
+        // Replace the exclusive blocker with a shared-bind blocker before the retry tick runs.
+        var sharedBlocker = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        sharedBlocker.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        exclusiveBlocker.Dispose();
+        sharedBlocker.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port));
+
+        try
+        {
+            // RetryListen attaches a shared fallback socket, but must stay contested and keep retrying.
+            Assert.True(SpinWait.SpinUntil(() => client.IsSharedListenFallback, 5000), "Sparkie never attached the shared fallback socket.");
+            await Task.Delay(250, TestContext.Current.CancellationToken);
+            Assert.True(client.IsListenPortContested);
+            Assert.False(client.ListeningForBroadcasts);
+            Assert.NotNull(client.ListenWarning);
+            Assert.True(client.IsListenRetryActive);
+        }
+        finally
+        {
+            sharedBlocker.Dispose();
+        }
+
+        // Once the shared blocker also exits, Sparkie claims exclusive ownership and clears the warning.
+        Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested, 5000), "Sparkie never recovered exclusive ownership after shared blocker exited.");
+        Assert.True(client.ListeningForBroadcasts);
+        Assert.Null(client.ListenWarning);
+        Assert.False(client.IsListenRetryActive);
+
+        using var probe = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp)
+        {
+            ExclusiveAddressUse = true,
+        };
+        Assert.Throws<System.Net.Sockets.SocketException>(() => probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port)));
+    }
 }
 
 /// <summary>Smooth blend: Govee-style fades with an eased start and finish, scene cuts included.</summary>
