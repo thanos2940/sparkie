@@ -809,4 +809,154 @@ public class ColorScienceUpgradeTests
         SyncPresets.Apply(custom, SyncPresetKind.Custom);
         Assert.Equal(1.99, custom.Saturation);
     }
+
+    [Fact]
+    public void Correct_PureBlueAtDefaultSaturation_HasZeroGreenChannel()
+    {
+        var result = ColorProcessor.Correct(new Rgb(0, 0, 255), blackThreshold: 0, saturation: 1.25f, gamma: 1.0f);
+
+        Assert.Equal(0f, result.X, 4);
+        Assert.Equal(0f, result.Y, 4);
+        Assert.Equal(1f, result.Z, 4);
+    }
+
+    [Fact]
+    public void SpatialBlend_PureBlueGradient_KeepsGreenChannelZero()
+    {
+        var segments = new Vector3[]
+        {
+            new(0f, 0f, (float)Srgb.ToLinear(255)),
+            new(0f, 0f, (float)Srgb.ToLinear(180)),
+            new(0f, 0f, (float)Srgb.ToLinear(128)),
+        };
+
+        ColorProcessor.SpatialBlend(segments, 0, segments.Length, strength: 0.25f);
+
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var gByte = (int)MathF.Round((float)Srgb.FromLinearUnit(segments[i].Y) * 255f);
+            Assert.True(gByte == 0, $"Segment {i} injected green channel: linear={segments[i]}, gByte={gByte}");
+            Assert.True(segments[i].Z > 0f, $"Segment {i} lost blue channel: linear={segments[i]}");
+        }
+    }
+
+    [Fact]
+    public void BlendMode_FadePureBlueToBlack_KeepsGreenZeroOnEveryFrame()
+    {
+        var processor = new ColorProcessor();
+        var settings = new ColorSettings
+        {
+            Transition = TransitionStyle.Blend,
+            SmoothingMs = 200,
+            Saturation = 1.25,
+            Gamma = 1.0,
+            Brightness = 1.0,
+            BlackThreshold = 0,
+            SpatialBlend = 0f,
+            EyeComfortDamping = false,
+        };
+
+        var blue = new Rgb[] { new(0, 0, 255) };
+        var black = new Rgb[] { new(0, 0, 0) };
+        var output = new Rgb[1];
+
+        // Prime processor with pure blue.
+        processor.Process(blue, output, settings, DeviceColorAdjust.Neutral, 1.0 / 60.0);
+        Assert.Equal(new Rgb(0, 0, 255), output[0]);
+
+        // Fade to black across 120 frames at 60 FPS; frame 1 and every intermediate frame must have G == 0.
+        var sawIntermediate = false;
+        for (var frame = 1; frame <= 120; frame++)
+        {
+            processor.Process(black, output, settings, DeviceColorAdjust.Neutral, 1.0 / 60.0);
+            Assert.True(output[0].G == 0, $"Frame {frame} injected green: {output[0]}");
+            Assert.True(output[0].R == 0, $"Frame {frame} injected red: {output[0]}");
+            if (output[0].B is > 0 and < 255)
+            {
+                sawIntermediate = true;
+            }
+        }
+
+        Assert.True(sawIntermediate, "Expected intermediate blue fade frames between #0000FF and #000000.");
+        Assert.Equal(Rgb.Black, output[0]);
+    }
+
+    [Fact]
+    public void Correct_AllPrimariesAndSecondaries_StayWithinOneSrgbStepUnderSaturation()
+    {
+        var primariesAndSecondaries = new Rgb[]
+        {
+            new(255, 0, 0),     // Red
+            new(0, 255, 0),     // Green
+            new(0, 0, 255),     // Blue
+            new(0, 255, 255),   // Cyan
+            new(255, 0, 255),   // Magenta
+            new(255, 255, 0),   // Yellow
+        };
+
+        var saturations = new[] { 1.0f, 1.15f, 1.25f, 1.35f, 1.5f, 2.0f };
+
+        foreach (var color in primariesAndSecondaries)
+        {
+            foreach (var sat in saturations)
+            {
+                var corrected = ColorProcessor.Correct(color, blackThreshold: 0, saturation: sat, gamma: 1.0f);
+                var r = (int)MathF.Round(corrected.X * 255f);
+                var g = (int)MathF.Round(corrected.Y * 255f);
+                var b = (int)MathF.Round(corrected.Z * 255f);
+
+                Assert.True(
+                    Math.Abs(r - color.R) <= 1 && Math.Abs(g - color.G) <= 1 && Math.Abs(b - color.B) <= 1,
+                    $"Color {color} shifted at saturation {sat}: got ({r}, {g}, {b}) from {corrected}");
+            }
+        }
+    }
+
+    [Fact]
+    public void OkLab_ToLinearGamut_ExhaustiveBoundaryPreservesHueLightnessAndEndpoints()
+    {
+        // Near-zero chroma returns neutral grey (L^3, L^3, L^3) without NaN/division by zero.
+        var nearNeutral = OkLab.ToLinearGamut(new Vector3(0.5f, 1e-8f, -1e-8f));
+        Assert.Equal(0.125f, nearNeutral.X, 4);
+        Assert.Equal(0.125f, nearNeutral.Y, 4);
+        Assert.Equal(0.125f, nearNeutral.Z, 4);
+
+        // Exhaustive sweep across 72 hue angles (5° steps) and lightness levels below and above L_cusp.
+        var lightnesses = new[] { 0.15f, 0.35f, 0.50f, 0.70f, 0.85f, 0.95f };
+        for (var deg = 0; deg < 360; deg += 5)
+        {
+            var rad = deg * (MathF.PI / 180f);
+            var cos = MathF.Cos(rad);
+            var sin = MathF.Sin(rad);
+
+            foreach (var l in lightnesses)
+            {
+                // Push chroma far outside sRGB gamut to exercise both lower and upper boundary branches.
+                var outOfGamut = new Vector3(l, 0.5f * cos, 0.5f * sin);
+                var linear = OkLab.ToLinearGamut(outOfGamut);
+
+                Assert.True(float.IsFinite(linear.X) && float.IsFinite(linear.Y) && float.IsFinite(linear.Z));
+                Assert.InRange(linear.X, 0f, 1f);
+                Assert.InRange(linear.Y, 0f, 1f);
+                Assert.InRange(linear.Z, 0f, 1f);
+
+                // Must lie on the gamut boundary (at least one channel near 0 or 1).
+                var minCh = MathF.Min(linear.X, MathF.Min(linear.Y, linear.Z));
+                var maxCh = MathF.Max(linear.X, MathF.Max(linear.Y, linear.Z));
+                Assert.True(
+                    minCh <= 1e-3f || maxCh >= 1f - 1e-3f,
+                    $"Projected color not on boundary for L={l}, deg={deg}: linear={linear}");
+
+                // Must preserve lightness and hue angle.
+                var projectedLab = OkLab.FromLinear(linear);
+                Assert.InRange(MathF.Abs(projectedLab.X - l), 0f, 0.005f);
+
+                var actualHue = MathF.Atan2(projectedLab.Z, projectedLab.Y);
+                var hueDiff = MathF.Abs(MathF.Atan2(MathF.Sin(actualHue - rad), MathF.Cos(actualHue - rad)));
+                Assert.True(
+                    hueDiff < 0.01f,
+                    $"Hue shifted for L={l}, deg={deg}: expected={rad:F4}, actual={actualHue:F4}, diff={hueDiff:F4}");
+            }
+        }
+    }
 }
