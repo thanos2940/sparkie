@@ -250,10 +250,6 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         AffectsMeasure<ScreenPreview>(AspectRatioProperty, ShowGlowProperty, ShowLightsAroundProperty);
     }
 
-    public event EventHandler<RectN>? RegionCommitted;
-
-    public event EventHandler<ZoneEdit>? ZonesEdited;
-
     public ICommand? ZonesEditedCommand
     {
         get => GetValue(ZonesEditedCommandProperty);
@@ -619,7 +615,6 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 if (SelectedSegments is { Count: > 0 } selected && !SameRect(_editFrom, _editTo))
                 {
                     var edit = new ZoneEdit([.. selected], _editFrom, _editTo);
-                    ZonesEdited?.Invoke(this, edit);
                     if (ZonesEditedCommand?.CanExecute(edit) == true)
                     {
                         ZonesEditedCommand.Execute(edit);
@@ -657,7 +652,6 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             Math.Max(MinDragNormalized, normW),
             Math.Max(MinDragNormalized, normH)).Clamped();
 
-        RegionCommitted?.Invoke(this, committed);
         if (RegionCommittedCommand?.CanExecute(committed) == true)
         {
             RegionCommittedCommand.Execute(committed);

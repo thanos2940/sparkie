@@ -17,7 +17,7 @@
       </StackPanel>
     </Grid>
     <Border Classes="card" Padding="4">
-      <ListBox x:Name="Entries" Classes="log" ItemsSource="{Binding Lines}" Background="Transparent">
+      <ListBox Classes="log" ItemsSource="{Binding Lines}" Background="Transparent">
         <ListBox.ItemTemplate>
           <DataTemplate x:DataType="vm:LogLine">
             <Grid ColumnDefinitions="70,58,110,*">
