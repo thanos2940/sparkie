@@ -89,9 +89,16 @@
         </StackPanel>
       </Border>
       <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding HasNotice}">
-        <Grid ColumnDefinitions="*,Auto">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
           <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Content="Dismiss" Margin="12,0,0,0" Command="{Binding DismissNoticeCommand}" />
+          <Button Grid.Column="1" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
+                  IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
+                  Command="{Binding RetryNoticeCommand}" />
+          <Button Grid.Column="2" Content="View log" VerticalAlignment="Center"
+                  IsVisible="{Binding ShowNoticeLogAction}"
+                  Command="{Binding ViewLogFromNoticeCommand}" />
+          <Button Grid.Column="3" Content="Dismiss" VerticalAlignment="Center"
+                  Command="{Binding DismissNoticeCommand}" />
         </Grid>
       </Border>
       <ContentControl Content="{Binding CurrentPageViewModel}" />

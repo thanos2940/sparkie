@@ -52,6 +52,15 @@ public partial class App : Application
             {
                 // Keep running: a failed button handler shouldn't take the lights down with it.
                 log.Error("App", "Unexpected error", e.Exception);
+                try
+                {
+                    _main?.ReportUiException(e.Exception);
+                }
+                catch
+                {
+                    // Never allow notice reporting to re-throw inside the unhandled exception handler.
+                }
+
                 e.Handled = true;
             };
             TaskScheduler.UnobservedTaskException += (_, e) =>

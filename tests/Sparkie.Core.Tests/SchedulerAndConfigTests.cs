@@ -256,6 +256,101 @@ public class ConfigTests
     }
 
     [Fact]
+    public void Load_IOException_ReturnsDefaultsWithProblemWithoutModifyingFile()
+    {
+        var dir = Directory.CreateTempSubdirectory("sparkie-config-io").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            const string original = """{"startSyncOnLaunch":true}""";
+            File.WriteAllText(path, original);
+
+            var loaded = ConfigStore.Load(path, out var problem, _ => throw new IOException("The process cannot access the file"));
+
+            Assert.False(loaded.StartSyncOnLaunch);
+            Assert.NotNull(problem);
+            Assert.False(File.Exists(path + ".broken"));
+            Assert.Equal(original, File.ReadAllText(path));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Load_UnauthorizedAccessException_ReturnsDefaultsWithProblemWithoutModifyingFile()
+    {
+        var dir = Directory.CreateTempSubdirectory("sparkie-config-unauth").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            const string original = """{"startSyncOnLaunch":true}""";
+            File.WriteAllText(path, original);
+
+            var loaded = ConfigStore.Load(path, out var problem, _ => throw new UnauthorizedAccessException("Access denied"));
+
+            Assert.False(loaded.StartSyncOnLaunch);
+            Assert.NotNull(problem);
+            Assert.False(File.Exists(path + ".broken"));
+            Assert.Equal(original, File.ReadAllText(path));
+
+            if (!OperatingSystem.IsWindows() && Environment.UserName != "root")
+            {
+                File.SetUnixFileMode(path, UnixFileMode.None);
+                try
+                {
+                    var realLoaded = ConfigStore.Load(path, out var realProblem);
+                    Assert.False(realLoaded.StartSyncOnLaunch);
+                    Assert.NotNull(realProblem);
+                    Assert.False(File.Exists(path + ".broken"));
+                }
+                finally
+                {
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+
+                Assert.Equal(original, File.ReadAllText(path));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Save_FlushesToDiskBeforeAtomicReplace()
+    {
+        var dir = Directory.CreateTempSubdirectory("sparkie-config-save").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "config.json");
+            ConfigStore.Save(new AppConfig { StartSyncOnLaunch = false }, path);
+
+            var flushedBeforeMove = false;
+            ConfigStore.Save(new AppConfig { StartSyncOnLaunch = true }, path, stream =>
+            {
+                stream.Flush(flushToDisk: true);
+                // While flushing the temp file, the target file must still hold the previous contents.
+                Assert.True(File.Exists(path + ".tmp"));
+                Assert.False(ConfigStore.Deserialize(File.ReadAllText(path)).StartSyncOnLaunch);
+                flushedBeforeMove = true;
+            });
+
+            Assert.True(flushedBeforeMove);
+            Assert.False(File.Exists(path + ".tmp"));
+            var reloaded = ConfigStore.Load(path, out var problem);
+            Assert.Null(problem);
+            Assert.True(reloaded.StartSyncOnLaunch);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void EffectiveSegmentCount_FollowsModeLimits()
     {
         var d = new DeviceConfig { SegmentCount = 40, Transport = TransportKind.Ble, BleMode = BleStreamMode.Segments };

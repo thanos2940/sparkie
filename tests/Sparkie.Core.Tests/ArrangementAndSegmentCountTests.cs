@@ -1290,6 +1290,56 @@ public class LanReplyPortTests
         };
         Assert.Throws<System.Net.Sockets.SocketException>(() => probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port)));
     }
+
+    [Fact]
+    public async Task Reclaims_exclusive_ownership_after_reuse_address_occupier_closes_and_fires_ListenStateChanged()
+    {
+        var occupier = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        occupier.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(50),
+        });
+
+        var stateChanges = 0;
+        client.ListenStateChanged += () => Interlocked.Increment(ref stateChanges);
+
+        client.Start();
+        Assert.True(client.IsListenPortContested);
+        Assert.False(client.ListeningForBroadcasts);
+        Assert.NotNull(client.ListenWarning);
+        var changesAfterStart = Volatile.Read(ref stateChanges);
+        Assert.True(changesAfterStart >= 1, "Expected ListenStateChanged when contention is first detected.");
+
+        // While the ReuseAddress occupier stays open, Sparkie keeps polling without clearing the warning.
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+        Assert.True(client.IsListenPortContested);
+        Assert.False(client.ListeningForBroadcasts);
+        Assert.NotNull(client.ListenWarning);
+
+        // Once the occupier exits, Sparkie upgrades from shared fallback to exclusive ownership.
+        occupier.Dispose();
+        Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested && client.ListeningForBroadcasts, 5000),
+            "Sparkie never upgraded from shared fallback to exclusive UDP listen ownership.");
+        Assert.Null(client.ListenWarning);
+        Assert.True(Volatile.Read(ref stateChanges) > changesAfterStart,
+            "Expected ListenStateChanged when UDP listen ownership recovered.");
+
+        // Confirm exclusive ownership: another non-ReuseAddress bind on the same port fails.
+        using var probe = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        if (OperatingSystem.IsWindows())
+        {
+            probe.ExclusiveAddressUse = true;
+        }
+
+        Assert.Throws<System.Net.Sockets.SocketException>(() => probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port)));
+    }
 }
 
 /// <summary>Smooth blend: Govee-style fades with an eased start and finish, scene cuts included.</summary>

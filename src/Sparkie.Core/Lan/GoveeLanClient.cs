@@ -55,7 +55,7 @@ public sealed class GoveeLanClient : IDisposable
     private readonly object _scanGate = new();
     private readonly object _scanSendGate = new();
     private Socket? _command;
-    private Socket? _listen;
+    private volatile Socket? _listen;
     private Timer? _listenRetry;
     private long _nextWaiterId;
     private long _lastCoalescedScan;
@@ -79,6 +79,9 @@ public sealed class GoveeLanClient : IDisposable
 
     /// <summary>Every parsed message that isn't a scan reply: source address, command, data.</summary>
     public event Action<IPAddress, string, JsonElement>? MessageReceived;
+
+    /// <summary>Raised when <see cref="IsListenPortContested"/> or <see cref="ListenWarning"/> changes.</summary>
+    public event Action? ListenStateChanged;
 
     public IReadOnlyCollection<LanDeviceInfo> KnownDevices => _devices.Values.ToArray();
 
@@ -108,6 +111,7 @@ public sealed class GoveeLanClient : IDisposable
 
     public void Start()
     {
+        var stateChanged = false;
         lock (_startGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -122,34 +126,82 @@ public sealed class GoveeLanClient : IDisposable
             _command.Bind(new IPEndPoint(IPAddress.Any, 0));
             _ = ReceiveLoopAsync(_command, _cts.Token);
 
-            if (!TryBindListenLocked(logContention: true))
+            var prevContested = _portContested;
+            var prevWarning = _listenWarning;
+            TryBindListenLocked(logContention: true);
+            if (_portContested || _listen is null)
             {
-                // Another app holds the reply port. Keep trying: once it closes, replies reach Sparkie again
-                // without a restart.
-                _listenRetry = new Timer(_ => RetryListen(), null, _options.ListenRetryInterval, _options.ListenRetryInterval);
+                // Another app holds the reply port (either exclusively or via ReuseAddress). Keep trying:
+                // once it closes, Sparkie upgrades to exclusive ownership without a restart.
+                EnsureListenRetryLocked();
             }
+
+            stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
+        }
+
+        if (stateChanged)
+        {
+            ListenStateChanged?.Invoke();
         }
     }
 
-    /// <summary>Tries again for the reply port (timer callback while another app holds it).</summary>
-    private void RetryListen()
+    /// <summary>
+    /// Tries again for exclusive ownership of the reply port (called by the retry timer or on demand from the UI).
+    /// Returns true when the listen port is held exclusively without contention.
+    /// </summary>
+    public bool RetryListen()
     {
+        var stateChanged = false;
+        var healthy = false;
         lock (_startGate)
         {
-            if (_disposed || _listen is not null)
+            if (_disposed || !_started)
             {
-                return;
+                return false;
             }
 
-            if (TryBindListenLocked(logContention: false))
+            if (!_portContested && _listen is not null)
+            {
+                return true;
+            }
+
+            var prevContested = _portContested;
+            var prevWarning = _listenWarning;
+
+            // Release any shared fallback socket first so it does not block our own exclusive bind attempt.
+            if (_listen is { } oldListen)
+            {
+                _listen = null;
+                oldListen.Dispose();
+            }
+
+            var bound = TryBindListenLocked(logContention: false);
+            if (bound && !_portContested)
             {
                 _listenRetry?.Dispose();
                 _listenRetry = null;
-                _portContested = false;
-                _listenWarning = null;
                 _log.Info(Source, $"UDP port {_options.ListenPort} is free again: Sparkie hears Wi-Fi lights' replies now.");
+                healthy = true;
             }
+            else
+            {
+                EnsureListenRetryLocked();
+            }
+
+            stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
         }
+
+        if (stateChanged)
+        {
+            ListenStateChanged?.Invoke();
+        }
+
+        return healthy;
+    }
+
+    private void EnsureListenRetryLocked()
+    {
+        _listenRetry ??= new Timer(_ => RetryListen(), null, _options.ListenRetryInterval, _options.ListenRetryInterval);
     }
 
     /// <summary>
@@ -171,6 +223,8 @@ public sealed class GoveeLanClient : IDisposable
             }
 
             listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+            _portContested = false;
+            _listenWarning = null;
         }
         catch (SocketException ex)
         {
