@@ -22,18 +22,18 @@
       </Grid>
 
       <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
-              Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}"
-              ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal.">
+              Command="{Binding Main.ToggleLightingCommand}" IsEnabled="{Binding !Main.IsBusy}"
+              ToolTip.Tip="{Binding Main.TrayPowerButtonToolTip}">
         <StackPanel Orientation="Horizontal" Spacing="10">
           <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
-          <TextBlock Text="{Binding Main.PowerButtonText}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Main.TrayPowerButtonText}" VerticalAlignment="Center" />
         </StackPanel>
       </Button>
 
       <c:ColorStrip Height="14" Colors="{Binding Main.ScreenStripColors}"
                     ToolTip.Tip="What your lights are showing right now" />
 
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding !Main.IsAmbientActive}">
         <RadioButton Classes="segment" GroupName="TraySyncArea" Padding="12,8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                      IsChecked="{Binding Main.SettingsPage.IsPartMode}"
                      ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
@@ -64,10 +64,10 @@
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Classes="sliderName" Text="Brightness" />
           <TextBlock Grid.Column="1" Classes="value"
-                     Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                     Text="{Binding Main.ActiveBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
         </Grid>
-        <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}"
-                ToolTip.Tip="How bright the synced colours are" />
+        <Slider Minimum="5" Maximum="100" Value="{Binding Main.ActiveBrightnessPercent}"
+                ToolTip.Tip="{Binding Main.ActiveBrightnessToolTip}" />
       </StackPanel>
 
       <StackPanel Spacing="6">

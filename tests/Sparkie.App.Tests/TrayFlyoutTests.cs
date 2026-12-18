@@ -48,7 +48,7 @@ public sealed class TrayFlyoutTests
                 || t.Contains("latency", StringComparison.OrdinalIgnoreCase));
 
             var power = view.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
-            Assert.Same(ui.Main.ToggleSyncCommand, power.Command);
+            Assert.Same(ui.Main.ToggleLightingCommand, power.Command);
             Assert.DoesNotContain("on", power.Classes);
 
             // The brightness slider is Sparkie's software brightness setting.
@@ -118,6 +118,93 @@ public sealed class TrayFlyoutTests
             UiHarness.Pump();
             Assert.Empty(ui.Main.ScreenStripColors);
             Assert.Contains("Off · your lights are back to normal", UiHarness.VisibleTexts(view));
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Flyout_and_tray_metadata_adapt_between_ambient_and_screen_sync_modes()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, _) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+            UiHarness.Pump();
+
+            // Idle metadata.
+            Assert.Equal("Start sync", ui.Main.SyncButtonText);
+            Assert.Equal("Sparkie · Off", ui.Main.TrayToolTipText);
+
+            // Start ambient lighting (solid colour).
+            ui.Host.Config.Color.Brightness = 0.85;
+            ui.Host.Config.Lighting.Brightness = 0.70;
+            ui.Main.AmbientPage.ColorSwatches[2].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Main.IsAmbientActive
+                      && ui.Main.TrayHeadline.StartsWith("Ambient · 3 lights showing ", StringComparison.Ordinal)
+                      && ui.Main.ScreenStripColors.Count > 0,
+                Timeout),
+                $"TrayHeadline: {ui.Main.TrayHeadline}, strip: {ui.Main.ScreenStripColors.Count}");
+            UiHarness.Pump();
+
+            // Never ask for screen preview frames when main window is hidden.
+            Assert.False(ui.Host.Engine.PreviewFrames);
+
+            // Mode-aware labels, native tray menu text, and tooltip.
+            Assert.Equal("Ambient on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Stop ambient", ui.Main.SyncButtonText);
+            Assert.Equal("Sparkie · Ambient on", ui.Main.TrayToolTipText);
+            var texts = UiHarness.VisibleTexts(view).ToList();
+            Assert.Contains("Ambient on", texts);
+            Assert.DoesNotContain("Part", texts);
+            Assert.DoesNotContain("All", texts);
+
+            // Brightness slider adjusts Lighting.Brightness (not Color.Brightness) during ambient lighting.
+            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            Assert.Equal(70, slider.Value);
+            slider.Value = 45;
+            UiHarness.Pump();
+            Assert.Equal(0.45, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.85, ui.Host.Config.Color.Brightness, 3);
+
+            ui.Screenshot(window, "tray-flyout-ambient");
+
+            // Switch to screen sync: Part/All reappear, labels update, and brightness slider adjusts Color.Brightness.
+            await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Main.IsScreenSyncActive && ui.Main.TrayHeadline.StartsWith("On · ", StringComparison.Ordinal),
+                Timeout),
+                $"TrayHeadline: {ui.Main.TrayHeadline}");
+            UiHarness.Pump();
+
+            Assert.Equal("Sync on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Stop sync", ui.Main.SyncButtonText);
+            Assert.Equal("Sparkie · Screen sync on", ui.Main.TrayToolTipText);
+            texts = UiHarness.VisibleTexts(view).ToList();
+            Assert.Contains("Sync on", texts);
+            Assert.Contains("Part", texts);
+            Assert.Contains("All", texts);
+
+            Assert.Equal(85, slider.Value);
+            slider.Value = 60;
+            UiHarness.Pump();
+            Assert.Equal(0.60, ui.Host.Config.Color.Brightness, 3);
+            Assert.Equal(0.45, ui.Host.Config.Lighting.Brightness, 3);
+
+            // Switch back to ambient and click tray power button -> turns lights off.
+            ui.Main.AmbientPage.Scenes[0].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+            await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal("Start sync", ui.Main.SyncButtonText);
+            Assert.Equal("Sparkie · Off", ui.Main.TrayToolTipText);
             AssertNoBindingErrors(ui);
         }
         finally

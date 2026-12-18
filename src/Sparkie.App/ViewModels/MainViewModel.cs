@@ -117,6 +117,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SettingsPage = new SettingsPageViewModel(this);
         LogPage = new LogPageViewModel(host.Log, Path.GetDirectoryName(host.LogPath ?? host.ConfigPath));
 
+        SettingsPage.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
+            {
+                OnPropertyChanged(nameof(ActiveBrightnessPercent));
+            }
+        };
+        AmbientPage.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
+            {
+                OnPropertyChanged(nameof(ActiveBrightnessPercent));
+            }
+        };
+
         _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed)
@@ -215,13 +230,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _isSyncing, value))
             {
-                OnPropertyChanged(nameof(SyncButtonText));
-                OnPropertyChanged(nameof(PowerButtonText));
-                OnPropertyChanged(nameof(SyncStateText));
+                NotifyModeStateChanged();
                 UpdateSyncSummary();
             }
         }
     }
+
+    /// <summary>True only when the engine is running in screen sync mode.</summary>
+    public bool IsScreenSyncActive => IsSyncing && Host.Config.Lighting.Mode == LightingMode.ScreenSync;
+
+    /// <summary>True only when the engine is running in an ambient lighting mode (solid colour or scene).</summary>
+    public bool IsAmbientActive => IsSyncing && Host.Config.Lighting.Mode != LightingMode.ScreenSync;
 
     public bool IsBusy
     {
@@ -229,12 +248,60 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _isBusy, value);
     }
 
-    public string SyncButtonText => IsSyncing ? "Stop sync" : "Start sync";
+    /// <summary>Native tray menu action label reflecting the active lighting mode.</summary>
+    public string SyncButtonText => !IsSyncing ? "Start sync"
+        : IsScreenSyncActive ? "Stop sync"
+        : "Stop ambient";
 
-    public string SyncStateText => IsSyncing ? "Syncing with your screen" : "Not syncing";
+    public string SyncStateText => !IsSyncing ? "Not syncing"
+        : IsScreenSyncActive ? "Syncing with your screen"
+        : "Ambient lighting active";
 
-    /// <summary>The big power button's label: the current state ("Sync on" / "Sync off").</summary>
-    public string PowerButtonText => IsSyncing ? "Sync on" : "Sync off";
+    /// <summary>The Live sync power button's label: reflects screen sync state only ("Sync on" / "Sync off").</summary>
+    public string PowerButtonText => IsScreenSyncActive ? "Sync on" : "Sync off";
+
+    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Ambient on", or "Sync off").</summary>
+    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
+        : IsScreenSyncActive ? "Sync on"
+        : "Ambient on";
+
+    public string TrayPowerButtonToolTip => IsAmbientActive
+        ? "Turn ambient lighting off and return your lights to normal."
+        : "Turn screen sync on or off. When it is off your lights go back to normal.";
+
+    /// <summary>System tray icon tooltip reflecting whether screen sync or ambient lighting is running.</summary>
+    public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
+        : IsScreenSyncActive ? "Sparkie · Screen sync on"
+        : "Sparkie · Ambient on";
+
+    public string SyncPreviewOverlayTitle => IsAmbientActive
+        ? "Ambient lighting is active"
+        : "Sync is off";
+
+    public string SyncPreviewOverlayCaption => IsAmbientActive
+        ? "Turn sync on to switch lights back to your screen."
+        : "Turn sync on to see your screen here.";
+
+    /// <summary>Software brightness for the active mode: ambient brightness during ambient lighting, screen sync brightness otherwise.</summary>
+    public double ActiveBrightnessPercent
+    {
+        get => IsAmbientActive ? AmbientPage.BrightnessPercent : SettingsPage.BrightnessPercent;
+        set
+        {
+            if (IsAmbientActive)
+            {
+                AmbientPage.BrightnessPercent = value;
+            }
+            else
+            {
+                SettingsPage.BrightnessPercent = value;
+            }
+        }
+    }
+
+    public string ActiveBrightnessToolTip => IsAmbientActive
+        ? "How bright the ambient lighting is"
+        : "How bright the synced colours are";
 
     /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
     public string SyncHeadline
@@ -311,8 +378,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public bool HasCaptureNotice => !string.IsNullOrEmpty(CaptureNotice);
 
-    /// <summary>"Syncing · 2 of 3 lights connected" or "Not syncing", for the status pill.</summary>
-    public string SyncSummary => IsSyncing ? $"Syncing · {LightsSummary}" : "Not syncing";
+    /// <summary>"Syncing · 2 of 3 lights connected", "Ambient · 2 of 3 lights connected", or "Not syncing", for the status pill.</summary>
+    public string SyncSummary => !IsSyncing ? "Not syncing"
+        : IsScreenSyncActive ? $"Syncing · {LightsSummary}"
+        : $"Ambient · {LightsSummary}";
 
     /// <summary>"2 of 3 lights connected" while syncing.</summary>
     public string LightsSummary
@@ -431,6 +500,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private Task ToggleSyncAsync()
+    {
+        if (IsScreenSyncActive)
+        {
+            return StopSyncAsync();
+        }
+
+        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ConfigChanged();
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+            RefreshLightingStatus();
+            return Task.CompletedTask;
+        }
+
+        return StartSyncAsync();
+    }
+
+    /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
+    [RelayCommand]
+    private Task TurnOffAsync() => StopSyncAsync();
+
+    /// <summary>Tray power action: turns active lighting (screen sync or ambient) off, or starts screen sync when idle.</summary>
+    [RelayCommand]
+    private Task ToggleLightingAsync()
     {
         if (IsSyncing)
         {
@@ -1389,13 +1483,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             // Frames only come while a preview is on screen; keep the last one rather than blanking it. The previews
             // copy a new frame's pixels as soon as they get it, so the one it replaces can go back to the engine.
-            if (snapshot.Frame is not null || snapshot.CaptureError is not null)
+            if (snapshot.Frame is not null || snapshot.CaptureError is not null || !IsScreenSyncActive)
             {
                 var shown = Preview.Frame;
-                Preview.Frame = snapshot.Frame;
-                if (shown is not null && !ReferenceEquals(shown, snapshot.Frame))
+                Preview.Frame = IsScreenSyncActive ? snapshot.Frame : null;
+                if (shown is not null && !ReferenceEquals(shown, Preview.Frame))
                 {
                     Host.Engine.ReturnPreviewFrame(shown);
+                }
+
+                if (!IsScreenSyncActive && snapshot.Frame is not null)
+                {
+                    Host.Engine.ReturnPreviewFrame(snapshot.Frame);
                 }
             }
 
@@ -1411,7 +1510,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void UpdateScreenStrip(EngineSnapshot snapshot, Dictionary<string, DeviceSnapshot> byId)
     {
-        if (SettingsPage.SyncMode == SyncMode.All && snapshot.ScreenAverage is { } average)
+        if (IsScreenSyncActive && SettingsPage.SyncMode == SyncMode.All && snapshot.ScreenAverage is { } average)
         {
             var single = NextStripBuffer(1);
             single[0] = average;
@@ -1498,7 +1597,27 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private static string[] SplitFacts(string description) =>
         description.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    public void RefreshLightingStatus() => UpdateSyncSummary();
+    public void RefreshLightingStatus()
+    {
+        NotifyModeStateChanged();
+        UpdateSyncSummary();
+    }
+
+    private void NotifyModeStateChanged()
+    {
+        OnPropertyChanged(nameof(IsScreenSyncActive));
+        OnPropertyChanged(nameof(IsAmbientActive));
+        OnPropertyChanged(nameof(SyncButtonText));
+        OnPropertyChanged(nameof(PowerButtonText));
+        OnPropertyChanged(nameof(SyncStateText));
+        OnPropertyChanged(nameof(TrayPowerButtonText));
+        OnPropertyChanged(nameof(TrayPowerButtonToolTip));
+        OnPropertyChanged(nameof(TrayToolTipText));
+        OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
+        OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
+        OnPropertyChanged(nameof(ActiveBrightnessPercent));
+        OnPropertyChanged(nameof(ActiveBrightnessToolTip));
+    }
 
     private void UpdateSyncSummary()
     {
@@ -1522,15 +1641,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         else if (running == 0)
         {
-            SyncHeadline = $"Connecting to {active.Count} {(active.Count == 1 ? "light" : "lights")}…";
+            SyncHeadline = lighting.Mode == LightingMode.ScreenSync
+                ? $"Connecting to {active.Count} {(active.Count == 1 ? "light" : "lights")}…"
+                : $"Ambient · connecting to {active.Count} {(active.Count == 1 ? "light" : "lights")}…";
         }
         else if (lighting.Mode == LightingMode.SolidColor)
         {
-            SyncHeadline = $"{running} {(running == 1 ? "light" : "lights")} showing {lighting.SolidColor.ToHex()}";
+            SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing {lighting.SolidColor.ToHex()}";
         }
         else if (lighting.Mode == LightingMode.Scene)
         {
-            SyncHeadline = $"{running} {(running == 1 ? "light" : "lights")} playing {LightingScenes.Find(lighting.SceneId).Name}";
+            SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing {LightingScenes.Find(lighting.SceneId).Name}";
         }
         else
         {
@@ -1539,7 +1660,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 : $"{running} of {active.Count} lights following your screen";
         }
 
-        TrayHeadline = "On · " + SyncHeadline;
+        TrayHeadline = lighting.Mode == LightingMode.ScreenSync
+            ? "On · " + SyncHeadline
+            : SyncHeadline.StartsWith("Ambient · ", StringComparison.Ordinal) ? SyncHeadline : "Ambient · " + SyncHeadline;
         LightsSummary = active.Count == 0
             ? "no lights to send to"
             : $"{running} of {active.Count} {(active.Count == 1 ? "light" : "lights")} connected";

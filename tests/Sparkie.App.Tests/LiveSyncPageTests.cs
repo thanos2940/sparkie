@@ -208,6 +208,87 @@ public sealed class LiveSyncPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_mode_shows_ambient_overlay_and_turn_off_action_and_switches_to_screen_sync_in_one_click()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        // Start solid colour ambient lighting.
+        ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Main.Devices[0].State == OutputState.Running, Timeout));
+        Assert.True(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.True(ui.Main.IsAmbientActive);
+
+        // Switch to Live sync page: screen sync is off, ambient overlay and Turn off button are shown.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Sync off", texts);
+        Assert.Contains("Turn off", texts);
+        Assert.Contains("Ambient lighting is active", texts);
+        Assert.Contains("Turn sync on to switch lights back to your screen.", texts);
+        Assert.DoesNotContain("Sync is off", texts);
+
+        var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
+        Assert.DoesNotContain("on", power.Classes);
+        var turnOff = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Turn off"));
+        Assert.True(turnOff.IsVisible);
+        Assert.Same(ui.Main.TurnOffCommand, turnOff.Command);
+
+        ui.Screenshot("sync-page-while-ambient-active");
+
+        // Verify header layout fits cleanly at minimum width (1000 px) with Turn off button visible.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        ui.Screenshot("sync-page-while-ambient-active-narrow");
+        var powerRect = WindowRect(ui.Window, power);
+        var turnOffRect = WindowRect(ui.Window, turnOff);
+        var chipRect = WindowRect(ui.Window, ui.Window.GetVisualDescendants().OfType<ToggleButton>().Single(b => b.Classes.Contains("chip")));
+        Assert.False(turnOffRect.Intersects(powerRect), $"{turnOffRect} overlaps {powerRect}");
+        Assert.False(turnOffRect.Intersects(chipRect), $"{turnOffRect} overlaps {chipRect}");
+        Assert.True(powerRect.Right <= 1000, $"The power button runs off the window: {powerRect}");
+
+        // Clicking SyncPage power button switches to ScreenSync in one click without stopping the engine.
+        var engineStopped = false;
+        ui.Main.SyncStateChanged += () =>
+        {
+            if (!ui.Main.IsSyncing)
+            {
+                engineStopped = true;
+            }
+        };
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Contains("on", power.Classes);
+        Assert.False(turnOff.IsVisible);
+        Assert.Contains("Sync on", ui.VisibleTexts());
+        Assert.DoesNotContain("Ambient lighting is active", ui.VisibleTexts());
+
+        // Start ambient again and verify secondary Turn off button stops lighting completely.
+        ui.Main.AmbientPage.Scenes[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+        Assert.True(turnOff.IsVisible);
+
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.False(turnOff.IsVisible);
+        Assert.Contains("Sync is off", ui.VisibleTexts());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task Light_cards_show_live_colour_strips_and_a_note_only_for_a_problem()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

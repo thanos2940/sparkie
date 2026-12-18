@@ -108,7 +108,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private LightingSettings Lighting => _main.Host.Config.Lighting;
 
-    public bool IsAmbientActive => _main.IsSyncing && Lighting.Mode != LightingMode.ScreenSync;
+    public bool IsAmbientActive => _main.IsAmbientActive;
 
     public string AmbientPowerText => IsAmbientActive ? "Lights on" : "Lights off";
 
@@ -159,7 +159,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         get => Math.Round(Lighting.Brightness * 100);
         set
         {
-            if (!double.IsFinite(value))
+            if (!double.IsFinite(value) || _updatingColor)
             {
                 return;
             }
@@ -170,7 +170,15 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 Lighting.Brightness = clamped;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(AmbientHeadline));
-                _main.ConfigChanged();
+                if (!IsAmbientActive)
+                {
+                    Lighting.Mode = _activeAmbientTab;
+                    _ = EnsureAmbientRunningAsync();
+                }
+                else
+                {
+                    _main.ConfigChanged();
+                }
             }
         }
     }
@@ -241,7 +249,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             if (SetProperty(ref _hexColor, value ?? string.Empty) && !_updatingColor && Rgb.TryParseHex(value, out var parsed))
             {
-                SetSolidColor(parsed, activateIfRunning: true);
+                SetSolidColor(parsed, activate: true);
             }
         }
     }
@@ -281,7 +289,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         _activeAmbientTab = LightingMode.SolidColor;
         Lighting.Mode = LightingMode.SolidColor;
-        SetSolidColor(color, activateIfRunning: false);
+        SetSolidColor(color, activate: false);
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         _ = EnsureAmbientRunningAsync();
@@ -300,7 +308,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void NotifyState()
     {
-        if (Lighting.Mode is LightingMode.SolidColor or LightingMode.Scene)
+        if (IsAmbientActive && Lighting.Mode is LightingMode.SolidColor or LightingMode.Scene)
         {
             _activeAmbientTab = Lighting.Mode;
         }
@@ -340,7 +348,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
 
-        if (_main.IsSyncing)
+        if (IsAmbientActive)
         {
             Lighting.Mode = mode;
             _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
@@ -354,22 +362,27 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void ApplyHsb()
     {
         var color = Rgb.FromHsv(_hue / 360.0, _saturation / 100.0, 1.0);
-        SetSolidColor(color, activateIfRunning: true, updateHsb: false);
+        SetSolidColor(color, activate: true, updateHsb: false);
     }
 
-    private void SetSolidColor(Rgb color, bool activateIfRunning, bool updateHsb = true)
+    private void SetSolidColor(Rgb color, bool activate, bool updateHsb = true)
     {
         Lighting.SolidColor = color;
-        if (activateIfRunning && _main.IsSyncing)
-        {
-            Lighting.Mode = LightingMode.SolidColor;
-            _main.RefreshLightingStatus();
-        }
-
         SyncFromSolidColor(color, updateHsb);
         RefreshSelections();
         OnPropertyChanged(nameof(AmbientHeadline));
-        _main.ConfigChanged();
+        if (activate)
+        {
+            _activeAmbientTab = LightingMode.SolidColor;
+            Lighting.Mode = LightingMode.SolidColor;
+            OnPropertyChanged(nameof(IsSolidMode));
+            OnPropertyChanged(nameof(IsSceneMode));
+            _ = EnsureAmbientRunningAsync();
+        }
+        else
+        {
+            _main.ConfigChanged();
+        }
     }
 
     private void SyncFromSolidColor(Rgb color, bool updateHsb = true)
