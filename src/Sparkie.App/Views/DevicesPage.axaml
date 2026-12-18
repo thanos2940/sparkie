@@ -403,8 +403,8 @@
                       <ContentControl Content="{Binding Page.Calibration}" IsVisible="{Binding Page.IsCalibrating}">
                         <ContentControl.ContentTemplate>
                           <DataTemplate x:DataType="vm:GuidedCalibrationViewModel">
-                            <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1">
-                              <StackPanel Spacing="14">
+                            <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="16,14">
+                              <StackPanel Spacing="10">
                                 <Grid ColumnDefinitions="*,Auto">
                                   <StackPanel Spacing="2">
                                     <TextBlock Classes="h2" Text="{Binding StepHeader}" />
@@ -415,8 +415,8 @@
                                 <TextBlock Classes="muted" Text="{Binding Guidance}" />
 
                                 <Grid ColumnDefinitions="200,20,*">
-                                  <StackPanel Spacing="8">
-                                    <Border Height="130" CornerRadius="10" Background="{Binding ReferenceSwatchBrush}"
+                                  <StackPanel Spacing="6">
+                                    <Border Height="112" CornerRadius="10" Background="{Binding ReferenceSwatchBrush}"
                                             BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" />
                                     <Grid ColumnDefinitions="*,Auto">
                                       <TextBlock Text="{Binding ReferenceSwatchLabel}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
@@ -442,53 +442,125 @@
                                     </ItemsControl>
                                   </StackPanel>
 
-                                  <Grid Grid.Column="2" ColumnDefinitions="130,*,110" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" VerticalAlignment="Top">
-                                    <TextBlock Grid.Row="0" Text="Colour warmth" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" />
-                                    <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" />
+                                  <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
+                                    <Grid ColumnDefinitions="180,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                      <Grid.Styles>
+                                        <Style Selector="Slider">
+                                          <Setter Property="MinHeight" Value="32" />
+                                          <Setter Property="Margin" Value="0,-2" />
+                                        </Style>
+                                      </Grid.Styles>
+                                      <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowWarmthControl}" />
+                                      <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowWarmthControl}" />
+                                      <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowWarmthControl}" />
 
-                                    <TextBlock Grid.Row="1" Text="Brightness" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" />
-                                    <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                                      <TextBlock Grid.Row="1" Text="Gamma" VerticalAlignment="Center" IsVisible="{Binding ShowGammaControl}" />
+                                      <Slider Grid.Row="1" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" IsVisible="{Binding ShowGammaControl}" />
+                                      <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding ShowGammaControl}" />
 
-                                    <TextBlock Grid.Row="2" Text="Relative brightness" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RelativeBrightnessPercent}"
-                                            ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
-                                    <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                                      <TextBlock Grid.Row="2" Text="Brightness" VerticalAlignment="Center" IsVisible="{Binding ShowBrightnessControl}" />
+                                      <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowBrightnessControl}" />
+                                      <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBrightnessControl}" />
 
-                                    <TextBlock Grid.Row="3" Text="Gamma" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" />
-                                    <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" />
+                                      <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                  IsVisible="{Binding ShowBlackLevelControls}"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                        <TextBlock Text="Black threshold" VerticalAlignment="Center" />
+                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
+                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                        </Border>
+                                      </StackPanel>
+                                      <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}" IsVisible="{Binding ShowBlackLevelControls}"
+                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}" IsVisible="{Binding ShowBlackLevelControls}" />
 
-                                    <TextBlock Grid.Row="4" Text="Red gain" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" />
-                                    <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" />
+                                      <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                  IsVisible="{Binding ShowBlackLevelControls}"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                        <TextBlock Text="Min brightness" VerticalAlignment="Center" />
+                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
+                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                        </Border>
+                                      </StackPanel>
+                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}"
+                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                      <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
 
-                                    <TextBlock Grid.Row="5" Text="Green gain" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" />
-                                    <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" />
+                                      <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                  IsVisible="{Binding ShowSaturationControl}"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                        <TextBlock Text="Saturation" VerticalAlignment="Center" />
+                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
+                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                        </Border>
+                                      </StackPanel>
+                                      <Slider Grid.Row="5" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}" IsVisible="{Binding ShowSaturationControl}"
+                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                      <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowSaturationControl}" />
 
-                                    <TextBlock Grid.Row="6" Text="Blue gain" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" />
-                                    <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" />
+                                      <TextBlock Grid.Row="6" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
 
-                                    <TextBlock Grid.Row="7" Text="Black threshold" VerticalAlignment="Center" IsVisible="{Binding ShowBlackLevelControls}" />
-                                    <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}" IsVisible="{Binding ShowBlackLevelControls}" />
-                                    <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}" IsVisible="{Binding ShowBlackLevelControls}" />
+                                      <TextBlock Grid.Row="7" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
 
-                                    <TextBlock Grid.Row="8" Text="Min brightness" VerticalAlignment="Center" IsVisible="{Binding ShowBlackLevelControls}" />
-                                    <Slider Grid.Row="8" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" />
-                                    <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
+                                      <TextBlock Grid.Row="8" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <Slider Grid.Row="8" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
+                                    </Grid>
 
-                                    <TextBlock Grid.Row="9" Text="Saturation" VerticalAlignment="Center" IsVisible="{Binding ShowSaturationControl}" />
-                                    <Slider Grid.Row="9" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}" IsVisible="{Binding ShowSaturationControl}" />
-                                    <TextBlock Grid.Row="9" Grid.Column="2" Classes="value" Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowSaturationControl}" />
-                                  </Grid>
+                                    <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="10,8">
+                                      <Grid ColumnDefinitions="160,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                        <Grid.Styles>
+                                          <Style Selector="Slider">
+                                            <Setter Property="MinHeight" Value="32" />
+                                            <Setter Property="Margin" Value="0,-2" />
+                                          </Style>
+                                        </Grid.Styles>
+                                        <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowMoreWarmthControl}" />
+                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowMoreWarmthControl}" />
+                                        <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowMoreWarmthControl}" />
+
+                                        <TextBlock Grid.Row="1" Text="Brightness" VerticalAlignment="Center" IsVisible="{Binding ShowMoreBrightnessControl}" />
+                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowMoreBrightnessControl}" />
+                                        <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreBrightnessControl}" />
+
+                                        <TextBlock Grid.Row="2" Text="Relative brightness" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" />
+                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RelativeBrightnessPercent}" IsVisible="{Binding ShowMoreRelativeBrightnessControl}"
+                                                ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
+                                        <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" />
+
+                                        <TextBlock Grid.Row="3" Text="Gamma" VerticalAlignment="Center" IsVisible="{Binding ShowMoreGammaControl}" />
+                                        <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" IsVisible="{Binding ShowMoreGammaControl}" />
+                                        <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding ShowMoreGammaControl}" />
+
+                                        <TextBlock Grid.Row="4" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+
+                                        <TextBlock Grid.Row="5" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+
+                                        <TextBlock Grid.Row="6" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                      </Grid>
+                                    </Expander>
+                                  </StackPanel>
                                 </Grid>
 
                                 <Border Height="1" Background="{StaticResource LineBrush}" />
                                 <Grid ColumnDefinitions="Auto,*,Auto">
-                                  <Button Content="Reset to defaults" Command="{Binding ResetToDefaultsCommand}" />
+                                  <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Reset this light" Command="{Binding ResetToDefaultsCommand}" />
+                                    <Button Content="Restore global" IsVisible="{Binding HasGlobalChanges}" Command="{Binding RestoreGlobalSettingsCommand}" />
+                                  </StackPanel>
                                   <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
                                     <Button Content="Previous" IsEnabled="{Binding CanGoPrevious}" Command="{Binding PreviousStepCommand}" />
                                     <Button Classes="accent" Content="Next" IsVisible="{Binding CanGoNext}" Command="{Binding NextStepCommand}" />

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -39,13 +40,18 @@ public sealed class CalibrationSwatchViewModel : ObservableObject
 /// <summary>
 /// Inline 5-step guided per-light colour calibration flow backed by <see cref="CalibrationPresets.Steps"/>.
 /// Drives the selected light live with each step's reference colour through the colour pipeline so tuning
-/// Colour Temperature, Brightness, Gamma, and R/G/B gains is immediately visible on the wall.
+/// Warmth, Brightness, Gamma, and Red/Green/Blue sliders is immediately visible on the wall.
 /// </summary>
-public sealed partial class GuidedCalibrationViewModel : ObservableObject
+public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisposable
 {
     private readonly MainViewModel _main;
     private readonly Func<Task> _onDone;
+    private readonly double _initialBlackThreshold;
+    private readonly double _initialMinBrightnessPercent;
+    private readonly double _initialSaturationPercent;
     private int _stepIndex;
+    private bool _isMoreSlidersExpanded;
+    private bool _disposed;
     private CalibrationSwatchViewModel _selectedSwatch;
 
     public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<Task> onDone)
@@ -53,6 +59,10 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject
         _main = main;
         Device = device;
         _onDone = onDone;
+        _initialBlackThreshold = Settings.BlackThreshold;
+        _initialMinBrightnessPercent = Settings.MinBrightnessPercent;
+        _initialSaturationPercent = Settings.SaturationPercent;
+        Settings.PropertyChanged += OnSettingsPropertyChanged;
         _selectedSwatch = BuildSwatches(0);
     }
 
@@ -75,15 +85,59 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject
                 OnPropertyChanged(nameof(TargetControlHint));
                 OnPropertyChanged(nameof(CanGoPrevious));
                 OnPropertyChanged(nameof(CanGoNext));
+                OnPropertyChanged(nameof(ShowWarmthControl));
+                OnPropertyChanged(nameof(ShowGammaControl));
+                OnPropertyChanged(nameof(ShowBrightnessControl));
+                OnPropertyChanged(nameof(ShowRgbGainControls));
                 OnPropertyChanged(nameof(ShowBlackLevelControls));
                 OnPropertyChanged(nameof(ShowSaturationControl));
+                OnPropertyChanged(nameof(ShowMoreWarmthControl));
+                OnPropertyChanged(nameof(ShowMoreBrightnessControl));
+                OnPropertyChanged(nameof(ShowMoreRelativeBrightnessControl));
+                OnPropertyChanged(nameof(ShowMoreGammaControl));
+                OnPropertyChanged(nameof(ShowMoreRgbGainControls));
             }
         }
     }
 
+    public bool IsMoreSlidersExpanded
+    {
+        get => _isMoreSlidersExpanded;
+        set => SetProperty(ref _isMoreSlidersExpanded, value);
+    }
+
+    public bool ShowWarmthControl =>
+        string.Equals(CurrentStep.Id, "white-balance", StringComparison.Ordinal)
+        || string.Equals(CurrentStep.Id, "skin-tones-warm", StringComparison.Ordinal);
+
+    public bool ShowGammaControl => string.Equals(CurrentStep.Id, "mid-grey-gamma", StringComparison.Ordinal);
+
+    public bool ShowBrightnessControl => string.Equals(CurrentStep.Id, "mid-grey-gamma", StringComparison.Ordinal);
+
+    public bool ShowRgbGainControls =>
+        string.Equals(CurrentStep.Id, "white-balance", StringComparison.Ordinal)
+        || string.Equals(CurrentStep.Id, "primaries-saturation", StringComparison.Ordinal);
+
     public bool ShowBlackLevelControls => string.Equals(CurrentStep.Id, "dark-scene-black", StringComparison.Ordinal);
 
-    public bool ShowSaturationControl => string.Equals(CurrentStep.Id, "primaries-saturation", StringComparison.Ordinal);
+    public bool ShowSaturationControl =>
+        string.Equals(CurrentStep.Id, "primaries-saturation", StringComparison.Ordinal)
+        || string.Equals(CurrentStep.Id, "skin-tones-warm", StringComparison.Ordinal);
+
+    public bool ShowMoreWarmthControl => !ShowWarmthControl;
+
+    public bool ShowMoreBrightnessControl => !ShowBrightnessControl;
+
+    public bool ShowMoreRelativeBrightnessControl => StepIndex >= 2;
+
+    public bool ShowMoreGammaControl => !ShowGammaControl;
+
+    public bool ShowMoreRgbGainControls => !ShowRgbGainControls;
+
+    public bool HasGlobalChanges =>
+        Math.Abs(Settings.BlackThreshold - _initialBlackThreshold) > 0.001
+        || Math.Abs(Settings.MinBrightnessPercent - _initialMinBrightnessPercent) > 0.001
+        || Math.Abs(Settings.SaturationPercent - _initialSaturationPercent) > 0.001;
 
     public CalibrationStep CurrentStep => CalibrationPresets.Steps[StepIndex];
 
@@ -131,14 +185,47 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject
     public void ResetToDefaults() => Device.ResetColorCalibration();
 
     [RelayCommand]
+    public void RestoreGlobalSettings()
+    {
+        Settings.BlackThreshold = _initialBlackThreshold;
+        Settings.MinBrightnessPercent = _initialMinBrightnessPercent;
+        Settings.SaturationPercent = _initialSaturationPercent;
+        OnPropertyChanged(nameof(HasGlobalChanges));
+    }
+
+    [RelayCommand]
     public Task DoneAsync() => _onDone();
 
     public Task GoToStepAsync(int index)
     {
         var clamped = Math.Clamp(index, 0, CalibrationPresets.Steps.Count - 1);
+        IsMoreSlidersExpanded = false;
         StepIndex = clamped;
         SelectedSwatch = BuildSwatches(clamped);
         return _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Settings.PropertyChanged -= OnSettingsPropertyChanged;
+    }
+
+    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName)
+            || e.PropertyName is nameof(SettingsPageViewModel.BlackThreshold)
+                or nameof(SettingsPageViewModel.MinBrightnessPercent)
+                or nameof(SettingsPageViewModel.SaturationPercent)
+                or nameof(SettingsPageViewModel.Saturation))
+        {
+            OnPropertyChanged(nameof(HasGlobalChanges));
+        }
     }
 
     private CalibrationSwatchViewModel BuildSwatches(int stepIndex)
