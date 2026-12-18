@@ -312,6 +312,8 @@ public sealed class SyncEngine : IAsyncDisposable
         var clock = Stopwatch.StartNew();
         var lastLoop = clock.Elapsed;
         var lastSnapshot = TimeSpan.Zero;
+        TimeSpan? nextTick = null;
+        bool? lastScreenSync = null;
         var failures = 0;
 
         while (!_stopRequested)
@@ -319,15 +321,24 @@ public sealed class SyncEngine : IAsyncDisposable
             var pipeline = _pipeline;
             if (pipeline is null)
             {
+                nextTick = null;
                 Thread.Sleep(50);
                 continue;
             }
 
             var isScreenSync = pipeline.Lighting.Mode == LightingMode.ScreenSync;
-            var interval = isScreenSync
-                ? TimeSpan.FromSeconds(1.0 / Math.Clamp(pipeline.Capture.TargetFps, 5, 120))
-                : TimeSpan.FromSeconds(1.0 / 30.0);
-            var loopStart = clock.Elapsed;
+            if (lastScreenSync != isScreenSync)
+            {
+                nextTick = null;
+                lastScreenSync = isScreenSync;
+            }
+
+            var targetFps = isScreenSync
+                ? Math.Clamp(pipeline.Capture.TargetFps, 5, 120)
+                : ResolveAmbientFps(pipeline.Slots, pipeline.Capture.TargetFps);
+            var interval = TimeSpan.FromSeconds(1.0 / targetFps);
+            var deadline = AdvanceDeadline(nextTick, clock.Elapsed, interval);
+            nextTick = deadline;
 
             if (!isScreenSync)
             {
@@ -379,7 +390,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     PublishSnapshot(pipeline, null, RectN.Full, null);
                 }
 
-                var lightingRemaining = interval - (clock.Elapsed - loopStart);
+                var lightingRemaining = deadline - clock.Elapsed;
                 if (lightingRemaining > TimeSpan.FromMilliseconds(1))
                 {
                     Thread.Sleep(lightingRemaining);
@@ -429,6 +440,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
                 PublishSnapshot(pipeline, null, RectN.Full, null);
                 Thread.Sleep(Math.Min(2000, 200 * failures));
+                nextTick = null;
                 continue;
             }
 
@@ -505,7 +517,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             // Backends that return immediately (test patterns, GDI) need pacing; Desktop Duplication already waited.
-            var remaining = interval - (clock.Elapsed - loopStart);
+            var remaining = deadline - clock.Elapsed;
             if (remaining > TimeSpan.FromMilliseconds(1))
             {
                 Thread.Sleep(remaining);
@@ -559,6 +571,59 @@ public sealed class SyncEngine : IAsyncDisposable
 
     private static bool SameSource(CaptureSettings? a, CaptureSettings b) =>
         a is not null && a.Backend == b.Backend && a.MonitorId == b.MonitorId && a.SampleWidth == b.SampleWidth;
+
+    /// <summary>
+    /// Advances a monotonic tick deadline by one <paramref name="interval"/> without accumulating sleep overshoot.
+    /// If execution stalled past the next scheduled tick, resyncs to <paramref name="now"/> + <paramref name="interval"/>
+    /// instead of firing catch-up bursts.
+    /// </summary>
+    internal static TimeSpan AdvanceDeadline(TimeSpan? nextTick, TimeSpan now, TimeSpan interval)
+    {
+        if (nextTick is not TimeSpan deadline)
+        {
+            return now + interval;
+        }
+
+        var next = deadline + interval;
+        return next <= now ? now + interval : next;
+    }
+
+    internal static int EffectiveMaxFps(DeviceConfig device) =>
+        device.Transport == TransportKind.Lan && device.LanMode == LanStreamMode.ColorWc
+            ? Math.Min(device.MaxFps, 15)
+            : device.MaxFps;
+
+    internal static int ResolveAmbientFps(IReadOnlyList<DeviceConfig> activeDevices, int fallbackTargetFps)
+    {
+        if (activeDevices.Count == 0)
+        {
+            return Math.Clamp(fallbackTargetFps, 5, 120);
+        }
+
+        var maxFps = 0;
+        for (var i = 0; i < activeDevices.Count; i++)
+        {
+            maxFps = Math.Max(maxFps, EffectiveMaxFps(activeDevices[i]));
+        }
+
+        return Math.Clamp(maxFps, 5, 120);
+    }
+
+    private static int ResolveAmbientFps(DeviceSlot[] slots, int fallbackTargetFps)
+    {
+        if (slots.Length == 0)
+        {
+            return Math.Clamp(fallbackTargetFps, 5, 120);
+        }
+
+        var maxFps = 0;
+        for (var i = 0; i < slots.Length; i++)
+        {
+            maxFps = Math.Max(maxFps, slots[i].EffectiveMaxFps);
+        }
+
+        return Math.Clamp(maxFps, 5, 120);
+    }
 
     private sealed record Pipeline(CaptureSettings Capture, ColorSettings Color, LightingSettings Lighting, DeviceSlot[] Slots);
 
@@ -643,6 +708,8 @@ public sealed class SyncEngine : IAsyncDisposable
         public string DeviceId => _config.Device.Id;
 
         public string Name => _config.Device.Name;
+
+        public int EffectiveMaxFps => SyncEngine.EffectiveMaxFps(_config.Device);
 
         public void Update(DeviceConfig device, ColorSettings? color = null) => _config = SlotConfig.For(device, color);
 
