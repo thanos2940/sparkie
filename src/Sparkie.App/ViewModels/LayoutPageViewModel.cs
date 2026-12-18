@@ -103,6 +103,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test).
         main.SyncStateChanged += RequestSelectionLight;
+        main.SaveStateChanged += () => OnPropertyChanged(nameof(FooterSaveStatus));
         SelectedDevice = main.Devices.FirstOrDefault();
     }
 
@@ -284,7 +285,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             var total = DeviceLayout?.Nodes.Count ?? SelectedDevice.Model.EffectiveSegmentCount;
             if (SelectedSegments.Count == 0)
             {
-                return $"No segments selected (click or drag on the shape above to pick from 1–{total}).";
+                return $"No segments selected (click or drag on the shape below to pick from 1–{total}).";
             }
 
             return $"Selected: {Ranges(SelectedSegments)} ({SelectedSegments.Count} of {total})";
@@ -949,11 +950,19 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             if (SetProperty(ref _saveStatus, value))
             {
                 OnPropertyChanged(nameof(HasSaveStatus));
+                OnPropertyChanged(nameof(FooterSaveStatus));
             }
         }
     }
 
     public bool HasSaveStatus => SaveStatus.Length > 0;
+
+    /// <summary>Live auto-save status shown in the pinned Step 3 footer.</summary>
+    public string FooterSaveStatus => HasSaveStatus
+        ? SaveStatus
+        : _main.IsSavePending
+            ? "Saving changes…"
+            : "Saved automatically";
 
     /// <summary>Shows the runs editor, combined segments, custom area sliders and other advanced tools.</summary>
     public bool ShowAdvanced

@@ -305,13 +305,16 @@ public sealed class UiTests
         Assert.Equal("Segments 5–7 now act as one.", layout.GroupStatus);
         Assert.Equal("Segments 5–7", Assert.Single(layout.Groups).Description);
 
-        // Combined segments live under Advanced on the Layout page, with every other tool moved there: the runs editor,
-        // groups, custom areas, axis spread, reset calibration and (for shapes that have it) the orientation toggle.
+        // Advanced keeps only unique power-user tools: Orientation, Clear custom regions, and Runs (no duplicate
+        // coordinate sliders, spread mode buttons, or Combined segments form).
         string[] advancedTexts =
         [
-            "Reset calibration", "When multiple segments are selected", "Auto spread", "Custom area for the selection",
-            "Clear custom regions", "Runs", "Flip all", "Add run", "First segment", "Combined segments", "From segment",
-            "To segment", "Combine", "Segments 5–7",
+            "Orientation", "Reset calibration", "Clear custom regions", "Runs", "Flip all", "Add run", "First segment",
+        ];
+        string[] removedDuplicateTexts =
+        [
+            "When multiple segments are selected", "Auto spread", "Custom area for the selection",
+            "Combined segments", "From segment", "To segment", "Combine",
         ];
         var advanced = ui.Window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Advanced"));
         layout.ShowAdvanced = false;
@@ -333,18 +336,24 @@ public sealed class UiTests
             Assert.Contains(expected, expandedTexts);
         }
 
+        foreach (var duplicate in removedDuplicateTexts)
+        {
+            Assert.DoesNotContain(duplicate, expandedTexts);
+        }
+
         var advancedButtons = advanced.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible).ToList();
         foreach (var command in new System.Windows.Input.ICommand[]
                  {
-                     layout.ResetCalibrationCommand, layout.SetSpreadModeCommand, layout.ClearCustomRegionsCommand,
-                     layout.ReverseAllCommand, layout.AddRunCommand, layout.CombineCommand,
+                     layout.ResetCalibrationCommand, layout.ClearCustomRegionsCommand,
+                     layout.ReverseAllCommand, layout.AddRunCommand,
                  })
         {
             Assert.Contains(advancedButtons, b => ReferenceEquals(b.Command, command));
         }
 
+        Assert.DoesNotContain(advancedButtons, b => ReferenceEquals(b.Command, layout.SetSpreadModeCommand));
+        Assert.DoesNotContain(advancedButtons, b => ReferenceEquals(b.Command, layout.CombineCommand));
         Assert.Equal(layout.Runs.Count, advancedButtons.Count(b => Equals(b.Content, "Remove")));
-        Assert.Equal(layout.Groups.Count, advancedButtons.Count(b => Equals(b.Content, "Separate")));
         Assert.Equal(layout.SupportsOrientationToggle, advancedButtons.Any(b => ReferenceEquals(b.Command, layout.SetVerticalCommand)));
         Assert.Equal(layout.SupportsOrientationToggle, advancedButtons.Any(b => ReferenceEquals(b.Command, layout.SetHorizontalCommand)));
         ui.Screenshot("layout-combined");

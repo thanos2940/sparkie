@@ -57,6 +57,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _isSyncing;
     private bool _isBusy;
     private bool _stopPending;
+    private bool _isSavePending;
     private bool _disposed;
     private string? _notice;
     private IReadOnlyList<string> _captureFacts = [];
@@ -1028,6 +1029,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ConfigChanged();
     }
 
+    /// <summary>True while a debounced auto-save is queued on the 1-second timer.</summary>
+    public bool IsSavePending => _isSavePending;
+
+    /// <summary>Raised when <see cref="IsSavePending"/> changes (an edit queued a save or a save flushed to disk).</summary>
+    public event Action? SaveStateChanged;
+
     /// <summary>Call after any settings edit: applies it to the running sync shortly and saves.</summary>
     public void ConfigChanged()
     {
@@ -1040,6 +1047,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _applyTimer.Start();
         _saveTimer.Stop();
         _saveTimer.Start();
+        SetSavePending(true);
         if (_calibrationDevice is { } calDev && _calibrationReferenceColor is { } refColor)
         {
             SubmitCalibrationColor(calDev, refColor);
@@ -1052,6 +1060,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _saveTimer.Stop();
         Host.SaveConfig();
+        SetSavePending(false);
+    }
+
+    private void SetSavePending(bool pending)
+    {
+        if (SetProperty(ref _isSavePending, pending, nameof(IsSavePending)))
+        {
+            SaveStateChanged?.Invoke();
+        }
     }
 
     public void Dispose()

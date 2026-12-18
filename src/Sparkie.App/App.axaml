@@ -598,7 +598,7 @@
 
     <!-- Screen-area presets on the Layout page: each button is a tiny screen with the area it picks filled in. -->
     <Style Selector="Button.regionPreset">
-      <Setter Property="Padding" Value="6" />
+      <Setter Property="Padding" Value="3" />
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -614,8 +614,8 @@
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
     </Style>
     <Style Selector="Border.miniScreen">
-      <Setter Property="Width" Value="40" />
-      <Setter Property="Height" Value="24" />
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="18" />
       <Setter Property="Background" Value="{StaticResource WindowBrush}" />
       <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
