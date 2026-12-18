@@ -76,6 +76,11 @@ internal sealed class DxgiScreenCapture : IScreenCapture
 
             _duplication = Duplicate(_output, _device, Supports(_device, Format.R16G16B16A16_Float));
             var mode = _duplication.Description.ModeDescription;
+            if (mode.Format != Format.Unknown && !IsSupportedFormat(mode.Format))
+            {
+                throw new NotSupportedException($"Unexpected desktop format {mode.Format}.");
+            }
+
             _fullWidth = mode.Width;
             _fullHeight = mode.Height;
 
@@ -207,21 +212,23 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         _mipView = null;
         _mipTexture = null;
 
-        Format mipFormat;
-        switch (source)
+        if (!IsSupportedFormat(source))
         {
-            case Format.R16G16B16A16_Float:
-                // scRGB is linear light already, so the mip chain averages light correctly as it is.
-                mipFormat = source;
-                _linearMips = true;
-                break;
-            case Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb:
-                // An sRGB view makes the GPU decode, average in linear light, and re-encode each mip level.
-                _linearMips = Supports(_device, Format.B8G8R8A8_UNorm_SRgb);
-                mipFormat = _linearMips ? Format.B8G8R8A8_UNorm_SRgb : Format.B8G8R8A8_UNorm;
-                break;
-            default:
-                throw new NotSupportedException($"Unexpected desktop format {source}.");
+            throw new NotSupportedException($"Unexpected desktop format {source}.");
+        }
+
+        Format mipFormat;
+        if (source == Format.R16G16B16A16_Float)
+        {
+            // scRGB is linear light already, so the mip chain averages light correctly as it is.
+            mipFormat = source;
+            _linearMips = true;
+        }
+        else
+        {
+            // An sRGB view makes the GPU decode, average in linear light, and re-encode each mip level.
+            _linearMips = Supports(_device, Format.B8G8R8A8_UNorm_SRgb);
+            mipFormat = _linearMips ? Format.B8G8R8A8_UNorm_SRgb : Format.B8G8R8A8_UNorm;
         }
 
         _mipTexture = _device.CreateTexture2D(new Texture2DDescription
@@ -323,6 +330,12 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         _output?.Dispose();
         _adapter?.Dispose();
     }
+
+    /// <summary>Whether <see cref="DxgiScreenCapture"/> can process frames in <paramref name="format"/>.</summary>
+    private static bool IsSupportedFormat(Format format) => format is
+        Format.R16G16B16A16_Float or
+        Format.B8G8R8A8_UNorm or
+        Format.B8G8R8A8_UNorm_SRgb;
 
     /// <summary>Whether the GPU can render into <paramref name="format"/> and build its mip chain.</summary>
     private static bool Supports(ID3D11Device device, Format format)

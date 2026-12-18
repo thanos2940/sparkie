@@ -39,23 +39,26 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
         var monitor = Monitors.Resolve(settings.MonitorId);
         if (settings.Backend == CaptureBackendKind.Gdi)
         {
-            return new GdiScreenCapture(monitor, settings.SampleWidth);
+            return new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
         }
 
         try
         {
-            return new DxgiScreenCapture(monitor, settings.SampleWidth);
+            var dxgi = new DxgiScreenCapture(monitor, settings.SampleWidth);
+            return settings.Backend == CaptureBackendKind.Auto
+                ? new AutoUpgradeCapture(settings.MonitorId, settings.SampleWidth, dxgi, usingFallback: false, log)
+                : dxgi;
         }
         catch (Exception ex) when (settings.Backend == CaptureBackendKind.Auto)
         {
             if (IsTransientDxgiError(ex))
             {
                 log.Info("Capture", $"Desktop Duplication temporarily unavailable ({ex.Message}); using GDI until it recovers.");
-                return new AutoUpgradeCapture(settings.MonitorId, settings.SampleWidth, new GdiScreenCapture(monitor, settings.SampleWidth), log);
+                return new AutoUpgradeCapture(settings.MonitorId, settings.SampleWidth, new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId), usingFallback: true, log);
             }
 
             log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); using GDI.");
-            return new GdiScreenCapture(monitor, settings.SampleWidth);
+            return new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
         }
     }
 
@@ -84,16 +87,17 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
         private readonly int _sampleWidth;
         private readonly ILog _log;
         private IScreenCapture _active;
-        private bool _usingFallback = true;
+        private bool _usingFallback;
         private bool _permanentFallback;
         private long _lastAttempt = Stopwatch.GetTimestamp();
         private bool _disposed;
 
-        public AutoUpgradeCapture(string? monitorId, int sampleWidth, GdiScreenCapture fallback, ILog log)
+        public AutoUpgradeCapture(string? monitorId, int sampleWidth, IScreenCapture initial, bool usingFallback, ILog log)
         {
             _monitorId = monitorId;
             _sampleWidth = sampleWidth;
-            _active = fallback;
+            _active = initial;
+            _usingFallback = usingFallback;
             _log = log;
         }
 
@@ -110,7 +114,22 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
                 TryUpgradeToDxgi();
             }
 
-            return _active.CaptureFrame(timeoutMs);
+            try
+            {
+                return _active.CaptureFrame(timeoutMs);
+            }
+            catch (NotSupportedException ex) when (!_usingFallback)
+            {
+                _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); falling back to GDI.");
+                var failing = _active;
+                var monitor = Monitors.Resolve(_monitorId);
+                var gdi = new GdiScreenCapture(monitor, _sampleWidth, _monitorId);
+                _active = gdi;
+                _usingFallback = true;
+                _permanentFallback = true;
+                failing.Dispose();
+                return _active.CaptureFrame(timeoutMs);
+            }
         }
 
         public void Dispose()
