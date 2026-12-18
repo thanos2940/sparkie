@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -14,14 +15,30 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private string _extraLanAddresses;
+    private IReadOnlyList<string> _invalidLanAddresses = [];
     private string? _startupProblem;
+    private bool _showAdvancedCapture;
+    private bool _showAdvancedColour;
 
     public SettingsPageViewModel(MainViewModel main)
     {
         _main = main;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
+        _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
         RefreshMonitors();
+    }
+
+    public bool ShowAdvancedCapture
+    {
+        get => _showAdvancedCapture;
+        set => SetProperty(ref _showAdvancedCapture, value);
+    }
+
+    public bool ShowAdvancedColour
+    {
+        get => _showAdvancedColour;
+        set => SetProperty(ref _showAdvancedColour, value);
     }
 
     public MainViewModel Main => _main;
@@ -342,14 +359,38 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         {
             if (SetProperty(ref _extraLanAddresses, value ?? string.Empty))
             {
-                Config.ExtraLanAddresses = _extraLanAddresses
+                var tokens = _extraLanAddresses
                     .Split([',', ';', ' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .ToList();
+                Config.ExtraLanAddresses = tokens;
+                _invalidLanAddresses = FindInvalidLanAddresses(tokens);
+                OnPropertyChanged(nameof(InvalidLanAddresses));
+                OnPropertyChanged(nameof(HasInvalidLanAddresses));
+                OnPropertyChanged(nameof(ExtraLanAddressesWarning));
                 _main.Host.ApplyLanScanTargets();
                 _main.ConfigChanged();
             }
         }
     }
+
+    /// <summary>Tokens in <see cref="ExtraLanAddresses"/> that are not valid IPv4 or IPv6 addresses.</summary>
+    public IReadOnlyList<string> InvalidLanAddresses => _invalidLanAddresses;
+
+    public bool HasInvalidLanAddresses => _invalidLanAddresses.Count > 0;
+
+    public string? ExtraLanAddressesWarning => _invalidLanAddresses.Count switch
+    {
+        0 => null,
+        1 => $"Ignored invalid IP address: {_invalidLanAddresses[0]} (enter IPv4 or IPv6 addresses, one per line).",
+        _ => $"Ignored invalid IP addresses: {string.Join(", ", _invalidLanAddresses)} (enter IPv4 or IPv6 addresses, one per line).",
+    };
+
+    private static IReadOnlyList<string> FindInvalidLanAddresses(IEnumerable<string> tokens) =>
+        tokens
+            .Select(t => t.Trim())
+            .Where(t => t.Length > 0 && !IPAddress.TryParse(t, out _))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
 
     public string ConfigPath => _main.Host.ConfigPath;
 
