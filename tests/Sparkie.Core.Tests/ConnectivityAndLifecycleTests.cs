@@ -68,6 +68,68 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public async Task SyncEngine_UpdateConfigDuringStopAsync_DoesNotStartNewOutput()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var firstDisposeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstDisposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstLink = new SlowDisposeBleLink(firstDisposing, firstDisposeGate.Task);
+        var nextLink = new FakeBleLink();
+        var linksCreated = 0;
+        var platform = new DelegateBluetoothPlatform((_, _) =>
+            Interlocked.Increment(ref linksCreated) == 1 ? firstLink : nextLink);
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(new PortableCaptureProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "dev1",
+            Name = "Strip",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:01",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 2,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => firstLink.Connected, 3000));
+
+        // Begin stopping sync and wait until StopAsync is awaiting slow output disposal.
+        var stopTask = engine.StopAsync();
+        await firstDisposing.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Call UpdateConfig while teardown is still in flight; it must be a safe no-op.
+        config.Devices[0].BleMode = BleStreamMode.SingleColor;
+        engine.UpdateConfig(config);
+
+        Assert.Equal(1, Volatile.Read(ref linksCreated));
+        Assert.Equal(0, nextLink.Connects);
+        Assert.Empty(engine.Outputs);
+
+        firstDisposeGate.TrySetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        await Task.Delay(150, ct);
+        Assert.Equal(1, Volatile.Read(ref linksCreated));
+        Assert.Equal(0, nextLink.Connects);
+        Assert.Empty(engine.Outputs);
+
+        // A subsequent Start must still succeed and connect cleanly.
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => nextLink.Connects == 1, 3000));
+        Assert.Equal(2, Volatile.Read(ref linksCreated));
+        Assert.Single(engine.Outputs);
+
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Empty(engine.Outputs);
+    }
+
+    [Fact]
     public async Task LightOutputBase_DisposeAsync_PreventsSubsequentStartAndSubmit()
     {
         var output = new CountingOutput(new DeviceConfig { Name = "Disposable" });
