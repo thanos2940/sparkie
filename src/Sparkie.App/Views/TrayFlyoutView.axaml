@@ -22,52 +22,114 @@
       </Grid>
 
       <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
-              Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}"
-              ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal.">
+              Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
+              ToolTip.Tip="{Binding PowerButtonToolTip}">
         <StackPanel Orientation="Horizontal" Spacing="10">
           <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
-          <TextBlock Text="{Binding Main.PowerButtonText}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />
         </StackPanel>
       </Button>
 
       <c:ColorStrip Height="14" Colors="{Binding Main.ScreenStripColors}"
                     ToolTip.Tip="What your lights are showing right now" />
 
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-        <RadioButton Classes="segment" GroupName="TraySyncArea" Padding="12,8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                     IsChecked="{Binding Main.SettingsPage.IsPartMode}"
-                     ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
-          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
-            <Grid ColumnDefinitions="5,5,5" RowDefinitions="5,5" ColumnSpacing="2" RowSpacing="2" VerticalAlignment="Center">
-              <Border Grid.Row="0" Grid.Column="0" CornerRadius="1" Background="#FF6B6B" />
-              <Border Grid.Row="0" Grid.Column="1" CornerRadius="1" Background="#FFA94D" />
-              <Border Grid.Row="0" Grid.Column="2" CornerRadius="1" Background="#FFD43B" />
-              <Border Grid.Row="1" Grid.Column="0" CornerRadius="1" Background="#4ADE80" />
-              <Border Grid.Row="1" Grid.Column="1" CornerRadius="1" Background="#60A5FA" />
-              <Border Grid.Row="1" Grid.Column="2" CornerRadius="1" Background="#A78BFA" />
-            </Grid>
-            <TextBlock Text="Part" FontWeight="SemiBold" VerticalAlignment="Center" />
-          </StackPanel>
-        </RadioButton>
-        <RadioButton Grid.Column="1" Classes="segment" GroupName="TraySyncArea" Padding="12,8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                     IsChecked="{Binding Main.SettingsPage.IsAllMode}"
-                     ToolTip.Tip="Every light and segment shows one colour: the screen's average">
-          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
-            <Border Width="14" Height="14" CornerRadius="3" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
-            <TextBlock Text="All" FontWeight="SemiBold" VerticalAlignment="Center" />
-          </StackPanel>
-        </RadioButton>
-      </Grid>
+      <!-- Lighting mode switcher + mode-specific quick controls. -->
+      <StackPanel Spacing="8">
+        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+          <RadioButton Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsScreenSyncMode}"
+                       ToolTip.Tip="Follow colours from your screen in real time">
+            <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </RadioButton>
+          <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsSolidColorMode}"
+                       ToolTip.Tip="Set every light to one steady colour or white warmth">
+            <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </RadioButton>
+          <RadioButton Grid.Column="2" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsSceneMode}"
+                       ToolTip.Tip="Play an animated ambient scene across your lights">
+            <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </RadioButton>
+        </Grid>
 
-      <!-- Sparkie's own colour brightness (software), never the lights' hardware brightness. -->
+        <!-- Contextual controls: Part/All in ScreenSync, quick swatches in Solid, scene pills in Scenes. -->
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsScreenSyncMode}">
+          <RadioButton Classes="segment" GroupName="TraySyncArea" Padding="12,7" CornerRadius="10"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding Main.SettingsPage.IsPartMode}"
+                       ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+              <Grid ColumnDefinitions="5,5,5" RowDefinitions="5,5" ColumnSpacing="2" RowSpacing="2" VerticalAlignment="Center">
+                <Border Grid.Row="0" Grid.Column="0" CornerRadius="1" Background="#FF6B6B" />
+                <Border Grid.Row="0" Grid.Column="1" CornerRadius="1" Background="#FFA94D" />
+                <Border Grid.Row="0" Grid.Column="2" CornerRadius="1" Background="#FFD43B" />
+                <Border Grid.Row="1" Grid.Column="0" CornerRadius="1" Background="#4ADE80" />
+                <Border Grid.Row="1" Grid.Column="1" CornerRadius="1" Background="#60A5FA" />
+                <Border Grid.Row="1" Grid.Column="2" CornerRadius="1" Background="#A78BFA" />
+              </Grid>
+              <TextBlock Text="Part" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="1" Classes="segment" GroupName="TraySyncArea" Padding="12,7" CornerRadius="10"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding Main.SettingsPage.IsAllMode}"
+                       ToolTip.Tip="Every light and segment shows one colour: the screen's average">
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+              <Border Width="14" Height="14" CornerRadius="3" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+              <TextBlock Text="All" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+        </Grid>
+
+        <ItemsControl ItemsSource="{Binding QuickSwatches}" IsVisible="{Binding IsSolidColorMode}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <UniformGrid Columns="8" ColumnSpacing="6" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
+              <Button Classes="traySwatch" Classes.selected="{Binding IsSelected}"
+                      Command="{Binding SelectCommand}"
+                      ToolTip.Tip="{Binding Name}"
+                      AutomationProperties.Name="{Binding Name}">
+                <Border CornerRadius="5" Background="{Binding Brush}" />
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <ItemsControl ItemsSource="{Binding QuickScenes}" IsVisible="{Binding IsSceneMode}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <UniformGrid Columns="4" ColumnSpacing="6" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:LightingSceneItemViewModel">
+              <Button Classes="trayPill" Classes.selected="{Binding IsSelected}"
+                      Command="{Binding SelectCommand}"
+                      ToolTip.Tip="{Binding Description}">
+                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+
+      <!-- Mode-aware brightness: screen sync colour brightness or ambient lighting brightness. -->
       <StackPanel Spacing="2">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Classes="sliderName" Text="Brightness" />
           <TextBlock Grid.Column="1" Classes="value"
-                     Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                     Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
         </Grid>
-        <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}"
-                ToolTip.Tip="How bright the synced colours are" />
+        <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                ToolTip.Tip="{Binding BrightnessToolTip}" />
       </StackPanel>
 
       <StackPanel Spacing="6">
@@ -107,7 +169,7 @@
       </Border>
 
       <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-        <Button Classes="accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Open Sparkie"
+        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Open Sparkie"
                 Command="{Binding OpenSparkieCommand}" ToolTip.Tip="Open the main Sparkie window" />
         <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Quit"
                 Command="{Binding QuitCommand}" ToolTip.Tip="Stop syncing and close Sparkie" />

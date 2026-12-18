@@ -10,6 +10,7 @@ using Sparkie.App.Services;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Color;
+using Sparkie.Core.Lighting;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -23,13 +24,14 @@ public sealed class TrayFlyoutTests
     public async Task Idle_flyout_shows_status_power_mode_brightness_lights_and_actions()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
-        var (window, view, _) = ShowFlyout(ui);
+        var (window, view, vm) = ShowFlyout(ui);
         try
         {
             var texts = UiHarness.VisibleTexts(view).ToList();
             foreach (var expected in new[]
                      {
-                         "Sparkie", "Off · your lights are back to normal", "Sync off", "Part", "All", "Brightness", "Lights",
+                         "Sparkie", "Off · your lights are back to normal", "Sync off",
+                         "Live sync", "Solid", "Scenes", "Part", "All", "Brightness", "Lights",
                          "Open Sparkie", "Quit",
                      })
             {
@@ -48,10 +50,14 @@ public sealed class TrayFlyoutTests
                 || t.Contains("latency", StringComparison.OrdinalIgnoreCase));
 
             var power = view.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
-            Assert.Same(ui.Main.ToggleSyncCommand, power.Command);
+            Assert.Same(vm.TogglePowerCommand, power.Command);
             Assert.DoesNotContain("on", power.Classes);
 
-            // The brightness slider is Sparkie's software brightness setting.
+            // Open Sparkie uses neutral secondary styling alongside Quit (not competing amber accent).
+            var openButton = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Open Sparkie"));
+            Assert.DoesNotContain("accent", openButton.Classes);
+
+            // The brightness slider is Sparkie's software brightness setting in ScreenSync mode.
             var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
             Assert.Equal(ui.Main.SettingsPage.BrightnessPercent, slider.Value);
             slider.Value = 42;
@@ -162,6 +168,172 @@ public sealed class TrayFlyoutTests
             part.IsChecked = true;
             UiHarness.Pump();
             Assert.Equal(SyncMode.Part, ui.Host.Config.Color.SyncMode);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Mode_switcher_swaps_contextual_controls_brightness_and_strip_without_screen_copies()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+            UiHarness.Pump();
+
+            var modeButtons = view.GetVisualDescendants().OfType<RadioButton>()
+                .Where(r => r.GroupName == "TrayLightingMode").ToList();
+            Assert.Equal(3, modeButtons.Count);
+            var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
+            var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
+            var scenesBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
+            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+
+            Assert.True(liveSyncBtn.IsChecked);
+
+            // Start in ScreenSync: brightness edits Color.Brightness.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights following your screen"
+                    && ui.Main.ScreenStripColors.Count > 0, Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}");
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            Assert.Equal("Sync on", vm.PowerButtonText);
+
+            slider.Value = 70;
+            UiHarness.Pump();
+            Assert.Equal(0.70, ui.Host.Config.Color.Brightness, 3);
+            var ambientBrightnessBefore = ui.Host.Config.Lighting.Brightness;
+
+            // Switch to Solid: Part/All swaps to quick swatches, power label becomes Lights on, brightness edits Lighting.Brightness.
+            solidBtn.IsChecked = true;
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("Lights on", vm.PowerButtonText);
+            Assert.DoesNotContain("Part", UiHarness.VisibleTexts(view));
+            Assert.DoesNotContain("All", UiHarness.VisibleTexts(view));
+            var swatches = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("traySwatch") && b.IsVisible).ToList();
+            Assert.Equal(vm.QuickSwatches.Count, swatches.Count);
+            Assert.True(swatches.Count >= 6);
+
+            // Clicking a quick swatch updates SolidColor and the live ColorStrip.
+            var warmWhite = vm.QuickSwatches.Single(s => s.Name == "Warm White");
+            warmWhite.SelectCommand.Execute(null);
+            slider.Value = 55;
+            UiHarness.Pump();
+            Assert.Equal(0.55, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.70, ui.Host.Config.Color.Brightness, 3);
+            Assert.NotEqual(ambientBrightnessBefore, ui.Host.Config.Lighting.Brightness);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SolidColor == warmWhite.Rgb
+                    && ui.Main.TrayHeadline.Contains(warmWhite.Rgb.ToHex(), StringComparison.OrdinalIgnoreCase)
+                    && ui.Main.ScreenStripColors.Count > 0
+                    && ui.Main.ScreenStripColors.All(c => c == ui.Main.ScreenStripColors[0] && c.R > c.B), Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}, strip[0]: {(ui.Main.ScreenStripColors.Count > 0 ? ui.Main.ScreenStripColors[0].ToHex() : "empty")}");
+            Assert.True(warmWhite.IsSelected);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            ui.Screenshot(window, "tray-flyout-solid");
+
+            // Switch to Scenes: contextual row shows compact scene pills (Aurora, Sunset, Fireplace, Ocean).
+            ui.Main.AmbientPage.BrightnessPercent = 85;
+            scenesBtn.IsChecked = true;
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("Lights on", vm.PowerButtonText);
+            Assert.Equal(85, slider.Value);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights playing Aurora"
+                    && ui.Main.ScreenStripColors.Count > 1
+                    && ui.Main.ScreenStripColors.Any(c => c.G > c.R + 40 || c.B > c.R + 40), Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}, strip: {ui.Main.ScreenStripColors.Count}");
+            var visibleTexts = UiHarness.VisibleTexts(view).ToList();
+            foreach (var sceneName in new[] { "Aurora", "Sunset", "Fireplace", "Ocean" })
+            {
+                Assert.Contains(sceneName, visibleTexts);
+            }
+
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            ui.Screenshot(window, "tray-flyout-scene-aurora");
+
+            // Selecting Sunset updates the active scene and brightness still targets Lighting.Brightness.
+            var sunset = vm.QuickScenes.Single(s => s.Id == "sunset");
+            sunset.SelectCommand.Execute(null);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "sunset"
+                    && ui.Main.TrayHeadline == "On · 3 lights playing Sunset", Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}");
+            slider.Value = 62;
+            UiHarness.Pump();
+            Assert.Equal(0.62, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.70, ui.Host.Config.Color.Brightness, 3);
+
+            // Switch back to Live sync: restores Part/All, Sync on, and Color.Brightness on the slider.
+            liveSyncBtn.IsChecked = true;
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("Sync on", vm.PowerButtonText);
+            Assert.Equal(70, slider.Value);
+            Assert.Contains("Part", UiHarness.VisibleTexts(view));
+            Assert.Contains("All", UiHarness.VisibleTexts(view));
+            Assert.False(ui.Host.Engine.PreviewFrames);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Power_toggle_preserves_ambient_scene_mode_across_off_and_on()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "aurora";
+        config.Lighting.Brightness = 0.85;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            Assert.True(vm.IsSceneMode);
+            Assert.Equal("Lights off", vm.PowerButtonText);
+
+            // Turn on: starts Aurora scene (not ScreenSync).
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights playing Aurora", Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}");
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
+            Assert.Equal("Lights on", vm.PowerButtonText);
+
+            // Turn off: keeps Scene mode and Aurora selected.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
+            Assert.Equal("Lights off", vm.PowerButtonText);
+
+            // Turn back on: resumes Aurora scene without switching to ScreenSync.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights playing Aurora", Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}");
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
+            Assert.Equal("Lights on", vm.PowerButtonText);
+
+            await ui.Main.StopSyncAsync();
             AssertNoBindingErrors(ui);
         }
         finally

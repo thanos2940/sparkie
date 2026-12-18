@@ -236,6 +236,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>The big power button's label: the current state ("Sync on" / "Sync off").</summary>
     public string PowerButtonText => IsSyncing ? "Sync on" : "Sync off";
 
+    /// <summary>The active lighting mode (Live sync, Solid colour, or Scenes).</summary>
+    public LightingMode LightingMode => Host.Config.Lighting.Mode;
+
     /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
     public string SyncHeadline
     {
@@ -1411,7 +1414,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void UpdateScreenStrip(EngineSnapshot snapshot, Dictionary<string, DeviceSnapshot> byId)
     {
-        if (SettingsPage.SyncMode == SyncMode.All && snapshot.ScreenAverage is { } average)
+        if (Host.Config.Lighting.Mode == LightingMode.ScreenSync && SettingsPage.SyncMode == SyncMode.All && snapshot.ScreenAverage is { } average)
         {
             var single = NextStripBuffer(1);
             single[0] = average;
@@ -1509,6 +1512,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             SyncHeadline = OffHeadline;
             TrayHeadline = TrayOffHeadline;
             OnPropertyChanged(nameof(SyncSummary));
+            OnPropertyChanged(nameof(LightingMode));
             AmbientPage?.NotifyState();
             return;
         }
@@ -1547,6 +1551,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             : running == 0 && active.Count > 0 && active.All(d => d.State == OutputState.Unavailable) ? OutputState.Unavailable
             : OutputState.Connecting;
         OnPropertyChanged(nameof(SyncSummary));
+        OnPropertyChanged(nameof(LightingMode));
         AmbientPage?.NotifyState();
     }
 
