@@ -24,9 +24,10 @@ public enum ShapePresetKind
 }
 
 /// <summary>The Layout page: natural-shape segment visualization, interactive calibration, and screen-region mapping.</summary>
-public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
+public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping, IDisposable
 {
     private readonly MainViewModel _main;
+    private bool _disposed;
     private DeviceViewModel? _selectedDevice;
     private decimal? _combineFirst = 1;
     private decimal? _combineLast = 2;
@@ -784,7 +785,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             await pending;
         }
 
-        if (SelectedDevice is not { } device || IsSegmentCalibrationActive || _walkCts is not null)
+        if (_disposed || SelectedDevice is not { } device || IsSegmentCalibrationActive || _walkCts is not null)
         {
             return;
         }
@@ -1123,7 +1124,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             await CancelSegmentCalibrationAsync();
         }
 
-        if (SelectedDevice != device)
+        if (_disposed || SelectedDevice != device)
         {
             return;
         }
@@ -1152,6 +1153,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         SegmentCalibration = null;
         session.AbortAndRestoreSnapshot();
+        session.Dispose();
         var stopTask = _main.StopTestAsync();
         _pendingCancelTask = stopTask;
         try
@@ -1169,7 +1171,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private async Task OnSegmentCalibrationClosedAsync(bool saved)
     {
+        var session = SegmentCalibration;
         SegmentCalibration = null;
+        session?.Dispose();
         RequestSelectionLight();
         if (saved)
         {
@@ -1179,6 +1183,35 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         RebuildDeviceGeometry();
         await _main.StopTestAsync();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _lightCancelled = true;
+
+        var walkCts = _walkCts;
+        _walkCts = null;
+        if (walkCts is not null)
+        {
+            walkCts.Cancel();
+            walkCts.Dispose();
+        }
+
+        if (_segmentCalibration is { } session)
+        {
+            _segmentCalibration = null;
+            session.AbortAndRestoreSnapshot();
+            session.Dispose();
+        }
+
+        _lightCts.Cancel();
+        _lightCts.Dispose();
     }
 
     [RelayCommand]

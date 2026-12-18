@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -13,6 +14,10 @@ using Sparkie.Core.Updates;
 
 namespace Sparkie.App;
 
+[SuppressMessage(
+    "Reliability",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Avalonia Application lifecycle disposes _main and _tray in QuitCoreAsync and OnShutdownRequested.")]
 public partial class App : Application
 {
     private AppHost? _host;
@@ -301,20 +306,34 @@ public partial class App : Application
         try
         {
             _main?.FlushSave();
-            _main?.Dispose();
-            if (_host is { } host)
+            var main = _main;
+            var host = _host;
+            if (main is not null || host is not null)
             {
-                // Run async engine/output teardown off the UI thread with a bounded timeout so Windows logoff/shutdown
+                var disposeMainTask = main is not null ? main.DisposeAsync().AsTask() : Task.CompletedTask;
+                // Run async calibration/engine/output teardown off the UI thread with a bounded timeout so Windows logoff/shutdown
                 // cleanly disables Razer mode and closes BLE links without deadlocking the dispatcher.
                 Task.Run(async () =>
                 {
                     try
                     {
-                        await host.DisposeAsync().ConfigureAwait(false);
+                        await disposeMainTask.ConfigureAwait(false);
                     }
                     catch
                     {
                         // Best-effort during OS shutdown.
+                    }
+
+                    if (host is not null)
+                    {
+                        try
+                        {
+                            await host.DisposeAsync().ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Best-effort during OS shutdown.
+                        }
                     }
                 }).Wait(TimeSpan.FromSeconds(3));
             }
@@ -376,7 +395,7 @@ public partial class App : Application
                 await _main.StopSyncAsync();
                 await _main.StopTestAsync();
                 await _main.StopCalibrationAsync();
-                _main.Dispose();
+                await _main.DisposeAsync();
             }
 
             if (_host is not null)

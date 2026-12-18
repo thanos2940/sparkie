@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -35,6 +36,10 @@ public sealed record PreviewLayer(
 /// spill around the monitor like the lights behind it. With <see cref="HighlightId"/> set, that light is drawn
 /// with segment numbers and the others are dimmed.
 /// </summary>
+[SuppressMessage(
+    "Reliability",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Avalonia Control lifecycle disposes _bitmap in OnDetachedFromVisualTree.")]
 public sealed class ScreenPreview : Control, ICustomHitTest
 {
     public static readonly StyledProperty<ScreenFrame?> FrameProperty =

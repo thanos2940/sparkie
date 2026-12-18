@@ -10,7 +10,7 @@ namespace Sparkie.App.ViewModels;
 /// Lights raw hardware segments <c>0..N-1</c> one at a time via <see cref="MainViewModel.RunStaticFrameAsync"/>
 /// and records a strict bijection <c>VisualToHardware</c> as the user clicks matching nodes on <c>DeviceShapeView</c>.
 /// </summary>
-public sealed partial class SegmentCalibrationViewModel : ObservableObject
+public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDisposable
 {
     private static readonly TimeSpan DefaultSweepDelay = TimeSpan.FromMilliseconds(120);
 
@@ -28,6 +28,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
     private readonly CancellationTokenSource _lifetimeCts = new();
     private CancellationTokenSource? _sweepCts;
     private bool _closed;
+    private bool _disposed;
 
     public SegmentCalibrationViewModel(
         MainViewModel main,
@@ -116,11 +117,12 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
     [RelayCommand]
     private async Task AssignVisualNodeAsync(int visualIndex)
     {
-        if (_closed || IsSweeping || IsComplete || (uint)visualIndex >= (uint)SegmentCount)
+        if (_closed || _disposed || IsSweeping || IsComplete || (uint)visualIndex >= (uint)SegmentCount)
         {
             return;
         }
 
+        var lifetimeToken = _lifetimeCts.Token;
         if (_assigned[visualIndex] is not null)
         {
             IsHintError = true;
@@ -141,7 +143,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
         }
         else
         {
-            await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], _lifetimeCts.Token);
+            await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], lifetimeToken);
         }
     }
 
@@ -167,11 +169,12 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
     [RelayCommand]
     private async Task AutoCompleteRemainingAsync()
     {
-        if (_closed || !CanAutoComplete || !TryGetAutoCompleteDelta(out var delta))
+        if (_closed || _disposed || !CanAutoComplete || !TryGetAutoCompleteDelta(out var delta))
         {
             return;
         }
 
+        var lifetimeToken = _lifetimeCts.Token;
         var cursor = _clicks[^1].VisualIndex;
         while (_currentStep < SegmentCount)
         {
@@ -200,17 +203,18 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
         IsHintError = false;
         StatusHint = $"Auto-completed remaining segments ({(delta > 0 ? "+1" : "-1")} order).";
         NotifyStepStateChanged();
-        await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], _lifetimeCts.Token);
+        await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], lifetimeToken);
     }
 
     [RelayCommand]
     private async Task VerifySweepAsync()
     {
-        if (_closed || !CanVerifySweep)
+        if (_closed || _disposed || !CanVerifySweep)
         {
             return;
         }
 
+        var lifetimeToken = _lifetimeCts.Token;
         var v2h = new int[SegmentCount];
         for (var v = 0; v < SegmentCount; v++)
         {
@@ -219,6 +223,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
 
         CancelSweep();
         var cts = new CancellationTokenSource();
+        var sweepToken = cts.Token;
         _sweepCts = cts;
         IsSweeping = true;
         IsHintError = false;
@@ -229,19 +234,19 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
             var frame = new Rgb[SegmentCount];
             for (var v = 0; v < SegmentCount; v++)
             {
-                cts.Token.ThrowIfCancellationRequested();
-                _lifetimeCts.Token.ThrowIfCancellationRequested();
+                sweepToken.ThrowIfCancellationRequested();
+                lifetimeToken.ThrowIfCancellationRequested();
                 HighlightedVisualIndex = v;
                 Array.Clear(frame);
                 frame[v2h[v]] = Rgb.White;
-                await _main.RunStaticFrameAsync(Device, frame, _lifetimeCts.Token);
-                await Task.Delay(_sweepDelay, cts.Token);
+                await _main.RunStaticFrameAsync(Device, frame, lifetimeToken);
+                await Task.Delay(_sweepDelay, sweepToken);
             }
 
-            if (!_closed && !_lifetimeCts.IsCancellationRequested)
+            if (!_closed && !_disposed && !lifetimeToken.IsCancellationRequested)
             {
                 Array.Clear(frame);
-                await _main.RunStaticFrameAsync(Device, frame, _lifetimeCts.Token);
+                await _main.RunStaticFrameAsync(Device, frame, lifetimeToken);
                 StatusHint = "Sweep complete.";
             }
         }
@@ -270,7 +275,11 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
         }
 
         _closed = true;
-        _lifetimeCts.Cancel();
+        if (!_disposed)
+        {
+            _lifetimeCts.Cancel();
+        }
+
         CancelSweep();
         var map = new List<int>(SegmentCount);
         for (var v = 0; v < SegmentCount; v++)
@@ -292,7 +301,11 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
         }
 
         _closed = true;
-        _lifetimeCts.Cancel();
+        if (!_disposed)
+        {
+            _lifetimeCts.Cancel();
+        }
+
         CancelSweep();
         RestoreOriginalSnapshot();
         await _onClosed(false);
@@ -306,9 +319,27 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
         }
 
         _closed = true;
-        _lifetimeCts.Cancel();
+        if (!_disposed)
+        {
+            _lifetimeCts.Cancel();
+        }
+
         CancelSweep();
         RestoreOriginalSnapshot();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _closed = true;
+        _disposed = true;
+        CancelSweep();
+        _lifetimeCts.Cancel();
+        _lifetimeCts.Dispose();
     }
 
     private void RestoreOriginalSnapshot()
@@ -319,14 +350,20 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject
 
     private Task LightStepAsync(int hardwareIndex)
     {
-        if (_closed || _lifetimeCts.IsCancellationRequested || (uint)hardwareIndex >= (uint)SegmentCount)
+        if (_closed || _disposed || (uint)hardwareIndex >= (uint)SegmentCount)
+        {
+            return Task.CompletedTask;
+        }
+
+        var lifetimeToken = _lifetimeCts.Token;
+        if (lifetimeToken.IsCancellationRequested)
         {
             return Task.CompletedTask;
         }
 
         var frame = new Rgb[SegmentCount];
         frame[hardwareIndex] = Rgb.White;
-        return _main.RunStaticFrameAsync(Device, frame, _lifetimeCts.Token);
+        return _main.RunStaticFrameAsync(Device, frame, lifetimeToken);
     }
 
     private bool TryGetAutoCompleteDelta(out int delta)

@@ -9,7 +9,7 @@ namespace Sparkie.App.ViewModels;
 /// "Find the number of segments" on the Lights page: lights one segment at a time and asks whether it can be seen,
 /// homing in on the light's real segment count (see <see cref="SegmentCountProbe"/>) in a handful of questions.
 /// </summary>
-public sealed partial class SegmentCountFinderViewModel : ObservableObject
+public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDisposable
 {
     private readonly MainViewModel _main;
     private readonly Func<Task> _close;
@@ -17,6 +17,7 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
     private SegmentCountProbe _probe;
     private bool _isBusy;
     private bool _closed;
+    private bool _disposed;
     private bool _isReading;
     private int? _reportedCount;
 
@@ -81,11 +82,17 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
     /// </summary>
     public async Task StartAsync()
     {
+        if (_closed || _disposed)
+        {
+            return;
+        }
+
+        var ct = _cts.Token;
         _isReading = true;
         try
         {
             await ShowFrameAsync(SegmentCountProbe.Frame(-1, SegmentCountProbe.ProbeDevice(Device.Model).SegmentCount));
-            if (!_closed && await _main.ReadSegmentCountAsync(Device, _cts.Token) is int reported &&
+            if (!_closed && !_disposed && await _main.ReadSegmentCountAsync(Device, ct) is int reported &&
                 reported >= 1 && reported <= _probe.UpperBound)
             {
                 _reportedCount = reported;
@@ -97,7 +104,10 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
             _isReading = false;
         }
 
-        await ShowAsync();
+        if (!_closed && !_disposed)
+        {
+            await ShowAsync();
+        }
     }
 
     [RelayCommand]
@@ -153,7 +163,23 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
     internal void Abort()
     {
         _closed = true;
+        if (!_disposed)
+        {
+            _cts.Cancel();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _closed = true;
+        _disposed = true;
         _cts.Cancel();
+        _cts.Dispose();
     }
 
     private async Task CloseAsync()
@@ -194,17 +220,18 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject
 
     private async Task ShowFrameAsync(Rgb[] frame)
     {
-        if (_closed)
+        if (_closed || _disposed)
         {
             return;
         }
 
+        var ct = _cts.Token;
         var model = SegmentCountProbe.ProbeDevice(Device.Model);
         _isBusy = true;
         Notify();
         try
         {
-            await _main.RunStaticFrameAsync(Device, frame, _cts.Token, model, "Finding the number of segments.");
+            await _main.RunStaticFrameAsync(Device, frame, ct, model, "Finding the number of segments.");
         }
         finally
         {
