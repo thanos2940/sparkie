@@ -287,7 +287,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 return $"No segments selected (click or drag on the shape above to pick from 1–{total}).";
             }
 
-            return $"Selected: {Ranges(SelectedSegments)} ({SelectedSegments.Count} of {total})";
+            return $"Selected: {SegmentGroups.Ranges(SelectedSegments)} ({SelectedSegments.Count} of {total})";
         }
     }
 
@@ -1867,8 +1867,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             ? (resolvedZones.Any(z => z is not null) ? [] : [0])
             : [.. Enumerable.Range(0, count).Where(i => i >= resolvedZones.Length || resolvedZones[i] is null)];
         UnplacedSegments = unplaced;
-        var unmapped = Ranges(unplaced);
-        var overlapping = Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1 && !customSet.Contains(i)));
+        var unmapped = SegmentGroups.Ranges(unplaced);
+        var overlapping = SegmentGroups.Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1 && !customSet.Contains(i)));
         var beyond = device.Model.Runs.Any(r => r.Start + r.Count > device.Model.SegmentCount);
         var problems = new List<string>();
         if (unmapped.Length > 0)
@@ -1890,37 +1890,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         MappingSummary = problems.Count > 0
             ? string.Join(" ", problems)
             : count == 1 ? "The light's colour is the average of its area." : $"All {count} segments are placed.";
-    }
-
-    private static string Ranges(IEnumerable<int> indices)
-    {
-        var parts = new List<string>();
-        int? start = null, end = null;
-        foreach (var i in indices)
-        {
-            if (start is null)
-            {
-                start = end = i;
-            }
-            else if (i == end + 1)
-            {
-                end = i;
-            }
-            else
-            {
-                parts.Add(Format(start.Value, end!.Value));
-                start = end = i;
-            }
-        }
-
-        if (start is not null)
-        {
-            parts.Add(Format(start.Value, end!.Value));
-        }
-
-        return string.Join(", ", parts);
-
-        static string Format(int a, int b) => a == b ? $"{a + 1}" : $"{a + 1}–{b + 1}";
     }
 
     private void SetPerimeter(ref decimal? field, decimal? value)

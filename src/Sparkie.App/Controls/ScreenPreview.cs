@@ -139,10 +139,10 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private static readonly IPen ZonePen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.Black, 0.55), 1);
     private static readonly IPen LiveZonePen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.28), 1);
     private static readonly IPen FirstZonePen = new ImmutablePen(Brushes.White, 2);
-    private static readonly IPen SelectedZonePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.5);
-    private static readonly IBrush SelectedZoneFill = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.14);
-    private static readonly IBrush DragRegionFill = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.20);
-    private static readonly IPen DragRegionPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2, new ImmutableDashStyle([5, 3], 0));
+    private static readonly IPen SelectedZonePen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2.5);
+    private static readonly IBrush SelectedZoneFill = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor, 0.14);
+    private static readonly IBrush DragRegionFill = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor, 0.20);
+    private static readonly IPen DragRegionPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2, new ImmutableDashStyle([5, 3], 0));
     private static readonly IPen ContentPen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.35), 1, new ImmutableDashStyle([4, 4], 0));
     private static readonly IBrush LabelBrush = Brushes.White;
     private static readonly Rgb IdleAverageGlow = new(0x6B, 0x5A, 0x44);
@@ -153,19 +153,19 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private static readonly IPen FirstBlockPen = new ImmutablePen(Brushes.White, 2);
     private static readonly IPen WalkBlockPen = new ImmutablePen(Brushes.White, 3);
     private static readonly IPen WalkZonePen = new ImmutablePen(Brushes.White, 2.5);
-    private static readonly IPen SelectedBlockPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2);
-    private static readonly IPen SelectionBoundsPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 1.5, new ImmutableDashStyle([4, 3], 0));
+    private static readonly IPen SelectedBlockPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2);
+    private static readonly IPen SelectionBoundsPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.5, new ImmutableDashStyle([4, 3], 0));
     private static readonly IBrush HandleBrush = Brushes.White;
-    private static readonly IPen HandlePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 1.5);
+    private static readonly IPen HandlePen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.5);
     private static readonly IPen GripArrowPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x1B, 0x12, 0x08)), 1.4);
-    private static readonly IBrush EditPreviewFill = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.28);
+    private static readonly IBrush EditPreviewFill = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor, 0.28);
     private static readonly IBrush BadgeBrush = Brushes.White;
     private static readonly IBrush BadgeTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x1B, 0x12, 0x08));
 
     private WriteableBitmap? _bitmap;
     private readonly List<Rect> _groupBuffer = [];
     private readonly List<GlowEdge> _glowEdges = [];
-    private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
+    private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
     // Which edge each zone of a light sits along, worked out once per zone list (a light's zones only change when its
@@ -1350,7 +1350,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 rgb = colors is not null && i < colors.Count ? colors[i] : PlaceholderColor(i, count);
             }
 
-            context.DrawRectangle(GetBrush(255, rgb.R, rgb.G, rgb.B), pen, block, 2, 2);
+            context.DrawRectangle(_brushes.Get(rgb), pen, block, 2, 2);
             _blockHits.Add((layer.Id, i, block));
             if (selected is not null && selected[i])
             {
@@ -1537,7 +1537,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             var g = _glowEdges[i];
             var colour = Color.FromArgb(235, g.Color.R, g.Color.G, g.Color.B);
             var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-            context.DrawRectangle(GetBrush(235, g.Color.R, g.Color.G, g.Color.B), null, new RoundedRect(g.Source), glow);
+            context.DrawRectangle(_brushes.Get(235, g.Color.R, g.Color.G, g.Color.B), null, new RoundedRect(g.Source), glow);
         }
     }
 
@@ -1553,7 +1553,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         using var clip = context.PushClip(new Rect(Bounds.Size));
         var colour = Color.FromArgb(235, rgb.R, rgb.G, rgb.B);
         var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-        context.DrawRectangle(GetBrush(235, rgb.R, rgb.G, rgb.B), null, new RoundedRect(screen, 6), glow);
+        context.DrawRectangle(_brushes.Get(235, rgb.R, rgb.G, rgb.B), null, new RoundedRect(screen, 6), glow);
     }
 
     private static bool IsSimilarColor(Rgb a, Rgb b) =>
@@ -1567,23 +1567,6 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         }
 
         return a.Left <= b.Right + 2 && b.Left <= a.Right + 2;
-    }
-
-    private ImmutableSolidColorBrush GetBrush(byte a, byte r, byte g, byte b)
-    {
-        var key = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
-        if (!_brushCache.TryGetValue(key, out var brush))
-        {
-            if (_brushCache.Count >= 512)
-            {
-                _brushCache.Clear();
-            }
-
-            brush = new ImmutableSolidColorBrush(Color.FromArgb(a, r, g, b));
-            _brushCache[key] = brush;
-        }
-
-        return brush;
     }
 
     private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live, bool isHighlightedLayer)
@@ -1615,7 +1598,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             if (buffer.Count > 0)
             {
                 var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
-                var brush = GetBrush(alpha, rgb.R, rgb.G, rgb.B);
+                var brush = _brushes.Get(alpha, rgb.R, rgb.G, rgb.B);
                 var text = end - i == 1
                     ? TextLayoutCache.Number(i + 1)
                     : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
@@ -1666,18 +1649,33 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         }
     }
 
-    private static void DrawGroupOutline(DrawingContext context, List<Rect> rects, IPen pen)
+    private static (Rect Union, Rect Largest, bool Tiles) MeasureGroup(List<Rect> rects)
     {
         var union = rects[0];
+        var largest = rects[0];
+        var largestArea = largest.Width * largest.Height;
         var area = 0.0;
         foreach (var rect in rects)
         {
             union = union.Union(rect);
-            area += rect.Width * rect.Height;
+            var rectArea = rect.Width * rect.Height;
+            area += rectArea;
+            if (rectArea > largestArea)
+            {
+                largest = rect;
+                largestArea = rectArea;
+            }
         }
 
         var unionArea = union.Width * union.Height;
-        if (rects.Count == 1 || Math.Abs(unionArea - area) <= unionArea * 0.02)
+        var tiles = rects.Count == 1 || Math.Abs(unionArea - area) <= unionArea * 0.02;
+        return (union, largest, tiles);
+    }
+
+    private static void DrawGroupOutline(DrawingContext context, List<Rect> rects, IPen pen)
+    {
+        var (union, _, tiles) = MeasureGroup(rects);
+        if (tiles)
         {
             context.DrawRectangle(pen, union.Deflate(1.5), 2);
             return;
@@ -1695,21 +1693,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     /// </summary>
     private static Rect DrawGroup(DrawingContext context, List<Rect> rects, IBrush brush, IPen pen)
     {
-        var union = rects[0];
-        var area = 0.0;
-        var largest = rects[0];
-        foreach (var rect in rects)
-        {
-            union = union.Union(rect);
-            area += rect.Width * rect.Height;
-            if (rect.Width * rect.Height > largest.Width * largest.Height)
-            {
-                largest = rect;
-            }
-        }
-
-        var unionArea = union.Width * union.Height;
-        if (rects.Count == 1 || Math.Abs(unionArea - area) <= unionArea * 0.02)
+        var (union, largest, tiles) = MeasureGroup(rects);
+        if (tiles)
         {
             var box = union.Deflate(0.5);
             context.DrawRectangle(brush, pen, box, 2, 2);
@@ -1727,17 +1712,10 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private void DrawLabel(DrawingContext context, string text, Rect rect)
     {
         var size = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.45, 9, 15);
-        var label = _text.Get(text, size, LabelBrush);
-        var origin = new Point(rect.Center.X - (label.Width / 2), rect.Center.Y - (label.Height / 2));
-        context.DrawText(_text.Get(text, size, LabelShadowBrush), origin + new Point(1, 1));
-        context.DrawText(label, origin);
+        PreviewDrawing.DrawShadowedLabel(context, _text, text, size, rect, LabelBrush, LabelShadowBrush);
     }
 
-    private static Rect Map(RectN area, Rect target) => new(
-        target.X + (area.X * target.Width),
-        target.Y + (area.Y * target.Height),
-        area.W * target.Width,
-        area.H * target.Height);
+    private static Rect Map(RectN area, Rect target) => PreviewDrawing.MapRect(area, target);
 
     private void UpdateBitmap(ScreenFrame? frame)
     {

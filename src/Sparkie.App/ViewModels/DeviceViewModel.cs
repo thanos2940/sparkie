@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-using CommunityToolkit.Mvvm.ComponentModel;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
@@ -8,7 +6,7 @@ using Sparkie.Core.Layout;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>One configured light: edits write straight through to its <see cref="DeviceConfig"/>.</summary>
-public sealed class DeviceViewModel : ObservableObject
+public sealed class DeviceViewModel : ViewModelBase
 {
     private readonly Action<DeviceViewModel> _changed;
     private OutputState? _state;
@@ -554,20 +552,5 @@ public sealed class DeviceViewModel : ObservableObject
         OnPropertyChanged(nameof(ListMeta));
     }
 
-    private void Set<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
-    {
-        if (EqualityComparer<T>.Default.Equals(current, value))
-        {
-            return;
-        }
-
-        assign(value);
-        OnPropertyChanged(property);
-        foreach (var other in alsoChanged ?? [])
-        {
-            OnPropertyChanged(other);
-        }
-
-        _changed(this);
-    }
+    protected override void OnModelChanged() => _changed(this);
 }

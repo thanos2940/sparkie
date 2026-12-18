@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Services;
 using Sparkie.Core.Capture;
@@ -10,7 +8,7 @@ using Sparkie.Core.Logging;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>Capture, colour and startup settings.</summary>
-public sealed partial class SettingsPageViewModel : ObservableObject
+public sealed partial class SettingsPageViewModel : ViewModelBase
 {
     private readonly MainViewModel _main;
     private string _extraLanAddresses;
@@ -399,20 +397,8 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     [RelayCommand]
     private void OpenSettingsFolder() => ShellLauncher.Open(Path.GetDirectoryName(ConfigPath) ?? ConfigPath);
 
-    private void Set<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
+    protected override void OnModelChanged()
     {
-        if (EqualityComparer<T>.Default.Equals(current, value))
-        {
-            return;
-        }
-
-        assign(value);
-        OnPropertyChanged(property);
-        foreach (var other in alsoChanged ?? [])
-        {
-            OnPropertyChanged(other);
-        }
-
         OnPropertyChanged(nameof(ActivePreset));
         OnPropertyChanged(nameof(IsMoviePreset));
         OnPropertyChanged(nameof(IsGamePreset));
