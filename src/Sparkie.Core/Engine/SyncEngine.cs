@@ -312,6 +312,7 @@ public sealed class SyncEngine : IAsyncDisposable
         var clock = Stopwatch.StartNew();
         var lastLoop = clock.Elapsed;
         var lastSnapshot = TimeSpan.Zero;
+        var sceneTime = 0.0;
         var failures = 0;
 
         while (!_stopRequested)
@@ -352,6 +353,11 @@ public sealed class SyncEngine : IAsyncDisposable
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
+                if (pipeline.Lighting.Mode == LightingMode.Scene)
+                {
+                    sceneTime = AdvanceSceneTime(sceneTime, dtLighting, pipeline.Lighting.SceneSpeed);
+                }
+
                 var lightingWorkStart = Stopwatch.GetTimestamp();
                 foreach (var slot in pipeline.Slots)
                 {
@@ -359,7 +365,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
                     try
                     {
-                        slot.ProcessLighting(pipeline.Lighting, dtLighting, nowLighting.TotalSeconds, test, staticFrame);
+                        slot.ProcessLighting(pipeline.Lighting, dtLighting, nowLighting.TotalSeconds, sceneTime, test, staticFrame);
                     }
                     catch (Exception ex)
                     {
@@ -515,6 +521,22 @@ public sealed class SyncEngine : IAsyncDisposable
         capture?.Dispose();
     }
 
+    internal static double AdvanceSceneTime(double currentPhase, double dt, double speed)
+    {
+        var basePhase = double.IsFinite(currentPhase) ? currentPhase : 0.0;
+        if (!double.IsFinite(dt) || dt <= 0.0)
+        {
+            return basePhase;
+        }
+
+        var clampedSpeed = double.IsFinite(speed)
+            ? Math.Clamp(speed, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed)
+            : 1.0;
+
+        var next = basePhase + (dt * clampedSpeed);
+        return double.IsFinite(next) ? next : basePhase;
+    }
+
     private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content, Rgb? screenAverage)
     {
         var handler = SnapshotReady;
@@ -646,7 +668,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public void Update(DeviceConfig device, ColorSettings? color = null) => _config = SlotConfig.For(device, color);
 
-        public void ProcessLighting(LightingSettings lighting, double dt, double seconds, TestPattern? test, Rgb[]? staticFrame = null)
+        public void ProcessLighting(LightingSettings lighting, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame = null)
         {
             var config = _config;
             var device = config.Device;
@@ -707,7 +729,7 @@ public sealed class SyncEngine : IAsyncDisposable
             else
             {
                 var scene = LightingScenes.Find(lighting.SceneId);
-                scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), seconds * lighting.SceneSpeed);
+                scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), sceneSeconds);
             }
 
             _lightingColor.Brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
