@@ -90,12 +90,13 @@ public class LightingTests
     [Fact]
     public async Task SyncEngine_DrivesSolidColorAndSceneModes_WithoutScreenCapture_AndSwitchesLive()
     {
-        using var device = new FakeGoveeLanDevice(0, "H6056");
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
         using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
         {
             CommandPort = device.CommandPort,
             ScanPort = device.ScanPort,
-            ListenPort = 0,
+            ListenPort = replyPort,
             UseMulticast = false,
             UseBroadcast = false,
             CommandSpacing = TimeSpan.Zero,
