@@ -192,7 +192,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject
         OnPropertyChanged(nameof(BrightnessToolTip));
     }
 
-    private static IReadOnlyList<LightingSwatchItemViewModel> BuildQuickSwatches(AmbientPageViewModel ambient)
+    private static List<LightingSwatchItemViewModel> BuildQuickSwatches(AmbientPageViewModel ambient)
     {
         var result = new List<LightingSwatchItemViewModel>(8);
         AddIfPresent(ambient.WhiteSwatches, "Warm White");

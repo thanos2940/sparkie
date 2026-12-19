@@ -25,7 +25,6 @@ public sealed partial class LayoutPageViewModel
     private readonly CancellationTokenSource _lightCts = new();
     private bool _lightDirty;
     private bool _lightCancelled;
-    private bool _disposed;
     private Task? _lightPump;
     private DeviceViewModel? _litDevice;
     private bool _litViaEngine;
@@ -180,7 +179,7 @@ public sealed partial class LayoutPageViewModel
 
         var lightToken = _lightCts.Token;
         _selectionLightOwner = next.Device;
-        await _main.RunStaticFrameAsync(next.Device, next.Frame, lightToken, description: "Showing the selected segments in white.");
+        await _main.RunStaticFrameAsync(next.Device, next.Frame, description: "Showing the selected segments in white.", ct: lightToken);
         if (_lightCancelled || _disposed)
         {
             return;

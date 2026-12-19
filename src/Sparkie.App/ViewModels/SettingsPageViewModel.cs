@@ -16,7 +16,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 {
     private readonly MainViewModel _main;
     private string _extraLanAddresses;
-    private IReadOnlyList<string> _invalidLanAddresses = [];
+    private string[] _invalidLanAddresses = [];
     private string? _startupProblem;
     private bool _showAdvancedCapture;
     private bool _showAdvancedColour;
@@ -387,7 +387,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         _ => $"Ignored invalid IP addresses: {string.Join(", ", _invalidLanAddresses)} (enter IPv4 or IPv6 addresses, one per line).",
     };
 
-    private static IReadOnlyList<string> FindInvalidLanAddresses(IEnumerable<string> tokens) =>
+    private static string[] FindInvalidLanAddresses(IEnumerable<string> tokens) =>
         tokens
             .Select(t => t.Trim())
             .Where(t => t.Length > 0 && !IPAddress.TryParse(t, out _))

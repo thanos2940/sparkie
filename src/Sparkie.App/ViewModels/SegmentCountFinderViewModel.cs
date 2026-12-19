@@ -231,7 +231,7 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
         Notify();
         try
         {
-            await _main.RunStaticFrameAsync(Device, frame, ct, model, "Finding the number of segments.");
+            await _main.RunStaticFrameAsync(Device, frame, model, "Finding the number of segments.", ct);
         }
         finally
         {

@@ -56,12 +56,22 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
                     ? $"Desktop Duplication temporarily unavailable ({ex.Message}); using GDI until it recovers."
                     : $"Desktop Duplication unavailable ({ex.Message}); using GDI and retrying periodically.");
 
-            return new AutoUpgradeCapture(
-                () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
-                IsTransientDxgiError,
-                new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId),
-                log,
-                initialNonTransientFailure: !transient);
+            GdiScreenCapture? fallback = new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
+            try
+            {
+                var wrapped = new AutoUpgradeCapture(
+                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
+                    IsTransientDxgiError,
+                    fallback,
+                    log,
+                    initialNonTransientFailure: !transient);
+                fallback = null;
+                return wrapped;
+            }
+            finally
+            {
+                fallback?.Dispose();
+            }
         }
     }
 

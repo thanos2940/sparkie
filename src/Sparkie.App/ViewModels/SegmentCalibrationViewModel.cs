@@ -143,7 +143,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         }
         else
         {
-            await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], lifetimeToken);
+            await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], ct: lifetimeToken);
         }
     }
 
@@ -203,7 +203,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         IsHintError = false;
         StatusHint = $"Auto-completed remaining segments ({(delta > 0 ? "+1" : "-1")} order).";
         NotifyStepStateChanged();
-        await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], lifetimeToken);
+        await _main.RunStaticFrameAsync(Device, new Rgb[SegmentCount], ct: lifetimeToken);
     }
 
     [RelayCommand]
@@ -239,14 +239,14 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
                 HighlightedVisualIndex = v;
                 Array.Clear(frame);
                 frame[v2h[v]] = Rgb.White;
-                await _main.RunStaticFrameAsync(Device, frame, lifetimeToken);
+                await _main.RunStaticFrameAsync(Device, frame, ct: lifetimeToken);
                 await Task.Delay(_sweepDelay, sweepToken);
             }
 
             if (!_closed && !_disposed && !lifetimeToken.IsCancellationRequested)
             {
                 Array.Clear(frame);
-                await _main.RunStaticFrameAsync(Device, frame, lifetimeToken);
+                await _main.RunStaticFrameAsync(Device, frame, ct: lifetimeToken);
                 StatusHint = "Sweep complete.";
             }
         }
@@ -363,7 +363,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
         var frame = new Rgb[SegmentCount];
         frame[hardwareIndex] = Rgb.White;
-        return _main.RunStaticFrameAsync(Device, frame, lifetimeToken);
+        return _main.RunStaticFrameAsync(Device, frame, ct: lifetimeToken);
     }
 
     private bool TryGetAutoCompleteDelta(out int delta)
