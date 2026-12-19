@@ -86,15 +86,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _uiExceptionDismissed;
     private string? _generalNotice;
     private bool _isRetryingNotice;
-    private IReadOnlyList<string> _captureFacts = [];
     private IReadOnlyList<string> _detailFacts = [];
-    private string _rateText = string.Empty;
     private string? _captureError;
     private string? _captureNotice;
-    private string _lightsSummary = string.Empty;
     private string _syncHeadline = OffHeadline;
     private string _trayHeadline = TrayOffHeadline;
-    private OutputState? _syncHealth;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private bool _showZones = true;
     private DeviceViewModel? _testingDevice;
@@ -275,7 +271,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(SyncButtonText));
                 OnPropertyChanged(nameof(PowerButtonText));
-                OnPropertyChanged(nameof(SyncStateText));
                 UpdateSyncSummary();
             }
         }
@@ -288,8 +283,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     public string SyncButtonText => IsSyncing ? "Stop sync" : "Start sync";
-
-    public string SyncStateText => IsSyncing ? "Syncing with your screen" : "Not syncing";
 
     /// <summary>The big power button's label: the current state ("Sync on" / "Sync off").</summary>
     public string PowerButtonText => IsSyncing ? "Sync on" : "Sync off";
@@ -391,16 +384,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// What is being captured, as short facts for the preview's chips: method, display, resolution and HDR, then
-    /// the loop rate. Empty when not syncing.
-    /// </summary>
-    public IReadOnlyList<string> CaptureFacts
-    {
-        get => _captureFacts;
-        private set => SetProperty(ref _captureFacts, value);
-    }
-
-    /// <summary>
     /// The technical facts behind Live sync's Details chips: the capture facts, then the screen and light rates, the
     /// colour work time and the black-bar state. Only measured values: no delay is shown because none is measured.
     /// Empty when not syncing.
@@ -409,16 +392,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         get => _detailFacts;
         private set => SetProperty(ref _detailFacts, value);
-    }
-
-    /// <summary>
-    /// How often light colours are worked out, how often the screen delivered a new picture (a still screen sends
-    /// few) and how long the colour work takes per frame.
-    /// </summary>
-    public string RateText
-    {
-        get => _rateText;
-        private set => SetProperty(ref _rateText, value);
     }
 
     /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
@@ -435,29 +408,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool HasCaptureNotice => !string.IsNullOrEmpty(CaptureNotice);
-
-    /// <summary>"Syncing · 2 of 3 lights connected" or "Not syncing", for the status pill.</summary>
-    public string SyncSummary => IsSyncing ? $"Syncing · {LightsSummary}" : "Not syncing";
-
-    /// <summary>"2 of 3 lights connected" while syncing.</summary>
-    public string LightsSummary
-    {
-        get => _lightsSummary;
-        private set
-        {
-            if (SetProperty(ref _lightsSummary, value))
-            {
-                OnPropertyChanged(nameof(SyncSummary));
-            }
-        }
-    }
-
-    /// <summary>The status pill's colour: Running when every light is connected, Connecting while some aren't, null when idle.</summary>
-    public OutputState? SyncHealth
-    {
-        get => _syncHealth;
-        private set => SetProperty(ref _syncHealth, value);
-    }
 
     /// <summary>Draw each light's zones over the live preview (off shows the captured picture alone).</summary>
     public bool ShowZones
@@ -742,9 +692,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 TestingDevice = null;
                 ActiveTestPattern = null;
                 TestDescription = null;
-                CaptureFacts = [];
                 DetailFacts = [];
-                RateText = string.Empty;
                 CaptureError = null;
                 CaptureNotice = null;
                 _visualColors.Clear();
@@ -1660,21 +1608,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             CaptureError = snapshot.CaptureError;
             CaptureNotice = snapshot.CaptureError is null ? snapshot.CaptureNotice : null;
-            var facts = snapshot.CaptureError is null ? SplitFacts(snapshot.CaptureDescription) : [];
-            if (!facts.SequenceEqual(CaptureFacts))
-            {
-                CaptureFacts = facts;
-            }
-
-            var details = snapshot.CaptureError is null ? BuildDetailFacts(snapshot, facts) : [];
+            var details = snapshot.CaptureError is null
+                ? BuildDetailFacts(snapshot, SplitFacts(snapshot.CaptureDescription))
+                : [];
             if (!details.SequenceEqual(DetailFacts))
             {
                 DetailFacts = details;
             }
 
-            RateText = snapshot.CaptureError is null
-                ? string.Create(CultureInfo.InvariantCulture, $"Lights {snapshot.LoopFps:0} fps · screen {snapshot.CaptureFps:0} fps · {snapshot.ProcessMilliseconds:0.0} ms per frame")
-                : string.Empty;
             UpdateSyncSummary();
         }
 
@@ -1797,11 +1738,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!IsSyncing)
         {
-            LightsSummary = string.Empty;
-            SyncHealth = null;
             SyncHeadline = OffHeadline;
             TrayHeadline = TrayOffHeadline;
-            OnPropertyChanged(nameof(SyncSummary));
             AmbientPage?.NotifyState();
             return;
         }
@@ -1833,13 +1771,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         TrayHeadline = "On · " + SyncHeadline;
-        LightsSummary = active.Count == 0
-            ? "no lights to send to"
-            : $"{running} of {active.Count} {(active.Count == 1 ? "light" : "lights")} connected";
-        SyncHealth = active.Count > 0 && running == active.Count ? OutputState.Running
-            : running == 0 && active.Count > 0 && active.All(d => d.State == OutputState.Unavailable) ? OutputState.Unavailable
-            : OutputState.Connecting;
-        OnPropertyChanged(nameof(SyncSummary));
         AmbientPage?.NotifyState();
     }
 

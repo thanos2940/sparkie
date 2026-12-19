@@ -69,8 +69,8 @@ public sealed class UiTests
             "The Wi-Fi light's device id should have been learned.");
 
         ui.ShowPage(AppPage.Sync);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.LightsSummary == "3 of 3 lights connected" && ui.Main.CaptureFacts.Count > 0, Timeout),
-            $"Status: '{ui.Main.SyncSummary}', capture facts: {string.Join(", ", ui.Main.CaptureFacts)}");
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SyncHeadline == "3 lights following your screen" && ui.Main.DetailFacts.Count > 0, Timeout),
+            $"Headline: '{ui.Main.SyncHeadline}', detail facts: {string.Join(", ", ui.Main.DetailFacts)}");
         Assert.Contains("3 lights following your screen", ui.VisibleTexts());
         Assert.Contains("Sync on", ui.VisibleTexts());
 
