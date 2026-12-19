@@ -745,43 +745,10 @@ public sealed class SyncEngine : IAsyncDisposable
             var config = _config;
             var device = config.Device;
             var channels = device.EffectiveSegmentCount;
-            if (_visualOutput.Length != channels)
+            EnsureChannelBuffers(channels);
+
+            if (TryHandleOverrides(config, channels, seconds, test, staticFrame))
             {
-                _visualOutput = new Rgb[channels];
-                _visualRawLinear = new Vector3[channels];
-                _hardwareOutput = new Rgb[channels];
-                _processor.Reset();
-                _lastFrame = null;
-                _lastFrameSequence = -1;
-            }
-
-            if (staticFrame is not null)
-            {
-                _wasTest = true;
-                _lastFrame = null;
-                _lastFrameSequence = -1;
-                _hardwareOutput.AsSpan().Clear();
-                staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
-
-                var v2h = config.VisualToHardware;
-                for (var v = 0; v < channels; v++)
-                {
-                    var h = !config.IsIdentityMapping && v < v2h.Length ? v2h[v] : v;
-                    _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
-                }
-
-                Submit(_visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
-                return;
-            }
-
-            if (test is TestPattern pattern)
-            {
-                _wasTest = true;
-                _lastFrame = null;
-                _lastFrameSequence = -1;
-                TestPatterns.Fill(pattern, _visualOutput, seconds);
-                var testHardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
-                Submit(_visualOutput, testHardware, config.IsIdentityMapping);
                 return;
             }
 
@@ -805,13 +772,9 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _lightingColor.Brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
-            var spatialDither = device.Transport == TransportKind.Lan &&
-                                device.LanMode == LanStreamMode.Razer &&
-                                channels >= 16;
-            _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, spatialDither);
+            _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
 
-            var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
-            Submit(_visualOutput, hardware, config.IsIdentityMapping);
+            MapAndSubmit(config, channels);
         }
 
         /// <param name="screenAverageLinear">
@@ -830,44 +793,10 @@ public sealed class SyncEngine : IAsyncDisposable
 
             var device = config.Device;
             var channels = device.EffectiveSegmentCount;
-            if (_visualOutput.Length != channels)
+            EnsureChannelBuffers(channels);
+
+            if (TryHandleOverrides(config, channels, seconds, test, staticFrame))
             {
-                _visualOutput = new Rgb[channels];
-                _visualRawLinear = new Vector3[channels];
-                _hardwareOutput = new Rgb[channels];
-                _processor.Reset();
-                _lastFrame = null;
-                _lastFrameSequence = -1;
-            }
-
-            if (staticFrame is not null)
-            {
-                _wasTest = true;
-                _lastFrame = null;
-                _lastFrameSequence = -1;
-                _hardwareOutput.AsSpan().Clear();
-                staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
-
-                // Publish the same colours in visual order, so previews show what the light shows.
-                var v2h = config.VisualToHardware;
-                for (var v = 0; v < channels; v++)
-                {
-                    var h = !config.IsIdentityMapping && v < v2h.Length ? v2h[v] : v;
-                    _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
-                }
-
-                Submit(_visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
-                return;
-            }
-
-            if (test is TestPattern pattern)
-            {
-                _wasTest = true;
-                _lastFrame = null;
-                _lastFrameSequence = -1;
-                TestPatterns.Fill(pattern, _visualOutput, seconds);
-                var testHardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
-                Submit(_visualOutput, testHardware, config.IsIdentityMapping);
                 return;
             }
 
@@ -987,10 +916,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
             }
 
-            var spatialDither = device.Transport == TransportKind.Lan &&
-                                device.LanMode == LanStreamMode.Razer &&
-                                channels >= 16;
-            _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, spatialDither);
+            _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
             if (screenAverageLinear is null && config.Leaders is { } groupLeaders && channels > 1)
             {
                 // Smoothing keeps state per segment; a newly made group must not show its old differences.
@@ -1009,6 +935,66 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastColorSettings = color;
             _lastSlotConfig = config;
 
+            MapAndSubmit(config, channels);
+        }
+
+        private void EnsureChannelBuffers(int channels)
+        {
+            if (_visualOutput.Length == channels)
+            {
+                return;
+            }
+
+            _visualOutput = new Rgb[channels];
+            _visualRawLinear = new Vector3[channels];
+            _hardwareOutput = new Rgb[channels];
+            _processor.Reset();
+            _lastFrame = null;
+            _lastFrameSequence = -1;
+        }
+
+        private bool TryHandleOverrides(SlotConfig config, int channels, double seconds, TestPattern? test, Rgb[]? staticFrame)
+        {
+            if (staticFrame is not null)
+            {
+                _wasTest = true;
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+                _hardwareOutput.AsSpan().Clear();
+                staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
+
+                // Publish the same colours in visual order, so previews show what the light shows.
+                var v2h = config.VisualToHardware;
+                for (var v = 0; v < channels; v++)
+                {
+                    var h = !config.IsIdentityMapping && v < v2h.Length ? v2h[v] : v;
+                    _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
+                }
+
+                Submit(_visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
+                return true;
+            }
+
+            if (test is TestPattern pattern)
+            {
+                _wasTest = true;
+                _lastFrame = null;
+                _lastFrameSequence = -1;
+                TestPatterns.Fill(pattern, _visualOutput, seconds);
+                MapAndSubmit(config, channels);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool ShouldSpatialDither(DeviceConfig device, int channels) =>
+            device.Transport == TransportKind.Lan &&
+            device.LanMode == LanStreamMode.Razer &&
+            channels >= 16;
+
+        private void MapAndSubmit(SlotConfig config, int channels)
+        {
             var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
             Submit(_visualOutput, hardware, config.IsIdentityMapping);
         }

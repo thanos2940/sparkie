@@ -250,6 +250,249 @@ public class LightingTests
         }
     }
 
+    [Fact]
+    public async Task SyncEngine_AmbientModes_HonorStaticFrameAndTestPatternOverrides_WithoutScreenCapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6054");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count > 0)
+            {
+                Volatile.Write(ref latestSnapshot, snap.Devices[0]);
+            }
+        };
+
+        var solidTarget = new Rgb(255, 100, 20);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = solidTarget,
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "dev1",
+                    Name = "Calibrated Bars",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+                    Calibration = new SegmentCalibration { VisualToHardware = [3, 2, 1, 0] },
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Wait for initial SolidColor output in ambient mode without invoking screen capture.
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.All(c => c.DistanceTo(solidTarget) <= 4),
+            TimeSpan.FromSeconds(5));
+        Assert.Equal(0, capture.CreateCount);
+
+        // SetStaticFrame outputs exact hardware-order colors and reverse-maps them into VisualColors for previews.
+        Rgb[] staticFrame = [new(255, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)];
+        Rgb[] expectedVisual = [staticFrame[3], staticFrame[2], staticFrame[1], staticFrame[0]];
+        engine.SetStaticFrame("dev1", staticFrame);
+        var shownStatic = await device.WaitForRazerFrameAsync(f => f.SequenceEqual(staticFrame), TimeSpan.FromSeconds(5));
+        Assert.Equal(staticFrame, shownStatic);
+
+        var snapDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot? snap = null;
+        while (DateTime.UtcNow < snapDeadline)
+        {
+            snap = Volatile.Read(ref latestSnapshot);
+            if (snap is not null && snap.Colors.SequenceEqual(staticFrame) && snap.VisualColors.SequenceEqual(expectedVisual))
+            {
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(snap);
+        Assert.Equal(staticFrame, snap!.Colors);
+        Assert.Equal(expectedVisual, snap.VisualColors);
+
+        // Static frame takes precedence over TestPattern in ambient mode.
+        engine.SetTestPattern("dev1", TestPattern.Green);
+        await Task.Delay(150, ct);
+        Assert.Equal(staticFrame, device.RazerFrames.Last());
+
+        // Clearing static frame lets TestPattern take over.
+        engine.ClearStaticFrame("dev1");
+        var shownGreen = await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.All(c => c == new Rgb(0, 255, 0)),
+            TimeSpan.FromSeconds(5));
+        Assert.All(shownGreen, c => Assert.Equal(new Rgb(0, 255, 0), c));
+
+        // A non-uniform TestPattern maps visual order through VisualToHardware onto the wire.
+        engine.SetTestPattern("dev1", TestPattern.Rainbow);
+        snapDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot? rainbowSnap = null;
+        while (DateTime.UtcNow < snapDeadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshot);
+            if (candidate is { Colors.Count: 4, VisualColors.Count: 4 } &&
+                candidate.Colors.Any(c => c != new Rgb(0, 255, 0)) &&
+                candidate.Colors[3] == candidate.VisualColors[0] &&
+                candidate.Colors[2] == candidate.VisualColors[1] &&
+                candidate.Colors[1] == candidate.VisualColors[2] &&
+                candidate.Colors[0] == candidate.VisualColors[3])
+            {
+                rainbowSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(rainbowSnap);
+
+        // Clearing TestPattern recovers back to SolidColor output.
+        engine.SetTestPattern("dev1", null);
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.All(c => c.DistanceTo(solidTarget) <= 4),
+            TimeSpan.FromSeconds(5));
+
+        // Switch live to Scene mode and verify overrides, precedence, and recovery back to Scene output.
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "ocean";
+        engine.UpdateConfig(config);
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.Any(c => c.DistanceTo(solidTarget) > 20),
+            TimeSpan.FromSeconds(5));
+
+        engine.SetStaticFrame("dev1", staticFrame);
+        await device.WaitForRazerFrameAsync(f => f.SequenceEqual(staticFrame), TimeSpan.FromSeconds(5));
+
+        engine.SetTestPattern("dev1", TestPattern.Blue);
+        await Task.Delay(150, ct);
+        Assert.Equal(staticFrame, device.RazerFrames.Last());
+
+        engine.ClearStaticFrame("dev1");
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.All(c => c == new Rgb(0, 0, 255)),
+            TimeSpan.FromSeconds(5));
+
+        engine.SetTestPattern("dev1", null);
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.Any(c => c != new Rgb(0, 0, 255)) && !f.SequenceEqual(staticFrame),
+            TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, capture.CreateCount);
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_RazerSpatialDither_MatchesAcrossAmbientAndScreenSync()
+    {
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device16 = new FakeGoveeLanDevice(replyPort, "H6199");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device16.CommandPort,
+            ScanPort = device16.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        // Rgb(30, 30, 30) at Brightness 0.05 produces 1.5 per channel in 8-bit space,
+        // which dithers across adjacent 1 and 2 values when spatialDither is enabled (>= 16 Razer segments).
+        var dimGray = new Rgb(30, 30, 30);
+        var capture = new CountingCaptureProvider(dimGray);
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = dimGray,
+                Brightness = LightingSettings.MinBrightness,
+            },
+            Color = new ColorSettings
+            {
+                Brightness = LightingSettings.MinBrightness,
+                Saturation = 1.0,
+                Gamma = 1.0,
+                BlackThreshold = 0,
+                MinBrightness = 0f,
+                RelativeBrightness = 0f,
+                SmoothingMs = 0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "razer16",
+                    Name = "Strip 16",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 16,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 16, Edge = EdgePreset.FullScreen }],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var ambientFrame = await device16.WaitForRazerFrameAsync(
+            f => f.Length == 16 && f.Any(c => c.R == 1) && f.Any(c => c.R == 2),
+            TimeSpan.FromSeconds(5));
+        Assert.Equal(0, capture.CreateCount);
+
+        // Switching to ScreenSync with the same dim uniform color must produce the exact same dithered frame.
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        engine.UpdateConfig(config);
+
+        var syncFrame = await device16.WaitForRazerFrameAsync(
+            f => capture.CreateCount > 0 && f.SequenceEqual(ambientFrame),
+            TimeSpan.FromSeconds(5));
+        Assert.Equal(ambientFrame, syncFrame);
+
+        // Reducing segment count below 16 disables spatial dithering (all channels quantize uniformly to 2).
+        config.Lighting.Mode = LightingMode.SolidColor;
+        config.Devices[0].SegmentCount = 8;
+        config.Devices[0].Runs = [new SegmentRun { Start = 0, Count = 8, Edge = EdgePreset.FullScreen }];
+        engine.UpdateConfig(config);
+
+        var unditheredFrame = await device16.WaitForRazerFrameAsync(
+            f => f.Length == 8 && f.All(c => c == new Rgb(2, 2, 2)),
+            TimeSpan.FromSeconds(5));
+        Assert.All(unditheredFrame, c => Assert.Equal(new Rgb(2, 2, 2), c));
+
+        await engine.StopAsync();
+    }
+
     private static void AssertValidLinear(Vector3 v, string sceneId)
     {
         Assert.True(float.IsFinite(v.X) && v.X is >= 0f and <= 1f, $"{sceneId} R out of range: {v.X}");
