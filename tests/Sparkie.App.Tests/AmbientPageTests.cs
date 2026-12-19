@@ -42,7 +42,7 @@ public sealed class AmbientPageTests
         Assert.Equal(10, vm.ColorSwatches.Count);
         Assert.Equal(10, vm.Scenes.Count);
 
-        // Ambient light cards expose screen-reader names and omit the 38px settings-gear column.
+        // Ambient light cards match Sync light cards with screen-reader names and the overlaid settings-gear column.
         var lightCards = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
         Assert.Equal(ui.Main.Devices.Count, lightCards.Count);
         for (var i = 0; i < lightCards.Count; i++)
@@ -52,9 +52,9 @@ public sealed class AmbientPageTests
             var toggle = card.GetVisualDescendants().OfType<ToggleButton>().Single(b => b.Classes.Contains("lightCard"));
             Assert.Equal($"Use {device.Title} when syncing", AutomationProperties.GetName(toggle));
             var headerGrid = card.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "HeaderGrid");
-            Assert.Equal(4, headerGrid.ColumnDefinitions.Count);
+            Assert.Equal(5, headerGrid.ColumnDefinitions.Count);
             var gear = card.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("cardIcon"));
-            Assert.False(gear.IsVisible);
+            Assert.True(gear.IsVisible);
         }
 
         // Select a colour swatch -> starts ambient solid colour mode.
