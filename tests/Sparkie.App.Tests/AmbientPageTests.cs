@@ -1,11 +1,19 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
 using Sparkie.Core.Color;
+using Sparkie.Core.Config;
+using Sparkie.Core.Devices;
+using Sparkie.Core.Engine;
 using Sparkie.Core.Lighting;
 using Xunit;
 
@@ -86,5 +94,189 @@ public sealed class AmbientPageTests
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_page_shows_empty_state_when_no_lights_exist_and_find_lights_navigates()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("No lights yet", texts);
+        Assert.Contains("Find lights", texts);
+        Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<ToggleButton>(), b => b.Classes.Contains("lightCard"));
+        ui.Screenshot("ambient-empty");
+
+        var findLightsButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Find lights"));
+        Click(ui.Window, findLightsButton, new Point(findLightsButton.Bounds.Width / 2, findLightsButton.Bounds.Height / 2));
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_light_cards_show_problems_accessible_names_and_gear_navigation()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var cards = ui.Window.GetVisualDescendants().OfType<ToggleButton>().Where(b => b.Classes.Contains("lightCard")).ToList();
+        var gears = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("cardIcon")).ToList();
+        Assert.Equal(3, cards.Count);
+        Assert.Equal(3, gears.Count);
+
+        // Accessible names on cards and gears, and gear is a sibling overlaid on each card (no 38px blank gap).
+        for (var i = 0; i < cards.Count; i++)
+        {
+            var title = ui.Main.Devices[i].Title;
+            Assert.Equal($"Use {title} when syncing", AutomationProperties.GetName(cards[i]));
+            Assert.Equal($"Light settings for {title}", AutomationProperties.GetName(gears[i]));
+            Assert.DoesNotContain(gears[i].GetVisualAncestors(), a => a is ToggleButton);
+            var cardRect = WindowRect(ui.Window, cards[i]);
+            var gearRect = WindowRect(ui.Window, gears[i]);
+            Assert.True(cardRect.Contains(gearRect.Center), $"Gear {i} should overlay inside its card.");
+        }
+
+        // Warning and error states render ProblemText on the affected cards only.
+        var desk = ui.Main.Devices[2];
+        var tv = ui.Main.Devices[1];
+        desk.ApplyRuntime(new DeviceSnapshot(desk.Id, desk.Title, [], [], OutputState.Running, "Streaming", 30, 30, []));
+        desk.ApplyRuntime(OutputState.Connecting, "Connecting");
+        tv.ApplyRuntime(OutputState.Unavailable, "Bluetooth unavailable");
+        UiHarness.Pump();
+
+        Assert.Contains("Reconnecting…", UiHarness.VisibleTexts(cards[2]));
+        Assert.Contains("Bluetooth unavailable", UiHarness.VisibleTexts(cards[1]));
+        Assert.DoesNotContain("Reconnecting…", UiHarness.VisibleTexts(cards[0]));
+        ui.Screenshot("ambient-solid-problems");
+
+        // Clicking a card's gear navigates to Lights with that device selected and does not toggle Enabled.
+        Assert.True(tv.Enabled);
+        Click(ui.Window, gears[1], new Point(gears[1].Bounds.Width / 2, gears[1].Bounds.Height / 2));
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.Same(tv, ui.Main.LightsPage.SelectedDevice);
+        Assert.True(tv.Enabled);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_hue_updates_saturation_gradient_and_invalid_hex_reverts_on_focus_loss()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var hueSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "HueSlider");
+        var satSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "SaturationSlider");
+
+        var hueBrush = Assert.IsType<LinearGradientBrush>(hueSlider.Background);
+        Assert.Equal(7, hueBrush.GradientStops.Count);
+
+        // Changing Hue updates the Saturation track gradient in real time (even at 0% saturation).
+        vm.SaturationPercent = 0;
+        vm.Hue = 120;
+        UiHarness.Pump();
+        var greenSatBrush = Assert.IsType<LinearGradientBrush>(satSlider.Background);
+        Assert.Equal(Color.FromRgb(0, 255, 0), greenSatBrush.GradientStops[^1].Color);
+
+        vm.Hue = 240;
+        UiHarness.Pump();
+        var blueSatBrush = Assert.IsType<LinearGradientBrush>(satSlider.Background);
+        Assert.Equal(Color.FromRgb(0, 0, 255), blueSatBrush.GradientStops[^1].Color);
+
+        // Invalid hex shows inline error state and preserves active SolidColor, then reverts on focus loss.
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean #2AA8F8
+        UiHarness.Pump();
+        var activeColor = ui.Host.Config.Lighting.SolidColor;
+        var expectedHex = activeColor.ToHex();
+
+        var hexBox = ui.Window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "HexColorInput");
+        vm.HexColor = "#ZZ12";
+        UiHarness.Pump();
+
+        Assert.True(vm.IsHexColorInvalid);
+        Assert.Contains("invalid", hexBox.Classes);
+        Assert.Contains("Invalid hex — use #RRGGBB", ui.VisibleTexts());
+        Assert.Equal(activeColor, ui.Host.Config.Lighting.SolidColor);
+        ui.Screenshot("ambient-invalid-hex");
+
+        // Focus loss reverts to the active hex code and clears the error state.
+        hexBox.RaiseEvent(new RoutedEventArgs(InputElement.LostFocusEvent, hexBox));
+        UiHarness.Pump();
+
+        Assert.False(vm.IsHexColorInvalid);
+        Assert.DoesNotContain("invalid", hexBox.Classes);
+        Assert.Equal(expectedHex, vm.HexColor);
+        Assert.Contains("Use 6-digit hex, e.g. #FFA85C", ui.VisibleTexts());
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_scenes_render_two_rows_of_five_above_fold_and_collapse_at_1000px()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+
+        var sceneButtons = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("sceneCard")).ToList();
+        Assert.Equal(10, sceneButtons.Count);
+
+        // At 1280x840: two balanced rows of five cards, no overlaps, and Lights heading + cards stay above the fold.
+        var wideRects = sceneButtons.Select(b => WindowRect(ui.Window, b)).ToList();
+        var wideRows = wideRects.GroupBy(r => Math.Round(r.Top / 4.0)).OrderBy(g => g.Key).ToList();
+        Assert.Equal(2, wideRows.Count);
+        Assert.All(wideRows, row => Assert.Equal(5, row.Count()));
+        Assert.All(wideRects, r => Assert.True(r.Right <= 1280, $"Scene card clips past 1280px: {r}"));
+        AssertNoOverlaps(wideRects);
+
+        var lightsHeading = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.IsEffectivelyVisible && t.Classes.Contains("h2") && t.Text == "Lights");
+        var lightsHeadingRect = WindowRect(ui.Window, lightsHeading);
+        Assert.True(lightsHeadingRect.Bottom <= 840, $"Lights heading pushed below fold: {lightsHeadingRect}");
+
+        var lightCards = ui.Window.GetVisualDescendants().OfType<ToggleButton>().Where(b => b.Classes.Contains("lightCard")).ToList();
+        Assert.Equal(3, lightCards.Count);
+        Assert.All(lightCards, c => Assert.True(WindowRect(ui.Window, c).Bottom <= 840, $"Light card pushed below fold: {WindowRect(ui.Window, c)}"));
+
+        // At 1000px narrow width: collapses cleanly to fewer than 5 columns with zero clipping or overlap.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        ui.Screenshot("ambient-scenes-narrow");
+
+        var narrowRects = sceneButtons.Select(b => WindowRect(ui.Window, b)).ToList();
+        var narrowRows = narrowRects.GroupBy(r => Math.Round(r.Top / 4.0)).OrderBy(g => g.Key).ToList();
+        Assert.True(narrowRows.Count >= 3, $"Expected scene grid to collapse at 1000px, got {narrowRows.Count} rows.");
+        Assert.All(narrowRects, r => Assert.True(r.Right <= 1000, $"Scene card clips past 1000px: {r}"));
+        AssertNoOverlaps(narrowRects);
+        Assert.All(lightCards, c => Assert.True(WindowRect(ui.Window, c).Right <= 1000, "Light card clips past 1000px."));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static Rect WindowRect(Window window, Visual visual) =>
+        new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
+
+    private static void AssertNoOverlaps(IReadOnlyList<Rect> rects)
+    {
+        for (var i = 0; i < rects.Count; i++)
+        {
+            for (var j = i + 1; j < rects.Count; j++)
+            {
+                Assert.False(rects[i].Intersects(rects[j]), $"Rect {i} ({rects[i]}) overlaps rect {j} ({rects[j]}).");
+            }
+        }
+    }
+
+    private static void Click(Window window, Control control, Point local)
+    {
+        control.BringIntoView();
+        UiHarness.Pump();
+        var point = control.TranslatePoint(local, window) ?? throw new InvalidOperationException("Failed to translate the point to the window.");
+        window.MouseDown(point, MouseButton.Left);
+        UiHarness.Pump();
+        window.MouseUp(point, MouseButton.Left);
+        UiHarness.Pump();
     }
 }

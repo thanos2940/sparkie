@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -79,7 +80,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private double _hue;
     private double _saturation = 100;
     private string _hexColor = string.Empty;
+    private bool _isHexColorInvalid;
     private IBrush _previewBrush = Brushes.Transparent;
+    private IBrush _hueBrush = Brushes.Red;
+    private IBrush _saturationTrackBrush = Brushes.Transparent;
     private bool _updatingColor;
 
     public AmbientPageViewModel(MainViewModel main)
@@ -211,6 +215,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var clamped = Math.Clamp(value, 0, 360);
             if (SetProperty(ref _hue, clamped))
             {
+                UpdateHueBrushes();
                 ApplyHsb();
             }
         }
@@ -239,17 +244,90 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         get => _hexColor;
         set
         {
-            if (SetProperty(ref _hexColor, value ?? string.Empty) && !_updatingColor && Rgb.TryParseHex(value, out var parsed))
+            var next = value ?? string.Empty;
+            if (SetProperty(ref _hexColor, next) && !_updatingColor)
             {
-                SetSolidColor(parsed, activateIfRunning: true);
+                if (Rgb.TryParseHex(next, out var parsed))
+                {
+                    IsHexColorInvalid = false;
+                    SetSolidColor(parsed, activateIfRunning: true);
+                }
+                else
+                {
+                    IsHexColorInvalid = true;
+                }
             }
         }
     }
+
+    public bool IsHexColorInvalid
+    {
+        get => _isHexColorInvalid;
+        private set
+        {
+            if (SetProperty(ref _isHexColorInvalid, value))
+            {
+                OnPropertyChanged(nameof(HexColorHint));
+            }
+        }
+    }
+
+    public string HexColorHint => _isHexColorInvalid
+        ? "Invalid hex — use #RRGGBB"
+        : "Use 6-digit hex, e.g. #FFA85C";
 
     public IBrush PreviewBrush
     {
         get => _previewBrush;
         private set => SetProperty(ref _previewBrush, value);
+    }
+
+    public IBrush HueBrush
+    {
+        get => _hueBrush;
+        private set => SetProperty(ref _hueBrush, value);
+    }
+
+    public IBrush SaturationTrackBrush
+    {
+        get => _saturationTrackBrush;
+        private set => SetProperty(ref _saturationTrackBrush, value);
+    }
+
+    public void CommitOrRevertHexColor()
+    {
+        if (Rgb.TryParseHex(_hexColor, out var parsed))
+        {
+            IsHexColorInvalid = false;
+            var canonical = parsed.ToHex();
+            if (!string.Equals(_hexColor, canonical, StringComparison.Ordinal))
+            {
+                _updatingColor = true;
+                try
+                {
+                    _hexColor = canonical;
+                    OnPropertyChanged(nameof(HexColor));
+                }
+                finally
+                {
+                    _updatingColor = false;
+                }
+            }
+
+            return;
+        }
+
+        _updatingColor = true;
+        try
+        {
+            _hexColor = Lighting.SolidColor.ToHex();
+            OnPropertyChanged(nameof(HexColor));
+            IsHexColorInvalid = false;
+        }
+        finally
+        {
+            _updatingColor = false;
+        }
     }
 
     [RelayCommand]
@@ -388,12 +466,31 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             _hexColor = color.ToHex();
             OnPropertyChanged(nameof(HexColor));
+            IsHexColorInvalid = false;
             PreviewBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+            UpdateHueBrushes();
         }
         finally
         {
             _updatingColor = false;
         }
+    }
+
+    private void UpdateHueBrushes()
+    {
+        var pureHue = Rgb.FromHsv(_hue / 360.0, 1.0, 1.0);
+        var hueColor = Color.FromRgb(pureHue.R, pureHue.G, pureHue.B);
+        HueBrush = new ImmutableSolidColorBrush(hueColor);
+        SaturationTrackBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
+            GradientStops =
+            [
+                new GradientStop(Color.FromRgb(0xF1, 0xF5, 0xF9), 0.0),
+                new GradientStop(hueColor, 1.0),
+            ],
+        };
     }
 
     private void RefreshSelections()

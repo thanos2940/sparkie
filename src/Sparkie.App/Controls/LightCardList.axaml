@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Name="Root"
+             x:Class="Sparkie.App.Controls.LightCardList"
+             x:DataType="c:LightCardList">
+  <StackPanel Spacing="18" DataContext="{Binding #Root.Main}" x:DataType="vm:MainViewModel">
+    <Grid ColumnDefinitions="*,Auto">
+      <TextBlock Classes="h2" Text="Lights" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Content="Manage lights" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
+    </Grid>
+
+    <Border Classes="card" IsVisible="{Binding !Devices.Count}">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="h2" Text="No lights yet" />
+        <TextBlock Classes="muted" Text="Find your Govee lights on the Lights page. Sparkie can use Wi-Fi lights with LAN Control turned on, and Bluetooth lights within range of this PC." />
+        <Button Classes="accent" Content="Find lights" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
+      </StackPanel>
+    </Border>
+
+    <ItemsControl ItemsSource="{Binding Devices}" IsVisible="{Binding !!Devices.Count}">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <WrapPanel />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:DeviceViewModel">
+          <c:LightCardControl Width="356" Margin="0,0,14,14"
+                              ShowSettingsButton="True"
+                              OpenSettingsCommand="{Binding $parent[c:LightCardList].Main.OpenLightCommand}"
+                              ShowDetails="{Binding $parent[c:LightCardList].ShowDetails}"
+                              CardToolTip="Click to use or skip this light" />
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+  </StackPanel>
+</UserControl>

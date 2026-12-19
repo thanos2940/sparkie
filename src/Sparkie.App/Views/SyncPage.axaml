@@ -193,35 +193,7 @@
         </Border>
       </Grid>
 
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Classes="h2" Text="Lights" VerticalAlignment="Center" />
-        <Button Grid.Column="1" Content="Manage lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
-      </Grid>
-
-      <Border Classes="card" IsVisible="{Binding !Main.Devices.Count}">
-        <StackPanel Spacing="10">
-          <TextBlock Classes="h2" Text="No lights yet" />
-          <TextBlock Classes="muted" Text="Find your Govee lights on the Lights page. Sparkie can use Wi-Fi lights with LAN Control turned on, and Bluetooth lights within range of this PC." />
-          <Button Classes="accent" Content="Find lights" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Lights}" />
-        </StackPanel>
-      </Border>
-
-      <ItemsControl ItemsSource="{Binding Main.Devices}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <WrapPanel />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:DeviceViewModel">
-            <c:LightCardControl Width="356" Margin="0,0,14,14"
-                                ShowSettingsButton="True"
-                                OpenSettingsCommand="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).Main.OpenLightCommand}"
-                                ShowDetails="{Binding $parent[ItemsControl].((vm:SyncPageViewModel)DataContext).ShowDetails}"
-                                CardToolTip="Click to use or skip this light while syncing" />
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <c:LightCardList Main="{Binding Main}" ShowDetails="{Binding ShowDetails}" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>
