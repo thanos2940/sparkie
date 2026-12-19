@@ -847,10 +847,10 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         ApplySelection([v]);
     }
 
-    private void ApplySelection(IReadOnlyList<int> selection)
+    private void ApplySelection(int[] selection)
     {
         var current = SelectedSegments;
-        if (current is not null && current.Count == selection.Count && current.SequenceEqual(selection))
+        if (current is not null && current.Count == selection.Length && current.SequenceEqual(selection))
         {
             return;
         }

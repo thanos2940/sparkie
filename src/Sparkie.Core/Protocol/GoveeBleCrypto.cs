@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -142,7 +143,7 @@ public sealed record HandshakeReply(byte[] RxIvKey, byte[] DeviceInfo, int TagLe
 
             var bytes = DeviceInfo[5..11];
             Array.Reverse(bytes);
-            return string.Join(':', bytes.Select(b => b.ToString("X2")));
+            return string.Join(':', bytes.Select(b => b.ToString("X2", CultureInfo.InvariantCulture)));
         }
     }
 }

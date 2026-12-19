@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -305,6 +306,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         finder.Abort();
         finder.Dispose();
         await _main.StopTestIfDeviceAsync(finder.Device);
+        finder.Dispose();
     }
 
     public bool IsDiscovering
@@ -1012,7 +1014,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var text = new StringBuilder($"Read {Count(count, "name")} from the Govee Home app.");
         if (result.Renamed > 0)
         {
-            text.Append($" Renamed {Count(result.Renamed, "light")}.");
+            text.Append(CultureInfo.InvariantCulture, $" Renamed {Count(result.Renamed, "light")}.");
         }
 
         if (result.Kept > 0)

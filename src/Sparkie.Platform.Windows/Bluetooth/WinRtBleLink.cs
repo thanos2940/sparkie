@@ -729,6 +729,11 @@ internal sealed class WinRtBleLink : IBleLink
 
     private void ReleasePreferredParameters()
     {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        {
+            return;
+        }
+
         lock (_paramGate)
         {
             if (_connectionRequest is not null)

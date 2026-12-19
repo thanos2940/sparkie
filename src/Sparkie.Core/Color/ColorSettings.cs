@@ -16,13 +16,13 @@ public sealed class ColorSettings
     public int BlackThreshold { get; set; } = 10;
 
     /// <summary>Optional minimum ambient backlight floor (0.0..0.25); 0 turns black zones completely off.</summary>
-    public float MinBrightness { get; set; } = 0.0f;
+    public float MinBrightness { get; set; }
 
     /// <summary>
     /// Govee-style relative brightness boost (0.0..1.0): lifts dim and midtone screen colours toward vivid output
     /// while preserving hue and keeping pure black off. 0.0 is faithful to screen brightness.
     /// </summary>
-    public float RelativeBrightness { get; set; } = 0.0f;
+    public float RelativeBrightness { get; set; }
 
     /// <summary>Smoothing time constant in milliseconds; 0 disables smoothing.</summary>
     public double SmoothingMs { get; set; } = 90;

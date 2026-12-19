@@ -25,6 +25,7 @@ public sealed partial class LayoutPageViewModel
     private readonly CancellationTokenSource _lightCts = new();
     private bool _lightDirty;
     private bool _lightCancelled;
+    private bool _disposed;
     private Task? _lightPump;
     private DeviceViewModel? _litDevice;
     private bool _litViaEngine;

@@ -1,3 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using CommunityToolkit.Mvvm.ComponentModel;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
@@ -197,10 +200,16 @@ public sealed class DeviceViewModel : ViewModelBase
         _changed(this);
     }
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
+    public IReadOnlyList<Choice<TransportKind>> TransportChoices => Choices.Transports;
+
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<LanStreamMode>> LanModeChoices => Choices.LanModes;
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<BleStreamMode>> BleModeChoices => Choices.BleModes;
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<BleEncryptionMode>> EncryptionChoices => Choices.Encryption;
 
     public string Title => string.IsNullOrWhiteSpace(Model.Name) ? "Unnamed light" : Model.Name;

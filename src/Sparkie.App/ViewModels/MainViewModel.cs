@@ -962,9 +962,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public async Task RunStaticFrameAsync(
         DeviceViewModel device,
         ReadOnlyMemory<Rgb> hardwareColors,
-        CancellationToken ct = default,
         DeviceConfig? model = null,
-        string? description = null)
+        string? description = null,
+        CancellationToken ct = default)
     {
         if (_disposed)
         {
@@ -1885,15 +1885,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return buffer;
     }
 
-    private string[] BuildDetailFacts(EngineSnapshot snapshot, IReadOnlyList<string> captureFacts)
+    private string[] BuildDetailFacts(EngineSnapshot snapshot, string[] captureFacts)
     {
-        var details = new string[captureFacts.Count + 4];
-        for (var i = 0; i < captureFacts.Count; i++)
+        var details = new string[captureFacts.Length + 4];
+        for (var i = 0; i < captureFacts.Length; i++)
         {
             details[i] = captureFacts[i];
         }
 
-        var n = captureFacts.Count;
+        var n = captureFacts.Length;
         details[n] = string.Create(CultureInfo.InvariantCulture, $"Screen {snapshot.CaptureFps:0} fps");
         details[n + 1] = string.Create(CultureInfo.InvariantCulture, $"Lights updated {snapshot.LoopFps:0}×/s");
         details[n + 2] = string.Create(CultureInfo.InvariantCulture, $"Colour work {snapshot.ProcessMilliseconds:0.0} ms");
@@ -1983,7 +1983,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private void UpdatePreviewDemand() =>
         Host.Engine.PreviewFrames = IsPreviewPageVisible;
 
-    private void RebuildLayers(IReadOnlyDictionary<string, DeviceSnapshot>? runtime = null)
+    private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {
         var layers = new List<PreviewLayer>(Devices.Count);
         foreach (var device in Devices)

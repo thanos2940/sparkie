@@ -9,8 +9,6 @@
     <Company>Sparkie</Company>
     <Version>0.1.2</Version>
     <Deterministic>true</Deterministic>
-    <WarningLevel>5</WarningLevel>
-    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
   <PropertyGroup>

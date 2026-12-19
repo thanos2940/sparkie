@@ -1,0 +1,9 @@
+root = true
+
+[*.cs]
+# Sparkie is C#-only; VB/F# keyword collisions such as IBleScanner.Stop() are intentional.
+dotnet_diagnostic.CA1716.severity = none
+
+[tests/**/*.cs]
+# Keep xUnit underscore_separated test method naming convention.
+dotnet_diagnostic.CA1707.severity = none
