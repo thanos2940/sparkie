@@ -39,18 +39,21 @@
           <RadioButton Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsScreenSyncMode}"
+                       AutomationProperties.Name="Live sync"
                        ToolTip.Tip="Follow colours from your screen in real time">
             <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
           <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidColorMode}"
+                       AutomationProperties.Name="Solid"
                        ToolTip.Tip="Set every light to one steady colour or white warmth">
             <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
           <RadioButton Grid.Column="2" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSceneMode}"
+                       AutomationProperties.Name="Scenes"
                        ToolTip.Tip="Play an animated ambient scene across your lights">
             <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
@@ -61,6 +64,7 @@
           <RadioButton Classes="segment" GroupName="TraySyncArea" Padding="12,7" CornerRadius="10"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding Main.SettingsPage.IsPartMode}"
+                       AutomationProperties.Name="Part"
                        ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
             <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
               <Grid ColumnDefinitions="5,5,5" RowDefinitions="5,5" ColumnSpacing="2" RowSpacing="2" VerticalAlignment="Center">
@@ -77,6 +81,7 @@
           <RadioButton Grid.Column="1" Classes="segment" GroupName="TraySyncArea" Padding="12,7" CornerRadius="10"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding Main.SettingsPage.IsAllMode}"
+                       AutomationProperties.Name="All"
                        ToolTip.Tip="Every light and segment shows one colour: the screen's average">
             <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
               <Border Width="14" Height="14" CornerRadius="3" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
