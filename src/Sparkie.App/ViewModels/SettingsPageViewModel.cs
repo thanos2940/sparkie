@@ -378,9 +378,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     /// <summary>Tokens in <see cref="ExtraLanAddresses"/> that are not valid IPv4 or IPv6 addresses.</summary>
     public IReadOnlyList<string> InvalidLanAddresses => _invalidLanAddresses;
 
-    public bool HasInvalidLanAddresses => _invalidLanAddresses.Count > 0;
+    public bool HasInvalidLanAddresses => _invalidLanAddresses.Length > 0;
 
-    public string? ExtraLanAddressesWarning => _invalidLanAddresses.Count switch
+    public string? ExtraLanAddressesWarning => _invalidLanAddresses.Length switch
     {
         0 => null,
         1 => $"Ignored invalid IP address: {_invalidLanAddresses[0]} (enter IPv4 or IPv6 addresses, one per line).",
