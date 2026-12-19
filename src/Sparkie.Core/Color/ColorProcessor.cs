@@ -305,7 +305,9 @@ public sealed class ColorProcessor
 
         if (eyeComfortDamping && float.IsFinite(omega))
         {
-            var deltaL = _committedLab[i].X - _lab[i].X;
+            var curLab = _lab[i];
+            var committedLab = _committedLab[i];
+            var deltaL = committedLab.X - curLab.X;
             var omegaL = deltaL >= 0f ? 0.72f * omega : 0.80f * omega;
             if (deltaL > 0.35f)
             {
@@ -315,10 +317,26 @@ public sealed class ColorProcessor
             }
 
             var omegaAb = 1.25f * omega;
+            if (deltaL < 0f && curLab.X > 1e-6f)
+            {
+                var curChroma = MathF.Sqrt((curLab.Y * curLab.Y) + (curLab.Z * curLab.Z));
+                if (curChroma > 1e-6f)
+                {
+                    var targetChroma = MathF.Sqrt((committedLab.Y * committedLab.Y) + (committedLab.Z * committedLab.Z));
+                    if (targetChroma < curChroma)
+                    {
+                        var lDropRatio = Math.Clamp(-deltaL / curLab.X, 0f, 1f);
+                        var cDropRatio = Math.Clamp((curChroma - targetChroma) / curChroma, 0f, 1f);
+                        var coupling = lDropRatio * cDropRatio;
+                        omegaAb = ((1f - coupling) * omegaAb) + (coupling * omegaL);
+                    }
+                }
+            }
+
             CriticallyDampedBlend.Step(
                 ref _lab[i],
                 ref _dxState[i],
-                _committedLab[i],
+                committedLab,
                 dt,
                 new Vector3(omegaL, omegaAb, omegaAb),
                 clampToUnit: false);
