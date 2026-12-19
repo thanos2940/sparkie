@@ -235,6 +235,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 if (previous == AppPage.Lights && value != AppPage.Lights)
                 {
                     _ = LightsPage.CloseSegmentFinderAsync();
+                    _ = LightsPage.CloseCalibrationAsync();
                 }
 
                 if (value == AppPage.Layout)
@@ -545,6 +546,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     _ = LayoutPage.StopWalkAsync();
                     _ = LayoutPage.StopSelectionLightAsync();
                     _ = LightsPage.CloseSegmentFinderAsync();
+                    _ = LightsPage.CloseCalibrationAsync();
                 }
                 else
                 {

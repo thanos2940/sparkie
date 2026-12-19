@@ -25,8 +25,8 @@ public static class CalibrationPresets
             StepNumber: 1,
             Id: "white-balance",
             Title: "White Balance",
-            Guidance: "Match the light on the wall to pure screen white. Adjust Colour Temperature first, then pull down any dominant R/G/B channel gain.",
-            TargetControlHint: "Colour Temperature (K), Red/Green/Blue Gains",
+            Guidance: "Match the light on the wall to pure screen white. Adjust Warmth first, then pull down any dominant Red, Green, or Blue channel.",
+            TargetControlHint: "Warmth, Red, Green, Blue",
             Swatches:
             [
                 new CalibrationSwatch("100% White (D65)", Rgb.White),
@@ -35,8 +35,8 @@ public static class CalibrationPresets
             StepNumber: 2,
             Id: "mid-grey-gamma",
             Title: "Mid-Grey & Gamma",
-            Guidance: "Compare mid-grey on the wall against the screen. Raise Gamma if mid-tones look too bright or washed out; lower it if they look too dim.",
-            TargetControlHint: "Per-Light Gamma",
+            Guidance: "Compare mid-grey on the wall against the screen. Raise Gamma if mid-tones look too bright or washed out; lower it if they look too dim. Use Brightness to match overall level.",
+            TargetControlHint: "Gamma, Brightness",
             Swatches:
             [
                 new CalibrationSwatch("50% Mid-Grey", new Rgb(128, 128, 128)),
@@ -46,8 +46,8 @@ public static class CalibrationPresets
             StepNumber: 3,
             Id: "dark-scene-black",
             Title: "Dark Scene & Black Level",
-            Guidance: "Check near-black scenes. Adjust Black Threshold so dark shadows don't flicker, or raise Minimum Brightness for a gentle ambient floor.",
-            TargetControlHint: "Black Threshold, Minimum Brightness",
+            Guidance: "Check near-black scenes. Adjust Black threshold so dark shadows don't flicker, or raise Min brightness for a gentle ambient floor.",
+            TargetControlHint: "Black threshold, Min brightness",
             Swatches:
             [
                 new CalibrationSwatch("5% Near-Black", new Rgb(13, 13, 13)),
@@ -58,7 +58,7 @@ public static class CalibrationPresets
             Id: "primaries-saturation",
             Title: "Primaries & Saturation",
             Guidance: "Cycle through Red, Green, Blue, and Yellow. Lower Saturation if primaries look neon-clipped or yellow shifts greenish.",
-            TargetControlHint: "Saturation, Red/Green/Blue Gains",
+            TargetControlHint: "Saturation, Red, Green, Blue",
             Swatches:
             [
                 new CalibrationSwatch("Pure Red", new Rgb(255, 0, 0)),
@@ -71,7 +71,7 @@ public static class CalibrationPresets
             Id: "skin-tones-warm",
             Title: "Skin Tones & Warm Scene",
             Guidance: "Verify that warm scenes and skin tones look natural on the wall without harsh orange or green casts before saving.",
-            TargetControlHint: "Final check (Colour Temperature & Saturation)",
+            TargetControlHint: "Warmth, Saturation",
             Swatches:
             [
                 new CalibrationSwatch("Warm Skin Tone", new Rgb(214, 162, 131)),

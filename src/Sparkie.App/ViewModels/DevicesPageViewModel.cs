@@ -156,8 +156,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            var previousTab = _selectedDetailTab;
             if (SetProperty(ref _selectedDetailTab, Math.Min(value, ColourTab)))
             {
+                if (previousTab == ColourTab && _selectedDetailTab != ColourTab)
+                {
+                    _ = CloseCalibrationAsync();
+                }
+
                 OnPropertyChanged(nameof(IsOverviewTab));
                 OnPropertyChanged(nameof(IsConnectionTab));
                 OnPropertyChanged(nameof(IsColourTab));
@@ -678,12 +684,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public async Task CloseCalibrationAsync()
     {
-        if (Calibration is null)
+        if (Calibration is not { } session)
         {
             return;
         }
 
         Calibration = null;
+        session.Dispose();
         await _main.StopCalibrationAsync();
     }
 
