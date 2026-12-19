@@ -162,26 +162,29 @@ public sealed class ArrangeAndSegmentToolsTests
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
         Assert.True(layout.IsArrangeMode);
-        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
-        Assert.True(layout.HasCustomArrangement);
-        Assert.Equal(DeviceShapeKind.Custom, layout.DeviceLayout!.Shape);
-        Assert.Equal(CustomSegmentLayout.FromLayout(preset).Nodes.Select(n => n.Bounds), layout.DeviceLayout.Nodes.Select(n => n.Bounds));
-
-        // The order Flip L↔R worked out from the preset's drawing is written down, so moving tiles never rewires it.
-        Assert.Equal(wiring, bars.Model.Calibration.VisualToHardware);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.False(layout.HasCustomArrangement);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+        Assert.Equal(DeviceShapeKind.Custom, layout.ArrangeLayout!.Shape);
+        Assert.Equal(CustomSegmentLayout.FromLayout(preset).Nodes.Select(n => n.Bounds), layout.ArrangeLayout.Nodes.Select(n => n.Bounds));
         Assert.Equal(wiring, layout.VisualToHardware);
-        Assert.False(Preview(ui).IsVisible);
+        Assert.False(Preview(ui).IsEffectivelyVisible);
         var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
         Assert.True(view.AllowNodeDragging);
         Assert.Contains("Arrange segments", ui.VisibleTexts());
+        Assert.Contains("Arrange tools", ui.VisibleTexts());
         Assert.Contains("Done arranging", ui.VisibleTexts());
 
-        // Grabbing a tile selects it and lights that segment on the real light; dragging it moves it.
+        // Grabbing a tile selects it and lights that segment on the real light; dragging it moves it and lazily materializes CustomLayout.
         var tile = view.GetNodeRenderRect(4)!.Value;
-        var before = bars.Model.CustomLayout!.Nodes[4].Bounds;
+        var before = layout.ArrangeLayout.Nodes[4].Bounds;
         DragAcross(ui.Window, view, tile.Center, tile.Center + new Point(40, 25));
         Assert.Equal([4], layout.SelectedSegments);
-        var after = bars.Model.CustomLayout.Nodes[4].Bounds;
+        Assert.True(layout.HasCustomArrangement);
+        Assert.NotNull(bars.Model.CustomLayout);
+        Assert.Equal(wiring, bars.Model.Calibration.VisualToHardware);
+        var after = bars.Model.CustomLayout!.Nodes[4].Bounds;
         Assert.True(after.X > before.X + 0.02 && after.Y > before.Y + 0.02, $"The tile didn't move: {before} -> {after}.");
         Assert.Equal(before.W, after.W, 6);
         Assert.Equal(wiring, layout.VisualToHardware);
@@ -256,15 +259,16 @@ public sealed class ArrangeAndSegmentToolsTests
 
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        var grid = bars.Model.CustomLayout!.Grid;
+        var grid = CustomSegmentLayout.FromLayout(layout.DeviceLayout!).Grid;
         var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
         Assert.Equal((grid.Columns, grid.Rows), (layout.ArrangeGridColumns, layout.ArrangeGridRows));
         Assert.Equal((grid.Columns, grid.Rows), (view.GridColumns, view.GridRows));
         Assert.Equal($"{grid.Columns} × {grid.Rows}", layout.GridSizeText);
         Assert.True(view.SnapToGrid);
-        Assert.True(layout.CanUndo);
+        Assert.False(layout.CanUndo);
+        Assert.Null(bars.Model.CustomLayout);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Place by lighting…", "Row →", "Column ↑", "Mirror ↔", "Turn 90°", "Repeat for next segments", "Snap to grid", "Tidy onto the grid", "Undo", "Redo" })
+        foreach (var expected in new[] { "Arrange tools", "Place by lighting…", "Draw where they run…", "Number order", "Shape selection", "Merge and name", "Undo", "Redo" })
         {
             Assert.Contains(expected, texts);
         }
@@ -360,7 +364,7 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.CoarserGridCommand.Execute(null);
         Assert.True(layout.ArrangeGridRows < grid.Rows);
 
-        // Undo walks all the way back to before arranging, which ends arrange mode; Redo brings everything back.
+        // Undo walks all the way back to before the first edit, restoring CustomLayout to null while keeping the workspace open; Redo brings everything back.
         var undone = 0;
         while (layout.CanUndo)
         {
@@ -368,9 +372,9 @@ public sealed class ArrangeAndSegmentToolsTests
             undone++;
         }
 
-        Assert.Equal(9, undone);
+        Assert.Equal(8, undone);
         Assert.Null(bars.Model.CustomLayout);
-        Assert.False(layout.IsArrangeMode);
+        Assert.True(layout.IsArrangeMode);
         Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
         while (layout.CanRedo)
         {
@@ -396,7 +400,7 @@ public sealed class ArrangeAndSegmentToolsTests
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
         var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
-        var grid = bars.Model.CustomLayout!.Grid;
+        var grid = CustomSegmentLayout.FromLayout(layout.DeviceLayout!).Grid;
 
         // Start from all twelve in a row.
         layout.SelectAllSegmentsCommand.Execute(null);
@@ -468,7 +472,7 @@ public sealed class ArrangeAndSegmentToolsTests
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
         var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
-        var grid = bars.Model.CustomLayout!.Grid;
+        var grid = CustomSegmentLayout.FromLayout(layout.DeviceLayout!).Grid;
         var v2h = layout.VisualToHardware;
         var start = Bounds(bars);
         Point Cell(int column, int row) => view.GetCanvasPoint((column + 0.5) * grid.CellWidth, (row + 0.5) * grid.CellHeight)!.Value;
@@ -607,7 +611,8 @@ public sealed class ArrangeAndSegmentToolsTests
 
         // A bar's front and back level with each other share a slice when an area is spread over them.
         await layout.StartArrangeCommand.ExecuteAsync(null);
-        var custom = bars.Model.CustomLayout!;
+        var custom = CustomSegmentLayout.FromLayout(layout.DeviceLayout!);
+        bars.Model.CustomLayout = custom;
         for (var i = 0; i < 6; i++)
         {
             custom.PlaceInCell(i, 2, 2 + i);
@@ -1056,7 +1061,7 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Contains("Lay them along the line", ui.VisibleTexts());
 
         // Clicks snap to the middle of a grid cell; after the first, the last segment lights up.
-        var grid = strip.Model.CustomLayout!.Grid;
+        var grid = CustomSegmentLayout.FromLayout(layout.DeviceLayout!).Grid;
         ClickAt(0.2, 0.62);
         Assert.Equal([74], layout.SelectedSegments);
         Assert.StartsWith("Segment 75 is lit now", layout.PathPrompt);
@@ -1236,6 +1241,168 @@ public sealed class ArrangeAndSegmentToolsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Arrange_from_step_3_hides_stepper_and_done_arranging_returns_to_step_3()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        Assert.True(layout.ShowStepWorkspace);
+        Assert.Contains("3 · Screen areas", ui.VisibleTexts());
+
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(layout.IsArrangeMode);
+        Assert.False(layout.ShowStepWorkspace);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.Equal("Opened from Step 3 · Screen areas", layout.ArrangeOriginText);
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Arrange segments", texts);
+        Assert.Contains("Opened from Step 3 · Screen areas", texts);
+        Assert.Contains("Arrange tools", texts);
+        Assert.DoesNotContain("2 · Orientation", texts);
+        Assert.DoesNotContain("3 · Screen areas", texts);
+
+        layout.FinishArrangeCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(layout.IsArrangeMode);
+        Assert.True(layout.ShowStepWorkspace);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.Contains("3 · Screen areas", ui.VisibleTexts());
+
+        // Opening from Step 2 returns to Step 2 as well.
+        layout.CurrentStep = LayoutStep.Orientation;
+        UiHarness.Pump();
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.Equal("Opened from Step 2 · Orientation", layout.ArrangeOriginText);
+        layout.FinishArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Entering_and_exiting_arrange_without_edits_does_not_mutate_or_save_config()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        ui.Main.FlushSave();
+        UiHarness.Pump();
+
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.HasCustomArrangement);
+        Assert.False(layout.CanUndo);
+        Assert.False(ui.Main.HasPendingSave);
+
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsArrangeMode);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.HasCustomArrangement);
+        Assert.False(layout.CanUndo);
+        Assert.False(ui.Main.HasPendingSave);
+
+        // Starting and stopping guided modes without committing an edit also leaves CustomLayout null and triggers no save.
+        layout.StartPlacingCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsPlacing);
+        layout.FinishPlacingCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(ui.Main.HasPendingSave);
+
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsDrawingPath);
+        layout.CancelPathCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(ui.Main.HasPendingSave);
+
+        layout.FinishArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsArrangeMode);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.HasCustomArrangement);
+        Assert.False(layout.CanUndo);
+        Assert.False(ui.Main.HasPendingSave);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Arrange_workspace_has_no_canvas_scrollbar_and_keeps_header_and_zoom_visible_at_1280x840()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        Assert.Empty(view.GetVisualAncestors().OfType<ScrollViewer>());
+
+        void AssertChromeInBounds(string state)
+        {
+            UiHarness.Pump();
+            var windowRect = new Rect(0, 0, ui.Window.Bounds.Width, ui.Window.Bounds.Height);
+            Assert.True(view.Bounds.Height > 150, $"Canvas collapsed in {state}: {view.Bounds.Height}px.");
+            foreach (var label in new[] { "Undo", "Redo", "Done arranging", "−", "+", "Picked", "Whole light" })
+            {
+                var button = ui.Window.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(b => b.IsEffectivelyVisible && Equals(b.Content, label));
+                Assert.True(button is not null, $"Button '{label}' not visible in {state}.");
+                var topLeft = button!.TranslatePoint(new Point(0, 0), ui.Window);
+                var bottomRight = button.TranslatePoint(new Point(button.Bounds.Width, button.Bounds.Height), ui.Window);
+                Assert.True(topLeft is not null && bottomRight is not null, $"Could not locate '{label}' in {state}.");
+                var rect = new Rect(topLeft!.Value, bottomRight!.Value);
+                Assert.True(windowRect.Contains(rect), $"Button '{label}' clipped in {state}: {rect} outside {windowRect}.");
+            }
+        }
+
+        // Idle state
+        AssertChromeInBounds("idle");
+        ui.Screenshot("layout-arrange-workspace-idle");
+
+        // Place by lighting state
+        layout.StartPlacingCommand.Execute(null);
+        Assert.True(layout.IsPlacing);
+        AssertChromeInBounds("placing");
+        ui.Screenshot("layout-arrange-workspace-placing");
+        layout.FinishPlacingCommand.Execute(null);
+
+        // Draw where they run state
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.StartPathCommand.Execute(null);
+        Assert.True(layout.IsDrawingPath);
+        AssertChromeInBounds("drawing-path");
+        ui.Screenshot("layout-arrange-workspace-path");
+        layout.CancelPathCommand.Execute(null);
+
+        AssertNoBindingErrors(ui);
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------
 
     private static AppConfig BarsConfig()
@@ -1362,8 +1529,17 @@ public sealed class ArrangeAndSegmentToolsTests
         UiHarness.Pump();
     }
 
-    private static RectN[] Bounds(DeviceViewModel device) =>
-        [.. device.Model.CustomLayout!.Nodes.Take(device.Model.EffectiveSegmentCount).Select(n => n.Bounds)];
+    private static RectN[] Bounds(DeviceViewModel device)
+    {
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        if (device.Model.CustomLayout is { } custom)
+        {
+            return [.. custom.Nodes.Take(count).Select(n => n.Bounds)];
+        }
+
+        var projected = CustomSegmentLayout.FromLayout(DeviceGeometryBuilder.Build(device.Model));
+        return [.. projected.Nodes.Take(count).Select(n => n.Bounds)];
+    }
 
     private static void AssertClose(RectN expected, RectN actual)
     {

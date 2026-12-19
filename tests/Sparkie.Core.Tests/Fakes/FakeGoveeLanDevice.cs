@@ -156,6 +156,11 @@ public sealed class FakeGoveeLanDevice : IDisposable
         switch (cmd)
         {
             case "scan":
+                if (_replyPort <= 0)
+                {
+                    break;
+                }
+
                 var scan = """{"msg":{"cmd":"scan","data":{"ip":"127.0.0.1","device":"DEVICE","sku":"SKU","bleVersionHard":"1","bleVersionSoft":"1","wifiVersionHard":"1","wifiVersionSoft":"1"}}}"""
                     .Replace("DEVICE", DeviceId)
                     .Replace("SKU", Sku);
