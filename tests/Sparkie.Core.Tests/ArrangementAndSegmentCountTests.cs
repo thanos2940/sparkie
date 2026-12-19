@@ -1539,7 +1539,7 @@ public class LanReplyPortTests
         Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested && client.ListeningForBroadcasts, 5000),
             "Sparkie never upgraded from shared fallback to exclusive UDP listen ownership.");
         Assert.Null(client.ListenWarning);
-        Assert.True(Volatile.Read(ref stateChanges) > changesAfterStart,
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref stateChanges) > changesAfterStart, 5000),
             "Expected ListenStateChanged when UDP listen ownership recovered.");
 
         // Confirm exclusive ownership: another non-ReuseAddress bind on the same port fails.

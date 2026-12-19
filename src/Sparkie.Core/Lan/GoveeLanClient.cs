@@ -135,6 +135,11 @@ public sealed class GoveeLanClient : IDisposable
                 // once it closes, Sparkie upgrades to exclusive ownership without a restart.
                 EnsureListenRetryLocked();
             }
+            else
+            {
+                _listenWarning = null;
+                _portContested = false;
+            }
 
             stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
         }
@@ -237,8 +242,6 @@ public sealed class GoveeLanClient : IDisposable
 
             listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
             mode = ListenBindMode.Exclusive;
-            _portContested = false;
-            _listenWarning = null;
         }
         catch (SocketException ex)
         {
