@@ -76,6 +76,8 @@ public sealed class SyncPresetsAndCalibrationUiTests
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Settings);
+        ui.Main.SettingsPage.ShowAdvancedColour = true;
+        UiHarness.Pump();
 
         var texts = ui.VisibleTexts().ToList();
         foreach (var label in new[] { "Chroma-weighted sampling", "Spatial segment blend", "Screen edge inset" })

@@ -1411,11 +1411,13 @@ public sealed class TransitionStyleUiTests
         Assert.Equal("Medium", settings.IgnoreSmallChangesText);
         ui.Screenshot("sync-smooth-blend");
 
-        // On Settings, snap and adaptive smoothing only apply to Responsive.
+        // On Settings, snap and adaptive smoothing live inside Advanced colour tuning and only apply to Responsive.
         ui.ShowPage(AppPage.Settings);
+        settings.ShowAdvancedColour = true;
+        UiHarness.Pump();
         var toggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => (t.OnContent as string)?.StartsWith("Adaptive smoothing") == true);
         Assert.False(toggle.IsEnabled);
-        Assert.Contains(ui.VisibleTexts(), t => t.StartsWith("Smooth blend fades every change", StringComparison.Ordinal));
+        Assert.Contains(ui.VisibleTexts(), t => t.Contains("Applies when Smooth blend is off", StringComparison.Ordinal));
 
         settings.IsBlendTransition = false;
         UiHarness.Pump();

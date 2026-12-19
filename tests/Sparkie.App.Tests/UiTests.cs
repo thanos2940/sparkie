@@ -1,4 +1,5 @@
 using System.Net;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
@@ -585,11 +586,12 @@ public sealed class UiTests
         Assert.Equal(0, device.RelativeBrightnessPercent);
         Assert.Equal(0.0f, device.Model.RelativeBrightness, 3);
 
-        // All three pages expose the Relative brightness control without binding errors.
+        // Live sync and Lights (per-light Colour tab) expose Relative brightness without binding errors;
+        // Settings links to Live sync instead of duplicating the slider.
         ui.ShowPage(AppPage.Sync);
         Assert.Contains("Relative brightness", ui.VisibleTexts());
         ui.ShowPage(AppPage.Settings);
-        Assert.Contains("Relative brightness", ui.VisibleTexts());
+        Assert.Contains("Open Live sync controls", ui.VisibleTexts());
         // On the Lights page the per-light colour sliders live on the Colour tab.
         ui.Main.LightsPage.SelectedDetailTab = DevicesPageViewModel.ColourTab;
         ui.ShowPage(AppPage.Lights);
@@ -607,6 +609,143 @@ public sealed class UiTests
         Assert.True(lightsPage.Discovered[0].IsLan);
         Assert.Equal(TransportKind.Ble, lightsPage.Discovered[1].Transport);
         Assert.False(lightsPage.Discovered[1].IsLan);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_collapses_advanced_controls_and_fits_primary_cards_above_the_fold()
+    {
+        var config = DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        await using var ui = UiHarness.Create(config);
+        var settings = ui.Main.SettingsPage;
+        ui.ShowPage(AppPage.Settings);
+
+        Assert.False(settings.ShowAdvancedCapture);
+        Assert.False(settings.ShowAdvancedColour);
+
+        // At 1280x840 with both expanders collapsed, Screen capture, Colour, Startup, and Network fit above the fold.
+        var cards = ui.Window.GetVisualDescendants()
+            .OfType<Border>()
+            .Where(b => b.Classes.Contains("card") && b.IsVisible)
+            .ToList();
+        Assert.True(cards.Count >= 4, $"Expected at least 4 cards, found {cards.Count}.");
+
+        foreach (var heading in new[] { "Screen capture", "Colour", "Startup", "Network" })
+        {
+            var card = cards.FirstOrDefault(c => c.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == heading));
+            Assert.NotNull(card);
+            var topLeft = card.TranslatePoint(new Avalonia.Point(0, 0), ui.Window);
+            Assert.NotNull(topLeft);
+            var bottom = topLeft.Value.Y + card.Bounds.Height;
+            Assert.True(bottom <= ui.Window.Height, $"Card '{heading}' bottom ({bottom:0.#}) exceeds viewport height ({ui.Window.Height}).");
+        }
+
+        // Clicking "Open Live sync controls" navigates to Live sync, and Reset restores defaults.
+        var linkButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .First(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Open Live sync controls"));
+        linkButton.Command!.Execute(linkButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
+
+        ui.ShowPage(AppPage.Settings);
+        settings.Gamma = 1.9;
+        settings.BlackThreshold = 40;
+        settings.Saturation = 1.8;
+        settings.ResetColorCommand.Execute(null);
+        Assert.Equal(new ColorSettings().Gamma, settings.Gamma);
+        Assert.Equal(new ColorSettings().BlackThreshold, settings.BlackThreshold);
+        Assert.Equal(new ColorSettings().Saturation, settings.Saturation);
+
+        // Expanding Advanced colour tuning shows all 9 non-duplicated controls in plain language without DSP jargon.
+        settings.ShowAdvancedColour = true;
+        UiHarness.Pump();
+        var expandedColourTexts = ui.VisibleTexts();
+        foreach (var label in new[]
+        {
+            "Gamma",
+            "Black level",
+            "Minimum brightness",
+            "Snap on scene change",
+            "Chroma-weighted sampling",
+            "Spatial segment blend",
+            "Screen edge inset",
+            "Adaptive smoothing",
+            "Eye-comfort flash damping",
+        })
+        {
+            Assert.Contains(expandedColourTexts, t => t.Contains(label, StringComparison.Ordinal));
+        }
+
+        Assert.DoesNotContain(expandedColourTexts, t => t.Contains("One-Euro", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(expandedColourTexts, t => t.Contains("fixed exponential smoothing", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(expandedColourTexts, t => t == "Saturation");
+        Assert.DoesNotContain(expandedColourTexts, t => t == "Brightness");
+        Assert.DoesNotContain(expandedColourTexts, t => t == "Relative brightness");
+        Assert.DoesNotContain(expandedColourTexts, t => t == "Smoothing");
+
+        // Expanding Advanced capture and test patterns exposes Capture method and Sampling resolution.
+        settings.ShowAdvancedCapture = true;
+        UiHarness.Pump();
+        var expandedCaptureTexts = ui.VisibleTexts();
+        Assert.Contains("Capture method", expandedCaptureTexts);
+        Assert.Contains("Sampling resolution", expandedCaptureTexts);
+
+        ui.Screenshot("settings-expanded");
+
+        // Selecting a test pattern shows the warning banner even after collapsing the expander.
+        settings.Backend = Choices.Find(settings.Backends, CaptureBackendKind.TestEdges);
+        settings.ShowAdvancedCapture = false;
+        settings.ShowAdvancedColour = false;
+        UiHarness.Pump();
+        Assert.True(settings.IsTestPattern);
+        Assert.Contains(ui.VisibleTexts(), t => t.Contains("test pattern", StringComparison.OrdinalIgnoreCase));
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Extra_lan_addresses_validates_ipv4_and_ipv6_inline_and_applies_valid_targets()
+    {
+        var config = DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        await using var ui = UiHarness.Create(config);
+        var settings = ui.Main.SettingsPage;
+        ui.ShowPage(AppPage.Settings);
+
+        Assert.False(settings.HasInvalidLanAddresses);
+        Assert.Empty(settings.InvalidLanAddresses);
+        Assert.Null(settings.ExtraLanAddressesWarning);
+
+        // Mix valid IPv4, valid IPv6, and an invalid host token.
+        settings.ExtraLanAddresses = "192.168.1.42\nfe80::1\nbad-host";
+        UiHarness.Pump();
+
+        Assert.True(settings.HasInvalidLanAddresses);
+        Assert.Equal(["bad-host"], settings.InvalidLanAddresses);
+        Assert.NotNull(settings.ExtraLanAddressesWarning);
+        Assert.Contains("bad-host", settings.ExtraLanAddressesWarning, StringComparison.Ordinal);
+        Assert.Contains(settings.ExtraLanAddressesWarning, ui.VisibleTexts());
+
+        // Valid IPv4 and IPv6 addresses are still applied to LAN scan targets.
+        Assert.Equal(2, ui.Host.Lan.ExtraScanTargets.Count);
+        Assert.Contains(IPAddress.Parse("192.168.1.42"), ui.Host.Lan.ExtraScanTargets);
+        Assert.Contains(IPAddress.Parse("fe80::1"), ui.Host.Lan.ExtraScanTargets);
+
+        // Capture screenshot of compact Settings page with inline LAN warning visible.
+        settings.ExtraLanAddresses = "192.168.1.42\n192.168.1.999";
+        UiHarness.Pump();
+        Assert.Contains("192.168.1.999", settings.ExtraLanAddressesWarning!, StringComparison.Ordinal);
+        ui.Screenshot("settings-compact");
+
+        // Fixing the entry clears the warning.
+        settings.ExtraLanAddresses = "192.168.1.42\n2001:db8::1";
+        UiHarness.Pump();
+        Assert.False(settings.HasInvalidLanAddresses);
+        Assert.Null(settings.ExtraLanAddressesWarning);
+        Assert.Equal(2, ui.Host.Lan.ExtraScanTargets.Count);
+
         AssertNoBindingErrors(ui);
     }
 

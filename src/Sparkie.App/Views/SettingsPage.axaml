@@ -5,113 +5,157 @@
              x:Class="Sparkie.App.Views.SettingsPage"
              x:DataType="vm:SettingsPageViewModel">
   <ScrollViewer>
-    <StackPanel Margin="32,26,32,32" Spacing="16" MaxWidth="820" HorizontalAlignment="Left">
+    <StackPanel Margin="32,20,32,28" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
       <TextBlock Classes="h1" Text="Settings" />
 
-      <Border Classes="card">
-        <StackPanel Spacing="14">
+      <Border Classes="card" Padding="18,14">
+        <StackPanel Spacing="10">
           <TextBlock Classes="h2" Text="Screen capture" />
-          <Grid ColumnDefinitions="*,16,*">
+          <Grid ColumnDefinitions="*,16,Auto">
             <StackPanel>
               <TextBlock Classes="label" Text="Display" />
               <Grid ColumnDefinitions="*,Auto">
-                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}" />
+                <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}" />
                 <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" />
               </Grid>
-            </StackPanel>
-            <StackPanel Grid.Column="2">
-              <TextBlock Classes="label" Text="Capture method" />
-              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}" />
-            </StackPanel>
-          </Grid>
-          <TextBlock Classes="caption warning" IsVisible="{Binding IsTestPattern}"
-                     Text="A test pattern replaces the screen: handy for checking the layout without a video playing." />
-          <Grid ColumnDefinitions="150,*,60" RowDefinitions="Auto,Auto">
-            <TextBlock Text="Frames per second" VerticalAlignment="Center" />
-            <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" />
-            <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
-          </Grid>
-          <Grid ColumnDefinitions="*,16,*">
-            <StackPanel>
-              <TextBlock Classes="label" Text="Sampling resolution" />
-              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}" />
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
               <ToggleSwitch IsChecked="{Binding LetterboxDetection}" OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
             </StackPanel>
           </Grid>
-          <TextBlock Classes="caption" Text="The screen is shrunk on the graphics card before sampling, so capture costs little even at 4K. Protected video (some streaming apps) shows as black in any screen capture; turning off hardware acceleration in the browser often helps." />
+          <Grid ColumnDefinitions="150,*,52">
+            <TextBlock Text="Frames per second" VerticalAlignment="Center" />
+            <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" />
+            <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
+          </Grid>
+          <Border Classes="notice" IsVisible="{Binding IsTestPattern}">
+            <TextBlock Classes="caption warning"
+                       Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+          </Border>
+          <Expander Header="Advanced capture and test patterns" HorizontalAlignment="Stretch"
+                    IsExpanded="{Binding ShowAdvancedCapture, Mode=TwoWay}">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,16,*">
+                <StackPanel>
+                  <TextBlock Classes="label" Text="Capture method" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Classes="label" Text="Sampling resolution" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}" />
+                </StackPanel>
+              </Grid>
+              <TextBlock Classes="caption" Text="The screen is shrunk on the graphics card before sampling, so capture costs little even at 4K. Protected video (some streaming apps) shows as black in any screen capture; turning off hardware acceleration in the browser often helps." />
+            </StackPanel>
+          </Expander>
         </StackPanel>
       </Border>
 
-      <Border Classes="card">
+      <Border Classes="card" Padding="18,14">
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Classes="h2" Text="Colour" VerticalAlignment="Center" />
             <Button Grid.Column="1" Content="Reset" Command="{Binding ResetColorCommand}" />
           </Grid>
-          <Grid ColumnDefinitions="170,*,64" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-            <TextBlock Grid.Row="0" Text="Saturation" VerticalAlignment="Center" />
-            <Slider Grid.Row="0" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding SaturationPercent}" />
-            <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
-            <TextBlock Grid.Row="1" Text="Gamma" VerticalAlignment="Center" />
-            <Slider Grid.Row="1" Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" />
-            <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
-            <TextBlock Grid.Row="2" Text="Brightness" VerticalAlignment="Center" />
-            <Slider Grid.Row="2" Grid.Column="1" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" />
-            <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-            <TextBlock Grid.Row="3" Text="Relative brightness" VerticalAlignment="Center" />
-            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RelativeBrightnessPercent}" />
-            <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-            <TextBlock Grid.Row="4" Grid.ColumnSpan="3" Classes="caption" Margin="0,-2,0,6"
-                       Text="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness)." />
-            <TextBlock Grid.Row="5" Text="Black level" VerticalAlignment="Center" />
-            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" />
-            <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding BlackThreshold, Converter={x:Static c:Converters.Whole}}" />
-            <TextBlock Grid.Row="6" Text="Minimum brightness" VerticalAlignment="Center" />
-            <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" />
-            <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-            <TextBlock Grid.Row="7" Text="Smoothing" VerticalAlignment="Center" />
-            <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="500" Value="{Binding SmoothingMs}" />
-            <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding SmoothingMs, Converter={x:Static c:Converters.Milliseconds}}" />
-            <TextBlock Grid.Row="8" Text="Snap on scene change" VerticalAlignment="Center" />
-            <Slider Grid.Row="8" Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" />
-            <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
-            <TextBlock Grid.Row="9" Text="Chroma-weighted sampling" VerticalAlignment="Center" />
-            <Slider Grid.Row="9" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}"
-                    ToolTip.Tip="Favours vivid saturated accents over neutral greys inside each screen zone" />
-            <TextBlock Grid.Row="9" Grid.Column="2" Classes="value" Text="{Binding ChromaWeightPercent, Converter={x:Static c:Converters.Percent}}" />
-            <TextBlock Grid.Row="10" Text="Spatial segment blend" VerticalAlignment="Center" />
-            <Slider Grid.Row="10" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}"
-                    ToolTip.Tip="Blends adjacent segments slightly so colours flow smoothly across a strip" />
-            <TextBlock Grid.Row="10" Grid.Column="2" Classes="value" Text="{Binding SpatialBlendPercent, Converter={x:Static c:Converters.Percent}}" />
-            <TextBlock Grid.Row="11" Text="Screen edge inset" VerticalAlignment="Center" />
-            <Slider Grid.Row="11" Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}"
-                    ToolTip.Tip="Trims outer screen margins before sampling to skip thin window borders or overscan" />
-            <TextBlock Grid.Row="11" Grid.Column="2" Classes="value" Text="{Binding EdgeInsetPercent, Converter={x:Static c:Converters.Percent}}" />
-          </Grid>
-          <ToggleSwitch IsChecked="{Binding IsBlendTransition}"
-                        OnContent="Smooth blend: every change fades into the next colour, like Govee"
-                        OffContent="Smooth blend: off (responsive: adaptive smoothing, instant scene cuts)" />
-          <Grid ColumnDefinitions="Auto,*,64" IsVisible="{Binding IsBlendTransition}">
-            <TextBlock Text="Ignore small changes" VerticalAlignment="Center" Margin="0,0,16,0" />
-            <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding IgnoreSmallChanges}" />
-            <TextBlock Grid.Column="2" Classes="value" Text="{Binding IgnoreSmallChangesText}" />
-          </Grid>
-          <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding IsBlendTransition}"
-                     Text="Smooth blend fades every change, scene cuts included, over the smoothing time with a soft start and finish, like Govee's own sync. Colours blend through perceptually even in-betweens (no dull dip between vivid colours). Ignore small changes keeps flicker and small motion from starting new fades. Snap and adaptive smoothing only apply to Responsive." />
-          <ToggleSwitch IsEnabled="{Binding IsResponsiveTransition}" IsChecked="{Binding AdaptiveSmoothing}"
-                        OnContent="Adaptive smoothing (One-Euro): smooth on slow gradients, instant on fast motion"
-                        OffContent="Adaptive smoothing (One-Euro): off (fixed exponential smoothing)" />
-          <ToggleSwitch IsChecked="{Binding EyeComfortDamping}"
-                        OnContent="Eye-comfort flash damping: softens sudden full-screen brightness spikes"
-                        OffContent="Eye-comfort flash damping: off" />
-          <TextBlock Classes="caption" Text="Black level smoothly fades very dark colours to off (or to Minimum brightness for a gentle ambient floor). Adaptive smoothing keeps slow scenes flicker-free while tracking fast motion and scene cuts without lag. If Bluetooth lights trail the screen, combine segments on the Layout page." />
+          <WrapPanel Orientation="Horizontal">
+            <TextBlock Classes="caption" VerticalAlignment="Center" Margin="0,0,8,0"
+                       Text="Brightness, saturation, and reaction speed live on the Live sync page." />
+            <Button Classes="link" VerticalAlignment="Center"
+                    Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Sync}">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <TextBlock FontSize="12" FontWeight="SemiBold" Text="Open Live sync controls" VerticalAlignment="Center" />
+                <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+              </StackPanel>
+            </Button>
+          </WrapPanel>
+          <Expander Header="Advanced colour tuning" HorizontalAlignment="Stretch"
+                    IsExpanded="{Binding ShowAdvancedColour, Mode=TwoWay}">
+            <StackPanel Spacing="12">
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Gamma" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Mid-tone brightness curve (0.6 brighter mid-tones to 2.4 deeper shadows; 1.0 is neutral)." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Black level" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding BlackThreshold, Converter={x:Static c:Converters.Whole}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Fades very dark pixels smoothly to off (0 off to 60 on a 0–255 brightness scale; higher cuts dark greys sooner)." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Minimum brightness" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Keeps a gentle ambient glow during dark or black scenes (0% lets lights turn off)." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Snap on scene change" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Colour jump size (30–255) that skips smoothing for instant scene cuts; lower snaps more easily. Applies when Smooth blend is off." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Chroma-weighted sampling" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding ChromaWeightPercent, Converter={x:Static c:Converters.Percent}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Favours vivid, saturated accents over neutral greys inside each screen zone." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Spatial segment blend" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding SpatialBlendPercent, Converter={x:Static c:Converters.Percent}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Blends neighbouring segments slightly so colours flow smoothly across a strip." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <Grid ColumnDefinitions="180,*,64">
+                  <TextBlock Text="Screen edge inset" VerticalAlignment="Center" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding EdgeInsetPercent, Converter={x:Static c:Converters.Percent}}" />
+                </Grid>
+                <TextBlock Classes="caption" Text="Trims outer screen margins before sampling to skip thin window borders or overscan." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <ToggleSwitch IsEnabled="{Binding IsResponsiveTransition}" IsChecked="{Binding AdaptiveSmoothing}"
+                              OnContent="Adaptive smoothing"
+                              OffContent="Adaptive smoothing" />
+                <TextBlock Classes="caption" Text="Keeps slow fades smooth and flicker-free while reacting instantly to fast motion. When off, uses steady smoothing at all speeds. Applies when Smooth blend is off." />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <ToggleSwitch IsChecked="{Binding EyeComfortDamping}"
+                              OnContent="Eye-comfort flash damping"
+                              OffContent="Eye-comfort flash damping" />
+                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing." />
+              </StackPanel>
+
+              <TextBlock Classes="caption" Text="If Bluetooth lights trail the screen, combine neighbouring segments on the Layout page." />
+            </StackPanel>
+          </Expander>
         </StackPanel>
       </Border>
 
-      <Border Classes="card">
-        <StackPanel Spacing="10">
+      <Border Classes="card" Padding="18,14">
+        <StackPanel Spacing="8">
           <TextBlock Classes="h2" Text="Startup" />
           <CheckBox Content="Start sync when Sparkie opens" IsChecked="{Binding StartSyncOnLaunch}" />
           <CheckBox Content="Start hidden in the notification area" IsChecked="{Binding StartMinimized}" />
@@ -121,15 +165,16 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card">
-        <StackPanel Spacing="10">
+      <Border Classes="card" Padding="18,14">
+        <StackPanel Spacing="8">
           <TextBlock Classes="h2" Text="Network" />
-          <TextBlock Classes="caption" Text="Extra light addresses to ask directly, one per line. Use this when Find lights misses a Wi-Fi light (for example on another subnet, or a router that blocks multicast)." />
-          <TextBox AcceptsReturn="True" MinHeight="70" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42" />
+          <TextBlock Classes="caption" Text="Extra light IP addresses to ask directly, one per line. Use this when Find lights misses a Wi-Fi light (for example on another subnet, or a router that blocks multicast)." />
+          <TextBox AcceptsReturn="True" MinHeight="56" FontFamily="{StaticResource MonoFont}" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42" />
+          <TextBlock Classes="caption warning" Text="{Binding ExtraLanAddressesWarning}" IsVisible="{Binding HasInvalidLanAddresses}" />
         </StackPanel>
       </Border>
 
-      <Border Classes="card">
+      <Border Classes="card" Padding="18,14">
         <StackPanel Spacing="10">
           <TextBlock Classes="h2" Text="About" />
           <TextBlock Classes="caption" Text="{Binding Version, StringFormat='Sparkie {0}. Not affiliated with Govee.'}" />
