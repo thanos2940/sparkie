@@ -118,7 +118,7 @@ public partial class App : Application
             var open = new NativeMenuItem("Open Sparkie");
             open.Click += (_, _) => ShowWindow();
             _syncItem = new NativeMenuItem(_main.SyncButtonText);
-            _syncItem.Click += (_, _) => _main.ToggleSyncCommand.Execute(null);
+            _syncItem.Click += (_, _) => _main.ToggleLightingCommand.Execute(null);
             _updateItem = new NativeMenuItem(_main.TrayUpdateText) { IsVisible = _main.IsUpdateReadyToInstall };
             _updateItem.Click += (_, _) => _main.InstallUpdateCommand.Execute(null);
             var quit = new NativeMenuItem("Quit");
@@ -162,13 +162,16 @@ public partial class App : Application
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsUpdateReadyToInstall) or nameof(MainViewModel.TrayUpdateText))
+        if (e.PropertyName is nameof(MainViewModel.IsUpdateReadyToInstall)
+            or nameof(MainViewModel.TrayUpdateText)
+            or nameof(MainViewModel.SyncButtonText)
+            or nameof(MainViewModel.TrayToolTipText))
         {
             UpdateTray();
         }
     }
 
-    private string TrayToolTip() => "Sparkie · " + (_main?.IsSyncing == true ? "On" : "Off");
+    private string TrayToolTip() => _main?.TrayToolTipText ?? "Sparkie · Off";
 
     private void ToggleFlyout()
     {

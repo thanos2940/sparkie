@@ -279,4 +279,75 @@ public sealed class AmbientPageTests
         window.MouseUp(point, MouseButton.Left);
         UiHarness.Pump();
     }
+
+    [AvaloniaFact]
+    public async Task Switching_ambient_tabs_does_not_interrupt_active_screen_sync()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        Assert.True(vm.IsSolidMode);
+
+        // Browse to Scenes & effects tab and back to Solid colour: screen sync must keep running.
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+        Assert.True(vm.IsSceneMode);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+        Assert.True(vm.IsSolidMode);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Adjusting_hue_saturation_brightness_or_hex_while_off_auto_starts_solid_colour_lighting()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        // 1. Hue auto-starts solid colour lighting.
+        Assert.False(ui.Main.IsSyncing);
+        vm.Hue = 210;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        await ui.Main.StopSyncAsync();
+
+        // 2. Saturation auto-starts solid colour lighting.
+        Assert.False(ui.Main.IsSyncing);
+        vm.SaturationPercent = 40;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        await ui.Main.StopSyncAsync();
+
+        // 3. Brightness auto-starts solid colour lighting.
+        Assert.False(ui.Main.IsSyncing);
+        vm.BrightnessPercent = 55;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(0.55, ui.Host.Config.Lighting.Brightness, 3);
+        await ui.Main.StopSyncAsync();
+
+        // 4. Hex colour auto-starts solid colour lighting.
+        Assert.False(ui.Main.IsSyncing);
+        vm.HexColor = "#22AAEE";
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(new Rgb(0x22, 0xAA, 0xEE), ui.Host.Config.Lighting.SolidColor);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

@@ -13,8 +13,8 @@
   <ScrollViewer>
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
 
-      <!-- Header: title and plain status, the Details chip and the big power button. -->
-      <Grid ColumnDefinitions="*,Auto,Auto">
+      <!-- Header: title and plain status, the Details chip, optional Turn off during ambient mode, and the big power button. -->
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Live sync" />
           <TextBlock Classes="muted" Text="{Binding Main.SyncHeadline}" />
@@ -26,7 +26,12 @@
             <TextBlock Text="Details" VerticalAlignment="Center" />
           </StackPanel>
         </ToggleButton>
-        <c:SyncPowerButton Grid.Column="2" DataContext="{Binding Main}" VerticalAlignment="Center" />
+        <Button Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0"
+                IsVisible="{Binding Main.IsAmbientActive}"
+                Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Content="Turn off"
+                ToolTip.Tip="Turn all lights off and return them to normal" />
+        <c:SyncPowerButton Grid.Column="3" DataContext="{Binding Main}" VerticalAlignment="Center" />
       </Grid>
 
       <!-- Problems are always shown, never hidden behind Details. -->
@@ -172,8 +177,8 @@
           <StackPanel Spacing="10">
             <TextBlock Classes="h2" Text="Live preview" />
             <Grid>
-              <!-- While sync is off the layout zones are dimmed so the "Sync is off" note reads clearly over them. -->
-              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding !Main.IsSyncing}"
+              <!-- While screen sync is inactive the layout zones are dimmed so the status note reads clearly over them. -->
+              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding !Main.IsScreenSyncActive}"
                                ShowZones="{Binding Main.SettingsPage.IsPartMode}"
                                ShowAverageGlow="{Binding Main.SettingsPage.IsAllMode}"
                                AverageGlowColor="{Binding Main.Preview.ScreenAverage}"
@@ -181,10 +186,10 @@
                                Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" />
               <Border Background="#E60E1015" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
                       CornerRadius="10" Padding="16,10" HorizontalAlignment="Center" VerticalAlignment="Center"
-                      IsVisible="{Binding !Main.IsSyncing}">
+                      IsVisible="{Binding !Main.IsScreenSyncActive}">
                 <StackPanel Spacing="2">
-                  <TextBlock Text="Sync is off" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                  <TextBlock Classes="caption" Text="Turn sync on to see your screen here." HorizontalAlignment="Center" TextAlignment="Center" />
+                  <TextBlock Text="{Binding Main.SyncPreviewOverlayTitle}" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                  <TextBlock Classes="caption" Text="{Binding Main.SyncPreviewOverlayCaption}" HorizontalAlignment="Center" TextAlignment="Center" />
                 </StackPanel>
               </Border>
             </Grid>

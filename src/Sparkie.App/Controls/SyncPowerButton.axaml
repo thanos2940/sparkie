@@ -3,7 +3,7 @@
              xmlns:vm="using:Sparkie.App.ViewModels"
              x:Class="Sparkie.App.Controls.SyncPowerButton"
              x:DataType="vm:MainViewModel">
-  <Button Classes="power" Classes.on="{Binding IsSyncing}" HorizontalAlignment="Stretch"
+  <Button Classes="power" Classes.on="{Binding IsScreenSyncActive}" HorizontalAlignment="Stretch"
           Command="{Binding ToggleSyncCommand}" IsEnabled="{Binding !IsBusy}"
           ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal.">
     <StackPanel Orientation="Horizontal" Spacing="10">
