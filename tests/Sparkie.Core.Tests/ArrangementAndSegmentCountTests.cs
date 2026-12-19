@@ -1191,7 +1191,7 @@ public class ArrangementAndSegmentCountTests
         }
 
         Assert.NotEmpty(light.PtRealFrames);
-        Assert.All(light.PtRealFrames.ToArray(), f => Assert.True(GoveeBle.IsValidFrame(f)));
+        Assert.All(light.PtRealFrames.ToArray(), f => Assert.True(CoreTestHelpers.IsValidFrame(f)));
 
         // When all configured groups lie above the effective channel cap, Leaders becomes null and sync keeps updating cleanly.
         var aboveCapConfig = config.Clone();
