@@ -15,7 +15,8 @@
             <StackPanel>
               <TextBlock Classes="label" Text="Display" />
               <Grid ColumnDefinitions="*,Auto">
-                <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}" />
+                <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}"
+                          AutomationProperties.Name="Display" />
                 <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" />
               </Grid>
             </StackPanel>
@@ -169,7 +170,8 @@
         <StackPanel Spacing="8">
           <TextBlock Classes="h2" Text="Network" />
           <TextBlock Classes="caption" Text="Extra light IP addresses to ask directly, one per line. Use this when Find lights misses a Wi-Fi light (for example on another subnet, or a router that blocks multicast)." />
-          <TextBox AcceptsReturn="True" MinHeight="56" FontFamily="{StaticResource MonoFont}" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42" />
+          <TextBox AcceptsReturn="True" MinHeight="56" FontFamily="{StaticResource MonoFont}" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42"
+                   AutomationProperties.Name="Extra light addresses" />
           <TextBlock Classes="caption warning" Text="{Binding ExtraLanAddressesWarning}" IsVisible="{Binding HasInvalidLanAddresses}" />
         </StackPanel>
       </Border>

@@ -115,14 +115,14 @@
       <!-- Mode selector -->
       <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="520" HorizontalAlignment="Left">
         <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                     IsChecked="{Binding IsSolidMode}">
+                     IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
           <StackPanel Spacing="2">
             <TextBlock Text="Solid colour" FontWeight="SemiBold" />
             <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
           </StackPanel>
         </RadioButton>
         <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                     IsChecked="{Binding IsSceneMode}">
+                     IsChecked="{Binding IsSceneMode}" AutomationProperties.Name="Scenes &amp; effects">
           <StackPanel Spacing="2">
             <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
             <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
@@ -160,7 +160,7 @@
                   <TextBlock Classes="sliderName" Text="Brightness" />
                   <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
-                <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" />
+                <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Brightness" />
               </StackPanel>
 
               <StackPanel Spacing="2">
@@ -249,14 +249,14 @@
                 <TextBlock Classes="sliderName" Text="Brightness" />
                 <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
               </Grid>
-              <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" />
+              <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Brightness" />
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="2">
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Classes="sliderName" Text="Effect speed" />
                 <TextBlock Grid.Column="1" Classes="value" Text="{Binding SceneSpeedText}" />
               </Grid>
-              <Slider Minimum="25" Maximum="250" Value="{Binding SceneSpeedPercent}" />
+              <Slider Minimum="25" Maximum="250" Value="{Binding SceneSpeedPercent}" AutomationProperties.Name="Effect speed" />
             </StackPanel>
           </Grid>
 

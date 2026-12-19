@@ -127,7 +127,8 @@
         <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding HasNoDevices}" Margin="2,0,0,10"
                    Text="No lights yet. Use Find lights, or Add by address if you know the light's IP or Bluetooth address." />
 
-        <ListBox Classes="lightRows" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}">
+        <ListBox Classes="lightRows" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
+                 AutomationProperties.Name="Lights">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:DeviceViewModel">
               <Grid ColumnDefinitions="Auto,*,Auto">
@@ -211,14 +212,14 @@
 
                     <!-- Tabs -->
                     <StackPanel Spacing="0">
-                      <ListBox Classes="tabs" SelectedIndex="{Binding Page.SelectedDetailTab}">
-                        <ListBoxItem>
+                      <ListBox Classes="tabs" SelectedIndex="{Binding Page.SelectedDetailTab}" AutomationProperties.Name="Light settings tabs">
+                        <ListBoxItem AutomationProperties.Name="Overview">
                           <TextBlock Text="Overview" />
                         </ListBoxItem>
-                        <ListBoxItem>
+                        <ListBoxItem AutomationProperties.Name="Connection">
                           <TextBlock Text="Connection" />
                         </ListBoxItem>
-                        <ListBoxItem>
+                        <ListBoxItem AutomationProperties.Name="Colour">
                           <TextBlock Text="Colour" />
                         </ListBoxItem>
                       </ListBox>
@@ -231,10 +232,10 @@
                         <TextBlock Classes="section" Text="Test this light" />
                         <TextBlock Classes="caption" Text="Check that Sparkie can reach the light. Segment walk lights one segment at a time, segment 1 in red: count them and note where the strip starts." />
                         <WrapPanel>
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" Command="{Binding Page.TestCommand}" CommandParameter="White" />
+                          <Button Classes="swatch" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" AutomationProperties.Name="Test red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
+                          <Button Classes="swatch" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" AutomationProperties.Name="Test green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
+                          <Button Classes="swatch" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" AutomationProperties.Name="Test blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
+                          <Button Classes="swatch" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" AutomationProperties.Name="Test white" Command="{Binding Page.TestCommand}" CommandParameter="White" />
                           <Button Margin="0,0,8,8" Content="Rainbow" Command="{Binding Page.TestCommand}" CommandParameter="Rainbow" />
                           <Button Margin="0,0,8,8" Content="Segment walk" Command="{Binding Page.TestCommand}" CommandParameter="SegmentWalk" />
                           <Button Margin="0,0,8,8" Content="Stop test" Command="{Binding Page.TestCommand}" CommandParameter="Off" />
@@ -253,7 +254,8 @@
                         <Grid ColumnDefinitions="180,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="Number of segments" />
-                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0" />
+                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0"
+                                           AutomationProperties.Name="Number of segments" />
                           </StackPanel>
                           <TextBlock Grid.Column="1" Classes="caption" Margin="16,0,0,8" VerticalAlignment="Bottom" Text="{Binding Device.ChannelSummary}" />
                         </Grid>
@@ -311,11 +313,11 @@
                         <Grid ColumnDefinitions="*,16,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="Name" />
-                            <TextBox Text="{Binding Device.Name}" />
+                            <TextBox Text="{Binding Device.Name}" AutomationProperties.Name="Name" />
                           </StackPanel>
                           <StackPanel Grid.Column="2">
                             <TextBlock Classes="label" Text="Model number" />
-                            <TextBox Text="{Binding Device.Sku}" PlaceholderText="e.g. H6056" />
+                            <TextBox Text="{Binding Device.Sku}" PlaceholderText="e.g. H6056" AutomationProperties.Name="Model number" />
                           </StackPanel>
                         </Grid>
                         <Button HorizontalAlignment="Left" Content="Use suggested settings"
@@ -329,26 +331,31 @@
                       <StackPanel>
                         <TextBlock Classes="label" Text="Connect with" />
                         <Grid ColumnDefinitions="*,10,*">
-                          <RadioButton Classes="segment" HorizontalAlignment="Stretch" Content="Wi-Fi" IsChecked="{Binding Device.UseWifi}" />
-                          <RadioButton Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" Content="Bluetooth" IsChecked="{Binding Device.UseBluetooth}" />
+                          <RadioButton Classes="segment" HorizontalAlignment="Stretch" Content="Wi-Fi" IsChecked="{Binding Device.UseWifi}"
+                                       AutomationProperties.Name="Wi-Fi" />
+                          <RadioButton Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" Content="Bluetooth" IsChecked="{Binding Device.UseBluetooth}"
+                                       AutomationProperties.Name="Bluetooth" />
                         </Grid>
                       </StackPanel>
                       <StackPanel>
                         <TextBlock Classes="label" Text="Address" />
-                        <TextBox Text="{Binding Device.Address}" PlaceholderText="{Binding Device.AddressHint}" />
+                        <TextBox Text="{Binding Device.Address}" PlaceholderText="{Binding Device.AddressHint}"
+                                 AutomationProperties.Name="Address" />
                       </StackPanel>
 
                       <StackPanel Spacing="12" IsVisible="{Binding Device.IsLan}">
                         <StackPanel>
                           <TextBlock Classes="label" Text="Wi-Fi mode" />
                           <Grid ColumnDefinitions="*,10,*">
-                            <RadioButton Classes="segment" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsChecked="{Binding Device.IsDreamViewMode}">
+                            <RadioButton Classes="segment" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsChecked="{Binding Device.IsDreamViewMode}"
+                                         AutomationProperties.Name="DreamView streaming">
                               <StackPanel Spacing="2">
                                 <TextBlock Text="DreamView streaming" FontWeight="SemiBold" />
                                 <TextBlock Classes="caption" Text="Every segment, many times a second" />
                               </StackPanel>
                             </RadioButton>
-                            <RadioButton Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsChecked="{Binding Device.IsSingleColourMode}">
+                            <RadioButton Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsChecked="{Binding Device.IsSingleColourMode}"
+                                         AutomationProperties.Name="Single colour">
                               <StackPanel Spacing="2">
                                 <TextBlock Text="Single colour" FontWeight="SemiBold" />
                                 <TextBlock Classes="caption" Text="One colour for the whole light" />
@@ -365,11 +372,13 @@
                           <StackPanel Spacing="12">
                             <StackPanel>
                               <TextBlock Classes="label" Text="Wi-Fi mode (all options)" />
-                              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.LanModeChoices}" SelectedItem="{Binding Device.LanMode}" />
+                              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.LanModeChoices}" SelectedItem="{Binding Device.LanMode}"
+                                        AutomationProperties.Name="Wi-Fi mode (all options)" />
                             </StackPanel>
                             <StackPanel IsVisible="{Binding Device.IsRazer}">
                               <TextBlock Classes="label" Text="Start delay (ms)" />
-                              <NumericUpDown Value="{Binding Device.RazerStartDelayMs}" Minimum="0" Maximum="5000" Increment="50" FormatString="0" />
+                              <NumericUpDown Value="{Binding Device.RazerStartDelayMs}" Minimum="0" Maximum="5000" Increment="50" FormatString="0"
+                                             AutomationProperties.Name="Start delay (ms)" />
                             </StackPanel>
                           </StackPanel>
                         </Expander>
@@ -378,16 +387,19 @@
                       <StackPanel Spacing="12" IsVisible="{Binding Device.IsBle}">
                         <StackPanel>
                           <TextBlock Classes="label" Text="Bluetooth mode" />
-                          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.BleModeChoices}" SelectedItem="{Binding Device.BleMode}" />
+                          <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.BleModeChoices}" SelectedItem="{Binding Device.BleMode}"
+                                    AutomationProperties.Name="Bluetooth mode" />
                         </StackPanel>
                         <Grid ColumnDefinitions="*,16,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="Encryption" />
-                            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}" />
+                            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}"
+                                      AutomationProperties.Name="Encryption" />
                           </StackPanel>
                           <StackPanel Grid.Column="2">
                             <TextBlock Classes="label" Text="Bluetooth messages per second" />
-                            <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0" />
+                            <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0"
+                                           AutomationProperties.Name="Bluetooth messages per second" />
                           </StackPanel>
                         </Grid>
                         <TextBlock Classes="caption" Text="Bluetooth carries a few dozen updates per second, so segments that change most are sent first. Close the Govee Home app on your phone: a light accepts only one Bluetooth connection." />
@@ -396,7 +408,8 @@
                       <Grid ColumnDefinitions="*,16,*">
                         <StackPanel>
                           <TextBlock Classes="label" Text="Max updates per second" />
-                          <NumericUpDown Value="{Binding Device.MaxFps}" Minimum="1" Maximum="60" Increment="1" FormatString="0" />
+                          <NumericUpDown Value="{Binding Device.MaxFps}" Minimum="1" Maximum="60" Increment="1" FormatString="0"
+                                         AutomationProperties.Name="Max updates per second" />
                         </StackPanel>
                         <CheckBox Grid.Column="2" VerticalAlignment="Bottom" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
                       </Grid>

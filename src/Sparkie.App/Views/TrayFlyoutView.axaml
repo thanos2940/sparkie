@@ -129,6 +129,7 @@
                      Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
         </Grid>
         <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                AutomationProperties.Name="Brightness"
                 ToolTip.Tip="{Binding BrightnessToolTip}" />
       </StackPanel>
 

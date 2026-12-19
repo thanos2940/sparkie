@@ -20,7 +20,7 @@
           <TextBlock Classes="muted" Text="{Binding Main.SyncHeadline}" />
         </StackPanel>
         <ToggleButton Grid.Column="1" Classes="chip" IsChecked="{Binding ShowDetails}" VerticalAlignment="Center" Margin="16,0,14,0"
-                      ToolTip.Tip="Show technical details: what is being captured, how fast, and each light's update rate">
+                      ToolTip.Tip="Show technical details: what is being captured, how fast, and each light's update rate (Ctrl+Shift+D)">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <PathIcon Width="14" Height="14" Data="{StaticResource IconInfo}" />
             <TextBlock Text="Details" VerticalAlignment="Center" />
@@ -99,6 +99,7 @@
                   <TextBlock Grid.Column="1" Classes="value" Margin="6,0,0,0" Text="{Binding Main.SettingsPage.ReactionSpeedText}" />
                 </Grid>
                 <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.ReactionSpeed}"
+                        AutomationProperties.Name="Reaction speed"
                         ToolTip.Tip="How quickly the lights follow the screen. Smooth softens flicker; Instant follows every change." />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Smooth" />
@@ -114,6 +115,7 @@
                     <TextBlock Grid.Column="1" Classes="value" Margin="6,0,0,0" Text="{Binding Main.SettingsPage.IgnoreSmallChangesText}" />
                   </Grid>
                   <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.IgnoreSmallChanges}"
+                          AutomationProperties.Name="Ignore small changes"
                           ToolTip.Tip="Only start a new fade when the colour changes noticeably, so flicker and small motion don't keep the lights moving" />
                   <Grid ColumnDefinitions="*,*">
                     <TextBlock Classes="caption" Text="Every change" />
@@ -128,6 +130,7 @@
                              Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}"
+                        AutomationProperties.Name="Brightness"
                         ToolTip.Tip="How bright the synced colours are" />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Dim" />
@@ -141,6 +144,7 @@
                              Text="{Binding Main.SettingsPage.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.RelativeBrightnessPercent}"
+                        AutomationProperties.Name="Relative brightness"
                         ToolTip.Tip="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness)." />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="True to screen" />
@@ -154,6 +158,7 @@
                              Text="{Binding Main.SettingsPage.SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="50" Maximum="200" Value="{Binding Main.SettingsPage.SaturationPercent}"
+                        AutomationProperties.Name="Saturation"
                         ToolTip.Tip="How rich the colours are: lower is more muted, higher is more vivid" />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Muted" />

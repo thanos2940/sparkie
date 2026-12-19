@@ -47,6 +47,7 @@
   <Grid Classes="modeToggle" ColumnDefinitions="*,*">
     <RadioButton Classes="segment" GroupName="{Binding #Root.GroupName}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                  IsChecked="{Binding IsPartMode}"
+                 AutomationProperties.Name="Part"
                  ToolTip.Tip="Each segment of each light shows the colour of the screen area beside it">
       <Grid Classes="modeInner" ColumnDefinitions="Auto,*">
         <Grid ColumnDefinitions="Auto,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="2" RowSpacing="2" VerticalAlignment="Center">
@@ -66,6 +67,7 @@
     </RadioButton>
     <RadioButton Grid.Column="1" Classes="segment" GroupName="{Binding #Root.GroupName}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                  IsChecked="{Binding IsAllMode}"
+                 AutomationProperties.Name="All"
                  ToolTip.Tip="Every light and segment shows one colour: the screen's average">
       <Grid Classes="modeInner" ColumnDefinitions="Auto,*">
         <Border Classes="allIcon" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />

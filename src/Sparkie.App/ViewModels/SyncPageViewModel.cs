@@ -1,9 +1,10 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace Sparkie.App.ViewModels;
 
 /// <summary>Live sync: the power button, the everyday sync settings, the live preview and a card per light.</summary>
-public sealed class SyncPageViewModel(MainViewModel main) : ObservableObject
+public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableObject
 {
     private bool _showDetails;
 
@@ -15,4 +16,7 @@ public sealed class SyncPageViewModel(MainViewModel main) : ObservableObject
         get => _showDetails;
         set => SetProperty(ref _showDetails, value);
     }
+
+    [RelayCommand]
+    private void ToggleDetails() => ShowDetails = !ShowDetails;
 }
