@@ -114,7 +114,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public bool IsAmbientActive => _main.IsAmbientActive;
 
-    public string AmbientPowerText => IsAmbientActive ? "Lights on" : "Lights off";
+    public string AmbientPowerText => IsAmbientActive ? "Ambient on"
+        : _main.IsScreenSyncActive ? "Switch to ambient"
+        : "Ambient off";
 
     public string AmbientHeadline
     {

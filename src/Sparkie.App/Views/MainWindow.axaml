@@ -28,16 +28,26 @@
 
         <ListBox Classes="nav" SelectedIndex="{Binding CurrentPageIndex}">
           <ListBoxItem ToolTip.Tip="Live sync: turn sync on or off and adjust it">
-            <StackPanel Spacing="4" HorizontalAlignment="Center">
-              <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconScreen}" />
-              <TextBlock Text="Sync" FontSize="11" HorizontalAlignment="Center" />
-            </StackPanel>
+            <Panel>
+              <StackPanel Spacing="4" HorizontalAlignment="Center">
+                <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconScreen}" />
+                <TextBlock Text="Sync" FontSize="11" HorizontalAlignment="Center" />
+              </StackPanel>
+              <Border Name="SyncActiveDot" Classes="navDot" IsVisible="{Binding IsScreenSyncActive}"
+                      HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,8,0" IsHitTestVisible="False"
+                      AutomationProperties.Name="Screen sync active" />
+            </Panel>
           </ListBoxItem>
           <ListBoxItem ToolTip.Tip="Solid colours, white warmth, and animated scenes">
-            <StackPanel Spacing="4" HorizontalAlignment="Center">
-              <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconPalette}" />
-              <TextBlock Text="Ambient" FontSize="11" HorizontalAlignment="Center" />
-            </StackPanel>
+            <Panel>
+              <StackPanel Spacing="4" HorizontalAlignment="Center">
+                <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconPalette}" />
+                <TextBlock Text="Ambient" FontSize="11" HorizontalAlignment="Center" />
+              </StackPanel>
+              <Border Name="AmbientActiveDot" Classes="navDot" IsVisible="{Binding IsAmbientActive}"
+                      HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,8,0" IsHitTestVisible="False"
+                      AutomationProperties.Name="Ambient lighting active" />
+            </Panel>
           </ListBoxItem>
           <ListBoxItem ToolTip.Tip="Find, test and set up your lights">
             <StackPanel Spacing="4" HorizontalAlignment="Center">

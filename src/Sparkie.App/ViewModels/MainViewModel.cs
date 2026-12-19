@@ -290,6 +290,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public LightingMode? ActiveLightingMode => IsSyncing ? Host.Config.Lighting.Mode : null;
+
     /// <summary>True only when the engine is running in screen sync mode.</summary>
     public bool IsScreenSyncActive => IsSyncing && Host.Config.Lighting.Mode == LightingMode.ScreenSync;
 
@@ -335,6 +337,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public string SyncPreviewOverlayCaption => IsAmbientActive
         ? "Turn sync on to switch lights back to your screen."
         : "Turn sync on to see your screen here.";
+
+    /// <summary>Overlay explanation shown over Live preview when ambient lighting is driving the lights.</summary>
+    public string AmbientPreviewOverlayText => Host.Config.Lighting.Mode == LightingMode.Scene
+        ? "Your lights are playing an ambient scene. Switch to live sync to follow your screen."
+        : "Your lights are showing a solid colour. Switch to live sync to follow your screen.";
 
     /// <summary>Software brightness for the active mode: ambient brightness during ambient lighting, screen sync brightness otherwise.</summary>
     public double ActiveBrightnessPercent
@@ -479,34 +486,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public bool HasCaptureNotice => !string.IsNullOrEmpty(CaptureNotice);
 
-<<<<<<< HEAD
-=======
-    /// <summary>"Syncing · 2 of 3 lights connected", "Ambient · 2 of 3 lights connected", or "Not syncing", for the status pill.</summary>
-    public string SyncSummary => !IsSyncing ? "Not syncing"
-        : IsScreenSyncActive ? $"Syncing · {LightsSummary}"
-        : $"Ambient · {LightsSummary}";
-
-    /// <summary>"2 of 3 lights connected" while syncing.</summary>
-    public string LightsSummary
-    {
-        get => _lightsSummary;
-        private set
-        {
-            if (SetProperty(ref _lightsSummary, value))
-            {
-                OnPropertyChanged(nameof(SyncSummary));
-            }
-        }
-    }
-
-    /// <summary>The status pill's colour: Running when every light is connected, Connecting while some aren't, null when idle.</summary>
-    public OutputState? SyncHealth
-    {
-        get => _syncHealth;
-        private set => SetProperty(ref _syncHealth, value);
-    }
-
->>>>>>> origin/stitch/decouple-screen-sync-ambient-state-jm0-aea3b036-345a-48c8-8908-5bec57da4941
     /// <summary>Draw each light's zones over the live preview (off shows the captured picture alone).</summary>
     public bool ShowZones
     {
@@ -637,6 +616,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         Host.Config.Lighting.Mode = LightingMode.ScreenSync;
         ConfigChanged();
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+            RefreshLightingStatus();
+            SyncStateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+
         return StartSyncAsync();
     }
 
@@ -1868,6 +1855,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void NotifyModeStateChanged()
     {
+        OnPropertyChanged(nameof(ActiveLightingMode));
         OnPropertyChanged(nameof(IsScreenSyncActive));
         OnPropertyChanged(nameof(IsAmbientActive));
         OnPropertyChanged(nameof(SyncButtonText));
@@ -1878,6 +1866,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
+        OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
         OnPropertyChanged(nameof(ActiveBrightnessToolTip));
     }
@@ -1920,20 +1909,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 : $"{running} of {active.Count} lights following your screen";
         }
 
-<<<<<<< HEAD
-        TrayHeadline = "On · " + SyncHeadline;
-=======
         TrayHeadline = lighting.Mode == LightingMode.ScreenSync
             ? "On · " + SyncHeadline
             : SyncHeadline.StartsWith("Ambient · ", StringComparison.Ordinal) ? SyncHeadline : "Ambient · " + SyncHeadline;
-        LightsSummary = active.Count == 0
-            ? "no lights to send to"
-            : $"{running} of {active.Count} {(active.Count == 1 ? "light" : "lights")} connected";
-        SyncHealth = active.Count > 0 && running == active.Count ? OutputState.Running
-            : running == 0 && active.Count > 0 && active.All(d => d.State == OutputState.Unavailable) ? OutputState.Unavailable
-            : OutputState.Connecting;
-        OnPropertyChanged(nameof(SyncSummary));
->>>>>>> origin/stitch/decouple-screen-sync-ambient-state-jm0-aea3b036-345a-48c8-8908-5bec57da4941
         AmbientPage?.NotifyState();
     }
 

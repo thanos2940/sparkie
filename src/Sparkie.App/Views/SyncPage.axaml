@@ -192,6 +192,17 @@
                   <TextBlock Classes="caption" Text="{Binding Main.SyncPreviewOverlayCaption}" HorizontalAlignment="Center" TextAlignment="Center" />
                 </StackPanel>
               </Border>
+              <Border Background="#F214171F" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
+                      CornerRadius="14" Padding="20,16" MaxWidth="310" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      IsVisible="{Binding Main.IsAmbientActive}">
+                <StackPanel Spacing="8" HorizontalAlignment="Center">
+                  <TextBlock Text="Ambient lighting is active" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                  <TextBlock Classes="caption" Text="{Binding Main.AmbientPreviewOverlayText}" HorizontalAlignment="Center" TextAlignment="Center" />
+                  <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,4,0,0"
+                          Padding="14,8" FontWeight="SemiBold"
+                          Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+                </StackPanel>
+              </Border>
             </Grid>
             <TextBlock Classes="caption" HorizontalAlignment="Center" TextAlignment="Center" Text="{Binding Main.SettingsPage.SyncModeCaption}" />
           </StackPanel>
