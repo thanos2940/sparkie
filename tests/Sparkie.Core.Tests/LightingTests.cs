@@ -90,12 +90,13 @@ public class LightingTests
     [Fact]
     public async Task SyncEngine_DrivesSolidColorAndSceneModes_WithoutScreenCapture_AndSwitchesLive()
     {
-        using var device = new FakeGoveeLanDevice(0, "H6056");
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
         using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
         {
             CommandPort = device.CommandPort,
             ScanPort = device.ScanPort,
-            ListenPort = 0,
+            ListenPort = replyPort,
             UseMulticast = false,
             UseBroadcast = false,
             CommandSpacing = TimeSpan.Zero,
@@ -168,6 +169,85 @@ public class LightingTests
 
         Assert.True(capture.CreateCount > 0);
         await engine.StopAsync();
+    }
+
+    [Theory]
+    [InlineData(1.1)]
+    [InlineData(2.5)]
+    public void AdvanceSceneTime_SpeedChangeAfterLongUptime_AdvancesBySingleFrameWithoutPaletteJump(double newSpeed)
+    {
+        const double dt = 1.0 / 30.0;
+        const int initialTicks = 600 * 30; // 600 seconds at 30 Hz
+
+        var phase = 0.0;
+        for (var i = 0; i < initialTicks; i++)
+        {
+            phase = SyncEngine.AdvanceSceneTime(phase, dt, 1.0);
+        }
+
+        Assert.Equal(600.0, phase, precision: 6);
+
+        var nextPhase = SyncEngine.AdvanceSceneTime(phase, dt, newSpeed);
+        Assert.Equal(phase + (dt * newSpeed), nextPhase, precision: 12);
+
+        // Verify every scene transitions smoothly on the speed-change tick rather than jumping across the palette.
+        var before = new Vector3[20];
+        var after = new Vector3[20];
+        foreach (var scene in LightingScenes.All)
+        {
+            scene.RenderLinear(before, phase);
+            scene.RenderLinear(after, nextPhase);
+
+            var maxSegmentDelta = 0f;
+            for (var i = 0; i < before.Length; i++)
+            {
+                AssertValidLinear(before[i], scene.Id);
+                AssertValidLinear(after[i], scene.Id);
+                maxSegmentDelta = Math.Max(maxSegmentDelta, Vector3.Distance(before[i], after[i]));
+            }
+
+            Assert.True(
+                maxSegmentDelta < 0.25f,
+                $"Scene {scene.Id} jumped by {maxSegmentDelta:F4} on speed change from 1.0x to {newSpeed}x at t={phase:F1}s.");
+        }
+    }
+
+    [Fact]
+    public void AdvanceSceneTime_ClampsOutOfRangeSpeed_AndHandlesNegativeOrNonFiniteInputs()
+    {
+        const double start = 42.5;
+        const double dt = 0.1;
+
+        // Out-of-range speed clamps to [MinSceneSpeed, MaxSceneSpeed].
+        Assert.Equal(start + (dt * LightingSettings.MinSceneSpeed), SyncEngine.AdvanceSceneTime(start, dt, 0.0), precision: 12);
+        Assert.Equal(start + (dt * LightingSettings.MinSceneSpeed), SyncEngine.AdvanceSceneTime(start, dt, -3.0), precision: 12);
+        Assert.Equal(start + (dt * LightingSettings.MaxSceneSpeed), SyncEngine.AdvanceSceneTime(start, dt, 10.0), precision: 12);
+
+        // Negative or zero dt does not move phase backward.
+        Assert.Equal(start, SyncEngine.AdvanceSceneTime(start, 0.0, 1.0), precision: 12);
+        Assert.Equal(start, SyncEngine.AdvanceSceneTime(start, -0.5, 1.5), precision: 12);
+
+        // Non-finite dt leaves phase unchanged and finite.
+        Assert.Equal(start, SyncEngine.AdvanceSceneTime(start, double.NaN, 1.0), precision: 12);
+        Assert.Equal(start, SyncEngine.AdvanceSceneTime(start, double.PositiveInfinity, 1.0), precision: 12);
+        Assert.Equal(start, SyncEngine.AdvanceSceneTime(start, double.NegativeInfinity, 1.0), precision: 12);
+
+        // Non-finite speed falls back to finite monotonic progression.
+        foreach (var badSpeed in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            var next = SyncEngine.AdvanceSceneTime(start, dt, badSpeed);
+            Assert.True(double.IsFinite(next), $"Expected finite phase for speed={badSpeed}, got {next}.");
+            Assert.True(next >= start, $"Expected monotonic phase >= {start} for speed={badSpeed}, got {next}.");
+            Assert.Equal(start + dt, next, precision: 12);
+        }
+
+        // Non-finite currentPhase recovers to a finite monotonic value.
+        foreach (var badPhase in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            var next = SyncEngine.AdvanceSceneTime(badPhase, dt, 1.0);
+            Assert.True(double.IsFinite(next), $"Expected finite phase for currentPhase={badPhase}, got {next}.");
+            Assert.Equal(dt, next, precision: 12);
+        }
     }
 
     private static void AssertValidLinear(Vector3 v, string sceneId)

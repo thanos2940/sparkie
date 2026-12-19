@@ -159,7 +159,8 @@ public sealed class FakeGoveeLanDevice : IDisposable
                 var scan = """{"msg":{"cmd":"scan","data":{"ip":"127.0.0.1","device":"DEVICE","sku":"SKU","bleVersionHard":"1","bleVersionSoft":"1","wifiVersionHard":"1","wifiVersionSoft":"1"}}}"""
                     .Replace("DEVICE", DeviceId)
                     .Replace("SKU", Sku);
-                socket.SendTo(Encoding.UTF8.GetBytes(scan), new IPEndPoint(IPAddress.Loopback, _replyPort));
+                var replyTarget = _replyPort > 0 ? new IPEndPoint(IPAddress.Loopback, _replyPort) : from;
+                socket.SendTo(Encoding.UTF8.GetBytes(scan), replyTarget);
                 break;
             case "devStatus" when AnswerDevStatus:
                 var status = """{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":80,"color":{"r":1,"g":2,"b":3},"colorTemInKelvin":0}}}""";
