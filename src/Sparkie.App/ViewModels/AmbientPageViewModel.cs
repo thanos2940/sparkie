@@ -451,7 +451,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         SyncFromSolidColor(color, updateHsb);
         RefreshSelections();
         OnPropertyChanged(nameof(AmbientHeadline));
-        if (activate)
+        if (activate && !_main.IsScreenSyncActive)
         {
             _activeAmbientTab = LightingMode.SolidColor;
             Lighting.Mode = LightingMode.SolidColor;

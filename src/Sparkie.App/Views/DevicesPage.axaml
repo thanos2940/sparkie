@@ -28,6 +28,7 @@
                   <TextBox x:Name="GoveeApiKeyBox"
                            Text="{Binding ApiKey}"
                            PasswordChar="•"
+                           AutomationProperties.Name="Govee API key"
                            PlaceholderText="Paste your Govee API key">
                     <TextBox.KeyBindings>
                       <KeyBinding Gesture="Enter" Command="{Binding GetNamesCommand}" />

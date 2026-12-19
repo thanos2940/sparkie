@@ -181,9 +181,14 @@ public sealed class LightsPageTests
         var guidedTexts = ui.VisibleTexts().ToList();
         Assert.Contains("Step 1 of 5: White Balance", guidedTexts);
         Assert.DoesNotContain("Guided colour calibration", guidedTexts);
+        Assert.Contains("Warmth", guidedTexts);
+        var moreSliders = ui.Window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "More light sliders"));
+        moreSliders.IsExpanded = true;
+        UiHarness.Pump();
+        var expandedTexts = ui.VisibleTexts().ToList();
         foreach (var expected in new[] { "Warmth", "Brightness", "Relative brightness", "Gamma", "Red", "Green", "Blue" })
         {
-            Assert.Contains(expected, guidedTexts);
+            Assert.Contains(expected, expandedTexts);
         }
 
         foreach (var drifted in new[] { "Colour warmth", "Red gain", "Green gain", "Blue gain" })

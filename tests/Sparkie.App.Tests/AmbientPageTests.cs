@@ -84,7 +84,7 @@ public sealed class AmbientPageTests
         // Switching directly from Ambient to ScreenSync without stopping the engine.
         Assert.Equal("Ambient on", vm.AmbientPowerText);
         ui.ShowPage(AppPage.Sync);
-        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+        Assert.Equal("Sync off", ui.Main.PowerButtonText);
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Main.IsScreenSyncActive);
@@ -115,7 +115,7 @@ public sealed class AmbientPageTests
         ui.ShowPage(AppPage.Ambient);
         ui.Main.AmbientPage.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
         Assert.True(await UiHarness.WaitUntilAsync(
-            () => ui.Main.IsAmbientActive && ui.Main.SyncHeadline == "Ambient lighting is running (Ocean at 85%)",
+            () => ui.Main.IsAmbientActive && ui.Main.SyncHeadline == "Ambient · 3 lights showing #2AA8F8",
             Timeout), "Headline: " + ui.Main.SyncHeadline);
 
         ui.ShowPage(AppPage.Sync);
@@ -130,7 +130,7 @@ public sealed class AmbientPageTests
 
         var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
         Assert.DoesNotContain("on", power.Classes);
-        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+        Assert.Equal("Sync off", ui.Main.PowerButtonText);
 
         var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<Sparkie.App.Controls.ScreenPreview>());
         Assert.Contains("off", preview.Classes);

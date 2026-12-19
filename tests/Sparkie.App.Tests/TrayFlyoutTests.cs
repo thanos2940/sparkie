@@ -167,7 +167,7 @@ public sealed class TrayFlyoutTests
             Assert.Equal("Stop ambient", ui.Main.SyncButtonText);
             Assert.Equal("Sparkie · Ambient on", ui.Main.TrayToolTipText);
             var texts = UiHarness.VisibleTexts(view).ToList();
-            Assert.Contains("Ambient on", texts);
+            Assert.Contains("Lights on", texts);
             Assert.DoesNotContain("Part", texts);
             Assert.DoesNotContain("All", texts);
 
@@ -335,7 +335,7 @@ public sealed class TrayFlyoutTests
             Assert.Equal("Lights on", vm.PowerButtonText);
             Assert.Equal(85, slider.Value);
             Assert.True(
-                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights playing Aurora"
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "Ambient · 3 lights playing Aurora"
                     && ui.Main.ScreenStripColors.Count > 1
                     && ui.Main.ScreenStripColors.Any(c => c.G > c.R + 40 || c.B > c.R + 40), Timeout),
                 $"Tray status: {ui.Main.TrayHeadline}, strip: {ui.Main.ScreenStripColors.Count}");
@@ -397,7 +397,7 @@ public sealed class TrayFlyoutTests
             // Turn on: starts Aurora scene (not ScreenSync).
             await vm.TogglePowerCommand.ExecuteAsync(null);
             Assert.True(
-                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights playing Aurora", Timeout),
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "Ambient · 3 lights playing Aurora", Timeout),
                 $"Tray status: {ui.Main.TrayHeadline}");
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
             Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
@@ -414,7 +414,7 @@ public sealed class TrayFlyoutTests
             // Turn back on: resumes Aurora scene without switching to ScreenSync.
             await vm.TogglePowerCommand.ExecuteAsync(null);
             Assert.True(
-                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "On · 3 lights playing Aurora", Timeout),
+                await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "Ambient · 3 lights playing Aurora", Timeout),
                 $"Tray status: {ui.Main.TrayHeadline}");
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
             Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);

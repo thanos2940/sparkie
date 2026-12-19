@@ -8,7 +8,7 @@
     <WrapPanel>
       <Button Margin="0,0,6,6" Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}"
               ToolTip.Tip="Pick every segment (Ctrl+A)" />
-      <Button Margin="0,0,6,6" Padding="9,4" Content="None" Command="{Binding ClearSegmentSelectionCommand}"
+      <Button Margin="0,0,6,6" Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}"
               ToolTip.Tip="Pick nothing (Esc)" />
       <Button Margin="0,0,6,6" Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
       <Border IsVisible="{Binding #Root.ShowUnplacedButton}">
