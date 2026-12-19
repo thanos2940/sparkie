@@ -527,6 +527,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public async Task StopSyncAsync()
     {
         _stopPending = true;
+        _applyTimer.Stop();
         if (!IsSyncing && !IsBusy && !Host.Engine.IsRunning)
         {
             return;
@@ -1195,7 +1196,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OnApplyTick(object? sender, EventArgs e)
     {
         _applyTimer.Stop();
-        if (IsSyncing && !_disposed)
+        if (IsSyncing && !_stopPending && !_disposed)
         {
             Host.Engine.UpdateConfig(Host.Config.Clone());
         }

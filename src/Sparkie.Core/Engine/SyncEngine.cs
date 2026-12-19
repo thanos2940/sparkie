@@ -126,12 +126,12 @@ public sealed class SyncEngine : IAsyncDisposable
         _log.Info(Source, $"Sync started with {config.Devices.Count(d => d.Enabled)} light(s).");
     }
 
-    /// <summary>Applies an edited config while running (no-op when stopped).</summary>
+    /// <summary>Applies an edited config while running (no-op when stopped or stopping).</summary>
     public void UpdateConfig(AppConfig config)
     {
         lock (_gate)
         {
-            if (_thread is not null)
+            if (_thread is not null && !_stopRequested)
             {
                 ApplyLocked(config);
             }
@@ -211,6 +211,11 @@ public sealed class SyncEngine : IAsyncDisposable
 
     private void ApplyLocked(AppConfig config)
     {
+        if (_stopRequested)
+        {
+            return;
+        }
+
         var wanted = config.Devices
             .Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address))
             .GroupBy(d => d.Id)
