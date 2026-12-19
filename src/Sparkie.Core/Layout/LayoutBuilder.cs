@@ -8,7 +8,7 @@ public static class LayoutBuilder
     /// Zones for each of a device's segments; null where no run covers a segment (the segment stays dark).
     /// Later runs win when runs overlap.
     /// </summary>
-    public static RectN?[] BuildZones(int segmentCount, IEnumerable<SegmentRun> runs)
+    public static RectN?[] BuildZones(int segmentCount, IEnumerable<SegmentRun> runs, double overlap = 0, double edgeInset = 0)
     {
         var zones = new RectN?[Math.Max(0, segmentCount)];
         foreach (var run in runs)
@@ -18,7 +18,7 @@ public static class LayoutBuilder
                 var segment = run.Start + i;
                 if (segment >= 0 && segment < zones.Length)
                 {
-                    zones[segment] = run.ZoneAt(i);
+                    zones[segment] = run.ZoneAt(i, overlap, edgeInset);
                 }
             }
         }
@@ -30,7 +30,7 @@ public static class LayoutBuilder
     /// Resolves screen-sampling zones indexed by visual segment <c>v</c>: starts from <see cref="BuildZones"/>
     /// over <see cref="DeviceConfig.Runs"/> and overlays any per-segment <see cref="DeviceConfig.SegmentRegions"/> overrides.
     /// </summary>
-    public static RectN?[] ResolveVisualZones(DeviceConfig device)
+    public static RectN?[] ResolveVisualZones(DeviceConfig device, double overlap = 0, double edgeInset = 0)
     {
         ArgumentNullException.ThrowIfNull(device);
 
@@ -54,10 +54,10 @@ public static class LayoutBuilder
                 }
             }
 
-            return BuildZones(device.SegmentCount, device.Runs);
+            return BuildZones(device.SegmentCount, device.Runs, overlap, edgeInset);
         }
 
-        var zones = BuildZones(effectiveCount, device.Runs);
+        var zones = BuildZones(effectiveCount, device.Runs, overlap, edgeInset);
         if (device.SegmentRegions is { Count: > 0 })
         {
             foreach (var mapping in device.SegmentRegions)

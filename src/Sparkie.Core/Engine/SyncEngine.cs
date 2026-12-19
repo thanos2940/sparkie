@@ -1102,7 +1102,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var edgeInset = color?.EdgeInset ?? 0.02f;
                 var spatialBlend = color?.SpatialBlend ?? 0.25f;
                 var overlap = spatialBlend * 0.35;
-                var zones = ResolveVisualZones(device, overlap, edgeInset);
+                var zones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
                 var leaders = SegmentGroups.Leaders(zones.Length, device.Groups);
                 var layout = DeviceGeometryBuilder.Build(device);
                 var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
@@ -1117,64 +1117,6 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
 
                 return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend);
-            }
-
-            private static RectN?[] ResolveVisualZones(DeviceConfig device, double overlap, double edgeInset)
-            {
-                var effectiveCount = Math.Max(1, device.EffectiveSegmentCount);
-                if (effectiveCount == 1)
-                {
-                    if (device.SegmentRegions is { Count: > 0 })
-                    {
-                        RectN? singleOverride = null;
-                        foreach (var mapping in device.SegmentRegions)
-                        {
-                            if (mapping is { SegmentIndex: 0 })
-                            {
-                                singleOverride = mapping.Area.Clamped();
-                            }
-                        }
-
-                        if (singleOverride is RectN area)
-                        {
-                            return [area];
-                        }
-                    }
-
-                    return BuildZones(device.SegmentCount, device.Runs, overlap, edgeInset);
-                }
-
-                var zones = BuildZones(effectiveCount, device.Runs, overlap, edgeInset);
-                if (device.SegmentRegions is { Count: > 0 })
-                {
-                    foreach (var mapping in device.SegmentRegions)
-                    {
-                        if (mapping is not null && mapping.SegmentIndex >= 0 && mapping.SegmentIndex < effectiveCount)
-                        {
-                            zones[mapping.SegmentIndex] = mapping.Area.Clamped();
-                        }
-                    }
-                }
-
-                return zones;
-            }
-
-            private static RectN?[] BuildZones(int segmentCount, IEnumerable<SegmentRun> runs, double overlap, double edgeInset)
-            {
-                var zones = new RectN?[Math.Max(0, segmentCount)];
-                foreach (var run in runs)
-                {
-                    for (var i = 0; i < run.Count; i++)
-                    {
-                        var segment = run.Start + i;
-                        if (segment >= 0 && segment < zones.Length)
-                        {
-                            zones[segment] = run.ZoneAt(i, overlap, edgeInset);
-                        }
-                    }
-                }
-
-                return zones;
             }
         }
     }
