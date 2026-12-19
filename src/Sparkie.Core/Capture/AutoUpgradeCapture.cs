@@ -10,11 +10,12 @@ namespace Sparkie.Core.Capture;
 public sealed class AutoUpgradeCapture : IScreenCapture
 {
     private readonly Func<IScreenCapture> _tryCreatePreferred;
+    private readonly Func<IScreenCapture>? _createFallback;
     private readonly Func<Exception, bool> _isTransientError;
     private readonly ILog _log;
     private readonly TimeProvider _timeProvider;
     private IScreenCapture _active;
-    private bool _usingFallback = true;
+    private bool _usingFallback;
     private bool _loggedNonTransientFailure;
     private int _failedAttempts;
     private long _lastAttempt;
@@ -26,13 +27,17 @@ public sealed class AutoUpgradeCapture : IScreenCapture
         IScreenCapture fallback,
         ILog log,
         TimeProvider? timeProvider = null,
-        bool initialNonTransientFailure = false)
+        bool initialNonTransientFailure = false,
+        Func<IScreenCapture>? createFallback = null,
+        bool initialUsingFallback = true)
     {
         _tryCreatePreferred = tryCreatePreferred ?? throw new ArgumentNullException(nameof(tryCreatePreferred));
         _isTransientError = isTransientError ?? throw new ArgumentNullException(nameof(isTransientError));
         _active = fallback ?? throw new ArgumentNullException(nameof(fallback));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _createFallback = createFallback;
+        _usingFallback = initialUsingFallback;
         _loggedNonTransientFailure = initialNonTransientFailure;
         _lastAttempt = _timeProvider.GetTimestamp();
     }
@@ -58,7 +63,23 @@ public sealed class AutoUpgradeCapture : IScreenCapture
             }
         }
 
-        return _active.CaptureFrame(timeoutMs);
+        try
+        {
+            return _active.CaptureFrame(timeoutMs);
+        }
+        catch (NotSupportedException ex) when (!_usingFallback && _createFallback is not null)
+        {
+            _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); falling back to GDI and retrying with backoff.");
+            var failing = _active;
+            var fallback = _createFallback();
+            _active = fallback;
+            _usingFallback = true;
+            _failedAttempts = 1;
+            _lastAttempt = _timeProvider.GetTimestamp();
+            _loggedNonTransientFailure = true;
+            failing.Dispose();
+            return _active.CaptureFrame(timeoutMs);
+        }
     }
 
     public void Dispose()

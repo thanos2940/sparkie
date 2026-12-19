@@ -31,12 +31,21 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
         var monitor = Monitors.Resolve(settings.MonitorId);
         if (settings.Backend == CaptureBackendKind.Gdi)
         {
-            return new GdiScreenCapture(monitor, settings.SampleWidth);
+            return new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
         }
 
         try
         {
-            return new DxgiScreenCapture(monitor, settings.SampleWidth);
+            var dxgi = new DxgiScreenCapture(monitor, settings.SampleWidth);
+            return settings.Backend == CaptureBackendKind.Auto
+                ? new AutoUpgradeCapture(
+                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
+                    IsTransientDxgiError,
+                    dxgi,
+                    log,
+                    createFallback: () => new GdiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
+                    initialUsingFallback: false)
+                : dxgi;
         }
         catch (Exception ex) when (settings.Backend == CaptureBackendKind.Auto)
         {
@@ -50,7 +59,7 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
             return new AutoUpgradeCapture(
                 () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
                 IsTransientDxgiError,
-                new GdiScreenCapture(monitor, settings.SampleWidth),
+                new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId),
                 log,
                 initialNonTransientFailure: !transient);
         }
