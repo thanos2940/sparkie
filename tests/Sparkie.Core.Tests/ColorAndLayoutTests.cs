@@ -266,17 +266,37 @@ public class ScRgbTests
         Assert.True(orangeHdr.R > orangeHdr.G && orangeHdr.G > orangeHdr.B);
     }
 
-    private static Rgb Convert(float r, float g, float b)
+    [Fact]
+    public void PositiveInfinity_MapsToPeakBrightness_AndPreservesDominantHue()
     {
-        var bgra = new byte[4];
-        ScRgb.ToBgra([(Half)r, (Half)g, (Half)b, (Half)1f], bgra, SdrWhite);
-        return new Rgb(bgra[2], bgra[1], bgra[0]);
+        Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity));
+        Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity, softShoulder: true));
+
+        Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f));
+        Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f, softShoulder: true));
+
+        Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f));
+        Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f, softShoulder: true));
     }
 
-    private static Rgb ConvertSoft(float r, float g, float b)
+    [Fact]
+    public void NegativeInfinityAndNaN_MapToZero_InBothModes()
+    {
+        Assert.Equal(Rgb.Black, ConvertHalf(Half.NegativeInfinity, Half.NaN, Half.NegativeInfinity));
+        Assert.Equal(Rgb.Black, ConvertHalf(Half.NegativeInfinity, Half.NaN, Half.NegativeInfinity, softShoulder: true));
+
+        Assert.Equal(new Rgb(0, 255, 0), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity));
+        Assert.Equal(ConvertSoft(0f, SdrWhite, 0f), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity, softShoulder: true));
+    }
+
+    private static Rgb Convert(float r, float g, float b) => ConvertHalf((Half)r, (Half)g, (Half)b);
+
+    private static Rgb ConvertSoft(float r, float g, float b) => ConvertHalf((Half)r, (Half)g, (Half)b, softShoulder: true);
+
+    private static Rgb ConvertHalf(Half r, Half g, Half b, bool softShoulder = false)
     {
         var bgra = new byte[4];
-        ScRgb.ToBgra([(Half)r, (Half)g, (Half)b, (Half)1f], bgra, SdrWhite, softShoulder: true);
+        ScRgb.ToBgra([r, g, b, (Half)1f], bgra, SdrWhite, softShoulder);
         return new Rgb(bgra[2], bgra[1], bgra[0]);
     }
 }

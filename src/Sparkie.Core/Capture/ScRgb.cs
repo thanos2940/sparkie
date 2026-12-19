@@ -61,5 +61,5 @@ public static class ScRgb
         }
     }
 
-    private static float Positive(float v) => v > 0f ? v : 0f;
+    private static float Positive(float v) => v > 0f ? Math.Min(v, (float)Half.MaxValue) : 0f;
 }
