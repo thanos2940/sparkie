@@ -303,6 +303,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         SegmentFinder = null;
         finder.Abort();
+        finder.Dispose();
         await _main.StopTestIfDeviceAsync(finder.Device);
     }
 
@@ -804,6 +805,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         SegmentFinder?.Abort();
+        SegmentFinder?.Dispose();
         _discovery?.Cancel();
         _bleFlushTimer.Stop();
         _bleFlushTimer.Tick -= OnBleFlushTick;

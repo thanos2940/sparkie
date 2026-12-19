@@ -27,7 +27,7 @@ public enum AppPage
 }
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
-public sealed partial class MainViewModel : ObservableObject, IDisposable
+public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyncDisposable
 {
     private const string Source = "App";
     private static readonly TimeSpan ApplyDelay = TimeSpan.FromMilliseconds(80);
@@ -1329,9 +1329,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (DisposeCore() is { } calOutput)
+        {
+            _ = ObserveCalibrationDisposeAsync(calOutput.DisposeAsync().AsTask());
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (DisposeCore() is { } calOutput)
+        {
+            try
+            {
+                await calOutput.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Host.Log.Warn(Source, "Error stopping calibration output", ex);
+            }
+        }
+    }
+
+    private ILightOutput? DisposeCore()
+    {
         if (_disposed)
         {
-            return;
+            return null;
         }
 
         _disposed = true;
@@ -1348,18 +1371,30 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         Host.Lan.ListenStateChanged -= _lanListenStateChanged;
         Host.ConfigSaveResult -= _configSaveResult;
-        LayoutPage.CancelWalk();
-        LayoutPage.CancelSelectionLight();
+        LayoutPage.Dispose();
         LightsPage.Dispose();
         LogPage.Dispose();
-        if (_calibrationOutput is { } calOutput)
+        var calOutput = _calibrationOutput;
+        _calibrationOutput = null;
+        _calibrationKey = null;
+        _calibrationDevice = null;
+        _calibrationReferenceColor = null;
+        return calOutput;
+    }
+
+    private async Task ObserveCalibrationDisposeAsync(Task disposeTask)
+    {
+        try
         {
-            _calibrationOutput = null;
-            _calibrationDevice = null;
-            _calibrationReferenceColor = null;
-            _ = calOutput.DisposeAsync();
+            await disposeTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Host.Log.Warn(Source, "Error stopping calibration output", ex);
         }
     }
+
+    internal void SetCalibrationOutputForTesting(ILightOutput? output) => _calibrationOutput = output;
 
     /// <summary>Colours to draw for a light's zones, matched to segments (single-colour lights repeat one colour).</summary>
     internal static IReadOnlyList<Rgb>? ColorsForZones(IReadOnlyList<Rgb>? colors, int zoneCount)

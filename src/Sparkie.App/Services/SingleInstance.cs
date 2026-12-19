@@ -18,29 +18,37 @@ internal sealed class SingleInstance : IDisposable
 
     public static SingleInstance? TryAcquire()
     {
-        Mutex mutex;
+        Mutex? mutex = null;
         try
         {
-            mutex = new Mutex(true, MutexName, out var created);
-            if (!created)
+            try
             {
-                mutex.Dispose();
-                return null;
+                mutex = new Mutex(true, MutexName, out var created);
+                if (!created)
+                {
+                    return null;
+                }
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            // Named mutexes unavailable: run without the single-instance guard.
-            return new SingleInstance(new Mutex(), null);
-        }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // Named mutexes unavailable: run without the single-instance guard.
+                return new SingleInstance(new Mutex(), null);
+            }
 
-        EventWaitHandle? showEvent = null;
-        if (OperatingSystem.IsWindows())
-        {
-            showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-        }
+            EventWaitHandle? showEvent = null;
+            if (OperatingSystem.IsWindows())
+            {
+                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            }
 
-        return new SingleInstance(mutex, showEvent);
+            var acquired = new SingleInstance(mutex, showEvent);
+            mutex = null;
+            return acquired;
+        }
+        finally
+        {
+            mutex?.Dispose();
+        }
     }
 
     /// <summary>Asks the running instance to show its window.</summary>

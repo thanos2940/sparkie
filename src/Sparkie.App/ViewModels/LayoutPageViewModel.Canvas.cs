@@ -82,7 +82,10 @@ public sealed partial class LayoutPageViewModel
     internal void CancelSelectionLight()
     {
         _lightCancelled = true;
-        _lightCts.Cancel();
+        if (!_disposed)
+        {
+            _lightCts.Cancel();
+        }
     }
 
     private async Task PumpSelectionLightAsync()
@@ -169,8 +172,19 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        if (_lightCancelled || _disposed)
+        {
+            return;
+        }
+
+        var lightToken = _lightCts.Token;
         _selectionLightOwner = next.Device;
-        await _main.RunStaticFrameAsync(next.Device, next.Frame, _lightCts.Token, description: "Showing the selected segments in white.");
+        await _main.RunStaticFrameAsync(next.Device, next.Frame, lightToken, description: "Showing the selected segments in white.");
+        if (_lightCancelled || _disposed)
+        {
+            return;
+        }
+
         if (_main.TestingDevice == next.Device && _selectionLightOwner == next.Device)
         {
             SetLit(next.Device, false, next.Frame);

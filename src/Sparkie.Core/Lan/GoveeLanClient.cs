@@ -110,6 +110,12 @@ public sealed class GoveeLanClient : IDisposable
 
     internal bool IsSharedListenFallback => _listenBindMode == ListenBindMode.SharedFallback;
 
+    /// <summary>Optional test seam for observing or customizing created UDP sockets.</summary>
+    internal Func<Socket>? SocketFactory { get; set; }
+
+    /// <summary>Optional test seam for supplying local IPv4 interfaces during discovery scans.</summary>
+    internal Func<IEnumerable<(IPAddress Address, IPAddress? Broadcast)>>? InterfaceProvider { get; set; }
+
     public void Start()
     {
         var stateChanged = false;
@@ -230,23 +236,24 @@ public sealed class GoveeLanClient : IDisposable
     {
         Socket? listen = null;
         var mode = ListenBindMode.Unavailable;
+        Socket? exclusive = null;
         try
         {
             // Bind exclusively first so another app already holding UDP 4002 (Govee Desktop, SignalRGB,
             // OpenRGB) is detected immediately instead of silently intercepting unicast scan replies.
-            listen = CreateUdpSocket();
+            exclusive = CreateUdpSocket();
             if (OperatingSystem.IsWindows())
             {
-                listen.ExclusiveAddressUse = true;
+                exclusive.ExclusiveAddressUse = true;
             }
 
-            listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+            exclusive.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
+            listen = exclusive;
+            exclusive = null;
             mode = ListenBindMode.Exclusive;
         }
         catch (SocketException ex)
         {
-            listen?.Dispose();
-            listen = null;
             _portContested = true;
             _listenWarning = $"UDP port {_options.ListenPort} is already in use by another app (such as Govee Desktop, SignalRGB, or OpenRGB). " +
                 "Wi-Fi discovery replies may be intercepted by that app; close it for reliable Wi-Fi discovery, or add lights by IP.";
@@ -254,6 +261,10 @@ public sealed class GoveeLanClient : IDisposable
             {
                 _log.Warn(Source, _listenWarning, ex);
             }
+        }
+        finally
+        {
+            exclusive?.Dispose();
         }
 
         if (listen is null)
@@ -268,6 +279,7 @@ public sealed class GoveeLanClient : IDisposable
                 shared.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 shared.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
                 listen = shared;
+                shared = null;
                 mode = ListenBindMode.SharedFallback;
             }
             catch (SocketException ex)
@@ -277,6 +289,10 @@ public sealed class GoveeLanClient : IDisposable
                 {
                     _log.Debug(Source, $"Shared fallback bind on UDP {_options.ListenPort} also failed: {ex.SocketErrorCode}");
                 }
+            }
+            finally
+            {
+                shared?.Dispose();
             }
         }
 
@@ -350,7 +366,7 @@ public sealed class GoveeLanClient : IDisposable
         Interlocked.Increment(ref _scanCount);
         var scan = GoveeLan.Scan();
         var interfaces = (_options.UseMulticast || _options.UseBroadcast)
-            ? LocalInterfaces().ToArray()
+            ? (InterfaceProvider is { } provider ? provider() : LocalInterfaces()).ToArray()
             : [];
 
         var targets = _extraScanTargets.Concat(directTargets ?? []).Distinct().ToArray();
@@ -397,10 +413,9 @@ public sealed class GoveeLanClient : IDisposable
                 continue;
             }
 
-            Socket socket;
+            using var socket = CreateUdpSocket();
             try
             {
-                socket = CreateUdpSocket();
                 socket.Bind(new IPEndPoint(address, 0));
             }
             catch (SocketException ex)
@@ -409,28 +424,25 @@ public sealed class GoveeLanClient : IDisposable
                 continue;
             }
 
-            using (socket)
+            // Each way is tried on its own: an adapter that refuses one may still carry the others.
+            if (_options.UseMulticast && !sentMulticastFromListen)
             {
-                // Each way is tried on its own: an adapter that refuses one may still carry the others.
-                if (_options.UseMulticast && !sentMulticastFromListen)
+                TrySendScan(socket, address, GoveeLan.MulticastGroup, scan, s =>
                 {
-                    TrySendScan(socket, address, GoveeLan.MulticastGroup, scan, s =>
-                    {
-                        s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, address.GetAddressBytes());
-                        s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 2);
-                    });
+                    s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, address.GetAddressBytes());
+                    s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 2);
+                });
+            }
+
+            if (_options.UseBroadcast)
+            {
+                if (broadcast is not null && !sentSubnetFromListen)
+                {
+                    TrySendScan(socket, address, broadcast, scan, s => s.EnableBroadcast = true);
                 }
 
-                if (_options.UseBroadcast)
-                {
-                    if (broadcast is not null && !sentSubnetFromListen)
-                    {
-                        TrySendScan(socket, address, broadcast, scan, s => s.EnableBroadcast = true);
-                    }
-
-                    // Limited broadcast (255.255.255.255) needs an interface-bound socket so every adapter transmits it.
-                    TrySendScan(socket, address, IPAddress.Broadcast, scan, s => s.EnableBroadcast = true);
-                }
+                // Limited broadcast (255.255.255.255) needs an interface-bound socket so every adapter transmits it.
+                TrySendScan(socket, address, IPAddress.Broadcast, scan, s => s.EnableBroadcast = true);
             }
         }
 
@@ -818,8 +830,13 @@ public sealed class GoveeLanClient : IDisposable
         }
     }
 
-    private static Socket CreateUdpSocket()
+    private Socket CreateUdpSocket()
     {
+        if (SocketFactory is { } factory)
+        {
+            return factory();
+        }
+
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         if (OperatingSystem.IsWindows())
         {

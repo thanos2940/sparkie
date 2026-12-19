@@ -116,20 +116,22 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             var elapsedMs = (int)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
             var remainingMs = Math.Max(0, budgetMs - elapsedMs);
             var result = _duplication.AcquireNextFrame((uint)remainingMs, out var info, out var resource);
-            if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
-            {
-                return null;
-            }
-
-            if (result.Code == Vortice.DXGI.ResultCode.AccessLost.Code)
-            {
-                resource?.Dispose();
-                throw new IOException("Desktop capture was interrupted (display mode change, UAC prompt or fullscreen switch).");
-            }
-
-            result.CheckError();
+            var acquired = false;
             try
             {
+                if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
+                {
+                    return null;
+                }
+
+                if (result.Code == Vortice.DXGI.ResultCode.AccessLost.Code)
+                {
+                    throw new IOException("Desktop capture was interrupted (display mode change, UAC prompt or fullscreen switch).");
+                }
+
+                result.CheckError();
+                acquired = true;
+
                 // LastPresentTime == 0 means only the mouse moved; the desktop image is unchanged.
                 if (info.LastPresentTime == 0 && _hasFrame)
                 {
@@ -155,7 +157,10 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             finally
             {
                 resource?.Dispose();
-                _duplication.ReleaseFrame();
+                if (acquired)
+                {
+                    _duplication.ReleaseFrame();
+                }
             }
         }
 
@@ -387,19 +392,45 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private static (IDXGIAdapter1 Adapter, IDXGIOutput Output) FindOutput(string deviceName)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-        for (uint a = 0; factory.EnumAdapters1(a, out var adapter).Success; a++)
+        for (uint a = 0; ; a++)
         {
-            for (uint o = 0; adapter.EnumOutputs(o, out var output).Success; o++)
+            IDXGIAdapter1? adapter = null;
+            try
             {
-                if (string.Equals(output.Description.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
+                if (factory.EnumAdapters1(a, out adapter).Failure)
                 {
-                    return (adapter, output);
+                    break;
                 }
 
-                output.Dispose();
-            }
+                for (uint o = 0; ; o++)
+                {
+                    IDXGIOutput? output = null;
+                    try
+                    {
+                        if (adapter.EnumOutputs(o, out output).Failure)
+                        {
+                            break;
+                        }
 
-            adapter.Dispose();
+                        if (string.Equals(output.Description.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var foundAdapter = adapter;
+                            var foundOutput = output;
+                            adapter = null;
+                            output = null;
+                            return (foundAdapter, foundOutput);
+                        }
+                    }
+                    finally
+                    {
+                        output?.Dispose();
+                    }
+                }
+            }
+            finally
+            {
+                adapter?.Dispose();
+            }
         }
 
         throw new InvalidOperationException($"No DXGI output found for {deviceName}.");
