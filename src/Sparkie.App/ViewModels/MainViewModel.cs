@@ -364,6 +364,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ? "How bright the ambient lighting is"
         : "How bright the synced colours are";
 
+    /// <summary>The active lighting mode (Live sync, Solid colour, or Scenes).</summary>
+    public LightingMode LightingMode => Host.Config.Lighting.Mode;
+
     /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
     public string SyncHeadline
     {
@@ -1877,6 +1880,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             SyncHeadline = OffHeadline;
             TrayHeadline = TrayOffHeadline;
+            OnPropertyChanged(nameof(LightingMode));
             AmbientPage?.NotifyState();
             return;
         }
@@ -1912,6 +1916,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         TrayHeadline = lighting.Mode == LightingMode.ScreenSync
             ? "On · " + SyncHeadline
             : SyncHeadline.StartsWith("Ambient · ", StringComparison.Ordinal) ? SyncHeadline : "Ambient · " + SyncHeadline;
+        OnPropertyChanged(nameof(LightingMode));
         AmbientPage?.NotifyState();
     }
 

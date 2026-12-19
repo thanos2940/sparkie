@@ -1,23 +1,127 @@
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.App.ViewModels;
 
-/// <summary>The quick controls that open from the tray icon: sync on/off, Part/All, brightness, each light's switch and a
+/// <summary>The quick controls that open from the tray icon: mode-preserving power, lighting mode switcher,
+/// contextual controls (Part/All, swatches, or scenes), mode-aware brightness, each light's switch and a
 /// downloaded update. Opening the main window and quitting are handed back to the app, which owns the window and the
 /// full clean-up.</summary>
-public sealed partial class TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit) : ObservableObject
+public sealed partial class TrayFlyoutViewModel : ObservableObject
 {
-    public MainViewModel Main { get; } = main;
+    private readonly Action _openWindow;
+    private readonly Action _quit;
+
+    public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
+    {
+        Main = main;
+        _openWindow = openWindow;
+        _quit = quit;
+
+        QuickSwatches = BuildQuickSwatches(main.AmbientPage);
+        QuickScenes = [.. main.AmbientPage.Scenes.Take(4)];
+
+        Main.PropertyChanged += OnMainPropertyChanged;
+        Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
+        Main.AmbientPage.PropertyChanged += OnAmbientPropertyChanged;
+    }
+
+    public MainViewModel Main { get; }
+
+    /// <summary>Curated quick white and colour swatches shown in Solid mode.</summary>
+    public IReadOnlyList<LightingSwatchItemViewModel> QuickSwatches { get; }
+
+    /// <summary>Compact scene presets shown in Scenes mode.</summary>
+    public IReadOnlyList<LightingSceneItemViewModel> QuickScenes { get; }
 
     /// <summary>Raised before the flyout hands off to the app, so the window can hide itself first.</summary>
     public event Action? CloseRequested;
+
+    public bool IsScreenSyncMode
+    {
+        get => Main.Host.Config.Lighting.Mode == LightingMode.ScreenSync;
+        set
+        {
+            if (value)
+            {
+                SetLightingMode(LightingMode.ScreenSync);
+            }
+        }
+    }
+
+    public bool IsSolidColorMode
+    {
+        get => Main.Host.Config.Lighting.Mode == LightingMode.SolidColor;
+        set
+        {
+            if (value)
+            {
+                SetLightingMode(LightingMode.SolidColor);
+            }
+        }
+    }
+
+    public bool IsSceneMode
+    {
+        get => Main.Host.Config.Lighting.Mode == LightingMode.Scene;
+        set
+        {
+            if (value)
+            {
+                SetLightingMode(LightingMode.Scene);
+            }
+        }
+    }
+
+    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Lights on/off" in ambient modes.</summary>
+    public string PowerButtonText => IsScreenSyncMode
+        ? (Main.IsSyncing ? "Sync on" : "Sync off")
+        : (Main.IsSyncing ? "Lights on" : "Lights off");
+
+    public string PowerButtonToolTip => IsScreenSyncMode
+        ? "Turn screen sync on or off. When it is off your lights go back to normal."
+        : "Turn ambient lighting on or off. When it is off your lights go back to normal.";
+
+    /// <summary>Mode-aware brightness: edits ColorSettings.Brightness in ScreenSync and LightingSettings.Brightness in ambient modes.</summary>
+    public double BrightnessPercent
+    {
+        get => IsScreenSyncMode ? Main.SettingsPage.BrightnessPercent : Main.AmbientPage.BrightnessPercent;
+        set
+        {
+            if (IsScreenSyncMode)
+            {
+                Main.SettingsPage.BrightnessPercent = value;
+            }
+            else
+            {
+                Main.AmbientPage.BrightnessPercent = value;
+            }
+        }
+    }
+
+    public string BrightnessToolTip => IsScreenSyncMode
+        ? "How bright the synced colours are"
+        : "How bright the ambient lighting is";
+
+    /// <summary>Turns lighting off or back on while preserving the current <see cref="LightingMode"/>.</summary>
+    [RelayCommand]
+    private Task TogglePowerAsync()
+    {
+        if (Main.IsSyncing)
+        {
+            return Main.StopSyncAsync();
+        }
+
+        return Main.StartSyncAsync();
+    }
 
     [RelayCommand]
     private void OpenSparkie()
     {
         CloseRequested?.Invoke();
-        openWindow();
+        _openWindow();
     }
 
     /// <summary>Installs the downloaded update: Sparkie closes and opens again as the new version.</summary>
@@ -32,6 +136,82 @@ public sealed partial class TrayFlyoutViewModel(MainViewModel main, Action openW
     private void Quit()
     {
         CloseRequested?.Invoke();
-        quit();
+        _quit();
+    }
+
+    private void SetLightingMode(LightingMode mode)
+    {
+        if (Main.Host.Config.Lighting.Mode == mode)
+        {
+            return;
+        }
+
+        Main.Host.Config.Lighting.Mode = mode;
+        Main.ConfigChanged();
+        if (Main.IsSyncing)
+        {
+            Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
+        }
+
+        Main.RefreshLightingStatus();
+        NotifyModeState();
+    }
+
+    private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.IsSyncing) or nameof(MainViewModel.LightingMode))
+        {
+            NotifyModeState();
+        }
+    }
+
+    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent) && IsScreenSyncMode)
+        {
+            OnPropertyChanged(nameof(BrightnessPercent));
+        }
+    }
+
+    private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent) && !IsScreenSyncMode)
+        {
+            OnPropertyChanged(nameof(BrightnessPercent));
+        }
+    }
+
+    private void NotifyModeState()
+    {
+        OnPropertyChanged(nameof(IsScreenSyncMode));
+        OnPropertyChanged(nameof(IsSolidColorMode));
+        OnPropertyChanged(nameof(IsSceneMode));
+        OnPropertyChanged(nameof(PowerButtonText));
+        OnPropertyChanged(nameof(PowerButtonToolTip));
+        OnPropertyChanged(nameof(BrightnessPercent));
+        OnPropertyChanged(nameof(BrightnessToolTip));
+    }
+
+    private static IReadOnlyList<LightingSwatchItemViewModel> BuildQuickSwatches(AmbientPageViewModel ambient)
+    {
+        var result = new List<LightingSwatchItemViewModel>(8);
+        AddIfPresent(ambient.WhiteSwatches, "Warm White");
+        AddIfPresent(ambient.WhiteSwatches, "Soft White");
+        AddIfPresent(ambient.WhiteSwatches, "Daylight");
+        AddIfPresent(ambient.ColorSwatches, "Coral");
+        AddIfPresent(ambient.ColorSwatches, "Amber");
+        AddIfPresent(ambient.ColorSwatches, "Emerald");
+        AddIfPresent(ambient.ColorSwatches, "Ocean");
+        AddIfPresent(ambient.ColorSwatches, "Violet");
+        return result;
+
+        void AddIfPresent(IEnumerable<LightingSwatchItemViewModel> source, string name)
+        {
+            var match = source.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+            {
+                result.Add(match);
+            }
+        }
     }
 }

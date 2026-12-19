@@ -186,7 +186,7 @@
                                Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" />
               <Border Background="#E60E1015" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
                       CornerRadius="10" Padding="16,10" HorizontalAlignment="Center" VerticalAlignment="Center"
-                      IsVisible="{Binding !Main.IsScreenSyncActive}">
+                      IsVisible="{Binding !Main.IsSyncing}">
                 <StackPanel Spacing="2">
                   <TextBlock Text="{Binding Main.SyncPreviewOverlayTitle}" FontWeight="SemiBold" HorizontalAlignment="Center" />
                   <TextBlock Classes="caption" Text="{Binding Main.SyncPreviewOverlayCaption}" HorizontalAlignment="Center" TextAlignment="Center" />
