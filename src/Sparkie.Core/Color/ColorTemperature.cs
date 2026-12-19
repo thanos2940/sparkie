@@ -43,18 +43,6 @@ public static class ColorTemperature
         return Vector3.Clamp(normalized / max, Vector3.Zero, Vector3.One);
     }
 
-    /// <summary>
-    /// Returns linear-light white-balance gains in (0, 1] for the given colour temperature.
-    /// </summary>
-    public static Vector3 ToLinearGains(int kelvin)
-    {
-        var rgb = ToRgbGains(kelvin);
-        return new Vector3(
-            (float)Srgb.ToLinearUnit(rgb.X),
-            (float)Srgb.ToLinearUnit(rgb.Y),
-            (float)Srgb.ToLinearUnit(rgb.Z));
-    }
-
     private static Vector3 RawTannerHelland(int kelvin)
     {
         var temp = kelvin / 100.0;

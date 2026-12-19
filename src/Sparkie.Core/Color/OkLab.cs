@@ -10,9 +10,6 @@ namespace Sparkie.Core.Color;
 /// </summary>
 public static class OkLab
 {
-    /// <summary>A just noticeable difference in OKLab units.</summary>
-    public const float JustNoticeable = 0.02f;
-
     /// <summary>OKLab (L, a, b) for an sRGB-encoded colour with channels in 0..1.</summary>
     public static Vector3 FromSrgb(Vector3 srgb) => FromLinear(new Vector3(
         (float)Srgb.ToLinearUnit(Math.Clamp(srgb.X, 0f, 1f)),

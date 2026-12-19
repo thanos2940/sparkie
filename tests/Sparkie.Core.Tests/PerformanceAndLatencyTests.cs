@@ -319,7 +319,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         Assert.InRange(ptRealDatagrams, 1, 2);
 
         var frames = light.PtRealFrames.ToArray();
-        Assert.All(frames, f => Assert.True(GoveeBle.IsValidFrame(f)));
+        Assert.All(frames, f => Assert.True(CoreTestHelpers.IsValidFrame(f)));
         output.WriteLine($"15-segment PtRealSegments settled in {ptRealDatagrams} UDP datagram(s) ({frames.Length} BLE frames).");
     }
 
@@ -407,8 +407,12 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         Span<byte> packed = stackalloc byte[2 * GoveeBle.FrameLength];
         f1.CopyTo(packed);
         f2.CopyTo(packed[GoveeBle.FrameLength..]);
+        var expectedPtRealJson =
+            """{"msg":{"cmd":"ptReal","data":{"command":[""" +
+            $"\"{Convert.ToBase64String(f1)}\",\"{Convert.ToBase64String(f2)}\"" +
+            """]}}}""";
         Assert.Equal(
-            Encoding.UTF8.GetString(GoveeLan.PtReal([f1, f2])),
+            expectedPtRealJson,
             Encoding.UTF8.GetString(GoveeLan.PtRealPacked(packed)));
 
         // Zero-alloc check for Span writers after JIT warmup

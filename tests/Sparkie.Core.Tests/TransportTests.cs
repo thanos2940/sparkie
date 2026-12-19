@@ -128,7 +128,7 @@ public sealed class LanTransportTests : IDisposable
         Rgb[] colors = [new(255, 0, 0), new(255, 0, 0), new(0, 0, 255), new(0, 0, 255)];
         Assert.True(await PumpUntil(output, colors, () => _light.PtRealFrames.Count >= 2));
         var frames = _light.PtRealFrames.ToArray();
-        Assert.All(frames, f => Assert.True(GoveeBle.IsValidFrame(f)));
+        Assert.All(frames, f => Assert.True(CoreTestHelpers.IsValidFrame(f)));
 
         // The first command paints every segment; with the second, the light shows each segment's colour.
         Assert.Equal(0b1111u, BinaryPrimitives.ReadUInt32LittleEndian(frames[0].AsSpan(12, 4)));

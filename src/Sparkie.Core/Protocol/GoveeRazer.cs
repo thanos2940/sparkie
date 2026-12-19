@@ -12,7 +12,6 @@ public static class GoveeRazer
 {
     public const byte Header = 0xBB;
     public const byte CmdFrame = 0xB0;
-    public const byte CmdMode = 0xB1;
     public const byte CmdStatus = 0xB2;
 
     /// <summary>Most colours one frame can carry (the count field is a single byte).</summary>
