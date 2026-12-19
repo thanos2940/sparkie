@@ -186,10 +186,11 @@ public sealed class LightsPageTests
         moreSliders.IsExpanded = true;
         UiHarness.Pump();
         var expandedTexts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Warmth", "Brightness", "Relative brightness", "Gamma", "Red", "Green", "Blue" })
+        foreach (var expected in new[] { "Warmth", "Brightness", "Gamma", "Red", "Green", "Blue" })
         {
             Assert.Contains(expected, expandedTexts);
         }
+        Assert.DoesNotContain("Relative brightness", expandedTexts);
 
         foreach (var drifted in new[] { "Colour warmth", "Red gain", "Green gain", "Blue gain" })
         {

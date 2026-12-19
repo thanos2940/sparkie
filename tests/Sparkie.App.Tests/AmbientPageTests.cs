@@ -136,8 +136,8 @@ public sealed class AmbientPageTests
         Assert.Contains("off", preview.Classes);
 
         var texts = ui.VisibleTexts().ToList();
-        Assert.Contains("Ambient lighting is running (Ocean at 85%)", texts);
-        Assert.Contains("Switch to sync", texts);
+        Assert.Contains("Ambient · 3 lights showing #2AA8F8", texts);
+        Assert.Contains("Sync off", texts);
         Assert.Contains("Ambient lighting is active", texts);
         Assert.Contains("Your lights are showing a solid colour. Switch to live sync to follow your screen.", texts);
         Assert.Contains("Switch to live sync", texts);

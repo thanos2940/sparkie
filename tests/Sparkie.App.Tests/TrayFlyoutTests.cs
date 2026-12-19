@@ -353,7 +353,7 @@ public sealed class TrayFlyoutTests
             sunset.SelectCommand.Execute(null);
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "sunset"
-                    && ui.Main.TrayHeadline == "On · 3 lights playing Sunset", Timeout),
+                    && ui.Main.TrayHeadline == "Ambient · 3 lights playing Sunset", Timeout),
                 $"Tray status: {ui.Main.TrayHeadline}");
             slider.Value = 62;
             UiHarness.Pump();

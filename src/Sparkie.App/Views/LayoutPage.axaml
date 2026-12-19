@@ -624,7 +624,7 @@
                       <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                           <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
-                          <Button Padding="9,4" Content="None" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
+                          <Button Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
                           <Button Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
                         </StackPanel>
                         <TextBox Grid.Column="1" Margin="10,0,6,0" Classes="segmentRange" Text="{Binding SegmentRangeText}"
