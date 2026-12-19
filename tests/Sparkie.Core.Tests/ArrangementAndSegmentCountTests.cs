@@ -1111,6 +1111,102 @@ public class ArrangementAndSegmentCountTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task Sync_engine_handles_grouped_high_segment_device_under_capped_channel_mode()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var light = new FakeGoveeLanDevice(replyPort, "H6022");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+
+        // H6022 has 128 segments, while PtRealSegments caps active channels to GoveeBle.MaxMaskSegments (32).
+        // Segments 0..15 sample the left (red) half and 16..31 sample the right (blue) half.
+        var device = new DeviceConfig
+        {
+            Id = "lamp",
+            Name = "Table Lamp 2",
+            Sku = "H6022",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 128,
+            LanMode = LanStreamMode.PtRealSegments,
+            Runs = [new SegmentRun { Start = 0, Count = GoveeBle.MaxMaskSegments, Edge = EdgePreset.FullScreen }],
+            Groups =
+            [
+                new SegmentGroup { Members = [0, 31] },
+                new SegmentGroup { Members = [2, 29, 64] },
+                new SegmentGroup { Start = 40, Count = 8 },
+            ],
+        };
+        Assert.Equal(GoveeBle.MaxMaskSegments, device.EffectiveSegmentCount);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SpatialBlend = 0 };
+        config.Devices.Add(device);
+
+        using var log = new MemoryLog();
+        await using var engine = new SyncEngine(new SplitScreen(), new LightOutputFactory(client, null, log), log);
+        var groupedSnapshot = new TaskCompletionSource<IReadOnlyList<Rgb>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var aboveCapOnlySnapshot = new TaskCompletionSource<IReadOnlyList<Rgb>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitingForAboveCapOnly = false;
+        engine.SnapshotReady += snapshot =>
+        {
+            if (snapshot.Devices.Count == 1 && snapshot.Devices[0].Colors.Count == GoveeBle.MaxMaskSegments)
+            {
+                var colors = snapshot.Devices[0].Colors;
+                if (!waitingForAboveCapOnly && colors[0].R > 40 && colors[0].B > 40 && colors[0] == colors[31])
+                {
+                    groupedSnapshot.TrySetResult(colors);
+                }
+                else if (waitingForAboveCapOnly && colors[0].R > 200 && colors[0].B < 40 && colors[31].B > 200 && colors[31].R < 40)
+                {
+                    aboveCapOnlySnapshot.TrySetResult(colors);
+                }
+            }
+        };
+
+        engine.Start(config);
+
+        var colors = await groupedSnapshot.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(GoveeBle.MaxMaskSegments, colors.Count);
+        Assert.Equal(colors[0], colors[31]);
+        Assert.True(colors[0].R > 40 && colors[0].B > 40, $"Expected mixed red+blue for group [0, 31], got {colors[0]}.");
+        Assert.Equal(colors[2], colors[29]);
+        Assert.True(colors[2].R > 40 && colors[2].B > 40, $"Expected mixed red+blue for clipped group [2, 29, 64], got {colors[2]}.");
+        Assert.True(colors[1].R > 200 && colors[1].B < 40, $"Expected ungrouped left segment 1 to stay red, got {colors[1]}.");
+        Assert.True(colors[30].B > 200 && colors[30].R < 40, $"Expected ungrouped right segment 30 to stay blue, got {colors[30]}.");
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (light.PtRealFrames.IsEmpty && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotEmpty(light.PtRealFrames);
+        Assert.All(light.PtRealFrames.ToArray(), f => Assert.True(GoveeBle.IsValidFrame(f)));
+
+        // When all configured groups lie above the effective channel cap, Leaders becomes null and sync keeps updating cleanly.
+        var aboveCapConfig = config.Clone();
+        aboveCapConfig.Devices[0].Groups = [new SegmentGroup { Start = 40, Count = 8 }];
+        waitingForAboveCapOnly = true;
+        engine.UpdateConfig(aboveCapConfig);
+
+        var ungrouped = await aboveCapOnlySnapshot.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(ungrouped[0].R > 200 && ungrouped[0].B < 40);
+        Assert.True(ungrouped[31].B > 200 && ungrouped[31].R < 40);
+
+        await engine.StopAsync();
+        Assert.DoesNotContain(log.Snapshot(), e => e.Level == LogLevel.Error);
+    }
+
     private static RectN Round(RectN r) => new(Math.Round(r.X, 6), Math.Round(r.Y, 6), Math.Round(r.W, 6), Math.Round(r.H, 6));
 
     private static void AssertInside(RectN b)

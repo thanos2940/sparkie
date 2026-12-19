@@ -826,17 +826,22 @@ public sealed class SyncEngine : IAsyncDisposable
                 if (config.Leaders is { } leaders && channels > 1)
                 {
                     // Grouped segments act as one: each takes the average light of all of its group's areas together.
-                    Span<int> counts = leaders.Length <= 64 ? stackalloc int[leaders.Length] : new int[leaders.Length];
-                    for (var i = 0; i < leaders.Length; i++)
+                    var limit = Math.Min(leaders.Length, _zoneLinear.Length);
+                    Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
+                    for (var i = 0; i < limit; i++)
                     {
-                        counts[leaders[i]]++;
-                        if (leaders[i] != i)
+                        var leader = leaders[i];
+                        if ((uint)leader < (uint)limit)
                         {
-                            _zoneLinear[leaders[i]] += _zoneLinear[i];
+                            counts[leader]++;
+                            if (leader != i)
+                            {
+                                _zoneLinear[leader] += _zoneLinear[i];
+                            }
                         }
                     }
 
-                    for (var i = 0; i < leaders.Length; i++)
+                    for (var i = 0; i < limit; i++)
                     {
                         if (leaders[i] == i && counts[i] > 1)
                         {
@@ -844,11 +849,12 @@ public sealed class SyncEngine : IAsyncDisposable
                         }
                     }
 
-                    for (var i = 0; i < leaders.Length; i++)
+                    for (var i = 0; i < limit; i++)
                     {
-                        if (leaders[i] != i)
+                        var leader = leaders[i];
+                        if (leader != i && (uint)leader < (uint)limit)
                         {
-                            _zoneLinear[i] = _zoneLinear[leaders[i]];
+                            _zoneLinear[i] = _zoneLinear[leader];
                         }
                     }
                 }
@@ -1008,7 +1014,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var spatialBlend = color?.SpatialBlend ?? 0.25f;
                 var overlap = spatialBlend * 0.35;
                 var zones = ResolveVisualZones(device, overlap, edgeInset);
-                var leaders = SegmentGroups.Leaders(device.SegmentCount, device.Groups);
+                var leaders = SegmentGroups.Leaders(zones.Length, device.Groups);
                 var layout = DeviceGeometryBuilder.Build(device);
                 var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
                 var isIdentity = true;
