@@ -80,6 +80,9 @@ public sealed class GoveeLanClient : IDisposable
     /// <summary>Every parsed message that isn't a scan reply: source address, command, data.</summary>
     public event Action<IPAddress, string, JsonElement>? MessageReceived;
 
+    /// <summary>Raised when <see cref="IsListenPortContested"/> or <see cref="ListenWarning"/> changes.</summary>
+    public event Action? ListenStateChanged;
+
     public IReadOnlyCollection<LanDeviceInfo> KnownDevices => _devices.Values.ToArray();
 
     /// <summary>False if UDP port 4002 couldn't be opened exclusively (another app holds it); discovery may miss replies.</summary>
@@ -109,6 +112,7 @@ public sealed class GoveeLanClient : IDisposable
 
     public void Start()
     {
+        var stateChanged = false;
         lock (_startGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -123,26 +127,48 @@ public sealed class GoveeLanClient : IDisposable
             _command.Bind(new IPEndPoint(IPAddress.Any, 0));
             _ = ReceiveLoopAsync(_command, _cts.Token);
 
+            var prevContested = _portContested;
+            var prevWarning = _listenWarning;
             if (TryBindListenLocked(logContention: true) != ListenBindMode.Exclusive)
             {
-                // Another app holds the reply port. Keep trying: once it closes, replies reach Sparkie again
-                // without a restart.
-                _listenRetry = new Timer(_ => RetryListen(), null, _options.ListenRetryInterval, _options.ListenRetryInterval);
+                // Another app holds the reply port (either exclusively or via ReuseAddress). Keep trying:
+                // once it closes, Sparkie upgrades to exclusive ownership without a restart.
+                EnsureListenRetryLocked();
             }
+
+            stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
+        }
+
+        if (stateChanged)
+        {
+            ListenStateChanged?.Invoke();
         }
     }
 
-    /// <summary>Tries again for exclusive ownership of the reply port (timer callback while another app holds it).</summary>
-    private void RetryListen()
+    /// <summary>
+    /// Tries again for exclusive ownership of the reply port (called by the retry timer or on demand from the UI).
+    /// Returns true when the listen port is held exclusively without contention.
+    /// </summary>
+    public bool RetryListen()
     {
+        var stateChanged = false;
+        var healthy = false;
         lock (_startGate)
         {
-            if (_disposed || _listenBindMode == ListenBindMode.Exclusive)
+            if (_disposed || !_started)
             {
-                return;
+                return false;
             }
 
+            if (_listenBindMode == ListenBindMode.Exclusive)
+            {
+                return true;
+            }
+
+            var prevContested = _portContested;
+            var prevWarning = _listenWarning;
             var previousMode = _listenBindMode;
+
             if (_listen is not null)
             {
                 // Release the shared fallback socket under synchronized locks before probing for an exclusive bind.
@@ -162,14 +188,33 @@ public sealed class GoveeLanClient : IDisposable
                 _listenWarning = null;
                 _portContested = false;
                 _log.Info(Source, $"UDP port {_options.ListenPort} is free again: Sparkie hears Wi-Fi lights' replies now.");
+                healthy = true;
             }
-            else if (mode != previousMode)
+            else
             {
-                _log.Debug(Source, mode == ListenBindMode.SharedFallback
-                    ? $"UDP port {_options.ListenPort} is still shared with another app; listening on shared fallback."
-                    : $"UDP port {_options.ListenPort} is unavailable; will keep retrying.");
+                EnsureListenRetryLocked();
+                if (mode != previousMode)
+                {
+                    _log.Debug(Source, mode == ListenBindMode.SharedFallback
+                        ? $"UDP port {_options.ListenPort} is still shared with another app; listening on shared fallback."
+                        : $"UDP port {_options.ListenPort} is unavailable; will keep retrying.");
+                }
             }
+
+            stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
         }
+
+        if (stateChanged)
+        {
+            ListenStateChanged?.Invoke();
+        }
+
+        return healthy;
+    }
+
+    private void EnsureListenRetryLocked()
+    {
+        _listenRetry ??= new Timer(_ => RetryListen(), null, _options.ListenRetryInterval, _options.ListenRetryInterval);
     }
 
     /// <summary>
@@ -192,6 +237,8 @@ public sealed class GoveeLanClient : IDisposable
 
             listen.Bind(new IPEndPoint(IPAddress.Any, _options.ListenPort));
             mode = ListenBindMode.Exclusive;
+            _portContested = false;
+            _listenWarning = null;
         }
         catch (SocketException ex)
         {

@@ -34,6 +34,7 @@ public sealed class AppHost : IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly HttpClient _updateHttp;
+    private readonly object _saveGate = new();
 
     private AppHost(AppHostOptions options)
     {
@@ -120,16 +121,45 @@ public sealed class AppHost : IAsyncDisposable
             .OfType<IPAddress>()
             .ToArray();
 
-    public void SaveConfig()
+    /// <summary>Error from the most recent <see cref="SaveConfig()"/> attempt, or null if the last save succeeded.</summary>
+    public string? LastConfigSaveError
     {
-        try
+        get => Volatile.Read(ref _lastConfigSaveError);
+        private set => Volatile.Write(ref _lastConfigSaveError, value);
+    }
+
+    private string? _lastConfigSaveError;
+
+    /// <summary>Raised after every <see cref="SaveConfig()"/> attempt: null on success, or the error message on failure.</summary>
+    public event Action<string?>? ConfigSaveResult;
+
+    public bool SaveConfig() => SaveConfig(out _);
+
+    public bool SaveConfig(out string? error) => SaveConfigSnapshot(Config, out error);
+
+    internal bool SaveConfigSnapshot(AppConfig snapshot, out string? error)
+    {
+        bool succeeded;
+        lock (_saveGate)
         {
-            ConfigStore.Save(Config, ConfigPath);
+            try
+            {
+                ConfigStore.Save(snapshot, ConfigPath);
+                error = null;
+                succeeded = true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Error("Config", $"Couldn't save settings to {ConfigPath}", ex);
+                error = $"Couldn't save settings to {ConfigPath}: {ex.Message}";
+                succeeded = false;
+            }
+
+            LastConfigSaveError = error;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Error("Config", $"Couldn't save settings to {ConfigPath}", ex);
-        }
+
+        ConfigSaveResult?.Invoke(error);
+        return succeeded;
     }
 
     public async ValueTask DisposeAsync()

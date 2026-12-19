@@ -41,6 +41,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private const string OffHeadline = "Off — your lights are back to normal";
     private const string TrayOffHeadline = "Off · your lights are back to normal";
 
+    /// <summary>Minimum interval between UI exception banner updates so repeated errors don't flood the banner.</summary>
+    internal static readonly TimeSpan UiExceptionCooldown = TimeSpan.FromSeconds(5);
+
+    private enum NoticeKind
+    {
+        None,
+        ConfigSave,
+        UiException,
+        LanListen,
+        ConfigLoad,
+        General,
+    }
+
     private readonly DispatcherTimer _applyTimer;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _testStatusTimer;
@@ -48,17 +61,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly SemaphoreSlim _testGate = new(1, 1);
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
+    private readonly Action _lanListenStateChanged;
+    private readonly Action<string?> _configSaveResult;
     private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
     private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
+    private long _lastUiExceptionTimestamp = long.MinValue;
     private AppPage _currentPage;
     private bool _isSyncing;
     private bool _isBusy;
     private bool _stopPending;
     private bool _disposed;
     private string? _notice;
+    private NoticeKind _activeNoticeKind;
+    private string? _configLoadWarning;
+    private bool _configLoadDismissed;
+    private string? _configSaveWarning;
+    private bool _configSaveDismissed;
+    private string? _lanWarning;
+    private bool _lanWarningDismissed;
+    private string? _uiExceptionWarning;
+    private bool _uiExceptionDismissed;
+    private string? _generalNotice;
+    private bool _isRetryingNotice;
     private IReadOnlyList<string> _captureFacts = [];
     private IReadOnlyList<string> _detailFacts = [];
     private string _rateText = string.Empty;
@@ -124,9 +151,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 OnLanDeviceSeen(info);
             }
         });
+        _lanListenStateChanged = () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                OnLanListenStateChanged();
+            }
+        });
+        _configSaveResult = _ =>
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                if (!_disposed)
+                {
+                    ApplyConfigSaveResult(Host.LastConfigSaveError);
+                }
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_disposed)
+                    {
+                        ApplyConfigSaveResult(Host.LastConfigSaveError);
+                    }
+                });
+            }
+        };
         host.Engine.SnapshotReady += OnSnapshot;
         host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
-        Notice = host.ConfigProblem ?? host.LanProblem;
+        host.Lan.ListenStateChanged += _lanListenStateChanged;
+        host.ConfigSaveResult += _configSaveResult;
+        _configLoadWarning = host.ConfigProblem;
+        _lanWarning = host.LanProblem ?? host.Lan.ListenWarning;
+        RefreshNotice();
         CurrentPage = Devices.Count == 0 ? AppPage.Lights : AppPage.Sync;
         RebuildLayers();
         UpdatePreviewDemand();
@@ -250,20 +308,87 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _trayHeadline, value);
     }
 
-    /// <summary>A message worth showing at the top of the window (setup problems, sync errors).</summary>
+    /// <summary>Highest-priority active warning or notice shown at the top of the window.</summary>
     public string? Notice
     {
         get => _notice;
         set
         {
-            if (SetProperty(ref _notice, value))
-            {
-                OnPropertyChanged(nameof(HasNotice));
-            }
+            _generalNotice = value;
+            RefreshNotice();
         }
     }
 
     public bool HasNotice => !string.IsNullOrEmpty(Notice);
+
+    /// <summary>True when the active warning supports a direct Retry action (config save failure or contested UDP 4002).</summary>
+    public bool CanRetryNotice => _activeNoticeKind switch
+    {
+        NoticeKind.ConfigSave => true,
+        NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
+        _ => false,
+    };
+
+    /// <summary>Label for the banner's retry button.</summary>
+    public string NoticeRetryText => _activeNoticeKind == NoticeKind.LanListen ? "Retry now" : "Retry";
+
+    /// <summary>True while a banner retry action is running in the background.</summary>
+    public bool IsRetryingNotice
+    {
+        get => _isRetryingNotice;
+        private set => SetProperty(ref _isRetryingNotice, value);
+    }
+
+    /// <summary>True when the active notice is an operational warning that has details in the Log page.</summary>
+    public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave or NoticeKind.UiException or NoticeKind.LanListen or NoticeKind.ConfigLoad;
+
+    /// <summary>Clock source for UI exception rate limiting (overridable in tests).</summary>
+    internal Func<DateTimeOffset> UtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Surfaces a handled UI thread exception in the banner, rate-limited so repeated errors do not flood the UI.
+    /// Returns true when the banner was updated.
+    /// </summary>
+    public bool ReportUiException(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (_disposed)
+        {
+            return false;
+        }
+
+        var nowTicks = UtcNow().UtcTicks;
+        var lastTicks = Volatile.Read(ref _lastUiExceptionTimestamp);
+        if (lastTicks != long.MinValue && TimeSpan.FromTicks(nowTicks - lastTicks) < UiExceptionCooldown)
+        {
+            return false;
+        }
+
+        Volatile.Write(ref _lastUiExceptionTimestamp, nowTicks);
+        var message = FormatUiExceptionMessage(exception);
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyUiExceptionWarning(message);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed)
+                {
+                    ApplyUiExceptionWarning(message);
+                }
+            });
+        }
+
+        return true;
+    }
+
+    internal void AppendGeneralNotice(string text)
+    {
+        _generalNotice = string.IsNullOrEmpty(_generalNotice) ? text : $"{_generalNotice} {text}";
+        RefreshNotice();
+    }
 
     /// <summary>
     /// What is being captured, as short facts for the preview's chips: method, display, resolution and HDR, then
@@ -443,7 +568,71 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void DismissNotice() => Notice = null;
+    private void DismissNotice()
+    {
+        switch (_activeNoticeKind)
+        {
+            case NoticeKind.ConfigSave:
+                _configSaveDismissed = true;
+                break;
+            case NoticeKind.UiException:
+                _uiExceptionDismissed = true;
+                break;
+            case NoticeKind.LanListen:
+                _lanWarningDismissed = true;
+                break;
+            case NoticeKind.ConfigLoad:
+                _configLoadDismissed = true;
+                break;
+            case NoticeKind.General:
+                _generalNotice = null;
+                break;
+        }
+
+        RefreshNotice();
+    }
+
+    [RelayCommand]
+    private void ViewLogFromNotice() => CurrentPage = AppPage.Log;
+
+    [RelayCommand]
+    private async Task RetryNoticeAsync()
+    {
+        if (IsRetryingNotice || _disposed)
+        {
+            return;
+        }
+
+        var kind = _activeNoticeKind;
+        if (kind == NoticeKind.ConfigSave)
+        {
+            IsRetryingNotice = true;
+            try
+            {
+                await SaveConfigInBackgroundAsync();
+            }
+            finally
+            {
+                IsRetryingNotice = false;
+            }
+        }
+        else if (kind == NoticeKind.LanListen && CanRetryNotice)
+        {
+            IsRetryingNotice = true;
+            try
+            {
+                await Task.Run(() => Host.Lan.RetryListen());
+                if (!_disposed)
+                {
+                    OnLanListenStateChanged();
+                }
+            }
+            finally
+            {
+                IsRetryingNotice = false;
+            }
+        }
+    }
 
     [RelayCommand]
     private void Navigate(AppPage page) => CurrentPage = page;
@@ -1052,7 +1241,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public void FlushSave()
     {
         _saveTimer.Stop();
-        Host.SaveConfig();
+        Host.SaveConfig(out _);
     }
 
     public void Dispose()
@@ -1074,6 +1263,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _testUpdateTimer.Tick -= OnTestUpdateTick;
         Host.Engine.SnapshotReady -= OnSnapshot;
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
+        Host.Lan.ListenStateChanged -= _lanListenStateChanged;
+        Host.ConfigSaveResult -= _configSaveResult;
         LayoutPage.CancelWalk();
         LayoutPage.CancelSelectionLight();
         LightsPage.Dispose();
@@ -1204,9 +1395,110 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnSaveTick(object? sender, EventArgs e)
     {
+        _saveTimer.Stop();
         if (!_disposed)
         {
-            FlushSave();
+            _ = SaveConfigInBackgroundAsync();
+        }
+    }
+
+    private async Task SaveConfigInBackgroundAsync()
+    {
+        var snapshot = Host.Config.Clone();
+        await Task.Run(() => Host.SaveConfigSnapshot(snapshot, out _));
+        if (!_disposed)
+        {
+            ApplyConfigSaveResult(Host.LastConfigSaveError);
+        }
+    }
+
+    private void ApplyConfigSaveResult(string? error)
+    {
+        if (error is null)
+        {
+            _configSaveWarning = null;
+            _configSaveDismissed = false;
+        }
+        else
+        {
+            _configSaveWarning = error;
+            _configSaveDismissed = false;
+        }
+
+        RefreshNotice();
+    }
+
+    private void OnLanListenStateChanged()
+    {
+        var next = Host.LanProblem ?? Host.Lan.ListenWarning;
+        if (!string.Equals(_lanWarning, next, StringComparison.Ordinal))
+        {
+            _lanWarning = next;
+            if (next is not null)
+            {
+                _lanWarningDismissed = false;
+            }
+        }
+        else if (next is null)
+        {
+            _lanWarningDismissed = false;
+        }
+
+        RefreshNotice();
+    }
+
+    private void ApplyUiExceptionWarning(string message)
+    {
+        _uiExceptionWarning = message;
+        _uiExceptionDismissed = false;
+        RefreshNotice();
+    }
+
+    private static string FormatUiExceptionMessage(Exception exception)
+    {
+        var detail = exception.Message?.Trim();
+        if (string.IsNullOrEmpty(detail))
+        {
+            return "Something went wrong. Open the log for details.";
+        }
+
+        var lineEnd = detail.IndexOfAny(['\r', '\n']);
+        if (lineEnd >= 0)
+        {
+            detail = detail[..lineEnd].Trim();
+        }
+
+        if (detail.Length > 140)
+        {
+            detail = detail[..137] + "...";
+        }
+
+        return $"Something went wrong ({detail}). Open the log for details.";
+    }
+
+    private void RefreshNotice()
+    {
+        (NoticeKind kind, string? text) =
+            (!_configSaveDismissed && !string.IsNullOrEmpty(_configSaveWarning)) ? (NoticeKind.ConfigSave, _configSaveWarning) :
+            (!_uiExceptionDismissed && !string.IsNullOrEmpty(_uiExceptionWarning)) ? (NoticeKind.UiException, _uiExceptionWarning) :
+            (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning)) ? (NoticeKind.LanListen, _lanWarning) :
+            (!_configLoadDismissed && !string.IsNullOrEmpty(_configLoadWarning)) ? (NoticeKind.ConfigLoad, _configLoadWarning) :
+            !string.IsNullOrEmpty(_generalNotice) ? (NoticeKind.General, _generalNotice) :
+            (NoticeKind.None, null);
+
+        var kindChanged = _activeNoticeKind != kind;
+        _activeNoticeKind = kind;
+        var textChanged = SetProperty(ref _notice, text, nameof(Notice));
+        if (textChanged)
+        {
+            OnPropertyChanged(nameof(HasNotice));
+        }
+
+        if (kindChanged || textChanged)
+        {
+            OnPropertyChanged(nameof(CanRetryNotice));
+            OnPropertyChanged(nameof(NoticeRetryText));
+            OnPropertyChanged(nameof(ShowNoticeLogAction));
         }
     }
 

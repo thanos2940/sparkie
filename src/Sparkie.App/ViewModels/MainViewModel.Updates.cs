@@ -346,7 +346,7 @@ public sealed partial class MainViewModel
             Host.Log.Warn(Source, $"Update to {outcome.ToVersion} wasn't installed ({outcome.Status}): {outcome.Message}");
         }
 
-        Notice = HasNotice ? $"{Notice} {text}" : text;
+        AppendGeneralNotice(text);
     }
 
     private void OfferUpdate(UpdateRelease release, bool silent)

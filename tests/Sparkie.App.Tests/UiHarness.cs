@@ -22,7 +22,13 @@ public sealed class UiHarness : IAsyncDisposable
 {
     private static readonly BindingErrorSink Sink = new();
 
-    private UiHarness(AppConfig config, HttpMessageHandler? updateHandler, bool canInstallUpdates, bool updateFolderNeedsPermission)
+    private UiHarness(
+        AppConfig config,
+        HttpMessageHandler? updateHandler,
+        bool canInstallUpdates,
+        bool updateFolderNeedsPermission,
+        int? listenPort,
+        TimeSpan? listenRetryInterval)
     {
         Logger.Sink = Sink;
         Sink.Clear();
@@ -30,7 +36,7 @@ public sealed class UiHarness : IAsyncDisposable
         System.IO.Directory.CreateDirectory(Directory);
         ConfigPath = Path.Combine(Directory, "config.json");
 
-        var replyPort = FreeUdpPort();
+        var replyPort = listenPort ?? FreeUdpPort();
         Light = new FakeGoveeLanDevice(replyPort);
         foreach (var device in config.Devices.Where(d => d.Address == "LAN"))
         {
@@ -61,6 +67,7 @@ public sealed class UiHarness : IAsyncDisposable
                 CommandPort = Light.CommandPort,
                 ScanPort = Light.ScanPort,
                 ListenPort = replyPort,
+                ListenRetryInterval = listenRetryInterval ?? TimeSpan.FromSeconds(5),
                 UseMulticast = false,
                 UseBroadcast = false,
             },
@@ -98,8 +105,10 @@ public sealed class UiHarness : IAsyncDisposable
         AppConfig config,
         HttpMessageHandler? updateHandler = null,
         bool canInstallUpdates = true,
-        bool updateFolderNeedsPermission = false) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission);
+        bool updateFolderNeedsPermission = false,
+        int? listenPort = null,
+        TimeSpan? listenRetryInterval = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

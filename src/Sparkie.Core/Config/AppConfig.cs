@@ -62,7 +62,10 @@ public static class ConfigStore
     public static AppConfig Deserialize(string json) => JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? new AppConfig();
 
     /// <summary>Loads the config; a corrupt file is set aside (config.json.broken) and defaults are returned.</summary>
-    public static AppConfig Load(string path, out string? problem)
+    public static AppConfig Load(string path, out string? problem) =>
+        Load(path, out problem, File.ReadAllText);
+
+    internal static AppConfig Load(string path, out string? problem, Func<string, string> readAllText)
     {
         problem = null;
         if (!File.Exists(path))
@@ -72,7 +75,7 @@ public static class ConfigStore
 
         try
         {
-            var config = Deserialize(File.ReadAllText(path));
+            var config = Deserialize(readAllText(path));
             Normalize(config);
             return config;
         }
@@ -83,17 +86,25 @@ public static class ConfigStore
             {
                 File.Copy(path, broken, overwrite: true);
             }
-            catch (IOException)
+            catch (Exception copyEx) when (copyEx is IOException or UnauthorizedAccessException)
             {
             }
 
             problem = $"Settings file was unreadable ({ex.Message}); started with defaults. The old file was saved as {broken}.";
             return new AppConfig();
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            problem = $"Couldn't read settings from {path} ({ex.Message}); started with defaults without changing the existing file.";
+            return new AppConfig();
+        }
     }
 
-    /// <summary>Atomic save: write to a temp file, then replace.</summary>
-    public static void Save(AppConfig config, string path)
+    /// <summary>Atomic save: write and flush to a temp file, then replace.</summary>
+    public static void Save(AppConfig config, string path) =>
+        Save(config, path, static stream => stream.Flush(flushToDisk: true));
+
+    internal static void Save(AppConfig config, string path, Action<FileStream> flushToDisk)
     {
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
@@ -102,7 +113,13 @@ public static class ConfigStore
         }
 
         var temp = path + ".tmp";
-        File.WriteAllText(temp, Serialize(config));
+        var bytes = System.Text.Encoding.UTF8.GetBytes(Serialize(config));
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes, 0, bytes.Length);
+            flushToDisk(stream);
+        }
+
         File.Move(temp, path, overwrite: true);
     }
 
