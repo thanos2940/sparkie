@@ -962,6 +962,96 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         Assert.Equal(expected.Area, actual.Area, 9);
     }
 
+    [Fact]
+    public void SyncEngine_AdvanceDeadline_EliminatesOvershootDrift_AndResyncsAfterStall()
+    {
+        var interval = TimeSpan.FromSeconds(1.0 / 60.0); // ~16.667 ms
+        var work = TimeSpan.FromMilliseconds(1.0);
+        var sleepOvershoot = TimeSpan.FromMilliseconds(2.0);
+        var minSleep = TimeSpan.FromMilliseconds(1.0);
+
+        // 1. Initial call with null nextTick schedules now + interval.
+        var now = TimeSpan.FromMilliseconds(5.0);
+        TimeSpan? nextTick = SyncEngine.AdvanceDeadline(null, now, interval);
+        Assert.Equal(now + interval, nextTick);
+
+        // 2. Simulate 100 ticks where every OS Thread.Sleep overshoots by +2 ms:
+        //    deadline must stay locked to start + (k + 1) * interval with zero accumulated drift.
+        var simStart = TimeSpan.Zero;
+        now = simStart;
+        nextTick = null;
+        for (var tick = 0; tick < 100; tick++)
+        {
+            var deadline = SyncEngine.AdvanceDeadline(nextTick, now, interval);
+            nextTick = deadline;
+            Assert.Equal(simStart + TimeSpan.FromTicks(interval.Ticks * (tick + 1)), deadline);
+
+            now += work;
+            var remaining = deadline - now;
+            if (remaining > minSleep)
+            {
+                now += remaining + sleepOvershoot;
+            }
+        }
+
+        // Total elapsed is 100 * interval + a single 2 ms overshoot (not 100 * 2 ms = 200 ms of drift).
+        var expectedEnd = simStart + TimeSpan.FromTicks(interval.Ticks * 100) + sleepOvershoot;
+        Assert.InRange(Math.Abs((now - expectedEnd).TotalMilliseconds), 0.0, 0.01);
+
+        // 3. Long stall (100 ms past deadline): resyncs to now + interval without catch-up bursts.
+        Assert.NotNull(nextTick);
+        var stalledNow = nextTick.Value + TimeSpan.FromMilliseconds(100);
+        var resynced = SyncEngine.AdvanceDeadline(nextTick, stalledNow, interval);
+        Assert.Equal(stalledNow + interval, resynced);
+
+        // 4. VSync wait that already exceeded deadline leaves remaining <= 1 ms (no double-sleep).
+        var vsyncNow = resynced + TimeSpan.FromMilliseconds(0.5);
+        Assert.True(resynced - vsyncNow <= minSleep);
+        var afterVsync = SyncEngine.AdvanceDeadline(resynced, vsyncNow, interval);
+        Assert.Equal(resynced + interval, afterVsync);
+    }
+
+    [Fact]
+    public void SyncEngine_ResolveAmbientFps_UsesHighestEffectiveDeviceRate_WithColorWcCapAndFallback()
+    {
+        // Multi-segment LAN Razer light (e.g. H6022 Table Lamp 2) gets MaxFps = 60 from ModelCatalog.
+        var h6022 = new DeviceConfig
+        {
+            Sku = "H6022",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+        };
+        ModelCatalog.ApplyDefaults(h6022);
+        Assert.Equal(60, h6022.MaxFps);
+        Assert.Equal(60, SyncEngine.ResolveAmbientFps([h6022], fallbackTargetFps: 30));
+
+        // LAN ColorWc is capped at 15 FPS even when MaxFps is higher, while lower MaxFps is respected.
+        var colorWcHigh = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.ColorWc, MaxFps = 60 };
+        var colorWcLow = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.ColorWc, MaxFps = 10 };
+        Assert.Equal(15, SyncEngine.ResolveAmbientFps([colorWcHigh], fallbackTargetFps: 30));
+        Assert.Equal(10, SyncEngine.ResolveAmbientFps([colorWcLow], fallbackTargetFps: 30));
+
+        // BLE devices are not capped by LanMode.ColorWc.
+        var bleDevice = new DeviceConfig { Transport = TransportKind.Ble, LanMode = LanStreamMode.ColorWc, MaxFps = 30 };
+        Assert.Equal(30, SyncEngine.ResolveAmbientFps([bleDevice], fallbackTargetFps: 30));
+
+        // Mixed active devices pick the highest effective rate.
+        Assert.Equal(60, SyncEngine.ResolveAmbientFps([colorWcHigh, bleDevice, h6022], fallbackTargetFps: 30));
+        Assert.Equal(30, SyncEngine.ResolveAmbientFps([colorWcHigh, bleDevice], fallbackTargetFps: 30));
+
+        // Extreme device MaxFps values are clamped to [5, 120].
+        var verySlow = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, MaxFps = 1 };
+        var veryFast = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, MaxFps = 240 };
+        Assert.Equal(5, SyncEngine.ResolveAmbientFps([verySlow], fallbackTargetFps: 30));
+        Assert.Equal(120, SyncEngine.ResolveAmbientFps([veryFast], fallbackTargetFps: 30));
+
+        // No active slots falls back to Capture.TargetFps clamped between 5 and 120.
+        Assert.Equal(30, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 30));
+        Assert.Equal(60, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 60));
+        Assert.Equal(5, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 1));
+        Assert.Equal(120, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 240));
+    }
+
     private static async Task StepVirtualTimeAsync(VirtualTimeProvider time, TimeSpan duration, CancellationToken ct, int stepMs = 2)
     {
         var steps = Math.Max(1, (int)Math.Ceiling(duration.TotalMilliseconds / stepMs));
