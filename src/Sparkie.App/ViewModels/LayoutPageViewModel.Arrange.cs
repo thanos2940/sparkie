@@ -541,7 +541,6 @@ public sealed partial class LayoutPageViewModel
     }
 
     /// <summary>Puts the lit segment in the grid cell clicked on the canvas.</summary>
-    [RelayCommand]
     private void PlaceAt(CanvasPoint? point)
     {
         if (IsPlacing && point is not null && CurrentGrid is { } grid)

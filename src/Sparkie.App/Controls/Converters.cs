@@ -8,10 +8,10 @@ namespace Sparkie.App.Controls;
 
 public static class Converters
 {
-    public static readonly IBrush RunningBrush = new ImmutableSolidColorBrush(Color.Parse("#4ADE80"));
-    public static readonly IBrush BusyBrush = new ImmutableSolidColorBrush(Color.Parse("#FFB547"));
-    public static readonly IBrush ErrorBrush = new ImmutableSolidColorBrush(Color.Parse("#FF5D73"));
-    public static readonly IBrush IdleBrush = new ImmutableSolidColorBrush(Color.Parse("#5C6370"));
+    private static readonly IBrush RunningBrush = new ImmutableSolidColorBrush(Color.Parse("#4ADE80"));
+    private static readonly IBrush BusyBrush = new ImmutableSolidColorBrush(Color.Parse("#FFB547"));
+    private static readonly IBrush ErrorBrush = new ImmutableSolidColorBrush(Color.Parse("#FF5D73"));
+    private static readonly IBrush IdleBrush = new ImmutableSolidColorBrush(Color.Parse("#5C6370"));
 
     /// <summary>A light's connection state as a status-dot colour.</summary>
     public static readonly IValueConverter StateBrush = new FuncValueConverter<OutputState?, IBrush>(state => state switch
@@ -21,8 +21,6 @@ public static class Converters
         OutputState.Unavailable => ErrorBrush,
         _ => IdleBrush,
     });
-
-    public static readonly IValueConverter SyncBrush = new FuncValueConverter<bool, IBrush>(syncing => syncing ? RunningBrush : IdleBrush);
 
     public static readonly IValueConverter Percent = new FuncValueConverter<double, string>(v => string.Create(CultureInfo.InvariantCulture, $"{v:0}%"));
 

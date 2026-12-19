@@ -187,12 +187,6 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         AffectsMeasure<DeviceShapeView>(LayoutProperty, CompactProperty);
     }
 
-    public event EventHandler<IReadOnlyList<int>>? SelectionChanged;
-
-    public event EventHandler<int>? CalibrationNodeClicked;
-
-    public event EventHandler<NodeMove>? NodesMoved;
-
     public bool AllowNodeDragging
     {
         get => GetValue(AllowNodeDraggingProperty);
@@ -449,7 +443,6 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         {
             if (HitTestNode(pos) is int target)
             {
-                CalibrationNodeClicked?.Invoke(this, target);
                 if (NodeClickedCommand?.CanExecute(target) == true)
                 {
                     NodeClickedCommand.Execute(target);
@@ -615,7 +608,6 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
                 {
                     Anchor = hit ?? -1,
                 };
-                NodesMoved?.Invoke(this, move);
                 if (NodesMovedCommand?.CanExecute(move) == true)
                 {
                     NodesMovedCommand.Execute(move);
@@ -783,7 +775,6 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         var stepX = (GridColumns > 0 ? 1.0 / GridColumns : 0.02) * (fine ? 0.25 : 1.0);
         var stepY = (GridRows > 0 ? 1.0 / GridRows : 0.02) * (fine ? 0.25 : 1.0);
         var move = new NodeMove([.. selected], sx * stepX, sy * stepY) { Nudge = true, Fine = fine };
-        NodesMoved?.Invoke(this, move);
         if (NodesMovedCommand?.CanExecute(move) == true)
         {
             NodesMovedCommand.Execute(move);
@@ -865,7 +856,6 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         }
 
         SetCurrentValue(SelectedSegmentsProperty, selection);
-        SelectionChanged?.Invoke(this, selection);
     }
 
     public override void Render(DrawingContext context)
