@@ -170,8 +170,20 @@ public sealed class LightsPageTests
         await page.StartCalibrationCommand.ExecuteAsync(null);
         Assert.Equal(DevicesPageViewModel.ColourTab, page.SelectedDetailTab);
         UiHarness.Pump();
-        Assert.Contains("Step 1 of 5: White Balance", ui.VisibleTexts());
-        Assert.DoesNotContain("Guided colour calibration", ui.VisibleTexts());
+        var guidedTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Step 1 of 5: White Balance", guidedTexts);
+        Assert.DoesNotContain("Guided colour calibration", guidedTexts);
+        foreach (var expected in new[] { "Warmth", "Brightness", "Relative brightness", "Gamma", "Red", "Green", "Blue" })
+        {
+            Assert.Contains(expected, guidedTexts);
+        }
+
+        foreach (var drifted in new[] { "Colour warmth", "Red gain", "Green gain", "Blue gain" })
+        {
+            Assert.DoesNotContain(drifted, guidedTexts);
+        }
+
+        ui.Screenshot("lights-calibration");
         await page.CloseCalibrationAsync();
         AssertNoBindingErrors(ui);
     }
