@@ -1,12 +1,10 @@
-using System.Runtime.CompilerServices;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Layout;
 
 namespace Sparkie.App.ViewModels;
 
 /// <summary>One run of consecutive segments laid along an edge or area of the screen.</summary>
-public sealed class RunViewModel : ObservableObject
+public sealed class RunViewModel : ViewModelBase
 {
     private readonly Action _changed;
     private readonly IRunGrouping? _grouping;
@@ -167,22 +165,7 @@ public sealed class RunViewModel : ObservableObject
     private void SetArea(RectN area) => Set(Model.CustomArea, area, v => Model.CustomArea = v,
         [nameof(CustomXPercent), nameof(CustomYPercent), nameof(CustomWidthPercent), nameof(CustomHeightPercent)]);
 
-    private void Set<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
-    {
-        if (EqualityComparer<T>.Default.Equals(current, value))
-        {
-            return;
-        }
-
-        assign(value);
-        OnPropertyChanged(property);
-        foreach (var other in alsoChanged ?? [])
-        {
-            OnPropertyChanged(other);
-        }
-
-        _changed();
-    }
+    protected override void OnModelChanged() => _changed();
 }
 
 /// <summary>Lets a run card make its segments act as one without knowing where the light's groups are kept.</summary>

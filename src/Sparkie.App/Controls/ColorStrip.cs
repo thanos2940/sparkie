@@ -14,6 +14,8 @@ public sealed class ColorStrip : Control
 
     private static readonly IBrush EmptyBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x2A, 0x2E, 0x37));
 
+    private readonly BrushCache _brushes = new();
+
     static ColorStrip()
     {
         AffectsRender<ColorStrip>(ColorsProperty);
@@ -43,7 +45,7 @@ public sealed class ColorStrip : Control
             {
                 var c = colors[i];
                 var rect = new Rect(i * (width + gap), 0, Math.Max(width, 0.5), bounds.Height);
-                context.FillRectangle(new ImmutableSolidColorBrush(Color.FromRgb(c.R, c.G, c.B)), rect);
+                context.FillRectangle(_brushes.Get(c), rect);
             }
         }
     }

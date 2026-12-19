@@ -24,12 +24,12 @@ public sealed partial class DeviceShapeView
 
     private static readonly IBrush TagBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x15), 0.9);
     private static readonly IPen TagPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x4A, 0x51, 0x60)), 1.0);
-    private static readonly IPen TagAccentPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 1.5);
+    private static readonly IPen TagAccentPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.5);
     private static readonly IPen PartLinePen = new ImmutablePen(new ImmutableSolidColorBrush(Avalonia.Media.Colors.White, 0.22), 1.2);
-    private static readonly IPen PathPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.0);
+    private static readonly IPen PathPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2.0);
     private static readonly IPen PathPendingPen = new ImmutablePen(
-        new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.8), 1.5, new ImmutableDashStyle([4, 3], 0));
-    private static readonly IBrush PathPointBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D));
+        new ImmutableSolidColorBrush(PreviewDrawing.AccentColor, 0.8), 1.5, new ImmutableDashStyle([4, 3], 0));
+    private static readonly IBrush PathPointBrush = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor);
     private static readonly IPen PathTilePen = new ImmutablePen(new ImmutableSolidColorBrush(Avalonia.Media.Colors.White, 0.7), 1.0);
     private static readonly IBrush PathTileBrush = new ImmutableSolidColorBrush(Avalonia.Media.Colors.White, 0.14);
 

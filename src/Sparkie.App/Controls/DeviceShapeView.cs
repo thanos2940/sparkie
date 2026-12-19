@@ -117,18 +117,18 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     private static readonly IBrush MutedLabelBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xC2, 0xC8, 0xD4));
     private static readonly IBrush LabelShadowBrush = new ImmutableSolidColorBrush(Avalonia.Media.Colors.Black, 0.78);
     private static readonly IPen NodePen = new ImmutablePen(new ImmutableSolidColorBrush(Avalonia.Media.Colors.Black, 0.55), 1);
-    private static readonly IPen SelectedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.5);
+    private static readonly IPen SelectedPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2.5);
     private static readonly IPen ActiveHighlightPen = new ImmutablePen(Brushes.White, 3.0);
     private static readonly IPen FirstSegmentPen = new ImmutablePen(Brushes.White, 2.0);
     private static readonly IPen FirstSegmentBadgePen = new ImmutablePen(new ImmutableSolidColorBrush(Avalonia.Media.Colors.Black, 0.45), 1.0);
     private static readonly IBrush FirstSegmentBadgeTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x15));
-    private static readonly IBrush MarqueeFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D), 0.16);
-    private static readonly IPen MarqueePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 1.5, new ImmutableDashStyle([4, 3], 0));
+    private static readonly IBrush MarqueeFillBrush = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor, 0.16);
+    private static readonly IPen MarqueePen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.5, new ImmutableDashStyle([4, 3], 0));
     private static readonly Typeface LabelTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
 
     private readonly TextLayoutCache _text = new(LabelTypeface);
     private static readonly IPen GridLinePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x2C, 0x31, 0x3D)), 1.0);
-    private static readonly IPen MovingPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xA9, 0x4D)), 2.0, new ImmutableDashStyle([4, 3], 0));
+    private static readonly IPen MovingPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2.0, new ImmutableDashStyle([4, 3], 0));
     private static readonly IPen SwapPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x7F, 0xD3, 0xFF)), 2.0, new ImmutableDashStyle([4, 3], 0));
     private static readonly IBrush SwapFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x7F, 0xD3, 0xFF), 0.18);
     private static readonly IPen GhostPen = new ImmutablePen(Brushes.White, 1.5, new ImmutableDashStyle([3, 3], 0));
@@ -147,7 +147,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         .Select(c => (IPen)new ImmutablePen(new ImmutableSolidColorBrush(c, 0.55), 1.4, new ImmutableDashStyle([2, 3], 0)))
         .ToArray();
 
-    private readonly Dictionary<uint, ImmutableSolidColorBrush> _brushCache = [];
+    private readonly BrushCache _brushes = new();
     private bool _isPointerDown;
     private bool _isDragging;
     private Point _pressPoint;
@@ -905,13 +905,13 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             {
                 var rgb = colors[node.VisualIndex];
                 var alpha = hasSelection && !isSelected ? (byte)0x78 : (byte)0xF0;
-                fill = GetBrush(alpha, rgb.R, rgb.G, rgb.B);
+                fill = _brushes.Get(alpha, rgb.R, rgb.G, rgb.B);
             }
             else
             {
                 var placeholder = ScreenPreview.PlaceholderColor(node.VisualIndex, count);
                 var alpha = hasSelection && !isSelected ? (byte)0x5C : (byte)0xDA;
-                fill = GetBrush(alpha, placeholder.R, placeholder.G, placeholder.B);
+                fill = _brushes.Get(alpha, placeholder.R, placeholder.G, placeholder.B);
             }
 
             var pen = isHighlighted ? ActiveHighlightPen
@@ -1281,45 +1281,20 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         }
 
         var fontSize = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.42, 8.5, 13.0);
-        var ft = _text.Get(text, fontSize, textBrush);
-        if (ft.Width > rect.Width - 2)
+        if (_text.Get(text, fontSize, textBrush).Width > rect.Width - 2)
         {
             // Fall back to short visual number if combined arrow badge doesn't fit cleanly.
             text = TextLayoutCache.Number(node.VisualIndex + 1);
-            ft = _text.Get(text, fontSize, textBrush);
         }
 
-        var origin = new Point(rect.Center.X - (ft.Width * 0.5), rect.Center.Y - (ft.Height * 0.5));
-        context.DrawText(_text.Get(text, fontSize, LabelShadowBrush), origin + new Point(1, 1));
-        context.DrawText(ft, origin);
+        PreviewDrawing.DrawShadowedLabel(context, _text, text, fontSize, rect, textBrush, LabelShadowBrush);
     }
 
-    private static Rect MapNodeRect(RectN bounds, Rect canvas) => new(
-        canvas.X + (bounds.X * canvas.Width),
-        canvas.Y + (bounds.Y * canvas.Height),
-        Math.Max(1.0, bounds.W * canvas.Width),
-        Math.Max(1.0, bounds.H * canvas.Height));
+    private static Rect MapNodeRect(RectN bounds, Rect canvas) => PreviewDrawing.MapRect(bounds, canvas, minSize: 1.0);
 
     private static Rect NormalizeRect(Point a, Point b) => new(
         Math.Min(a.X, b.X),
         Math.Min(a.Y, b.Y),
         Math.Abs(b.X - a.X),
         Math.Abs(b.Y - a.Y));
-
-    private ImmutableSolidColorBrush GetBrush(byte a, byte r, byte g, byte b)
-    {
-        var key = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
-        if (!_brushCache.TryGetValue(key, out var brush))
-        {
-            if (_brushCache.Count >= 512)
-            {
-                _brushCache.Clear();
-            }
-
-            brush = new ImmutableSolidColorBrush(Color.FromArgb(a, r, g, b));
-            _brushCache[key] = brush;
-        }
-
-        return brush;
-    }
 }
