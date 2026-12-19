@@ -6,7 +6,7 @@ namespace Sparkie.App.Services;
 
 /// <summary>The two small Windows calls the tray flyout uses: where the pointer is (the tray icon that was just
 /// clicked) and asking Windows 11 for rounded corners. Both do nothing on other systems.</summary>
-internal static class TrayFlyoutNative
+internal static partial class TrayFlyoutNative
 {
     private const int DwmWindowCornerPreference = 33;
     private const int DwmCornerRound = 2;
@@ -49,12 +49,14 @@ internal static class TrayFlyoutNative
         }
     }
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetCursorPos(out NativePoint point);
+    private static partial bool GetCursorPos(out NativePoint point);
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+    [LibraryImport("dwmapi.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint

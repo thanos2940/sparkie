@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
 
@@ -17,21 +18,36 @@ internal static class Monitors
     public static List<WindowsMonitor> Enumerate()
     {
         var result = new List<WindowsMonitor>();
-        NativeMethods.MonitorEnumProc callback = (IntPtr monitor, IntPtr hdc, ref NativeMethods.Rect rect, IntPtr data) =>
+        var handle = GCHandle.Alloc(result);
+        try
         {
-            var info = new NativeMethods.MonitorInfoEx { Size = Marshal.SizeOf<NativeMethods.MonitorInfoEx>() };
+            unsafe
+            {
+                _ = NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, &OnMonitorEnumerated, GCHandle.ToIntPtr(handle));
+            }
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        return result.OrderByDescending(m => m.IsPrimary).ThenBy(m => m.Left).ThenBy(m => m.Top).ToList();
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe int OnMonitorEnumerated(IntPtr monitor, IntPtr hdc, NativeMethods.Rect* rect, IntPtr data)
+    {
+        if (GCHandle.FromIntPtr(data).Target is List<WindowsMonitor> result)
+        {
+            var info = new NativeMethods.MonitorInfoEx { Size = sizeof(NativeMethods.MonitorInfoEx) };
             if (NativeMethods.GetMonitorInfo(monitor, ref info))
             {
                 var r = info.Monitor;
-                result.Add(new WindowsMonitor(info.DeviceName, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, (info.Flags & MonitorInfoPrimary) != 0));
+                result.Add(new WindowsMonitor(info.GetDeviceName(), r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, (info.Flags & MonitorInfoPrimary) != 0));
             }
+        }
 
-            return true;
-        };
-
-        NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
-        GC.KeepAlive(callback);
-        return result.OrderByDescending(m => m.IsPrimary).ThenBy(m => m.Left).ThenBy(m => m.Top).ToList();
+        return 1;
     }
 
     /// <summary>The monitor's name as the Settings page lists it ("Display 2").</summary>
@@ -55,10 +71,8 @@ internal static class Monitors
     }
 }
 
-internal static class NativeMethods
+internal static partial class NativeMethods
 {
-    public delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, ref Rect rect, IntPtr data);
-
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect
     {
@@ -68,16 +82,26 @@ internal static class NativeMethods
         public int Bottom;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct MonitorInfoEx
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct MonitorInfoEx
     {
+        public const int DeviceNameLength = 32;
+
         public int Size;
         public Rect Monitor;
         public Rect Work;
         public uint Flags;
+        public fixed ushort DeviceName[DeviceNameLength];
 
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
+        public readonly string GetDeviceName()
+        {
+            fixed (ushort* ptr = DeviceName)
+            {
+                var span = new ReadOnlySpan<char>(ptr, DeviceNameLength);
+                var nullIndex = span.IndexOf('\0');
+                return new string(nullIndex >= 0 ? span[..nullIndex] : span);
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -99,49 +123,62 @@ internal static class NativeMethods
     public const int Srccopy = 0x00CC0020;
     public const int Halftone = 4;
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr data);
+    public static unsafe partial bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, delegate* unmanaged[Stdcall]<IntPtr, IntPtr, Rect*, IntPtr, int> callback, IntPtr data);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfoEx info);
+    public static partial bool GetMonitorInfo(IntPtr monitor, ref MonitorInfoEx info);
 
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetDC(IntPtr hwnd);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial IntPtr GetDC(IntPtr hwnd);
 
-    [DllImport("user32.dll")]
-    public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial int ReleaseDC(IntPtr hwnd, IntPtr hdc);
 
-    [DllImport("gdi32.dll")]
-    public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial IntPtr CreateCompatibleDC(IntPtr hdc);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool DeleteDC(IntPtr hdc);
+    public static partial bool DeleteDC(IntPtr hdc);
 
-    [DllImport("gdi32.dll")]
-    public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BitmapInfoHeader info, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial IntPtr CreateDIBSection(IntPtr hdc, ref BitmapInfoHeader info, uint usage, out IntPtr bits, IntPtr section, uint offset);
 
-    [DllImport("gdi32.dll")]
-    public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [LibraryImport("gdi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial IntPtr SelectObject(IntPtr hdc, IntPtr obj);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool DeleteObject(IntPtr obj);
+    public static partial bool DeleteObject(IntPtr obj);
 
-    [DllImport("gdi32.dll")]
-    public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial int SetStretchBltMode(IntPtr hdc, int mode);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr previous);
+    public static partial bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr previous);
 
-    [DllImport("gdi32.dll", SetLastError = true)]
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool StretchBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, int rop);
+    public static partial bool StretchBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, int rop);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool GdiFlush();
+    public static partial bool GdiFlush();
 }

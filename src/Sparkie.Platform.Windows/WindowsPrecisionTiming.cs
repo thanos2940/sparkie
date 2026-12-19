@@ -10,7 +10,7 @@ namespace Sparkie.Platform.Windows;
 /// minimised or covered app: ignoring its timer resolution, and EcoQoS (efficiency cores, lower clocks).
 /// OpenRGB fixed uneven effects on Windows 11 the same way. Both are undone when sync stops.
 /// </summary>
-public sealed class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
+public sealed partial class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
 {
     private const string Source = "Timing";
     private const uint Resolution = 1;
@@ -78,7 +78,12 @@ public sealed class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
 
         if (_resolutionRaised)
         {
-            timeEndPeriod(Resolution);
+            var result = timeEndPeriod(Resolution);
+            if (result != 0)
+            {
+                log.Debug(Source, $"Couldn't restore the timer resolution (error {result}).");
+            }
+
             _resolutionRaised = false;
         }
     }
@@ -104,18 +109,22 @@ public sealed class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
         public uint StateMask;
     }
 
-    [DllImport("winmm.dll")]
-    private static extern uint timeBeginPeriod(uint period);
+    [LibraryImport("winmm.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint timeBeginPeriod(uint period);
 
-    [DllImport("winmm.dll")]
-    private static extern uint timeEndPeriod(uint period);
+    [LibraryImport("winmm.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint timeEndPeriod(uint period);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetProcessInformation(IntPtr process, int informationClass, ref PowerThrottlingState information, uint size);
+    private static partial bool SetProcessInformation(IntPtr process, int informationClass, ref PowerThrottlingState information, uint size);
 
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
+    [LibraryImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial IntPtr GetCurrentProcess();
 
     private sealed class Period(WindowsPrecisionTiming owner) : IDisposable
     {

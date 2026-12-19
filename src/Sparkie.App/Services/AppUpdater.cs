@@ -9,7 +9,7 @@ namespace Sparkie.App.Services;
 /// (<see cref="UpdateInstaller"/>): started with a ticket as Sparkie closes, it replaces this exe in place and starts
 /// Sparkie again, so nobody has to fetch anything from a web page.
 /// </summary>
-public sealed class AppUpdater
+public sealed partial class AppUpdater
 {
     private const string StagedPrefix = "Sparkie-";
 
@@ -200,9 +200,10 @@ public sealed class AppUpdater
         return end > StagedPrefix.Length && Version.TryParse(fileName[StagedPrefix.Length..end], out var version) ? version : null;
     }
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AllowSetForegroundWindow(int processId);
+    private static partial bool AllowSetForegroundWindow(int processId);
 
     private static string Display(Version version) => $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
 
