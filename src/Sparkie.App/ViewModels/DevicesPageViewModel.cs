@@ -80,6 +80,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             RefreshAdded();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
+            OnPropertyChanged(nameof(ShowGoveeNamesButton));
             OnPropertyChanged(nameof(LightsCountSummary));
         };
         main.Host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
@@ -111,6 +112,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool HasDevices => Devices.Count > 0;
 
     public bool HasNoDevices => Devices.Count == 0;
+
+    public bool ShowGoveeNamesButton => HasDevices || ShowDiscovery;
 
     /// <summary>"3 lights · 1 Wi-Fi · 2 Bluetooth" under the page title.</summary>
     public string LightsCountSummary
@@ -314,7 +317,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool ShowDiscovery
     {
         get => _showDiscovery;
-        set => SetProperty(ref _showDiscovery, value);
+        set
+        {
+            if (SetProperty(ref _showDiscovery, value))
+            {
+                OnPropertyChanged(nameof(ShowGoveeNamesButton));
+            }
+        }
     }
 
     public bool ShowAllBluetooth
@@ -375,7 +384,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool IsFetchingNames
     {
         get => _isFetchingNames;
-        private set => SetProperty(ref _isFetchingNames, value);
+        private set
+        {
+            if (SetProperty(ref _isFetchingNames, value))
+            {
+                OnPropertyChanged(nameof(HasNamesBanner));
+            }
+        }
     }
 
     public string NamesStatus
@@ -386,6 +401,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _namesStatus, value))
             {
                 OnPropertyChanged(nameof(HasNamesStatus));
+                OnPropertyChanged(nameof(HasNamesError));
+                OnPropertyChanged(nameof(HasNamesBanner));
             }
         }
     }
@@ -393,10 +410,21 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool IsNamesError
     {
         get => _isNamesError;
-        private set => SetProperty(ref _isNamesError, value);
+        private set
+        {
+            if (SetProperty(ref _isNamesError, value))
+            {
+                OnPropertyChanged(nameof(HasNamesError));
+                OnPropertyChanged(nameof(HasNamesBanner));
+            }
+        }
     }
 
     public bool HasNamesStatus => NamesStatus.Length > 0;
+
+    public bool HasNamesError => HasNamesStatus && IsNamesError;
+
+    public bool HasNamesBanner => HasNamesStatus && !IsNamesError && !IsFetchingNames;
 
     public string NamesSummary => _main.Host.Config.GoveeNames.Count switch
     {
@@ -495,6 +523,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
+
+    [RelayCommand]
+    private void DismissNamesStatus()
+    {
+        IsNamesError = false;
+        NamesStatus = string.Empty;
+    }
 
     /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is then forgotten.</summary>
     [RelayCommand]

@@ -1,9 +1,17 @@
+using System.Net;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
+using Sparkie.Core.Ble;
+using Sparkie.Core.Cloud;
+using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Tests.Fakes;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -23,7 +31,7 @@ public sealed class LightsPageTests
         // The demo config has one Wi-Fi light bar and two Bluetooth lights.
         Assert.Equal("3 lights · 1 Wi-Fi · 2 Bluetooth", page.LightsCountSummary);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Lights", "3 lights · 1 Wi-Fi · 2 Bluetooth", "Add by address", "Find lights", "Names from Govee Home" })
+        foreach (var expected in new[] { "Lights", "3 lights · 1 Wi-Fi · 2 Bluetooth", "Govee names", "Add by address", "Find lights" })
         {
             Assert.Contains(expected, texts);
         }
@@ -632,6 +640,154 @@ public sealed class LightsPageTests
         Assert.Equal(string.Empty, ui.Main.Devices[0].Model.LanDeviceId);
         Assert.False(h6048.IsAdded);
         Assert.True(h6048.CanAdd);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Govee_names_button_hides_with_zero_lights_until_discovery_or_a_light_exists()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        var goveeButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "GoveeNamesButton");
+        Assert.False(page.ShowGoveeNamesButton);
+        Assert.False(goveeButton.IsEffectivelyVisible);
+        Assert.DoesNotContain("Govee names", ui.VisibleTexts());
+        ui.Screenshot("lights-empty");
+
+        // Opening discovery reveals the header button even with zero lights.
+        page.ShowDiscovery = true;
+        UiHarness.Pump();
+        Assert.True(page.ShowGoveeNamesButton);
+        Assert.True(goveeButton.IsEffectivelyVisible);
+
+        // Closing discovery hides it again while there are still zero lights.
+        page.CloseDiscoveryCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.ShowGoveeNamesButton);
+        Assert.False(goveeButton.IsEffectivelyVisible);
+
+        // Adding a light makes the header button visible.
+        page.AddManuallyCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(page.ShowGoveeNamesButton);
+        Assert.True(goveeButton.IsEffectivelyVisible);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Govee_names_flyout_leaves_devices_unclipped_supports_enter_and_dismissible_banner()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Name = "ihoment_H6008_E14F", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:12:E1:4F" },
+                new DeviceConfig { Name = "Desk bulb", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:12:47:85" },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.Bluetooth.Advertisements.Add(new BleAdvertisement("D0:C9:07:00:46:13", "ihoment_H6008_4613", -60, "H6008", true));
+        ui.Bluetooth.Advertisements.Add(new BleAdvertisement("D0:C9:07:00:9C:21", "ihoment_H6008_9C21", -64, "H6008", true));
+        ui.Bluetooth.Advertisements.Add(new BleAdvertisement("A4:C1:38:00:6B:18", "Govee_H617C_6B18", -70, "H617C", true));
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        // Open Nearby lights with 3 discovered lights.
+        var search = page.FindLightsCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => page.Discovered.Count == 3, Timeout));
+        page.StopDiscoveryCommand.Execute(null);
+        await search;
+        UiHarness.Pump();
+
+        // Open the Govee names flyout from the header button.
+        var goveeButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "GoveeNamesButton");
+        var flyout = Assert.IsType<Flyout>(goveeButton.Flyout);
+        flyout.ShowAt(goveeButton);
+        UiHarness.Pump();
+
+        Assert.True(flyout.IsOpen);
+        Assert.True(page.ShowNameImport);
+
+        // Both configured lights in column 0 must remain fully visible and unclipped inside the Devices ListBox.
+        var list = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("lightRows"));
+        var rows = list.GetVisualDescendants().OfType<ListBoxItem>().ToList();
+        Assert.Equal(2, rows.Count);
+        foreach (var row in rows)
+        {
+            var topLeft = row.TranslatePoint(new Point(0, 0), list);
+            var bottomRight = row.TranslatePoint(new Point(row.Bounds.Width, row.Bounds.Height), list);
+            Assert.NotNull(topLeft);
+            Assert.NotNull(bottomRight);
+            Assert.True(topLeft.Value.Y >= -1, $"Row top {topLeft.Value.Y} clipped above ListBox.");
+            Assert.True(bottomRight.Value.Y <= list.Bounds.Height + 1, $"Row bottom {bottomRight.Value.Y} clipped below ListBox height {list.Bounds.Height}.");
+        }
+
+        ui.Screenshot("lights-govee-flyout-open");
+
+        // Hold an in-flight request to verify Enter triggers GetNamesCommand and disables Read names while fetching.
+        var gate = new TaskCompletionSource<(HttpStatusCode, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Cloud.RespondAsync = (_, _) => gate.Task;
+
+        var flyoutContent = Assert.IsAssignableFrom<Control>(flyout.Content);
+        var apiKeyBox = flyoutContent.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "GoveeApiKeyBox");
+        var readNamesButton = flyoutContent.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Read names"));
+        var readNamesRight = readNamesButton.TranslatePoint(new Point(readNamesButton.Bounds.Width, 0), flyoutContent);
+        Assert.NotNull(readNamesRight);
+        Assert.True(readNamesRight.Value.X <= flyoutContent.Bounds.Width + 1,
+            $"Read names button right edge {readNamesRight.Value.X} overflowed flyout width {flyoutContent.Bounds.Width}.");
+        Assert.True(readNamesButton.IsEnabled);
+
+        page.ApiKey = "enter-test-key";
+        apiKeyBox.Focus();
+        UiHarness.Pump();
+        ui.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout), "Pressing Enter should start GetNamesCommand.");
+        UiHarness.Pump();
+        Assert.False(readNamesButton.IsEnabled);
+        Assert.False(page.HasNamesBanner);
+
+        // Fail with 401: flyout stays open, Read names re-enables, inline error is shown, no top banner.
+        gate.SetResult((HttpStatusCode.Unauthorized, ""));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !page.IsFetchingNames, Timeout));
+        UiHarness.Pump();
+        Assert.True(flyout.IsOpen);
+        Assert.True(page.ShowNameImport);
+        Assert.True(readNamesButton.IsEnabled);
+        Assert.True(page.HasNamesError);
+        Assert.False(page.HasNamesBanner);
+        Assert.Equal([GoveeCloudClient.DevicesUri], ui.Cloud.Requests.Select(r => r.Uri));
+
+        // Now succeed: flyout closes, ApiKey clears, and the dismissible top-level status banner appears.
+        ui.Cloud.Requests.Clear();
+        ui.Cloud.RespondAsync = null;
+        ui.Cloud.Respond = _ => (HttpStatusCode.OK, FakeGoveeCloud.DevicesJson(
+            ("11:22:A4:C1:38:12:E1:4F", "H6008", "Kitchen"),
+            ("33:44:A4:C1:38:12:47:85", "H6008", "Hallway"),
+            ("55:66:D0:C9:07:00:46:13", "H6008", "Bedroom")));
+        page.ApiKey = "valid-key";
+        await page.GetNamesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(flyout.IsOpen);
+        Assert.False(page.ShowNameImport);
+        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.False(page.HasNamesError);
+        Assert.True(page.HasNamesBanner);
+        Assert.Contains(page.NamesStatus, ui.VisibleTexts());
+        ui.Screenshot("lights-govee-banner");
+
+        // Clicking Dismiss clears NamesStatus and hides the banner immediately.
+        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.DismissNamesStatusCommand);
+        dismissButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal(string.Empty, page.NamesStatus);
+        Assert.False(page.HasNamesStatus);
+        Assert.False(page.HasNamesBanner);
+        Assert.False(dismissButton.IsEffectivelyVisible);
         AssertNoBindingErrors(ui);
     }
 

@@ -135,6 +135,37 @@ public class GoveeCloudClientTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "didn't accept that API key")]
+    [InlineData(HttpStatusCode.Forbidden, "didn't accept that API key")]
+    [InlineData(HttpStatusCode.TooManyRequests, "limiting requests")]
+    public async Task GetNames_DoesNotRetryLegacyEndpointOnHttpAuthOrRateLimit(HttpStatusCode status, string expected)
+    {
+        var cloud = new FakeGoveeCloud { Respond = _ => (status, "") };
+        using var http = new HttpClient(cloud);
+        var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
+        Assert.Contains(expected, problem.Message);
+        Assert.Equal([GoveeCloudClient.DevicesUri], cloud.Requests.Select(r => r.Uri));
+    }
+
+    [Theory]
+    [InlineData("""{"code":401,"message":"Invalid API Key"}""", "didn't accept that API key")]
+    [InlineData("""{"code":403,"message":"Forbidden"}""", "didn't accept that API key")]
+    [InlineData("""{"code":429,"message":"Too many requests"}""", "limiting requests")]
+    [InlineData("""{"code":"401","message":"Invalid API Key"}""", "didn't accept that API key")]
+    [InlineData("""{"code":"403","message":"Forbidden"}""", "didn't accept that API key")]
+    [InlineData("""{"code":"429","message":"Too many requests"}""", "limiting requests")]
+    public async Task GetNames_DoesNotRetryLegacyEndpointOnJsonAuthOrRateLimit(string body, string expected)
+    {
+        var cloud = new FakeGoveeCloud { Respond = _ => (HttpStatusCode.OK, body) };
+        using var http = new HttpClient(cloud);
+        var problem = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(http).GetNamesAsync("key", TestContext.Current.CancellationToken));
+        Assert.Contains(expected, problem.Message);
+        Assert.Equal([GoveeCloudClient.DevicesUri], cloud.Requests.Select(r => r.Uri));
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     public async Task GetNames_NeedsAKey(string key)

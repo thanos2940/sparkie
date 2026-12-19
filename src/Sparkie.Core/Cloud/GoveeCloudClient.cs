@@ -23,6 +23,11 @@ public sealed class GoveeName
 /// <summary>Why the names couldn't be fetched, worded for people.</summary>
 public sealed class GoveeCloudException(string message, Exception? inner = null) : Exception(message, inner)
 {
+    internal GoveeCloudException(string message, bool canFallback) : this(message)
+    {
+        CanFallback = canFallback;
+    }
+
     internal bool CanFallback { get; init; }
 }
 
@@ -105,8 +110,8 @@ public sealed class GoveeCloudClient(HttpClient http)
             {
                 throw code switch
                 {
-                    401 or 403 => new GoveeCloudException(BadKey),
-                    429 => new GoveeCloudException(RateLimited),
+                    401 or 403 => new GoveeCloudException(BadKey, canFallback: false),
+                    429 => new GoveeCloudException(RateLimited, canFallback: false),
                     _ => new GoveeCloudException($"Govee said: {Text(root, "message") ?? Text(root, "msg") ?? code.ToString(CultureInfo.InvariantCulture)}."),
                 };
             }
@@ -164,12 +169,12 @@ public sealed class GoveeCloudClient(HttpClient http)
         {
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
-                throw new GoveeCloudException(BadKey);
+                throw new GoveeCloudException(BadKey, canFallback: false);
             }
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                throw new GoveeCloudException(RateLimited);
+                throw new GoveeCloudException(RateLimited, canFallback: false);
             }
 
             if (!response.IsSuccessStatusCode)
