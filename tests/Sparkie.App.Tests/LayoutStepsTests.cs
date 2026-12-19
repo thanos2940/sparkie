@@ -630,6 +630,92 @@ public sealed class LayoutStepsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Step3_fits_presets_and_pinned_footer_above_the_fold_at_default_window_size()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.Window.Width = 1280;
+        ui.Window.Height = 840;
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        UiHarness.Pump();
+
+        // Empty selection copy refers to the shape below it.
+        Assert.Contains("click or drag on the shape below", layout.SelectionSummary);
+
+        // DeviceShapeView in Step 3 is compacted to 150px.
+        var shape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+        Assert.Equal(150, shape.Height);
+
+        // Select a part and verify the device shape, action buttons, all 10 area presets, spread toggle, and pinned
+        // footer fit inside the 1280x840 viewport without scrolling.
+        layout.SelectPartCommand.Execute("Left Bar");
+        UiHarness.Pump();
+
+        var saveButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.SaveLayoutCommand));
+        var presetButtons = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible && b.Classes.Contains("regionPreset"))
+            .ToList();
+        Assert.Equal(10, presetButtons.Count);
+
+        var footerTop = saveButton.TranslatePoint(default, ui.Window)!.Value.Y;
+        var footerBottom = footerTop + saveButton.Bounds.Height;
+        Assert.True(footerBottom <= 840, $"Pinned Save layout button bottom ({footerBottom}) exceeds 840px window.");
+
+        foreach (var preset in presetButtons)
+        {
+            var bottom = preset.TranslatePoint(new Point(0, preset.Bounds.Height), ui.Window)!.Value.Y;
+            Assert.True(bottom <= footerTop, $"Area preset '{preset.CommandParameter}' bottom ({bottom}) is below the fold / overlaps footer ({footerTop}).");
+        }
+
+        var spreadRadios = ui.Window.GetVisualDescendants().OfType<RadioButton>()
+            .Where(r => r.IsEffectivelyVisible && r.GroupName == "LayoutSpread")
+            .ToList();
+        Assert.Equal(2, spreadRadios.Count);
+        foreach (var radio in spreadRadios)
+        {
+            var bottom = radio.TranslatePoint(new Point(0, radio.Bounds.Height), ui.Window)!.Value.Y;
+            Assert.True(bottom <= footerTop, $"Spread toggle '{radio.Content}' bottom ({bottom}) is below the fold / overlaps footer ({footerTop}).");
+        }
+
+        // Live auto-save status reflects pending edits and manual Save layout flush.
+        Assert.Equal("Saved automatically", layout.FooterSaveStatus);
+        layout.ApplyRegionPresetCommand.Execute("LeftEdge");
+        Assert.True(ui.Main.IsSavePending);
+        Assert.Equal("Saving changes…", layout.FooterSaveStatus);
+        layout.SaveLayoutCommand.Execute(null);
+        Assert.False(ui.Main.IsSavePending);
+        Assert.Equal("Layout saved.", layout.FooterSaveStatus);
+
+        // Exact position exposes Horizontal and Vertical spread axis lock options.
+        layout.ShowAreaDetails = true;
+        UiHarness.Pump();
+        var exactPosition = ui.Window.GetVisualDescendants().OfType<Expander>()
+            .Single(e => Equals(e.Header, "Exact position"));
+        var spreadButtons = exactPosition.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.SetSpreadModeCommand))
+            .ToList();
+        Assert.Contains(spreadButtons, b => Equals(b.Content, "Horizontal"));
+        Assert.Contains(spreadButtons, b => Equals(b.Content, "Vertical"));
+        layout.ShowAreaDetails = false;
+        UiHarness.Pump();
+
+        // ClearSegmentSelectionCommand uses "Clear" in Step 3 and Arrange mode.
+        var step3Clear = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.ClearSegmentSelectionCommand));
+        Assert.Equal("Clear", step3Clear.Content);
+
+        layout.StartArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        var arrangeClear = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.ClearSegmentSelectionCommand));
+        Assert.Equal("Clear", arrangeClear.Content);
+        layout.FinishArrangeCommand.Execute(null);
+
+        AssertNoBindingErrors(ui);
+    }
+
     private static bool OnlyLit(Rgb[] frame, int index, Rgb colour)
     {
         if (frame.Length != 12 || (uint)index >= (uint)frame.Length || frame[index] != colour)

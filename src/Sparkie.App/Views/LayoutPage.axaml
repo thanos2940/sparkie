@@ -228,9 +228,24 @@
         </Border>
       </ScrollViewer>
 
-      <!-- Step panels (switched with IsVisible so the named controls stay unique), then Advanced -->
-      <ScrollViewer Grid.Column="2">
-        <StackPanel Spacing="14" Margin="0,0,10,0">
+      <!-- Step panels (switched with IsVisible so the named controls stay unique), then Advanced; Step 3 pins save status in a footer -->
+      <DockPanel Grid.Column="2">
+        <Border DockPanel.Dock="Bottom"
+                IsVisible="{Binding IsScreenAreasStep}"
+                Margin="0,6,10,0"
+                Background="{StaticResource CardBrush}"
+                BorderBrush="{StaticResource CardBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="12"
+                Padding="12,6">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding FooterSaveStatus}" />
+            <Button Grid.Column="1" Classes="accent" Padding="14,5" Content="Save layout" Command="{Binding SaveLayoutCommand}" />
+          </Grid>
+        </Border>
+
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="0,0,10,0">
 
           <!-- Step 1: shape -->
           <Border Classes="card" IsVisible="{Binding IsShapeStep}">
@@ -507,18 +522,19 @@
           </Border>
 
           <!-- Step 3: screen areas -->
-          <Border Classes="card" IsVisible="{Binding IsScreenAreasStep}">
-            <StackPanel Spacing="12">
-              <TextBlock Classes="h2" Text="3 · Screen areas" />
-
-              <StackPanel Spacing="6">
+          <Border Classes="card" Padding="12,10" IsVisible="{Binding IsScreenAreasStep}">
+            <StackPanel Spacing="6">
+              <StackPanel Spacing="1">
+                <TextBlock Classes="h2" Text="3 · Screen areas" />
                 <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding SelectionSummary}" />
-                <c:SegmentPickerBar ShowUnplacedButton="True" />
               </StackPanel>
 
-              <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="10">
+              <c:SegmentPickerBar ShowUnplacedButton="True" />
+
+              <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="6"
+                      ToolTip.Tip="Click a segment to pick it; merged segments come along (Ctrl+click picks just one). Double-click picks its whole part, Shift+click a range, a box several. Dashed segments have no screen area yet.">
                 <c:DeviceShapeView x:Name="ShapeView"
-                                   Height="220"
+                                   Height="150"
                                    Focusable="True"
                                    ShowFirstSegmentMarker="True"
                                    SelectGroupsTogether="True"
@@ -529,8 +545,7 @@
                                    UnplacedSegments="{Binding UnplacedSegments}"
                                    SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}" />
               </Border>
-              <TextBlock Classes="caption" TextWrapping="Wrap"
-                         Text="Click a segment to pick it; merged segments come along (Ctrl+click picks just one). Double-click picks its whole part, Shift+click a range, a box several. Dashed segments have no screen area yet." />
+
               <Grid ColumnDefinitions="*,Auto">
                 <CheckBox Content="Light the selection on my light" IsChecked="{Binding ShowSelectionOnLight}" VerticalAlignment="Center"
                           ToolTip.Tip="The selected segments glow white on the real light and the rest of it goes dark" />
@@ -538,16 +553,16 @@
                         ToolTip.Tip="Drag the segments to where they really are on the light" Command="{Binding StartArrangeCommand}" />
               </Grid>
 
-              <WrapPanel IsEnabled="{Binding HasSelectedSegments}">
-                <Button Margin="0,0,6,6" Padding="9,4" Content="Merge" IsEnabled="{Binding CanMergeSelection}"
+              <Grid ColumnDefinitions="*,5,*,5,*,5,*" IsEnabled="{Binding HasSelectedSegments}">
+                <Button Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Merge" IsEnabled="{Binding CanMergeSelection}"
                         ToolTip.Tip="The selected segments act as one: one colour from all of their screen areas" Command="{Binding MergeSelectionCommand}" />
-                <Button Margin="0,0,6,6" Padding="9,4" Content="Split" IsEnabled="{Binding CanSplitSelection}"
+                <Button Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Split" IsEnabled="{Binding CanSplitSelection}"
                         ToolTip.Tip="Merged segments show their own colours again" Command="{Binding SplitSelectionCommand}" />
-                <Button Margin="0,0,6,6" Padding="9,4" Content="Reset area"
+                <Button Grid.Column="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,4" Content="Reset area"
                         ToolTip.Tip="The selected segments follow their run's area again" Command="{Binding ResetSelectedAreasCommand}" />
-                <Button Margin="0,0,6,6" Padding="9,4" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
+                <Button Grid.Column="6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
                         ToolTip.Tip="Undo the last change (Ctrl+Z)" />
-              </WrapPanel>
+              </Grid>
               <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding GroupStatus}" IsVisible="{Binding HasGroupStatus}" />
               <StackPanel Spacing="4" IsVisible="{Binding HasGroups}">
                 <TextBlock Classes="label" Text="Acting as one (dots of one colour on the shape)" />
@@ -558,33 +573,16 @@
                         <TextBlock Text="{Binding Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                         <Button Grid.Column="1" Margin="6,0,0,0" Padding="8,2" Content="Pick" Command="{Binding SelectCommand}"
                                 ToolTip.Tip="Pick these segments" />
-                        <Button Grid.Column="2" Margin="6,0,0,0" Padding="8,2" Content="Separate" Command="{Binding SeparateCommand}" />
+                        <Button Grid.Column="2" Margin="6,0,0,0" Padding="8,2" Content="Split" Command="{Binding SeparateCommand}" />
                       </Grid>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </StackPanel>
-              <Expander Header="Exact position" HorizontalAlignment="Stretch" IsExpanded="{Binding ShowAreaDetails, Mode=TwoWay}"
-                        IsEnabled="{Binding HasSelectedSegments}">
-                <Grid ColumnDefinitions="56,*,44" RowDefinitions="Auto,Auto,Auto,Auto">
-                  <TextBlock Grid.Row="0" Classes="caption" Text="Left" VerticalAlignment="Center" />
-                  <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionXPercent}" AutomationProperties.Name="Area left" />
-                  <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding RegionXPercent, Converter={x:Static c:Converters.Percent}}" />
-                  <TextBlock Grid.Row="1" Classes="caption" Text="Top" VerticalAlignment="Center" />
-                  <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionYPercent}" AutomationProperties.Name="Area top" />
-                  <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding RegionYPercent, Converter={x:Static c:Converters.Percent}}" />
-                  <TextBlock Grid.Row="2" Classes="caption" Text="Width" VerticalAlignment="Center" />
-                  <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionWPercent}" AutomationProperties.Name="Area width" />
-                  <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RegionWPercent, Converter={x:Static c:Converters.Percent}}" />
-                  <TextBlock Grid.Row="3" Classes="caption" Text="Height" VerticalAlignment="Center" />
-                  <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionHPercent}" AutomationProperties.Name="Area height" />
-                  <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RegionHPercent, Converter={x:Static c:Converters.Percent}}" />
-                </Grid>
-              </Expander>
 
-              <StackPanel Spacing="6" IsEnabled="{Binding HasSelectedSegments}">
-                <TextBlock Classes="label" Text="Area for the selected segments" />
-                <Grid ColumnDefinitions="*,6,*,6,*" RowDefinitions="Auto,6,Auto,6,Auto,6,Auto">
+              <StackPanel Spacing="5" IsEnabled="{Binding HasSelectedSegments}">
+                <TextBlock Classes="label" Margin="0,0,0,2" Text="Area for the selected segments" />
+                <Grid ColumnDefinitions="*,5,*,5,*" RowDefinitions="Auto,5,Auto,5,Auto,5,Auto">
                   <Button Grid.Row="0" Grid.Column="0" Classes="regionPreset" ToolTip.Tip="Top-left quarter" AutomationProperties.Name="Top-left quarter"
                           Command="{Binding ApplyRegionPresetCommand}" CommandParameter="TopLeft">
                     <Border Classes="miniScreen"><Grid ColumnDefinitions="*,*" RowDefinitions="*,*"><Border Classes="miniArea" /></Grid></Border>
@@ -623,18 +621,18 @@
                   </Button>
                   <Button Grid.Row="6" Grid.ColumnSpan="5" Classes="regionPreset" AutomationProperties.Name="Full screen"
                           Command="{Binding ApplyRegionPresetCommand}" CommandParameter="FullScreen">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
                       <Border Classes="miniScreen"><Border Classes="miniArea" /></Border>
                       <TextBlock Text="Full screen" VerticalAlignment="Center" />
                     </StackPanel>
                   </Button>
                 </Grid>
 
-                <Grid ColumnDefinitions="*,8,*" Margin="0,4,0,0">
-                  <RadioButton Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutSpread" HorizontalContentAlignment="Center"
+                <Grid ColumnDefinitions="*,6,*" Margin="0,1,0,0">
+                  <RadioButton Classes="segment" Padding="8,4" HorizontalAlignment="Stretch" GroupName="LayoutSpread" HorizontalContentAlignment="Center"
                                IsChecked="{Binding IsSpreadAlongArea}" Content="Spread along area"
                                ToolTip.Tip="The selected segments split the area between them, in order" />
-                  <RadioButton Grid.Column="2" Classes="segment" HorizontalAlignment="Stretch" GroupName="LayoutSpread" HorizontalContentAlignment="Center"
+                  <RadioButton Grid.Column="2" Classes="segment" Padding="8,4" HorizontalAlignment="Stretch" GroupName="LayoutSpread" HorizontalContentAlignment="Center"
                                IsChecked="{Binding IsSameArea}" Content="Same area"
                                ToolTip.Tip="Every selected segment follows the whole area" />
                 </Grid>
@@ -648,19 +646,47 @@
                 <TextBlock Classes="caption" TextWrapping="Wrap" Text="Depth is how far the edge areas reach into the screen." />
               </StackPanel>
 
+              <Expander Header="Exact position" HorizontalAlignment="Stretch" IsExpanded="{Binding ShowAreaDetails, Mode=TwoWay}"
+                        IsEnabled="{Binding HasSelectedSegments}">
+                <StackPanel Spacing="8">
+                  <Grid ColumnDefinitions="56,*,44" RowDefinitions="Auto,Auto,Auto,Auto">
+                    <TextBlock Grid.Row="0" Classes="caption" Text="Left" VerticalAlignment="Center" />
+                    <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionXPercent}" AutomationProperties.Name="Area left" />
+                    <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding RegionXPercent, Converter={x:Static c:Converters.Percent}}" />
+                    <TextBlock Grid.Row="1" Classes="caption" Text="Top" VerticalAlignment="Center" />
+                    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionYPercent}" AutomationProperties.Name="Area top" />
+                    <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding RegionYPercent, Converter={x:Static c:Converters.Percent}}" />
+                    <TextBlock Grid.Row="2" Classes="caption" Text="Width" VerticalAlignment="Center" />
+                    <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionWPercent}" AutomationProperties.Name="Area width" />
+                    <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RegionWPercent, Converter={x:Static c:Converters.Percent}}" />
+                    <TextBlock Grid.Row="3" Classes="caption" Text="Height" VerticalAlignment="Center" />
+                    <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionHPercent}" AutomationProperties.Name="Area height" />
+                    <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RegionHPercent, Converter={x:Static c:Converters.Percent}}" />
+                  </Grid>
+                  <StackPanel Spacing="4">
+                    <TextBlock Classes="label" Text="Spread axis" />
+                    <Grid ColumnDefinitions="*,6,*,6,*">
+                      <Button Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Auto"
+                              Classes.accent="{Binding IsSpreadAuto}"
+                              Command="{Binding SetSpreadModeCommand}" CommandParameter="Auto" />
+                      <Button Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Horizontal"
+                              Classes.accent="{Binding IsSpreadHorizontal}"
+                              Command="{Binding SetSpreadModeCommand}" CommandParameter="Horizontal" />
+                      <Button Grid.Column="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Vertical"
+                              Classes.accent="{Binding IsSpreadVertical}"
+                              Command="{Binding SetSpreadModeCommand}" CommandParameter="Vertical" />
+                    </Grid>
+                  </StackPanel>
+                </StackPanel>
+              </Expander>
+
               <TextBlock Classes="caption" TextWrapping="Wrap" Text="Drag on the screen to draw a custom area for the selected segments." />
               <TextBlock Classes="caption" TextWrapping="Wrap"
                          Text="On the screen: click a segment to select it, drag the round grip to move its area or a corner square to resize it, and double-click for its exact position. Click another light around the screen to switch to it." />
-
-
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <Button Classes="accent" Content="Save layout" Command="{Binding SaveLayoutCommand}" />
-                <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding SaveStatus}" IsVisible="{Binding HasSaveStatus}" />
-              </StackPanel>
             </StackPanel>
           </Border>
 
-          <!-- Advanced: every detailed tool from before, unchanged -->
+          <!-- Advanced: unique power-user tools (Orientation, Clear custom regions, and Runs) -->
           <Expander Header="Advanced" HorizontalAlignment="Stretch" IsExpanded="{Binding ShowAdvanced, Mode=TwoWay}">
             <StackPanel Spacing="14">
               <StackPanel Spacing="6">
@@ -677,47 +703,6 @@
                   <Button Margin="0,0,6,6" Padding="10,5" Content="Reset calibration"
                           Command="{Binding ResetCalibrationCommand}" />
                 </WrapPanel>
-              </StackPanel>
-
-              <StackPanel Spacing="10" IsEnabled="{Binding HasSelectedSegments}">
-                <StackPanel Spacing="4">
-                  <TextBlock Classes="label" Text="When multiple segments are selected" />
-                  <WrapPanel>
-                    <Button Margin="0,0,6,6" Padding="9,4" Content="Auto spread"
-                            Classes.accent="{Binding IsSpreadAuto}"
-                            Command="{Binding SetSpreadModeCommand}" CommandParameter="Auto" />
-                    <Button Margin="0,0,6,6" Padding="9,4" Content="Horizontal"
-                            Classes.accent="{Binding IsSpreadHorizontal}"
-                            Command="{Binding SetSpreadModeCommand}" CommandParameter="Horizontal" />
-                    <Button Margin="0,0,6,6" Padding="9,4" Content="Vertical"
-                            Classes.accent="{Binding IsSpreadVertical}"
-                            Command="{Binding SetSpreadModeCommand}" CommandParameter="Vertical" />
-                    <Button Margin="0,0,6,6" Padding="9,4" Content="Same area"
-                            Classes.accent="{Binding IsSpreadShared}"
-                            Command="{Binding SetSpreadModeCommand}" CommandParameter="Shared" />
-                  </WrapPanel>
-                </StackPanel>
-
-                <StackPanel Spacing="4">
-                  <TextBlock Classes="label" Text="Custom area for the selection" />
-                  <Grid ColumnDefinitions="48,*,44" RowDefinitions="Auto,Auto,Auto,Auto">
-                    <TextBlock Grid.Row="0" Classes="caption" Text="X" VerticalAlignment="Center" />
-                    <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionXPercent}" />
-                    <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding RegionXPercent, Converter={x:Static c:Converters.Percent}}" />
-
-                    <TextBlock Grid.Row="1" Classes="caption" Text="Y" VerticalAlignment="Center" />
-                    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="99" Value="{Binding RegionYPercent}" />
-                    <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding RegionYPercent, Converter={x:Static c:Converters.Percent}}" />
-
-                    <TextBlock Grid.Row="2" Classes="caption" Text="W" VerticalAlignment="Center" />
-                    <Slider Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionWPercent}" />
-                    <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RegionWPercent, Converter={x:Static c:Converters.Percent}}" />
-
-                    <TextBlock Grid.Row="3" Classes="caption" Text="H" VerticalAlignment="Center" />
-                    <Slider Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding RegionHPercent}" />
-                    <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding RegionHPercent, Converter={x:Static c:Converters.Percent}}" />
-                  </Grid>
-                </StackPanel>
               </StackPanel>
 
               <Button Content="Clear custom regions" IsEnabled="{Binding HasCustomRegions}" Command="{Binding ClearCustomRegionsCommand}" />
@@ -796,38 +781,11 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-
-              <TextBlock Classes="h2" Text="Combined segments" Margin="0,8,0,0" />
-              <TextBlock Classes="caption" TextWrapping="Wrap"
-                         Text="Segments that act as one show a single colour, taken from all of their boxes together. Fewer colours also means fewer messages, so Bluetooth lights keep up better." />
-              <Grid ColumnDefinitions="*,10,*,10,Auto">
-                <StackPanel>
-                  <TextBlock Classes="label" Text="From segment" />
-                  <NumericUpDown Value="{Binding CombineFirst}" Minimum="1" Maximum="255" FormatString="0" />
-                </StackPanel>
-                <StackPanel Grid.Column="2">
-                  <TextBlock Classes="label" Text="To segment" />
-                  <NumericUpDown Value="{Binding CombineLast}" Minimum="1" Maximum="255" FormatString="0" />
-                </StackPanel>
-                <Button Grid.Column="4" VerticalAlignment="Bottom" Content="Combine" Command="{Binding CombineCommand}" />
-              </Grid>
-              <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding GroupStatus}" IsVisible="{Binding HasGroupStatus}" />
-              <ItemsControl ItemsSource="{Binding Groups}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:GroupViewModel">
-                    <Border Classes="card" Padding="14,8" Margin="0,0,0,8">
-                      <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="{Binding Description}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Content="Separate" Padding="10,4" Command="{Binding SeparateCommand}" />
-                      </Grid>
-                    </Border>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
             </StackPanel>
           </Expander>
-        </StackPanel>
-      </ScrollViewer>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
     </Grid>
   </Grid>
 </UserControl>
