@@ -274,6 +274,17 @@ public abstract class LightOutputBase : ILightOutput
         }
     }
 
+    internal int FrameSignalCount
+    {
+        get
+        {
+            lock (_frameGate)
+            {
+                return _frameSignal.CurrentCount;
+            }
+        }
+    }
+
     /// <summary>Copies the newest frame into <paramref name="buffer"/> (resized as needed). False if nothing new.</summary>
     protected bool TryTakeFrame(ref Rgb[] buffer)
     {
@@ -291,6 +302,18 @@ public abstract class LightOutputBase : ILightOutput
 
             _pending.CopyTo(buffer, 0);
             _hasPending = false;
+            if (!_disposed)
+            {
+                try
+                {
+                    _frameSignal.Wait(0);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Disposed concurrently.
+                }
+            }
+
             return true;
         }
     }

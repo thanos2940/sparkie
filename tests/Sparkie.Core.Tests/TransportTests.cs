@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Sparkie.Core.Ble;
@@ -157,6 +158,60 @@ public sealed class LanTransportTests : IDisposable
         _light.RazerArmed = false; // e.g. someone picked a scene in the Govee app
         var enables = _light.RazerEnables;
         Assert.True(await PumpUntil(output, [new Rgb(1, 1, 1)], () => _light.RazerEnables > enables, TimeSpan.FromSeconds(25)));
+    }
+
+    [Fact]
+    public async Task RazerOutput_ReArmsOnStaticScene_WithoutNewFrames()
+    {
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(150),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(400),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        _light.RazerArmed = false;
+        var enables = _light.RazerEnables;
+        var frames = _light.RazerFrames.Count;
+
+        // No further Submit calls: the light must still be re-armed and refreshed once statusPoll sees armed == false.
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables > enables && _light.RazerFrames.Count > frames && _light.RazerArmed, 5000),
+            $"expected static-scene re-arm; enables={_light.RazerEnables} (was {enables}), frames={_light.RazerFrames.Count} (was {frames}), armed={_light.RazerArmed}");
+    }
+
+    [Fact]
+    public async Task RazerOutput_PersistsPendingRearmBeforeFirstFrame_AndSendsEnableWithFirstFrame()
+    {
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(150),
+        };
+        output.Start();
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3, 5000));
+
+        _light.RazerArmed = false;
+        var enables = _light.RazerEnables;
+        var statusQueriesBefore = _light.Commands.Count(c => c == "status");
+
+        // Wait until at least two status polls have run while no frame has been submitted (frame.Length == 0),
+        // ensuring the first unarmed poll result has been observed and deferred.
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.Commands.Count(c => c == "status") >= statusQueriesBefore + 2, 5000),
+            "expected status polls while waiting for first frame");
+        Assert.Equal(enables, _light.RazerEnables);
+        Assert.Empty(_light.RazerFrames);
+
+        // Once the first frame arrives, the persisted pending re-arm must send Enable together with that frame.
+        output.Submit([new Rgb(42, 84, 126)]);
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables > enables && !_light.RazerFrames.IsEmpty && _light.RazerArmed, 5000),
+            $"expected deferred re-arm with first frame; enables={_light.RazerEnables} (was {enables}), frames={_light.RazerFrames.Count}, armed={_light.RazerArmed}");
     }
 
     public void Dispose()
@@ -538,6 +593,99 @@ public class LightOutputBaseTests
         // The first session takes the colours and drops; the next one must get them again, though nothing new arrived.
         Assert.True(SpinWait.SpinUntil(() => output.Received.Count >= 2, 5000), $"sessions got {output.Received.Count} frame(s)");
         Assert.All(output.Received, f => Assert.Equal(new Rgb(12, 34, 56), Assert.Single(f)));
+    }
+
+    [Fact]
+    public async Task TryTakeFrame_DrainsStaleSignal_SoNextWaitForFrameBlocksForFullTimeout()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var output = new ProbeOutput(new DeviceConfig { Name = "Probe" });
+
+        // Burst of submits leaves _hasPending == true and _frameSignal.CurrentCount == 1.
+        output.Submit([new Rgb(1, 2, 3)]);
+        output.Submit([new Rgb(4, 5, 6)]);
+        Assert.Equal(1, output.FrameSignalCount);
+
+        // Fast path in WaitForFrameAsync returns immediately without consuming _frameSignal.
+        Assert.True(await output.WaitAsync(TimeSpan.FromSeconds(1), ct));
+
+        // TryTakeFrame consumes the frame and drains the stale permit atomically.
+        var frame = Array.Empty<Rgb>();
+        Assert.True(output.Take(ref frame));
+        Assert.Equal(new Rgb(4, 5, 6), Assert.Single(frame));
+        Assert.Equal(0, output.FrameSignalCount);
+
+        // Subsequent WaitForFrameAsync with no new Submit must block for the full timeout and return false.
+        var timeout = TimeSpan.FromMilliseconds(200);
+        var sw = Stopwatch.StartNew();
+        var got = await output.WaitAsync(timeout, ct);
+        sw.Stop();
+
+        Assert.False(got);
+        Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(150), $"expected full timeout wait, returned in {sw.Elapsed.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task OfferLatestFrame_ReturnsImmediatelyFromWaitForFrame_AndTryTakeFrameDoesNotBlock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var output = new OfferProbeOutput(new DeviceConfig { Name = "OfferProbe" });
+
+        // Submit and take a frame on session 1 so _frameSignal is drained, then reconnect so OfferLatestFrame
+        // sets _hasPending without releasing _frameSignal.
+        output.Submit([new Rgb(7, 8, 9)]);
+        output.Start();
+
+        var secondWaitResult = await output.SecondSessionIdleWait.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(output.SecondSessionGotOfferedFrame);
+        Assert.False(secondWaitResult.GotFrame);
+        Assert.True(secondWaitResult.Elapsed >= TimeSpan.FromMilliseconds(150), $"expected full timeout wait after OfferLatestFrame, returned in {secondWaitResult.Elapsed.TotalMilliseconds:0} ms");
+    }
+
+    private sealed class ProbeOutput(DeviceConfig device) : LightOutputBase(device, NullLog.Instance)
+    {
+        public Task<bool> WaitAsync(TimeSpan timeout, CancellationToken ct) => WaitForFrameAsync(timeout, ct);
+
+        public bool Take(ref Rgb[] buffer) => TryTakeFrame(ref buffer);
+
+        protected override Task RunSessionAsync(CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
+    }
+
+    private sealed class OfferProbeOutput(DeviceConfig device) : LightOutputBase(device, NullLog.Instance)
+    {
+        private int _sessions;
+
+        public bool SecondSessionGotOfferedFrame { get; private set; }
+
+        public TaskCompletionSource<(bool GotFrame, TimeSpan Elapsed)> SecondSessionIdleWait { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task RunSessionAsync(CancellationToken ct)
+        {
+            var session = Interlocked.Increment(ref _sessions);
+            var frame = Array.Empty<Rgb>();
+            if (session == 1)
+            {
+                if (await WaitForFrameAsync(TimeSpan.FromSeconds(3), ct))
+                {
+                    TryTakeFrame(ref frame);
+                }
+
+                throw new IOException("Trigger reconnect");
+            }
+
+            // On session 2, OfferLatestFrame set _hasPending without releasing _frameSignal.
+            var gotOffered = await WaitForFrameAsync(TimeSpan.FromMilliseconds(50), ct);
+            var tookOffered = gotOffered && TryTakeFrame(ref frame);
+            SecondSessionGotOfferedFrame = tookOffered && frame.Length == 1 && frame[0] == new Rgb(7, 8, 9);
+
+            var sw = Stopwatch.StartNew();
+            var gotSecond = await WaitForFrameAsync(TimeSpan.FromMilliseconds(200), ct);
+            sw.Stop();
+            SecondSessionIdleWait.TrySetResult((gotSecond, sw.Elapsed));
+
+            await Task.Delay(Timeout.Infinite, ct);
+        }
     }
 
     private sealed class DroppingOutput(DeviceConfig device) : LightOutputBase(device, NullLog.Instance)
