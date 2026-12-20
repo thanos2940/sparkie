@@ -84,6 +84,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private IBrush _previewBrush = Brushes.Transparent;
     private IBrush _hueBrush = Brushes.Red;
     private IBrush _saturationTrackBrush = Brushes.Transparent;
+    private Color? _lastHueColor;
     private bool _updatingColor;
 
     public AmbientPageViewModel(MainViewModel main)
@@ -382,7 +383,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         Lighting.SceneId = LightingScenes.Find(sceneId).Id;
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
-        RefreshSelections();
+        RefreshSceneSelections();
         _ = EnsureAmbientRunningAsync();
     }
 
@@ -407,14 +408,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         if (!_main.IsSyncing)
         {
             await _main.StartSyncAsync();
+            NotifyState();
         }
         else
         {
             _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
             _main.RefreshLightingStatus();
         }
-
-        NotifyState();
     }
 
     private void SetTab(LightingMode mode)
@@ -449,14 +449,19 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         Lighting.SolidColor = color;
         SyncFromSolidColor(color, updateHsb);
-        RefreshSelections();
+        RefreshSwatchSelections();
         OnPropertyChanged(nameof(AmbientHeadline));
-        if (activate && !_main.IsScreenSyncActive)
+        if (activate && !_main.IsScreenSyncActive && (!IsAmbientActive || Lighting.Mode != LightingMode.SolidColor))
         {
+            var tabChanged = _activeAmbientTab != LightingMode.SolidColor;
             _activeAmbientTab = LightingMode.SolidColor;
             Lighting.Mode = LightingMode.SolidColor;
-            OnPropertyChanged(nameof(IsSolidMode));
-            OnPropertyChanged(nameof(IsSceneMode));
+            if (tabChanged)
+            {
+                OnPropertyChanged(nameof(IsSolidMode));
+                OnPropertyChanged(nameof(IsSceneMode));
+            }
+
             _ = EnsureAmbientRunningAsync();
         }
         else
@@ -477,13 +482,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 _saturation = Math.Round(s, 1);
                 OnPropertyChanged(nameof(Hue));
                 OnPropertyChanged(nameof(SaturationPercent));
+                UpdateHueBrushes();
             }
 
             _hexColor = color.ToHex();
             OnPropertyChanged(nameof(HexColor));
             IsHexColorInvalid = false;
             PreviewBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
-            UpdateHueBrushes();
         }
         finally
         {
@@ -495,6 +500,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         var pureHue = Rgb.FromHsv(_hue / 360.0, 1.0, 1.0);
         var hueColor = Color.FromRgb(pureHue.R, pureHue.G, pureHue.B);
+        if (_lastHueColor == hueColor)
+        {
+            return;
+        }
+
+        _lastHueColor = hueColor;
         HueBrush = new ImmutableSolidColorBrush(hueColor);
         SaturationTrackBrush = new LinearGradientBrush
         {
@@ -510,6 +521,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private void RefreshSelections()
     {
+        RefreshSwatchSelections();
+        RefreshSceneSelections();
+    }
+
+    private void RefreshSwatchSelections()
+    {
         var solid = Lighting.SolidColor;
         foreach (var item in WhiteSwatches)
         {
@@ -520,7 +537,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             item.IsSelected = item.Rgb == solid;
         }
+    }
 
+    private void RefreshSceneSelections()
+    {
         var sceneId = LightingScenes.Find(Lighting.SceneId).Id;
         foreach (var scene in Scenes)
         {

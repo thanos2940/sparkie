@@ -498,4 +498,306 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Dragging_hue_while_ambient_solid_active_debounces_engine_deduplicates_brushes_and_skips_tray_updates()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.SolidColor, Timeout));
+
+        // Let the initial ConfigChanged debounce settle before measuring the drag.
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var syncItem = new NativeMenuItem(ui.Main.SyncButtonText);
+        var updateItem = new NativeMenuItem(ui.Main.TrayUpdateText) { IsVisible = ui.Main.IsUpdateReadyToInstall };
+        using var tray = new TrayIcon { ToolTipText = ui.Main.TrayToolTipText };
+
+        var trayTriggers = 0;
+        var trayWrites = 0;
+        void OnTrayTrigger()
+        {
+            trayTriggers++;
+            trayWrites += App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem);
+        }
+
+        ui.Main.SyncStateChanged += OnTrayTrigger;
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (App.IsTrayProperty(e.PropertyName))
+            {
+                OnTrayTrigger();
+            }
+        };
+
+        var satTrackRebuilds = 0;
+        var hueBrushRebuilds = 0;
+        var tabNotifications = 0;
+        var headlineNotifications = 0;
+        var previewBrushNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(AmbientPageViewModel.SaturationTrackBrush):
+                    satTrackRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.HueBrush):
+                    hueBrushRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.IsSolidMode):
+                case nameof(AmbientPageViewModel.IsSceneMode):
+                    tabNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.AmbientHeadline):
+                    headlineNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.PreviewBrush):
+                    previewBrushNotifications++;
+                    break;
+            }
+        };
+
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        for (var i = 1; i <= 100; i++)
+        {
+            vm.Hue = i * 3.6;
+        }
+
+        // Synchronous drag assertions: zero tray updates, zero synchronous Engine.UpdateConfig calls, <= 100 brush rebuilds.
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(0, trayTriggers);
+        Assert.Equal(0, trayWrites);
+        Assert.Equal(0, tabNotifications);
+        Assert.InRange(satTrackRebuilds, 1, 100);
+        Assert.Equal(satTrackRebuilds, hueBrushRebuilds);
+        Assert.Equal(100, headlineNotifications);
+        Assert.Equal(100, previewBrushNotifications);
+
+        // Moving to a hue that maps to the exact same pure-hue RGB (360 -> 0 is pure red) skips reallocating brushes.
+        var rebuildsBeforeSamePureHue = satTrackRebuilds;
+        vm.Hue = 0;
+        Assert.Equal(rebuildsBeforeSamePureHue, satTrackRebuilds);
+        Assert.Equal(rebuildsBeforeSamePureHue, hueBrushRebuilds);
+
+        // Debounced 80 ms timer applies the final colour to the engine.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(0, trayWrites);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_saturation_while_ambient_solid_active_skips_hue_brushes_engine_and_tray_updates()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.SolidColor, Timeout));
+
+        vm.SaturationPercent = 0;
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var syncItem = new NativeMenuItem(ui.Main.SyncButtonText);
+        var updateItem = new NativeMenuItem(ui.Main.TrayUpdateText) { IsVisible = ui.Main.IsUpdateReadyToInstall };
+        using var tray = new TrayIcon { ToolTipText = ui.Main.TrayToolTipText };
+
+        var trayTriggers = 0;
+        var trayWrites = 0;
+        void OnTrayTrigger()
+        {
+            trayTriggers++;
+            trayWrites += App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem);
+        }
+
+        ui.Main.SyncStateChanged += OnTrayTrigger;
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (App.IsTrayProperty(e.PropertyName))
+            {
+                OnTrayTrigger();
+            }
+        };
+
+        var satTrackRebuilds = 0;
+        var hueBrushRebuilds = 0;
+        var tabNotifications = 0;
+        var headlineNotifications = 0;
+        var previewBrushNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(AmbientPageViewModel.SaturationTrackBrush):
+                    satTrackRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.HueBrush):
+                    hueBrushRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.IsSolidMode):
+                case nameof(AmbientPageViewModel.IsSceneMode):
+                    tabNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.AmbientHeadline):
+                    headlineNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.PreviewBrush):
+                    previewBrushNotifications++;
+                    break;
+            }
+        };
+
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        for (var i = 1; i <= 100; i++)
+        {
+            vm.SaturationPercent = i;
+        }
+
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(0, trayTriggers);
+        Assert.Equal(0, trayWrites);
+        Assert.Equal(0, satTrackRebuilds);
+        Assert.Equal(0, hueBrushRebuilds);
+        Assert.Equal(0, tabNotifications);
+        Assert.Equal(100, headlineNotifications);
+        Assert.Equal(100, previewBrushNotifications);
+
+        // Debounced 80 ms timer applies the final colour to the engine.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(0, trayWrites);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Switching_from_scene_to_solid_via_sliders_hex_or_swatch_activates_immediately_and_updates_selections()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        // Start in Scene mode.
+        vm.Scenes[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Scene, Timeout));
+        Assert.True(vm.IsSceneMode);
+        Assert.True(vm.Scenes[0].IsSelected);
+        Assert.All(vm.Scenes.Skip(1), s => Assert.False(s.IsSelected));
+
+        var notifyStateCount = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AmbientPageViewModel.AmbientPowerText))
+            {
+                notifyStateCount++;
+            }
+        };
+
+        // 1. Hue slider switches immediately from Scene -> SolidColor and notifies state only once.
+        var updatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.Hue = 120;
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.False(vm.IsSceneMode);
+        Assert.Equal(updatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(1, notifyStateCount);
+
+        // 2. Switch back to another scene, then switch to SolidColor via SaturationPercent.
+        vm.Scenes[2].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(vm.Scenes[2].IsSelected);
+        Assert.False(vm.Scenes[0].IsSelected);
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+
+        updatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.SaturationPercent = 50;
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.Equal(updatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        // 3. Switch back to Scene, then switch to SolidColor via HexColor matching a white swatch.
+        vm.Scenes[1].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+
+        updatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.HexColor = vm.WhiteSwatches[0].Rgb.ToHex();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.Equal(updatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.True(vm.WhiteSwatches[0].IsSelected);
+        Assert.All(vm.WhiteSwatches.Skip(1), s => Assert.False(s.IsSelected));
+        Assert.All(vm.ColorSwatches, s => Assert.False(s.IsSelected));
+
+        // 4. Select a colour swatch and verify IsSelected updates across both swatch lists.
+        vm.ColorSwatches[3].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(vm.ColorSwatches[3].IsSelected);
+        Assert.False(vm.WhiteSwatches[0].IsSelected);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task App_UpdateTray_skips_native_writes_when_values_are_unchanged()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var syncItem = new NativeMenuItem(ui.Main.SyncButtonText);
+        var updateItem = new NativeMenuItem(ui.Main.TrayUpdateText) { IsVisible = ui.Main.IsUpdateReadyToInstall };
+        using var tray = new TrayIcon { ToolTipText = ui.Main.TrayToolTipText };
+
+        // Already in sync -> zero native writes.
+        Assert.Equal(0, App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem));
+
+        var triggerCount = 0;
+        var writeCount = 0;
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (App.IsTrayProperty(e.PropertyName))
+            {
+                triggerCount++;
+                writeCount += App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem);
+            }
+        };
+
+        // RefreshLightingStatus raises SyncButtonText and TrayToolTipText, but values did not change -> 0 writes.
+        ui.Main.RefreshLightingStatus();
+        ui.Main.RefreshLightingStatus();
+        Assert.True(triggerCount >= 4);
+        Assert.Equal(0, writeCount);
+
+        // Activating ambient changes SyncButtonText and TrayToolTipText -> writes exactly those 2 changed properties.
+        ui.Main.AmbientPage.ColorSwatches[5].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.Equal(ui.Main.SyncButtonText, syncItem.Header);
+        Assert.Equal(ui.Main.TrayToolTipText, tray.ToolTipText);
+        Assert.Equal(2, writeCount);
+
+        // Repeated refreshes while ambient stays active perform zero additional writes.
+        writeCount = 0;
+        ui.Main.RefreshLightingStatus();
+        Assert.Equal(0, writeCount);
+
+        // Diverging only updateItem properties writes only those 2 fields and 0 on the next call.
+        updateItem.Header = "Stale header";
+        updateItem.IsVisible = !ui.Main.IsUpdateReadyToInstall;
+        Assert.Equal(2, App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem));
+        Assert.Equal(ui.Main.TrayUpdateText, updateItem.Header);
+        Assert.Equal(ui.Main.IsUpdateReadyToInstall, updateItem.IsVisible);
+        Assert.Equal(0, App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem));
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

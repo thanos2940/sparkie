@@ -44,6 +44,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private volatile bool _previewFrames = true;
     private Thread? _thread;
     private IDisposable? _timingPeriod;
+    private long _configUpdateCount;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
@@ -72,6 +73,8 @@ public sealed class SyncEngine : IAsyncDisposable
     }
 
     public bool IsRunning => _thread is not null;
+
+    internal long ConfigUpdateCount => Interlocked.Read(ref _configUpdateCount);
 
     /// <summary>Most preview buffers kept for reuse.</summary>
     public const int MaxPooledPreviewFrames = 4;
@@ -133,6 +136,7 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             if (_thread is not null && !_stopRequested)
             {
+                Interlocked.Increment(ref _configUpdateCount);
                 ApplyLocked(config);
             }
         }
