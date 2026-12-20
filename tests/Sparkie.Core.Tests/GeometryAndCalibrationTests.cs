@@ -181,6 +181,135 @@ public class GeometryAndCalibrationTests
     }
 
     [Fact]
+    public void EdgeTallying_OpposingEdgesAndPerimeter_RejectUncoveredAndNonCardinalRuns()
+    {
+        // Top + Bottom opposing runs infer DualLightBars
+        var topBottomBars = new DeviceConfig
+        {
+            Sku = "UNKNOWN1",
+            Transport = TransportKind.Lan,
+            SegmentCount = 6,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Top },
+                new SegmentRun { Start = 3, Count = 3, Edge = EdgePreset.Bottom },
+            ],
+        };
+        Assert.Equal(DeviceShapeKind.DualLightBars, DeviceGeometryBuilder.Build(topBottomBars).Shape);
+
+        // Uncovered segment prevents DualLightBars inference
+        var uncoveredBars = new DeviceConfig
+        {
+            Sku = "UNKNOWN1",
+            Transport = TransportKind.Lan,
+            SegmentCount = 6,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.Left },
+                new SegmentRun { Start = 3, Count = 3, Edge = EdgePreset.Right },
+            ],
+        };
+        Assert.Equal(DeviceShapeKind.LedStrip, DeviceGeometryBuilder.Build(uncoveredBars).Shape);
+
+        // Non-cardinal edge prevents DualLightBars and TvPerimeter inference
+        var nonCardinal = new DeviceConfig
+        {
+            Sku = "UNKNOWN1",
+            Transport = TransportKind.Lan,
+            SegmentCount = 9,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left },
+                new SegmentRun { Start = 3, Count = 3, Edge = EdgePreset.Top },
+                new SegmentRun { Start = 6, Count = 3, Edge = EdgePreset.Center },
+            ],
+        };
+        Assert.Equal(DeviceShapeKind.LedStrip, DeviceGeometryBuilder.Build(nonCardinal).Shape);
+
+        // Three distinct cardinal sides covering all segments infer TvPerimeter with matching side counts
+        var threeSidePerimeter = new DeviceConfig
+        {
+            Sku = "UNKNOWN1",
+            Transport = TransportKind.Lan,
+            SegmentCount = 10,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.Left },
+                new SegmentRun { Start = 2, Count = 5, Edge = EdgePreset.Top },
+                new SegmentRun { Start = 7, Count = 3, Edge = EdgePreset.Right },
+            ],
+        };
+        var perimeterLayout = DeviceGeometryBuilder.Build(threeSidePerimeter);
+        Assert.Equal(DeviceShapeKind.TvPerimeter, perimeterLayout.Shape);
+        Assert.Equal(2, perimeterLayout.Nodes.Count(n => n.PartLabel == "Left"));
+        Assert.Equal(5, perimeterLayout.Nodes.Count(n => n.PartLabel == "Top"));
+        Assert.Equal(3, perimeterLayout.Nodes.Count(n => n.PartLabel == "Right"));
+        Assert.Equal(0, perimeterLayout.Nodes.Count(n => n.PartLabel == "Bottom"));
+
+        // Uncovered segment in 3-side runs rejects TvPerimeter
+        var uncoveredPerimeter = new DeviceConfig
+        {
+            Sku = "UNKNOWN1",
+            Transport = TransportKind.Lan,
+            SegmentCount = 10,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.Left },
+                new SegmentRun { Start = 2, Count = 4, Edge = EdgePreset.Top },
+                new SegmentRun { Start = 7, Count = 3, Edge = EdgePreset.Right },
+            ],
+        };
+        Assert.Equal(DeviceShapeKind.LedStrip, DeviceGeometryBuilder.Build(uncoveredPerimeter).Shape);
+
+        // Three runs on only two distinct opposing sides resolve to DualLightBars, not TvPerimeter
+        var threeRunsTwoSides = new DeviceConfig
+        {
+            Sku = "UNKNOWN1",
+            Transport = TransportKind.Lan,
+            SegmentCount = 6,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.Left },
+                new SegmentRun { Start = 2, Count = 2, Edge = EdgePreset.Left },
+                new SegmentRun { Start = 4, Count = 2, Edge = EdgePreset.Right },
+            ],
+        };
+        Assert.Equal(DeviceShapeKind.DualLightBars, DeviceGeometryBuilder.Build(threeRunsTwoSides).Shape);
+    }
+
+    [Fact]
+    public void ApplyFlip_FlagFallbackAndInvalidBijection_UpdatesFlagsAndResolvesDeterministically()
+    {
+        var device = new DeviceConfig { Sku = "H6054", Transport = TransportKind.Ble, SegmentCount = 12 };
+        var layout = DeviceGeometryBuilder.Build(device);
+        var cal = device.Calibration;
+
+        Assert.Throws<ArgumentNullException>(() => cal.ApplyFlipHorizontal(null!));
+        Assert.Throws<ArgumentNullException>(() => cal.ApplyFlipVertical(null!));
+
+        // Flag-based horizontal flip toggles FlipHorizontal and clears any invalid VisualToHardware
+        cal.VisualToHardware = [0, 0, 1];
+        var flippedH = cal.ApplyFlipHorizontal(layout);
+        Assert.Null(cal.VisualToHardware);
+        Assert.True(cal.FlipHorizontal);
+        Assert.False(cal.FlipVertical);
+        Assert.Equal([6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5], flippedH);
+
+        // Flag-based vertical flip toggles FlipVertical without clearing FlipHorizontal
+        var flippedBoth = cal.ApplyFlipVertical(layout);
+        Assert.True(cal.FlipHorizontal);
+        Assert.True(cal.FlipVertical);
+        Assert.Equal([11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0], flippedBoth);
+
+        // Toggling both back restores identity
+        cal.ApplyFlipHorizontal(layout);
+        var backToIdentity = cal.ApplyFlipVertical(layout);
+        Assert.False(cal.FlipHorizontal);
+        Assert.False(cal.FlipVertical);
+        Assert.Equal(Enumerable.Range(0, 12).ToArray(), backToIdentity);
+    }
+
+    [Fact]
     public void FlipsAndReverses_DoNotMutateVisualNodeBounds()
     {
         var baseDevice = new DeviceConfig { Sku = "H6054", Transport = TransportKind.Ble, SegmentCount = 12 };

@@ -504,4 +504,34 @@ public class SegmentGroupTests
         Assert.Equal("Segments 3–5", SegmentGroups.Describe(groups[0]));
         Assert.Throws<ArgumentOutOfRangeException>(() => SegmentGroups.Combine(groups, 0, 1));
     }
+
+    [Fact]
+    public void TryParseRanges_HandlesHyphensDashesCaseInsensitiveToAndWhitespace()
+    {
+        Assert.True(SegmentGroups.TryParseRanges(" 1 - 3 , 5 to 6 ; 9 TO 8, 11..12, 14–15 ", 15, out var parsed, out var error));
+        Assert.Equal(string.Empty, error);
+        Assert.Equal([0, 1, 2, 4, 5, 7, 8, 10, 11, 13, 14], parsed);
+
+        Assert.True(SegmentGroups.TryParseRanges("2 To 4", 6, out var mixedCase, out _));
+        Assert.Equal([1, 2, 3], mixedCase);
+    }
+
+    [Fact]
+    public void TryParseRanges_RejectsEmptyInvalidAndOutOfRangeInputs()
+    {
+        Assert.False(SegmentGroups.TryParseRanges("   ", 10, out var empty, out var emptyError));
+        Assert.Empty(empty);
+        Assert.Equal("Type segment numbers, like 1-6, 9.", emptyError);
+
+        Assert.False(SegmentGroups.TryParseRanges("1-3, abc", 10, out var invalid, out var invalidError));
+        Assert.Empty(invalid);
+        Assert.Contains("abc", invalidError);
+
+        Assert.False(SegmentGroups.TryParseRanges("1 to 11", 10, out var oob, out var oobError));
+        Assert.Empty(oob);
+        Assert.Equal("Segments go from 1 to 10.", oobError);
+
+        Assert.False(SegmentGroups.TryParseRanges("2", 1, out _, out var singleError));
+        Assert.Equal("This light has only segment 1.", singleError);
+    }
 }

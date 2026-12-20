@@ -737,6 +737,58 @@ public sealed class LayoutStepsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Perimeter_count_updates_raise_all_six_property_notifications()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var notified = new List<string>();
+        layout.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+            {
+                notified.Add(e.PropertyName);
+            }
+        };
+
+        string[] expectedProps =
+        [
+            nameof(LayoutPageViewModel.PerimeterLeft),
+            nameof(LayoutPageViewModel.PerimeterTop),
+            nameof(LayoutPageViewModel.PerimeterRight),
+            nameof(LayoutPageViewModel.PerimeterBottom),
+            nameof(LayoutPageViewModel.PerimeterTotal),
+            nameof(LayoutPageViewModel.PerimeterTotalText),
+        ];
+
+        // Selecting a TV perimeter device invokes ReadPerimeterFromRuns -> SetPerimeterCounts.
+        layout.SelectedDevice = ui.Main.Devices[1];
+        foreach (var prop in expectedProps)
+        {
+            Assert.Contains(prop, notified);
+        }
+
+        // Selecting a fresh device without runs invokes SeedPerimeter -> SetPerimeterCounts.
+        notified.Clear();
+        var fresh = ui.Main.AddDevice(new DeviceConfig
+        {
+            Name = "Fresh strip",
+            Sku = "H617C",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:99",
+            SegmentCount = 12,
+        });
+        layout.SelectedDevice = fresh;
+        foreach (var prop in expectedProps)
+        {
+            Assert.Contains(prop, notified);
+        }
+
+        Assert.Equal(12, layout.PerimeterTotal);
+        AssertNoBindingErrors(ui);
+    }
+
     private static bool OnlyLit(Rgb[] frame, int index, Rgb colour)
     {
         if (frame.Length != 12 || (uint)index >= (uint)frame.Length || frame[index] != colour)
