@@ -701,6 +701,7 @@
                                      HorizontalAlignment="Stretch"
                                      VerticalAlignment="Stretch"
                                      Focusable="True"
+                                     AllowZoom="True"
                                      AllowNodeDragging="True"
                                      ShowFirstSegmentMarker="True"
                                      Layout="{Binding ArrangeLayout}"

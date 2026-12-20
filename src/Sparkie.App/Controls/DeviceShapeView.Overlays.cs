@@ -34,6 +34,7 @@ public sealed partial class DeviceShapeView
     private static readonly IBrush PathTileBrush = new ImmutableSolidColorBrush(Avalonia.Media.Colors.White, 0.14);
 
     private readonly List<int> _numberTags = [];
+    private readonly List<Rect> _numberTagRects = [];
     private int? _hoverNode;
     private Point? _hoverPoint;
 
@@ -45,6 +46,9 @@ public sealed partial class DeviceShapeView
 
     /// <summary>The segments (visual indices) whose small tiles got a number tag when last drawn.</summary>
     internal IReadOnlyList<int> NumberTags => _numberTags;
+
+    /// <summary>The rendered rectangles of the number tags placed when last drawn.</summary>
+    internal IReadOnlyList<Rect> NumberTagRects => _numberTagRects;
 
     /// <summary>Follows the pointer: the number of the tile under it, and the end of a line being drawn.</summary>
     private void UpdateHover(Point pos)
@@ -162,7 +166,8 @@ public sealed partial class DeviceShapeView
         DrawingContext context,
         DevicePhysicalLayout layout,
         List<(SegmentNode Node, Rect Rect)> small,
-        HashSet<int>? selected)
+        HashSet<int>? selected,
+        Rect viewport)
     {
         // How far apart neighbouring numbers sit on screen decides how many to skip.
         var centres = new Dictionary<int, Point>(small.Count);
@@ -183,7 +188,7 @@ public sealed partial class DeviceShapeView
 
         gaps.Sort();
         var pitch = gaps.Count > 0 ? gaps[gaps.Count / 2] : double.MaxValue;
-        var widest = TagRect(default, TextLayoutCache.Number(layout.Nodes.Count)).Width;
+        var widest = TagRect(default, TextLayoutCache.Number(layout.Nodes.Count), default).Width;
         var stride = TagStrides.FirstOrDefault(s => s * pitch >= widest + 3, TagStrides[^1]);
 
         var nodes = new Dictionary<int, SegmentNode>(layout.Nodes.Count);
@@ -201,12 +206,13 @@ public sealed partial class DeviceShapeView
         (Rect Tag, string Text)? hovered = null;
         foreach (var (node, rect) in small)
         {
-            if (node.VisualIndex == _hoverNode)
+            if (node.VisualIndex == _hoverNode && (!IsZoomed || rect.Intersects(viewport)))
             {
                 var text = TextLayoutCache.Number(node.VisualIndex + 1);
-                hovered = (TagRect(rect.Center, text), text);
+                hovered = (TagRect(rect.Center, text, viewport), text);
                 placed.Add(hovered.Value.Tag);
                 _numberTags.Add(node.VisualIndex);
+                _numberTagRects.Add(hovered.Value.Tag);
             }
         }
 
@@ -215,6 +221,11 @@ public sealed partial class DeviceShapeView
         {
             foreach (var (node, rect) in small)
             {
+                if (IsZoomed && !rect.Intersects(viewport))
+                {
+                    continue;
+                }
+
                 var v = node.VisualIndex;
                 var wanted = v != _hoverNode && pass switch
                 {
@@ -228,7 +239,7 @@ public sealed partial class DeviceShapeView
                 }
 
                 var text = TextLayoutCache.Number(v + 1);
-                var tag = TagRect(rect.Center, text);
+                var tag = TagRect(rect.Center, text, viewport);
                 if (placed.Exists(p => p.Intersects(tag)))
                 {
                     continue;
@@ -236,6 +247,7 @@ public sealed partial class DeviceShapeView
 
                 placed.Add(tag);
                 _numberTags.Add(v);
+                _numberTagRects.Add(tag);
                 DrawTag(context, tag, text, selected?.Contains(v) == true ? TagAccentPen : TagPen);
             }
         }
@@ -246,13 +258,33 @@ public sealed partial class DeviceShapeView
         }
     }
 
-    /// <summary>The tag for <paramref name="text"/> centred on <paramref name="centre"/>.</summary>
-    private Rect TagRect(Point centre, string text)
+    /// <summary>The tag for <paramref name="text"/> centred on <paramref name="centre"/>, clamped inside <paramref name="viewport"/> when it fits.</summary>
+    private Rect TagRect(Point centre, string text, Rect viewport)
     {
         var ft = _text.Get(text, TagFontSize, LabelBrush);
         var w = ft.Width + 6;
         var h = ft.Height + 1;
-        return new Rect(centre.X - (w * 0.5), centre.Y - (h * 0.5), w, h);
+        var x = centre.X - (w * 0.5);
+        var y = centre.Y - (h * 0.5);
+        if (viewport.Width >= w)
+        {
+            x = Math.Clamp(x, viewport.Left, viewport.Right - w);
+        }
+        else if (viewport.Width > 0)
+        {
+            x = viewport.Center.X - (w * 0.5);
+        }
+
+        if (viewport.Height >= h)
+        {
+            y = Math.Clamp(y, viewport.Top, viewport.Bottom - h);
+        }
+        else if (viewport.Height > 0)
+        {
+            y = viewport.Center.Y - (h * 0.5);
+        }
+
+        return new Rect(x, y, w, h);
     }
 
     private void DrawTag(DrawingContext context, Rect tag, string text, IPen pen)
@@ -262,7 +294,7 @@ public sealed partial class DeviceShapeView
     }
 
     /// <summary>The line being drawn: its corners, the stretch on to the pointer, and the tiles the segments would get.</summary>
-    private void DrawPathDraft(DrawingContext context, DevicePhysicalLayout layout, Rect canvas, PathDraft draft)
+    private void DrawPathDraft(DrawingContext context, DevicePhysicalLayout layout, Rect canvas, PathDraft draft, Rect viewport)
     {
         var points = new List<(double X, double Y)>(draft.Points.Count + 1);
         foreach (var point in draft.Points)
@@ -270,7 +302,7 @@ public sealed partial class DeviceShapeView
             points.Add((point.X, point.Y));
         }
 
-        var pending = PathPointer(layout, canvas);
+        var pending = PathPointer(viewport, canvas);
         if (pending is { } next)
         {
             points.Add(next);
@@ -290,8 +322,17 @@ public sealed partial class DeviceShapeView
             {
                 var first = TextLayoutCache.Number(draft.First);
                 var last = TextLayoutCache.Number(draft.Last);
-                DrawTag(context, TagRect(MapNodeRect(tiles[0], canvas).Center, first), first, TagAccentPen);
-                DrawTag(context, TagRect(MapNodeRect(tiles[^1], canvas).Center, last), last, TagAccentPen);
+                var firstRect = MapNodeRect(tiles[0], canvas);
+                var lastRect = MapNodeRect(tiles[^1], canvas);
+                if (!IsZoomed || firstRect.Intersects(viewport))
+                {
+                    DrawTag(context, TagRect(firstRect.Center, first, viewport), first, TagAccentPen);
+                }
+
+                if (!IsZoomed || lastRect.Intersects(viewport))
+                {
+                    DrawTag(context, TagRect(lastRect.Center, last, viewport), last, TagAccentPen);
+                }
             }
         }
 
@@ -312,9 +353,9 @@ public sealed partial class DeviceShapeView
     }
 
     /// <summary>Where a click would put the next corner: the pointer, on the middle of a grid cell when snapping.</summary>
-    private (double X, double Y)? PathPointer(DevicePhysicalLayout layout, Rect canvas)
+    private (double X, double Y)? PathPointer(Rect viewport, Rect canvas)
     {
-        if (_hoverPoint is not { } pos || canvas.Width <= 0 || canvas.Height <= 0 || !Viewport(layout).Inflate(6).Contains(pos))
+        if (_hoverPoint is not { } pos || canvas.Width <= 0 || canvas.Height <= 0 || !viewport.Inflate(6).Contains(pos))
         {
             return null;
         }
