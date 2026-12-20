@@ -599,7 +599,29 @@ public sealed partial class LayoutPageViewModel
             CurrentStep = LayoutStep.ScreenAreas;
         }
 
-        SelectedSegments = [pick.Segment];
+        SelectedSegments = ExpandGroup(device, pick.Segment);
+    }
+
+    private static List<int> ExpandGroup(DeviceViewModel device, int segment)
+    {
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var leaders = SegmentGroups.Leaders(count, device.Model.Groups);
+        if (leaders is null || (uint)segment >= (uint)leaders.Length)
+        {
+            return [segment];
+        }
+
+        var leader = leaders[segment];
+        var members = new List<int>();
+        for (var i = 0; i < leaders.Length; i++)
+        {
+            if (leaders[i] == leader)
+            {
+                members.Add(i);
+            }
+        }
+
+        return members.Count > 0 ? members : [segment];
     }
 
     /// <summary>Opens the area details for a segment double-clicked on the stage (selecting it first).</summary>
@@ -651,12 +673,15 @@ public sealed partial class LayoutPageViewModel
         return new RectN(x, y, w, h);
     }
 
-    /// <summary>Everything that depends on the selection: the merge buttons and what the real light shows.</summary>
+    /// <summary>Everything that depends on the selection: the merge buttons, stage guidance, and what the real light shows.</summary>
     private void NotifySelectionTools()
     {
         OnPropertyChanged(nameof(CanMergeSelection));
         OnPropertyChanged(nameof(CanSplitSelection));
         OnPropertyChanged(nameof(HasSeveralSelected));
+        OnPropertyChanged(nameof(StepCaption));
+        OnPropertyChanged(nameof(ScreenDrawHint));
+        ApplyDrawnRegionCommand.NotifyCanExecuteChanged();
         RequestSelectionLight();
     }
 }
