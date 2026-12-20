@@ -892,12 +892,37 @@ public sealed class BleLightOutput : LightOutputBase
 
     private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct)
     {
-        var encrypt = Device.BleEncryption switch
+        bool encrypt;
+        switch (Device.BleEncryption)
         {
-            BleEncryptionMode.On => true,
-            BleEncryptionMode.Off => false,
-            _ => GoveeBleCrypto.RequiresEncryption(await link.ReadVersionAsync(ct).ConfigureAwait(false) ?? []),
-        };
+            case BleEncryptionMode.On:
+                encrypt = true;
+                break;
+            case BleEncryptionMode.Off:
+                encrypt = false;
+                break;
+            default:
+                if (lost.IsCompleted)
+                {
+                    throw new IOException("Bluetooth connection lost while reading protocol version");
+                }
+
+                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var versionRead = link.ReadVersionAsync(readCts.Token);
+                    if (await Task.WhenAny(versionRead, lost).ConfigureAwait(false) == lost)
+                    {
+                        readCts.Cancel();
+                        _ = versionRead.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        throw new IOException("Bluetooth connection lost while reading protocol version");
+                    }
+
+                    var version = await versionRead.ConfigureAwait(false);
+                    encrypt = GoveeBleCrypto.RequiresEncryption(version ?? []);
+                }
+
+                break;
+        }
 
         if (!encrypt)
         {

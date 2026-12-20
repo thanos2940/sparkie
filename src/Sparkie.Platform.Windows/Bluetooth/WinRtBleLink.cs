@@ -277,7 +277,23 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         var result = await _version.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
-        return result.Status == GattCommunicationStatus.Success && result.Value is not null ? result.Value.ToArray() : null;
+        if (result.Status != GattCommunicationStatus.Success)
+        {
+            if (result.Status == GattCommunicationStatus.ProtocolError)
+            {
+                // e.g. an invalid handle from stale cached services.
+                NeedsFreshServices[_address] = 0;
+            }
+
+            throw new IOException(DescribeFailure("Version read", result.Status, result.ProtocolError));
+        }
+
+        if (result.Value is null)
+        {
+            throw new IOException("Version read failed: the light returned no version payload.");
+        }
+
+        return result.Value.ToArray();
     }
 
     public async Task WriteAsync(byte[] data, CancellationToken ct)
