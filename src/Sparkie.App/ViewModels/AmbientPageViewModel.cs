@@ -350,18 +350,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             return;
         }
 
-        Lighting.Mode = _activeAmbientTab;
-        _main.ConfigChanged();
-        if (!_main.IsSyncing)
-        {
-            await _main.StartSyncAsync();
-        }
-        else
-        {
-            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-            _main.RefreshLightingStatus();
-        }
-
+        await _main.ActivateLightingModeAsync(_activeAmbientTab);
         NotifyState();
     }
 
@@ -403,17 +392,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private async Task EnsureAmbientRunningAsync()
     {
-        _main.ConfigChanged();
-        if (!_main.IsSyncing)
-        {
-            await _main.StartSyncAsync();
-        }
-        else
-        {
-            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-            _main.RefreshLightingStatus();
-        }
-
+        await _main.ActivateLightingModeAsync(Lighting.Mode);
         NotifyState();
     }
 

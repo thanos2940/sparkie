@@ -587,15 +587,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public IReadOnlyList<Rgb>? GetVisualColors(string? deviceId) =>
         deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
 
-    [RelayCommand]
-    private Task ToggleSyncAsync()
+    public Task ActivateLightingModeAsync(LightingMode mode)
     {
-        if (IsScreenSyncActive)
-        {
-            return StopSyncAsync();
-        }
-
-        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        Host.Config.Lighting.Mode = mode;
         ConfigChanged();
         if (IsSyncing)
         {
@@ -605,6 +599,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         return StartSyncAsync();
+    }
+
+    [RelayCommand]
+    private Task ToggleSyncAsync()
+    {
+        if (IsScreenSyncActive)
+        {
+            return StopSyncAsync();
+        }
+
+        return ActivateLightingModeAsync(LightingMode.ScreenSync);
     }
 
     /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
@@ -620,17 +625,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
-        ConfigChanged();
-        if (IsSyncing)
-        {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
-            RefreshLightingStatus();
-            SyncStateChanged?.Invoke();
-            return Task.CompletedTask;
-        }
-
-        return StartSyncAsync();
+        return ActivateLightingModeAsync(LightingMode.ScreenSync);
     }
 
     [RelayCommand]
