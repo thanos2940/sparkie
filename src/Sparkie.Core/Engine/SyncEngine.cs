@@ -24,7 +24,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private static readonly TimeSpan HiddenSnapshotInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly IScreenCaptureProvider _captures;
-    private readonly LightOutputFactory _factory;
+    private readonly Func<DeviceConfig, ILightOutput> _createOutput;
     private readonly ILog _log;
     private readonly IPrecisionTiming? _timing;
     private readonly object _gate = new();
@@ -43,6 +43,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private volatile bool _stopRequested;
     private volatile bool _previewFrames = true;
     private Thread? _thread;
+    private Task? _stopTask;
     private IDisposable? _timingPeriod;
     private double _processMs;
     private string _captureDescription = string.Empty;
@@ -51,9 +52,14 @@ public sealed class SyncEngine : IAsyncDisposable
 
     /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
     public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log, IPrecisionTiming? timing = null)
+        : this(captures, factory.Create, log, timing)
+    {
+    }
+
+    internal SyncEngine(IScreenCaptureProvider captures, Func<DeviceConfig, ILightOutput> createOutput, ILog log, IPrecisionTiming? timing = null)
     {
         _captures = captures;
-        _factory = factory;
+        _createOutput = createOutput;
         _log = log;
         _timing = timing;
     }
@@ -71,7 +77,7 @@ public sealed class SyncEngine : IAsyncDisposable
         set => _previewFrames = value;
     }
 
-    public bool IsRunning => _thread is not null;
+    public bool IsRunning => Volatile.Read(ref _thread) is not null;
 
     /// <summary>Most preview buffers kept for reuse.</summary>
     public const int MaxPooledPreviewFrames = 4;
@@ -111,7 +117,7 @@ public sealed class SyncEngine : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_thread is not null)
+            if (_thread is not null || _stopTask is not null)
             {
                 throw new InvalidOperationException("Sync is already running.");
             }
@@ -172,39 +178,101 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    public async Task StopAsync()
+    public Task StopAsync()
     {
-        Thread? thread;
+        Thread thread;
         DeviceSlot[] slots;
         Task[] pending;
+        TaskCompletionSource completion;
         lock (_gate)
         {
-            thread = _thread;
-            if (thread is null)
+            if (_stopTask is not null)
             {
-                return;
+                return _stopTask;
             }
 
+            if (_thread is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            thread = _thread;
             _stopRequested = true;
             slots = [.. _slots.Values];
             _slots.Clear();
             pending = [.. _pendingStops];
             _pendingStops.Clear();
+            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _stopTask = completion.Task;
         }
 
-        await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-        await Task.WhenAll(slots.Select(s => s.Output.DisposeAsync().AsTask()).Concat(pending)).ConfigureAwait(false);
-        lock (_gate)
+        _ = StopCoreAsync(thread, slots, pending, completion);
+        return completion.Task;
+    }
+
+    private async Task StopCoreAsync(Thread thread, DeviceSlot[] slots, Task[] pending, TaskCompletionSource completion)
+    {
+        Exception? failure = null;
+        try
         {
-            _thread = null;
-            _pipeline = null;
-            _timingPeriod?.Dispose();
-            _timingPeriod = null;
+            await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+            await DisposeOutputsAsync(slots, pending).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+        finally
+        {
+            IDisposable? timingPeriod;
+            lock (_gate)
+            {
+                _thread = null;
+                _pipeline = null;
+                _stopTask = null;
+                timingPeriod = _timingPeriod;
+                _timingPeriod = null;
+            }
+
+            _tests.Clear();
+            _staticFrames.Clear();
+            try
+            {
+                timingPeriod?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                failure ??= ex;
+            }
         }
 
-        _tests.Clear();
-        _staticFrames.Clear();
+        if (failure is not null)
+        {
+            completion.TrySetException(failure);
+            return;
+        }
+
         _log.Info(Source, "Sync stopped.");
+        completion.TrySetResult();
+    }
+
+    private static Task DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending)
+    {
+        var tasks = new List<Task>(slots.Length + pending.Length);
+        foreach (var slot in slots)
+        {
+            try
+            {
+                tasks.Add(slot.Output.DisposeAsync().AsTask());
+            }
+            catch (Exception ex)
+            {
+                tasks.Add(Task.FromException(ex));
+            }
+        }
+
+        tasks.AddRange(pending);
+        return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
@@ -242,7 +310,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
-            var output = _factory.Create(device.Clone());
+            var output = _createOutput(device.Clone());
             slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), config.Color);
             _slots[device.Id] = slot;
             var moving = slot;

@@ -10,6 +10,7 @@ using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
 using Sparkie.Core.Tests.Fakes;
@@ -127,6 +128,174 @@ public class ConnectivityAndLifecycleTests
 
         await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Empty(engine.Outputs);
+    }
+
+    [Fact]
+    public async Task SyncEngine_ConcurrentStopAsyncAndDisposeAsync_WaitForInFlightOutputDisposal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var disposeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var link = new SlowDisposeBleLink(disposing, disposeGate.Task);
+        var platform = new DelegateBluetoothPlatform((_, _) => link);
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(new PortableCaptureProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+
+        Assert.True(engine.StopAsync().IsCompletedSuccessfully);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "dev1",
+            Name = "Strip",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:01",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 2,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => link.Connected, 3000));
+
+        var firstStop = engine.StopAsync();
+        await disposing.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        var secondStop = engine.StopAsync();
+        var disposeTask = engine.DisposeAsync().AsTask();
+
+        Assert.Same(firstStop, secondStop);
+        Assert.Throws<InvalidOperationException>(() => engine.Start(config));
+
+        await Task.Delay(50, ct);
+        Assert.False(firstStop.IsCompleted);
+        Assert.False(secondStop.IsCompleted);
+        Assert.False(disposeTask.IsCompleted);
+
+        disposeGate.TrySetResult();
+        await Task.WhenAll(firstStop, secondStop, disposeTask).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.False(engine.IsRunning);
+        Assert.Empty(engine.Outputs);
+        Assert.True(engine.StopAsync().IsCompletedSuccessfully);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SyncEngine_OutputDisposeFault_StillDisposesAllOutputsClearsStateAndAllowsRestart(bool throwSynchronously)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var timing = new TrackingPrecisionTiming();
+        var siblingDisposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var siblingRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var siblingDisposed = false;
+        var generation = 0;
+        ScriptedLightOutput? restartedOutput = null;
+
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            device =>
+            {
+                if (Volatile.Read(ref generation) == 0)
+                {
+                    if (device.Id == "dev1")
+                    {
+                        return new ScriptedLightOutput(device, () =>
+                        {
+                            if (throwSynchronously)
+                            {
+                                throw new InvalidOperationException("Simulated sync output disposal failure.");
+                            }
+
+                            return new ValueTask(Task.FromException(new InvalidOperationException("Simulated async output disposal failure.")));
+                        });
+                    }
+
+                    return new ScriptedLightOutput(device, async () =>
+                    {
+                        siblingDisposing.TrySetResult();
+                        await siblingRelease.Task.ConfigureAwait(false);
+                        Volatile.Write(ref siblingDisposed, true);
+                    });
+                }
+
+                var healthy = new ScriptedLightOutput(device, () => ValueTask.CompletedTask);
+                if (device.Id == "dev2")
+                {
+                    restartedOutput = healthy;
+                }
+
+                return healthy;
+            },
+            NullLog.Instance,
+            timing);
+
+        var config = new AppConfig();
+        config.Lighting.Mode = LightingMode.SolidColor;
+        config.Lighting.SolidColor = new Rgb(0, 200, 0);
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "dev1",
+            Name = "Faulting Light",
+            Transport = TransportKind.Lan,
+            Address = "192.168.1.10",
+            SegmentCount = 1,
+        });
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "dev2",
+            Name = "Sibling Light",
+            Transport = TransportKind.Lan,
+            Address = "192.168.1.11",
+            SegmentCount = 1,
+        });
+
+        engine.Start(config);
+        Assert.True(engine.IsRunning);
+        Assert.Equal(1, timing.Begins);
+        Assert.Equal(0, timing.Disposes);
+
+        // Set both overrides so we can verify failed teardown clears them before restart.
+        engine.SetTestPattern("dev2", TestPattern.Red);
+        engine.SetStaticFrame("dev2", [new Rgb(12, 34, 56)]);
+
+        var firstStop = engine.StopAsync();
+        await siblingDisposing.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        var concurrentDispose = engine.DisposeAsync().AsTask();
+        Assert.False(firstStop.IsCompleted);
+        Assert.False(concurrentDispose.IsCompleted);
+        Assert.Throws<InvalidOperationException>(() => engine.Start(config));
+
+        siblingRelease.TrySetResult();
+
+        var ex1 = await Assert.ThrowsAsync<InvalidOperationException>(() => firstStop.WaitAsync(TimeSpan.FromSeconds(5), ct));
+        var ex2 = await Assert.ThrowsAsync<InvalidOperationException>(() => concurrentDispose.WaitAsync(TimeSpan.FromSeconds(5), ct));
+        Assert.Equal(ex1.Message, ex2.Message);
+
+        Assert.True(Volatile.Read(ref siblingDisposed));
+        Assert.False(engine.IsRunning);
+        Assert.Empty(engine.Outputs);
+        Assert.Equal(1, timing.Disposes);
+
+        // Engine must recover cleanly and not retain stale test pattern / static frame overrides.
+        Interlocked.Exchange(ref generation, 1);
+        engine.Start(config);
+        Assert.True(engine.IsRunning);
+        Assert.Equal(2, timing.Begins);
+        Assert.NotNull(restartedOutput);
+
+        Assert.True(
+            SpinWait.SpinUntil(() => restartedOutput!.LastFrame is { Length: 1 } f && f[0].G > 0 && f[0].R == 0 && f[0].B == 0, 3000),
+            "expected restarted output to receive green SolidColor frame rather than stale overrides");
+
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(engine.IsRunning);
+        Assert.Equal(2, timing.Disposes);
     }
 
     [Fact]
@@ -985,6 +1154,76 @@ public class ConnectivityAndLifecycleTests
         {
             disposing.TrySetResult();
             await releaseDispose;
+        }
+    }
+
+    private sealed class TrackingPrecisionTiming : IPrecisionTiming
+    {
+        private int _begins;
+        private int _disposes;
+
+        public int Begins => Volatile.Read(ref _begins);
+
+        public int Disposes => Volatile.Read(ref _disposes);
+
+        public IDisposable Begin()
+        {
+            Interlocked.Increment(ref _begins);
+            return new Period(this);
+        }
+
+        private sealed class Period(TrackingPrecisionTiming owner) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Increment(ref owner._disposes);
+                }
+            }
+        }
+    }
+
+    private sealed class ScriptedLightOutput(DeviceConfig device, Func<ValueTask> onDispose) : ILightOutput
+    {
+        private volatile Rgb[]? _lastFrame;
+
+        public DeviceConfig Device { get; private set; } = device;
+
+        public OutputState State { get; private set; } = OutputState.Stopped;
+
+        public string Status => State.ToString();
+
+        public double FramesPerSecond => 0;
+
+        public double PacketsPerSecond => 0;
+
+        public Rgb[]? LastFrame => _lastFrame;
+
+        public event EventHandler<string>? AddressChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start() => State = OutputState.Running;
+
+        public void Submit(ReadOnlySpan<Rgb> colors) => _lastFrame = colors.ToArray();
+
+        public void UpdateSettings(DeviceConfig device) => Device = device;
+
+        public Task StopAsync()
+        {
+            State = OutputState.Stopped;
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            State = OutputState.Stopped;
+            return onDispose();
         }
     }
 
