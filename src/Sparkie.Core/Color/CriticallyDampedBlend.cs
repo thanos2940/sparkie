@@ -66,8 +66,15 @@ public static class CriticallyDampedBlend
         }
 
         StepAxis(ref state.X, ref velocity.X, target.X, dtSeconds, omega.X);
-        StepAxis(ref state.Y, ref velocity.Y, target.Y, dtSeconds, omega.Y);
-        StepAxis(ref state.Z, ref velocity.Z, target.Z, dtSeconds, omega.Z);
+        if (omega.Y == omega.Z)
+        {
+            StepAxisPair(ref state.Y, ref velocity.Y, target.Y, ref state.Z, ref velocity.Z, target.Z, dtSeconds, omega.Y);
+        }
+        else
+        {
+            StepAxis(ref state.Y, ref velocity.Y, target.Y, dtSeconds, omega.Y);
+            StepAxis(ref state.Z, ref velocity.Z, target.Z, dtSeconds, omega.Z);
+        }
 
         if (!clampToUnit)
         {
@@ -98,5 +105,37 @@ public static class CriticallyDampedBlend
         var decay = MathF.Exp(-omega * dtSeconds);
         state = target + ((offset + drive) * decay);
         velocity = (velocity - (drive * omega)) * decay;
+    }
+
+    private static void StepAxisPair(
+        ref float stateA,
+        ref float velocityA,
+        float targetA,
+        ref float stateB,
+        ref float velocityB,
+        float targetB,
+        float dtSeconds,
+        float omega)
+    {
+        if (!float.IsFinite(omega) || omega <= 0f)
+        {
+            stateA = targetA;
+            velocityA = 0f;
+            stateB = targetB;
+            velocityB = 0f;
+            return;
+        }
+
+        var decay = MathF.Exp(-omega * dtSeconds);
+
+        var offsetA = stateA - targetA;
+        var driveA = (velocityA + (offsetA * omega)) * dtSeconds;
+        stateA = targetA + ((offsetA + driveA) * decay);
+        velocityA = (velocityA - (driveA * omega)) * decay;
+
+        var offsetB = stateB - targetB;
+        var driveB = (velocityB + (offsetB * omega)) * dtSeconds;
+        stateB = targetB + ((offsetB + driveB) * decay);
+        velocityB = (velocityB - (driveB * omega)) * decay;
     }
 }

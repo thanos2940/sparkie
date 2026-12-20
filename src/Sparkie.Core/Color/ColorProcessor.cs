@@ -39,7 +39,9 @@ public sealed class ColorProcessor
     // hysteresis + soft leaky deadband around it.
     private Vector3[] _lab = [];
     private Vector3[] _committed = [];
+    private Vector3[] _committedLinear = [];
     private Vector3[] _committedLab = [];
+    private bool[] _committedIsLinear = [];
     private bool[] _hasLab = [];
     private bool[] _blendMoving = [];
     private bool _wasBlend;
@@ -54,6 +56,7 @@ public sealed class ColorProcessor
     {
         Array.Clear(_hasState);
         Array.Clear(_dxState);
+        Array.Clear(_committedIsLinear);
         Array.Clear(_hasLab);
         Array.Clear(_blendMoving);
         _isSettled = false;
@@ -89,7 +92,9 @@ public sealed class ColorProcessor
             _hasState = new bool[linearInput.Length];
             _lab = new Vector3[linearInput.Length];
             _committed = new Vector3[linearInput.Length];
+            _committedLinear = new Vector3[linearInput.Length];
             _committedLab = new Vector3[linearInput.Length];
+            _committedIsLinear = new bool[linearInput.Length];
             _hasLab = new bool[linearInput.Length];
             _blendMoving = new bool[linearInput.Length];
             _isSettled = false;
@@ -98,6 +103,7 @@ public sealed class ColorProcessor
         var globalGamma = double.IsFinite(settings.Gamma) ? Math.Clamp(settings.Gamma, 0.2, 5.0) : 1.0;
         var deviceGamma = float.IsFinite(adjust.Gamma) && adjust.Gamma > 0f ? Math.Clamp(adjust.Gamma, 0.5f, 3.0f) : 1.0f;
         var effectiveGamma = (float)Math.Clamp(globalGamma * deviceGamma, 0.2, 6.0);
+        var hasGamma = MathF.Abs(effectiveGamma - 1f) > 0.001f;
 
         var saturation = (float)(double.IsFinite(settings.Saturation) ? Math.Clamp(settings.Saturation, 0.0, 4.0) : 1.0);
         var rawBrightness = settings.Brightness * adjust.Brightness;
@@ -117,9 +123,10 @@ public sealed class ColorProcessor
             kelvinGains.Z * SanitizeGain(adjust.BlueGain));
 
         var wbLinear = new Vector3(
-            (float)Srgb.ToLinearUnit(wbSrgb.X),
-            (float)Srgb.ToLinearUnit(wbSrgb.Y),
-            (float)Srgb.ToLinearUnit(wbSrgb.Z));
+            Srgb.ToLinearUnit(wbSrgb.X),
+            Srgb.ToLinearUnit(wbSrgb.Y),
+            Srgb.ToLinearUnit(wbSrgb.Z));
+        var hasWhiteBalance = wbLinear != Vector3.One;
 
         var wbClamped = Vector3.Clamp(wbSrgb, Vector3.Zero, Vector3.One);
         var floorTint = wbClamped * effectiveFloor;
@@ -131,21 +138,40 @@ public sealed class ColorProcessor
 
         var tau = double.IsFinite(settings.SmoothingMs) ? settings.SmoothingMs / 1000.0 : 0.0;
         var smoothingEnabled = tau > 0 && dtSeconds > 0 && double.IsFinite(dtSeconds);
+        var dt = (float)dtSeconds;
         var emaAlpha = smoothingEnabled ? (float)(1.0 - Math.Exp(-dtSeconds / tau)) : 1f;
         var minCutoffHz = smoothingEnabled ? OneEuroFilter.MinCutoffFromTau((float)tau) : float.PositiveInfinity;
         var velocityScale = brightness > 1e-4f ? 1f / brightness : 1f;
         var fastThreshold = Math.Clamp(settings.FastChangeThreshold, 1, 256) / 255f;
         var blend = settings.Transition == TransitionStyle.Blend;
         var blendOmega = smoothingEnabled ? CriticallyDampedBlend.OmegaFromTau((float)tau) : float.PositiveInfinity;
+        var blendLeak = blend && smoothingEnabled && dt > 0f ? 1f - MathF.Exp(-dt * 4f) : 0f;
         var deadband = float.IsFinite(settings.BlendDeadband) ? Math.Clamp(settings.BlendDeadband, 0f, ColorSettings.MaxBlendDeadband) : 0f;
         if (blend != _wasBlend)
         {
             // The two styles keep different velocity state: start the new one from rest where the light is now.
             Array.Clear(_dxState);
+            Array.Clear(_committedIsLinear);
             Array.Clear(_hasLab);
             Array.Clear(_blendMoving);
             _wasBlend = blend;
         }
+
+        // Precompute linear knee bounds so segments below black or above the knee skip Srgb.FromLinearUnit.
+        var blackThreshold = settings.BlackThreshold;
+        var blackLowLin = 0f;
+        var blackHighLin = 0f;
+        if (blackThreshold > 0)
+        {
+            var kneeWidth = Math.Max(blackThreshold, 12);
+            blackLowLin = (float)Srgb.ToLinearUnit(Math.Max(0.0, (blackThreshold - 1e-5) / 255.0));
+            blackHighLin = (float)Srgb.ToLinearUnit(Math.Max(0.0, (blackThreshold + kneeWidth + 1e-5) / 255.0));
+        }
+
+        // When Blend runs at full brightness and the pipeline naturally ends in linear space (neutral tone or post-tone WB),
+        // pass linear RGB straight into OkLab.FromLinear instead of encoding to sRGB and decoding back.
+        var canUseLinearBlend = blend && smoothingEnabled && brightness == 1f && ((!hasGamma && effectiveRelativeBrightness <= 0f) || hasWhiteBalance);
+        var floorLinThreshold = effectiveFloor > 0f ? (float)Srgb.ToLinearUnit(effectiveFloor) + 1e-6f : 0f;
 
         var useDither = spatialDither && output.Length >= 16;
         var errR = 0f;
@@ -156,64 +182,108 @@ public sealed class ColorProcessor
         for (var i = 0; i < linearInput.Length; i++)
         {
             var lin = Vector3.Clamp(linearInput[i], Vector3.Zero, Vector3.One);
-            var maxLin = MathF.Max(lin.X, MathF.Max(lin.Y, lin.Z));
-            var maxSrgb255 = Srgb.FromLinearUnit(maxLin) * 255.0;
-            var blackScale = SoftKneeBlackScale(maxSrgb255, settings.BlackThreshold);
-            var corrected = blackScale > 0.0
-                ? CorrectLinear(lin, blackScale, saturation, effectiveGamma, wbLinear, effectiveRelativeBrightness)
-                : Vector3.Zero;
-            var target = corrected * brightness;
-
-            if (effectiveFloor > 0f)
+            double blackScale;
+            if (blackThreshold <= 0)
             {
-                target = ApplyMinimumFloor(target, effectiveFloor, floorTint);
-            }
-
-            target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
-
-            var snapped = false;
-            var settleTarget = target;
-            if (!_hasState[i] || !smoothingEnabled)
-            {
-                _state[i] = target;
-                _dxState[i] = Vector3.Zero;
-                _hasState[i] = true;
-                _hasLab[i] = false;
-                _blendMoving[i] = false;
-                snapped = true;
-            }
-            else if (blend)
-            {
-                settleTarget = BlendStep(i, target, deadband, (float)dtSeconds, blendOmega, settings.EyeComfortDamping);
+                blackScale = 1.0;
             }
             else
             {
-                var delta = target - _state[i];
-                var normDeltaX = scaleX > 1e-4f ? MathF.Abs(delta.X) / scaleX : 0f;
-                var normDeltaY = scaleY > 1e-4f ? MathF.Abs(delta.Y) / scaleY : 0f;
-                var normDeltaZ = scaleZ > 1e-4f ? MathF.Abs(delta.Z) / scaleZ : 0f;
-                var maxNormDelta = MathF.Max(normDeltaX, MathF.Max(normDeltaY, normDeltaZ));
-
-                if (maxNormDelta >= fastThreshold)
+                var maxLin = MathF.Max(lin.X, MathF.Max(lin.Y, lin.Z));
+                if (maxLin < blackLowLin)
                 {
-                    _state[i] = target;
-                    _dxState[i] = Vector3.Zero;
-                    snapped = true;
+                    blackScale = 0.0;
                 }
-                else if (settings.AdaptiveSmoothing)
+                else if (maxLin >= blackHighLin)
                 {
-                    OneEuroFilter.Step(
-                        ref _state[i],
-                        ref _dxState[i],
-                        target,
-                        (float)dtSeconds,
-                        minCutoffHz,
-                        velocityScale: velocityScale);
+                    blackScale = 1.0;
                 }
                 else
                 {
-                    _state[i] += delta * emaAlpha;
+                    var maxSrgb255 = Srgb.FromLinearUnit(maxLin) * 255.0;
+                    blackScale = SoftKneeBlackScale(maxSrgb255, blackThreshold);
+                }
+            }
+
+            var snapped = false;
+            var blendArrived = false;
+            var settleTarget = Vector3.Zero;
+
+            if (canUseLinearBlend && _hasState[i])
+            {
+                var correctedLin = blackScale > 0.0
+                    ? CorrectLinearToLinear(lin, blackScale, saturation, effectiveGamma, hasGamma, wbLinear, hasWhiteBalance, effectiveRelativeBrightness)
+                    : Vector3.Zero;
+
+                if (effectiveFloor > 0f && MathF.Max(correctedLin.X, MathF.Max(correctedLin.Y, correctedLin.Z)) < floorLinThreshold)
+                {
+                    var target = ApplyMinimumFloor(FromLinearUnit3(correctedLin), effectiveFloor, floorTint);
+                    target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
+                    settleTarget = BlendStep(i, target, targetIsLinear: false, deadband, dt, blendLeak, blendOmega, settings.EyeComfortDamping, out blendArrived);
+                }
+                else
+                {
+                    settleTarget = BlendStep(i, correctedLin, targetIsLinear: true, deadband, dt, blendLeak, blendOmega, settings.EyeComfortDamping, out blendArrived);
+                }
+            }
+            else
+            {
+                var corrected = blackScale > 0.0
+                    ? CorrectLinear(lin, blackScale, saturation, effectiveGamma, wbLinear, effectiveRelativeBrightness)
+                    : Vector3.Zero;
+                var target = corrected * brightness;
+
+                if (effectiveFloor > 0f)
+                {
+                    target = ApplyMinimumFloor(target, effectiveFloor, floorTint);
+                }
+
+                target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
+                settleTarget = target;
+
+                if (!_hasState[i] || !smoothingEnabled)
+                {
+                    _state[i] = target;
                     _dxState[i] = Vector3.Zero;
+                    _hasState[i] = true;
+                    _committedIsLinear[i] = false;
+                    _hasLab[i] = false;
+                    _blendMoving[i] = false;
+                    snapped = true;
+                }
+                else if (blend)
+                {
+                    settleTarget = BlendStep(i, target, targetIsLinear: false, deadband, dt, blendLeak, blendOmega, settings.EyeComfortDamping, out blendArrived);
+                }
+                else
+                {
+                    var delta = target - _state[i];
+                    var normDeltaX = scaleX > 1e-4f ? MathF.Abs(delta.X) / scaleX : 0f;
+                    var normDeltaY = scaleY > 1e-4f ? MathF.Abs(delta.Y) / scaleY : 0f;
+                    var normDeltaZ = scaleZ > 1e-4f ? MathF.Abs(delta.Z) / scaleZ : 0f;
+                    var maxNormDelta = MathF.Max(normDeltaX, MathF.Max(normDeltaY, normDeltaZ));
+
+                    if (maxNormDelta >= fastThreshold)
+                    {
+                        _state[i] = target;
+                        _dxState[i] = Vector3.Zero;
+                        snapped = true;
+                    }
+                    else if (settings.AdaptiveSmoothing)
+                    {
+                        OneEuroFilter.Step(
+                            ref _state[i],
+                            ref _dxState[i],
+                            target,
+                            dt,
+                            minCutoffHz,
+                            velocityScale: velocityScale);
+                    }
+                    else
+                    {
+                        _state[i] += delta * emaAlpha;
+                        _dxState[i] = Vector3.Zero;
+                    }
                 }
             }
 
@@ -228,14 +298,40 @@ public sealed class ColorProcessor
 
             if (!snapped && allSettled)
             {
-                var rem = settleTarget - s;
-                var dx = _dxState[i];
-                var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
-                                (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
-                                (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
-                if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
+                if (blend)
                 {
-                    allSettled = false;
+                    if (!blendArrived)
+                    {
+                        var dx = _dxState[i];
+                        if ((dx.X * dx.X) >= 1e-8f || (dx.Y * dx.Y) >= 1e-8f || (dx.Z * dx.Z) >= 1e-8f)
+                        {
+                            allSettled = false;
+                        }
+                        else
+                        {
+                            settleTarget = GetCommittedSrgb(i);
+                            var rem = settleTarget - s;
+                            var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
+                                            (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
+                                            (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
+                            if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
+                            {
+                                allSettled = false;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var rem = settleTarget - s;
+                    var dx = _dxState[i];
+                    var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
+                                    (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
+                                    (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
+                    if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
+                    {
+                        allSettled = false;
+                    }
                 }
             }
         }
@@ -263,14 +359,24 @@ public sealed class ColorProcessor
     /// while moving so slow pans glide smoothly, and leaking toward the exact target before settling).
     /// When <paramref name="eyeComfortDamping"/> is true, decouples OKLab L vs (a, b) damping to soften sudden brightness spikes.
     /// </summary>
-    private Vector3 BlendStep(int i, Vector3 target, float deadband, float dt, float omega, bool eyeComfortDamping)
+    private Vector3 BlendStep(
+        int i,
+        Vector3 target,
+        bool targetIsLinear,
+        float deadband,
+        float dt,
+        float blendLeak,
+        float omega,
+        bool eyeComfortDamping,
+        out bool arrived)
     {
-        var targetLab = OkLab.FromSrgb(target);
+        var targetLab = targetIsLinear ? OkLab.FromLinear(target) : OkLab.FromSrgb(target);
         if (!_hasLab[i])
         {
             _lab[i] = OkLab.FromSrgb(_state[i]);
             _committed[i] = _state[i];
             _committedLab[i] = _lab[i];
+            _committedIsLinear[i] = false;
             _dxState[i] = Vector3.Zero;
             _hasLab[i] = true;
             _blendMoving[i] = false;
@@ -282,7 +388,7 @@ public sealed class ColorProcessor
             if (dist > deadband)
             {
                 _blendMoving[i] = true;
-                _committed[i] = target;
+                SetCommitted(i, target, targetIsLinear);
                 _committedLab[i] = targetLab;
             }
         }
@@ -291,15 +397,24 @@ public sealed class ColorProcessor
             var activeDeadband = 0.25f * deadband;
             if (dist > activeDeadband)
             {
-                _committed[i] = target;
+                SetCommitted(i, target, targetIsLinear);
                 _committedLab[i] = targetLab;
             }
             else if (dt > 0f)
             {
                 // Soft leaky convergence while moving so slow pans finish on the exact screen colour.
-                var leak = 1f - MathF.Exp(-dt * 4f);
-                _committedLab[i] = Vector3.Lerp(_committedLab[i], targetLab, leak);
-                _committed[i] = Vector3.Lerp(_committed[i], target, leak);
+                _committedLab[i] = Vector3.Lerp(_committedLab[i], targetLab, blendLeak);
+                if (targetIsLinear && _committedIsLinear[i])
+                {
+                    _committedLinear[i] = Vector3.Lerp(_committedLinear[i], target, blendLeak);
+                }
+                else
+                {
+                    var committedSrgb = GetCommittedSrgb(i);
+                    var targetSrgb = targetIsLinear ? FromLinearUnit3(target) : target;
+                    _committed[i] = Vector3.Lerp(committedSrgb, targetSrgb, blendLeak);
+                    _committedIsLinear[i] = false;
+                }
             }
         }
 
@@ -349,14 +464,42 @@ public sealed class ColorProcessor
         if (OkLab.Distance(_lab[i], _committedLab[i]) < 2e-4f && _dxState[i].LengthSquared() < 1e-6f)
         {
             // Arrived: show exactly the committed colour, so rounding can't keep it flickering by one step.
+            var committedSrgb = GetCommittedSrgb(i);
             _lab[i] = _committedLab[i];
             _dxState[i] = Vector3.Zero;
-            _state[i] = _committed[i];
+            _state[i] = committedSrgb;
             _blendMoving[i] = false;
+            arrived = true;
+            return committedSrgb;
         }
         else
         {
             _state[i] = OkLab.ToSrgb(_lab[i]);
+            arrived = false;
+            return default;
+        }
+    }
+
+    private void SetCommitted(int i, Vector3 target, bool targetIsLinear)
+    {
+        if (targetIsLinear)
+        {
+            _committedLinear[i] = target;
+            _committedIsLinear[i] = true;
+        }
+        else
+        {
+            _committed[i] = target;
+            _committedIsLinear[i] = false;
+        }
+    }
+
+    private Vector3 GetCommittedSrgb(int i)
+    {
+        if (_committedIsLinear[i])
+        {
+            _committed[i] = FromLinearUnit3(_committedLinear[i]);
+            _committedIsLinear[i] = false;
         }
 
         return _committed[i];
@@ -463,6 +606,66 @@ public sealed class ColorProcessor
             return Vector3.Zero;
         }
 
+        var rgb = ApplyBlackAndSaturationLinear(linearRgb, blackScale, saturation);
+        var hasGamma = MathF.Abs(gamma - 1f) > 0.001f;
+        var boost = float.IsFinite(relativeBrightness) ? Math.Clamp(relativeBrightness, 0f, 1f) : 0f;
+
+        if (!hasGamma && boost <= 0f)
+        {
+            if (whiteBalanceLinear != Vector3.One)
+            {
+                rgb = Vector3.Clamp(rgb * whiteBalanceLinear, Vector3.Zero, Vector3.One);
+            }
+
+            return FromLinearUnit3(rgb);
+        }
+
+        var c = ApplyToneSrgb(rgb, gamma, hasGamma, boost);
+
+        // Apply hardware white balance (Kelvin temperature * per-device RGB gains) after tone shaping
+        // so changing Gamma never alters the calibrated white point.
+        if (whiteBalanceLinear != Vector3.One)
+        {
+            var lin = Vector3.Clamp(ToLinearUnit3(c) * whiteBalanceLinear, Vector3.Zero, Vector3.One);
+            c = FromLinearUnit3(lin);
+        }
+
+        return c;
+    }
+
+    private static Vector3 CorrectLinearToLinear(
+        Vector3 linearRgb,
+        double blackScale,
+        float saturation,
+        float gamma,
+        bool hasGamma,
+        Vector3 whiteBalanceLinear,
+        bool hasWhiteBalance,
+        float boost)
+    {
+        if (blackScale <= 0.0)
+        {
+            return Vector3.Zero;
+        }
+
+        var rgb = ApplyBlackAndSaturationLinear(linearRgb, blackScale, saturation);
+
+        if (hasGamma || boost > 0f)
+        {
+            var c = ApplyToneSrgb(rgb, gamma, hasGamma, boost);
+            rgb = ToLinearUnit3(c);
+        }
+
+        if (hasWhiteBalance)
+        {
+            rgb = Vector3.Clamp(rgb * whiteBalanceLinear, Vector3.Zero, Vector3.One);
+        }
+
+        return rgb;
+    }
+
+    private static Vector3 ApplyBlackAndSaturationLinear(Vector3 linearRgb, double blackScale, float saturation)
+    {
         var rgb = Vector3.Clamp(linearRgb, Vector3.Zero, Vector3.One) * (float)blackScale;
 
         if (saturation < 1f - 1e-5f)
@@ -485,33 +688,33 @@ public sealed class ColorProcessor
             rgb = OkLab.ToLinearGamut(lab);
         }
 
+        return rgb;
+    }
+
+    private static Vector3 ApplyToneSrgb(Vector3 linearRgb, float gamma, bool hasGamma, float boost)
+    {
         // Encode back to sRGB unit space for tone shaping (gamma + relative brightness) before hardware white balance.
-        var c = new Vector3(
-            (float)Srgb.FromLinearUnit(rgb.X),
-            (float)Srgb.FromLinearUnit(rgb.Y),
-            (float)Srgb.FromLinearUnit(rgb.Z));
+        var c = FromLinearUnit3(linearRgb);
+        var srgbPre = boost > 0f ? MathF.Max(c.X, MathF.Max(c.Y, c.Z)) : 0f;
 
-        var srgbPre = MathF.Max(c.X, MathF.Max(c.Y, c.Z));
-
-        if (MathF.Abs(gamma - 1f) > 0.001f)
+        if (hasGamma)
         {
             c = new Vector3(MathF.Pow(c.X, gamma), MathF.Pow(c.Y, gamma), MathF.Pow(c.Z, gamma));
         }
 
-        var boost = float.IsFinite(relativeBrightness) ? Math.Clamp(relativeBrightness, 0f, 1f) : 0f;
         if (boost > 0f && srgbPre > 1e-6f)
         {
             var curMax = MathF.Max(c.X, MathF.Max(c.Y, c.Z));
-            var vPost = MathF.Abs(gamma - 1f) > 0.001f ? MathF.Pow(srgbPre, gamma) : srgbPre;
-            if (curMax > 1e-6f && vPost > 1e-6f)
+            if (curMax > 1e-6f)
             {
                 // Smooth Hermite rolloff near black keeps fades and compression noise from popping,
                 // while scaling RGB uniformly preserves exact hue and saturation.
+                // Monotonic gamma guarantees curMax == MathF.Pow(srgbPre, gamma).
                 var t = Math.Clamp(srgbPre / RelativeBrightnessKnee, 0f, 1f);
                 var rolloff = t * t * (3f - (2f * t));
                 var vVivid = MathF.Pow(srgbPre, RelativeBrightnessVividExponent);
-                var vTarget = vPost + (boost * rolloff * (MathF.Max(vVivid, vPost) - vPost));
-                var gain = vTarget / vPost;
+                var vTarget = curMax + (boost * rolloff * (MathF.Max(vVivid, curMax) - curMax));
+                var gain = vTarget / curMax;
                 if (curMax * gain > 1f)
                 {
                     gain = 1f / curMax;
@@ -521,23 +724,18 @@ public sealed class ColorProcessor
             }
         }
 
-        // Apply hardware white balance (Kelvin temperature * per-device RGB gains) after tone shaping
-        // so changing Gamma never alters the calibrated white point.
-        if (whiteBalanceLinear != Vector3.One)
-        {
-            var lin = new Vector3(
-                (float)Srgb.ToLinearUnit(c.X),
-                (float)Srgb.ToLinearUnit(c.Y),
-                (float)Srgb.ToLinearUnit(c.Z));
-            lin = Vector3.Clamp(lin * whiteBalanceLinear, Vector3.Zero, Vector3.One);
-            c = new Vector3(
-                (float)Srgb.FromLinearUnit(lin.X),
-                (float)Srgb.FromLinearUnit(lin.Y),
-                (float)Srgb.FromLinearUnit(lin.Z));
-        }
-
         return c;
     }
+
+    private static Vector3 FromLinearUnit3(Vector3 linear) => new(
+        Srgb.FromLinearUnit(linear.X),
+        Srgb.FromLinearUnit(linear.Y),
+        Srgb.FromLinearUnit(linear.Z));
+
+    private static Vector3 ToLinearUnit3(Vector3 srgb) => new(
+        Srgb.ToLinearUnit(srgb.X),
+        Srgb.ToLinearUnit(srgb.Y),
+        Srgb.ToLinearUnit(srgb.Z));
 
     /// <summary>
     /// Smooth Hermite soft-knee attenuation for dark zones: returns 0 below <paramref name="blackThreshold"/>,
