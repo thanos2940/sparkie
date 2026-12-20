@@ -740,6 +740,38 @@
       <Setter Property="Height" Value="30" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="BorderBrush" Value="#33FFFFFF" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.swatch.selected">
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="Button.swatch.selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BoxShadow" Value="0 0 0 2 #0E1015, 0 0 0 4 #FFFFA94D" />
+    </Style>
+    <Style Selector="Button.swatch.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BoxShadow" Value="0 0 0 2 #0E1015, 0 0 0 4 #FFFFC278" />
+    </Style>
+    <Style Selector="Button.testOption.selected">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.testOption.selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.testOption.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
     <!-- Compact scene preset pills and colour swatches inside the tray flyout. -->
     <Style Selector="Button.trayPill">

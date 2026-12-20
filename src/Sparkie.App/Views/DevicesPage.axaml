@@ -117,19 +117,53 @@
       </StackPanel>
     </Border>
 
-    <!-- Master list and detail -->
-    <Grid>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="2*" MinWidth="300" MaxWidth="380" />
-        <ColumnDefinition Width="3*" />
-      </Grid.ColumnDefinitions>
+    <!-- Empty state and master-detail split -->
+    <Panel>
+      <!-- Actionable empty state when no lights are configured and discovery is closed -->
+      <Border Classes="card"
+              IsVisible="{Binding ShowEmptyState}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              MaxWidth="460"
+              Padding="28,26">
+        <StackPanel Spacing="14" HorizontalAlignment="Center">
+          <Border Width="44" Height="44" CornerRadius="12" Background="{StaticResource AccentFillBrush}"
+                  BorderBrush="#5A4424" BorderThickness="1" HorizontalAlignment="Center">
+            <PathIcon Width="20" Height="20" Foreground="{StaticResource AccentBrush}" Data="{StaticResource IconBulb}" />
+          </Border>
+          <StackPanel Spacing="6" HorizontalAlignment="Center">
+            <TextBlock Classes="h2" Text="Add your first light" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" TextAlignment="Center"
+                       Text="Search your Wi-Fi network and Bluetooth for nearby Govee lights, or add one manually if you already know its address." />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
+            <Button Classes="accent" Command="{Binding FindLightsCommand}" AutomationProperties.Name="Find lights">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Width="14" Height="14" Data="{StaticResource IconSearch}" />
+                <TextBlock Text="Find lights" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding AddManuallyCommand}" AutomationProperties.Name="Add by address"
+                    ToolTip.Tip="Add a light by its IP address or Bluetooth address">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Width="12" Height="12" Data="{StaticResource IconPlus}" />
+                <TextBlock Text="Add by address" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </StackPanel>
+      </Border>
 
-      <DockPanel Grid.Column="0">
-        <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding HasNoDevices}" Margin="2,0,0,10"
-                   Text="No lights yet. Use Find lights, or Add by address if you know the light's IP or Bluetooth address." />
+      <!-- Master list and detail -->
+      <Grid IsVisible="{Binding HasDevices}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="2*" MinWidth="300" MaxWidth="380" />
+          <ColumnDefinition Width="3*" />
+        </Grid.ColumnDefinitions>
 
-        <ListBox Classes="lightRows" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
-                 AutomationProperties.Name="Lights">
+        <DockPanel Grid.Column="0">
+          <ListBox Classes="lightRows" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
+                   AutomationProperties.Name="Lights">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:DeviceViewModel">
               <Grid ColumnDefinitions="Auto,*,Auto">
@@ -181,11 +215,13 @@
                         <TextBlock Classes="h2" FontSize="20" Text="{Binding Device.Title}" TextTrimming="CharacterEllipsis" />
                         <TextBlock Classes="caption" Text="{Binding Device.DetailLine}" />
                         <WrapPanel Margin="0,4,0,0">
-                          <Button Margin="0,0,12,8" Command="{Binding Page.IdentifyCommand}"
-                                  ToolTip.Tip="Blink this light white for a few seconds so you can see which one it is">
+                          <Button Classes="testOption" Classes.selected="{Binding Page.IsIdentifyTestActive}"
+                                  Margin="0,0,12,8" Command="{Binding Page.IdentifyCommand}"
+                                  AutomationProperties.Name="Blink light"
+                                  ToolTip.Tip="Blink this light white for 3 seconds so you can see which one it is">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                               <PathIcon Width="14" Height="14" Data="{StaticResource IconIdentify}" />
-                              <TextBlock Text="Identify" />
+                              <TextBlock Text="Blink light" />
                             </StackPanel>
                           </Button>
                           <ToggleSwitch Margin="0,0,0,8" IsChecked="{Binding Device.Enabled}" OnContent="Used when syncing" OffContent="Not used when syncing" />
@@ -231,15 +267,15 @@
                     <StackPanel Spacing="22" IsVisible="{Binding Page.IsOverviewTab}">
                       <StackPanel Spacing="10">
                         <TextBlock Classes="section" Text="Test this light" />
-                        <TextBlock Classes="caption" Text="Check that Sparkie can reach the light. Segment walk lights one segment at a time, segment 1 in red: count them and note where the strip starts." />
+                        <TextBlock Classes="caption" Text="Check that Sparkie can reach the light. Segment walk sweeps one segment at a time (starting with segment 1 in red) so you can quickly preview where the strip runs." />
                         <WrapPanel>
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" AutomationProperties.Name="Test red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" AutomationProperties.Name="Test green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" AutomationProperties.Name="Test blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" AutomationProperties.Name="Test white" Command="{Binding Page.TestCommand}" CommandParameter="White" />
-                          <Button Margin="0,0,8,8" Content="Rainbow" Command="{Binding Page.TestCommand}" CommandParameter="Rainbow" />
-                          <Button Margin="0,0,8,8" Content="Segment walk" Command="{Binding Page.TestCommand}" CommandParameter="SegmentWalk" />
-                          <Button Margin="0,0,8,8" Content="Stop test" Command="{Binding Page.TestCommand}" CommandParameter="Off" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsRedTestActive}" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" AutomationProperties.Name="Test red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsGreenTestActive}" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" AutomationProperties.Name="Test green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsBlueTestActive}" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" AutomationProperties.Name="Test blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsWhiteTestActive}" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" AutomationProperties.Name="Test white" Command="{Binding Page.TestCommand}" CommandParameter="White" />
+                          <Button Classes="testOption" Classes.selected="{Binding Page.IsRainbowTestActive}" Margin="0,0,8,8" Content="Rainbow" AutomationProperties.Name="Rainbow" Command="{Binding Page.TestCommand}" CommandParameter="Rainbow" />
+                          <Button Classes="testOption" Classes.selected="{Binding Page.IsSegmentWalkTestActive}" Margin="0,0,8,8" Content="Segment walk" AutomationProperties.Name="Segment walk" Command="{Binding Page.TestCommand}" CommandParameter="SegmentWalk" />
+                          <Button Margin="0,0,8,8" Content="Stop test" IsEnabled="{Binding Page.IsSelectedDeviceTesting}" AutomationProperties.Name="Stop test" Command="{Binding Page.TestCommand}" CommandParameter="Off" />
                         </WrapPanel>
                         <TextBlock Classes="caption" Text="{Binding Page.SelectedTestDescription}" IsVisible="{Binding Page.SelectedTestDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                       </StackPanel>
@@ -298,14 +334,21 @@
                         </ContentControl>
                         <WrapPanel>
                           <Button Classes="link" Margin="0,0,20,8" VerticalAlignment="Center" Command="{Binding Page.EditLayoutCommand}"
+                                  AutomationProperties.Name="Map to screen"
                                   ToolTip.Tip="Choose where on the screen each segment takes its colour from">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                               <TextBlock Text="Map to screen" />
                               <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
                             </StackPanel>
                           </Button>
-                          <Button Margin="0,0,8,8" Content="Identify &amp; calibrate" Command="{Binding Page.CalibrateSegmentsCommand}"
-                                  ToolTip.Tip="Light each segment in turn and match it to the drawing" />
+                          <Button Classes="link" Margin="0,0,8,8" VerticalAlignment="Center" Command="{Binding Page.CalibrateSegmentsCommand}"
+                                  AutomationProperties.Name="Calibrate segment order"
+                                  ToolTip.Tip="Open Layout to light each segment in turn and match it to the drawing">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                              <TextBlock Text="Calibrate segment order" />
+                              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+                            </StackPanel>
+                          </Button>
                         </WrapPanel>
                       </StackPanel>
 
@@ -617,12 +660,13 @@
             </ContentControl.ContentTemplate>
           </ContentControl>
 
-          <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding !HasSelection}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+          <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding ShowSelectPrompt}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
             <TextBlock Classes="h2" Text="Select a light" HorizontalAlignment="Center" />
             <TextBlock Classes="muted" TextAlignment="Center" Text="Pick a light on the left to change its settings, or use Find lights to add one." />
           </StackPanel>
         </Grid>
       </ScrollViewer>
-    </Grid>
+      </Grid>
+    </Panel>
   </DockPanel>
 </UserControl>

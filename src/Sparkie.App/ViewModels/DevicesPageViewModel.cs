@@ -81,6 +81,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             RefreshAdded();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
+            OnPropertyChanged(nameof(ShowEmptyState));
+            OnPropertyChanged(nameof(ShowSelectPrompt));
             OnPropertyChanged(nameof(ShowGoveeNamesButton));
             OnPropertyChanged(nameof(LightsCountSummary));
         };
@@ -93,16 +95,54 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.TestingDevice) or nameof(MainViewModel.TestDescription))
+        if (e.PropertyName is nameof(MainViewModel.TestingDevice)
+            or nameof(MainViewModel.ActiveTestPattern)
+            or nameof(MainViewModel.TestDescription))
         {
-            OnPropertyChanged(nameof(SelectedTestDescription));
+            NotifySelectedTestState();
         }
     }
 
+    private void NotifySelectedTestState()
+    {
+        OnPropertyChanged(nameof(SelectedTestDescription));
+        OnPropertyChanged(nameof(SelectedActiveTestPattern));
+        OnPropertyChanged(nameof(IsSelectedDeviceTesting));
+        OnPropertyChanged(nameof(IsRedTestActive));
+        OnPropertyChanged(nameof(IsGreenTestActive));
+        OnPropertyChanged(nameof(IsBlueTestActive));
+        OnPropertyChanged(nameof(IsWhiteTestActive));
+        OnPropertyChanged(nameof(IsRainbowTestActive));
+        OnPropertyChanged(nameof(IsSegmentWalkTestActive));
+        OnPropertyChanged(nameof(IsIdentifyTestActive));
+    }
+
     /// <summary>What the running test shows, but only when it runs on the selected light (another light's test is
-    /// not described under this light's test buttons).</summary>
+    /// not described under this light's test buttons, and the segment counter shows its own status inside its card).</summary>
     public string? SelectedTestDescription =>
-        SelectedDevice is { } device && _main.TestingDevice == device ? _main.TestDescription : null;
+        SelectedDevice is { } device && _main.TestingDevice == device && !OwnsStaticFrame(device)
+            ? _main.TestDescription
+            : null;
+
+    /// <summary>The test pattern currently running on <see cref="SelectedDevice"/>, or null when idle or on another light.</summary>
+    public TestPattern? SelectedActiveTestPattern =>
+        SelectedDevice is { } device && _main.TestingDevice == device ? _main.ActiveTestPattern : null;
+
+    public bool IsSelectedDeviceTesting => SelectedActiveTestPattern is not null;
+
+    public bool IsRedTestActive => SelectedActiveTestPattern == TestPattern.Red;
+
+    public bool IsGreenTestActive => SelectedActiveTestPattern == TestPattern.Green;
+
+    public bool IsBlueTestActive => SelectedActiveTestPattern == TestPattern.Blue;
+
+    public bool IsWhiteTestActive => SelectedActiveTestPattern == TestPattern.White;
+
+    public bool IsRainbowTestActive => SelectedActiveTestPattern == TestPattern.Rainbow;
+
+    public bool IsSegmentWalkTestActive => SelectedActiveTestPattern == TestPattern.SegmentWalk;
+
+    public bool IsIdentifyTestActive => SelectedActiveTestPattern == TestPattern.Identify;
 
     public MainViewModel Main => _main;
 
@@ -113,6 +153,12 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool HasDevices => Devices.Count > 0;
 
     public bool HasNoDevices => Devices.Count == 0;
+
+    /// <summary>Shows the centered onboarding card only when no lights exist and inline discovery is closed.</summary>
+    public bool ShowEmptyState => HasNoDevices && !ShowDiscovery;
+
+    /// <summary>Shows the right-pane "Select a light" prompt only when lights exist but none is selected.</summary>
+    public bool ShowSelectPrompt => HasDevices && !HasSelection;
 
     public bool ShowGoveeNamesButton => HasDevices || ShowDiscovery;
 
@@ -198,9 +244,10 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
+                OnPropertyChanged(nameof(ShowSelectPrompt));
                 OnPropertyChanged(nameof(SelectedDeviceVisualColors));
                 OnPropertyChanged(nameof(HasSelectedDeviceVisualColors));
-                OnPropertyChanged(nameof(SelectedTestDescription));
+                NotifySelectedTestState();
                 OnPropertyChanged(nameof(CanFindSegments));
                 RefreshSelectedGeometry();
             }
@@ -253,6 +300,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(IsFindingSegments));
                 OnPropertyChanged(nameof(CanFindSegments));
+                NotifySelectedTestState();
             }
         }
     }
@@ -330,6 +378,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _showDiscovery, value))
             {
+                OnPropertyChanged(nameof(ShowEmptyState));
                 OnPropertyChanged(nameof(ShowGoveeNamesButton));
             }
         }
