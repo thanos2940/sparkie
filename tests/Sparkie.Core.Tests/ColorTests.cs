@@ -789,6 +789,64 @@ public class ColorScienceUpgradeTests
     }
 
     [Fact]
+    public void ColorSettings_ResetAdvancedDefaults_ResetsOnlyAdvancedFieldsAndPreservesLiveSyncFields()
+    {
+        var defaults = new ColorSettings();
+        var settings = new ColorSettings
+        {
+            // Live sync fields (must be preserved)
+            SyncMode = SyncMode.All,
+            Brightness = 0.65,
+            RelativeBrightness = 0.45f,
+            Saturation = 1.75,
+            SmoothingMs = 240,
+            Transition = TransitionStyle.Blend,
+            BlendDeadband = 0.08f,
+
+            // Advanced tuning fields (must be reset)
+            Gamma = 2.1,
+            BlackThreshold = 42,
+            MinBrightness = 0.18f,
+            FastChangeThreshold = 55,
+            ChromaWeight = 0.85f,
+            SpatialBlend = 0.70f,
+            EdgeInset = 0.08f,
+            AdaptiveSmoothing = false,
+            EyeComfortDamping = false,
+        };
+
+        settings.ResetAdvancedDefaults();
+
+        // Advanced tuning fields restored to defaults.
+        Assert.Equal(defaults.Gamma, settings.Gamma);
+        Assert.Equal(defaults.BlackThreshold, settings.BlackThreshold);
+        Assert.Equal(defaults.MinBrightness, settings.MinBrightness);
+        Assert.Equal(defaults.FastChangeThreshold, settings.FastChangeThreshold);
+        Assert.Equal(defaults.ChromaWeight, settings.ChromaWeight);
+        Assert.Equal(defaults.SpatialBlend, settings.SpatialBlend);
+        Assert.Equal(defaults.EdgeInset, settings.EdgeInset);
+        Assert.Equal(defaults.AdaptiveSmoothing, settings.AdaptiveSmoothing);
+        Assert.Equal(defaults.EyeComfortDamping, settings.EyeComfortDamping);
+
+        // Live sync fields remain intact.
+        Assert.Equal(SyncMode.All, settings.SyncMode);
+        Assert.Equal(0.65, settings.Brightness);
+        Assert.Equal(0.45f, settings.RelativeBrightness);
+        Assert.Equal(1.75, settings.Saturation);
+        Assert.Equal(240, settings.SmoothingMs);
+        Assert.Equal(TransitionStyle.Blend, settings.Transition);
+        Assert.Equal(0.08f, settings.BlendDeadband);
+
+        // JSON serialization stays compatible.
+        var json = System.Text.Json.JsonSerializer.Serialize(settings);
+        var roundTripped = System.Text.Json.JsonSerializer.Deserialize<ColorSettings>(json);
+        Assert.NotNull(roundTripped);
+        Assert.Equal(settings.Gamma, roundTripped.Gamma);
+        Assert.Equal(settings.Saturation, roundTripped.Saturation);
+        Assert.Equal(settings.BlendDeadband, roundTripped.BlendDeadband);
+    }
+
+    [Fact]
     public void SyncPresets_ApplyAndDetectAllPresetsAndCustom()
     {
         Assert.Equal(4, SyncPresets.All.Count);

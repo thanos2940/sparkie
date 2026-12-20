@@ -30,8 +30,12 @@
             <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
           </Grid>
           <Border Classes="notice" IsVisible="{Binding IsTestPattern}">
-            <TextBlock Classes="caption warning"
-                       Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
+                         Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+              <Button Grid.Column="1" Content="Use live screen" VerticalAlignment="Center"
+                      Command="{Binding UseLiveScreenCommand}" />
+            </Grid>
           </Border>
           <Expander Header="Advanced capture and test patterns" HorizontalAlignment="Stretch"
                     IsExpanded="{Binding ShowAdvancedCapture, Mode=TwoWay}">
@@ -54,10 +58,7 @@
 
       <Border Classes="card" Padding="18,14">
         <StackPanel Spacing="10">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Classes="h2" Text="Colour" VerticalAlignment="Center" />
-            <Button Grid.Column="1" Content="Reset" Command="{Binding ResetColorCommand}" />
-          </Grid>
+          <TextBlock Classes="h2" Text="Colour" />
           <WrapPanel Orientation="Horizontal">
             <TextBlock Classes="caption" VerticalAlignment="Center" Margin="0,0,8,0"
                        Text="Brightness, saturation, and reaction speed live on the Live sync page." />
@@ -72,6 +73,22 @@
           <Expander Header="Advanced colour tuning" HorizontalAlignment="Stretch"
                     IsExpanded="{Binding ShowAdvancedColour, Mode=TwoWay}">
             <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap"
+                           Text="Fine-tune gamma, black level, sampling, and smoothing. Live sync settings stay unchanged." />
+                <Button Grid.Column="1" Content="Reset advanced defaults" VerticalAlignment="Center"
+                        Command="{Binding ResetColorCommand}"
+                        ToolTip.Tip="Restore advanced colour tuning defaults. Live sync settings stay unchanged." />
+              </Grid>
+
+              <Border Classes="notice" IsVisible="{Binding CanUndoColorReset}">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <TextBlock Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap"
+                             Text="Advanced colour tuning reset to defaults. Live sync settings were kept." />
+                  <Button Grid.Column="1" Content="Undo" VerticalAlignment="Center"
+                          Command="{Binding UndoColorResetCommand}" />
+                </Grid>
+              </Border>
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Gamma" VerticalAlignment="Center" />
@@ -143,10 +160,10 @@
               </StackPanel>
 
               <StackPanel Spacing="2">
-                <ToggleSwitch IsChecked="{Binding EyeComfortDamping}"
+                <ToggleSwitch IsEnabled="{Binding IsBlendTransition}" IsChecked="{Binding EyeComfortDamping}"
                               OnContent="Eye-comfort flash damping"
                               OffContent="Eye-comfort flash damping" />
-                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing." />
+                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing. Applies when Smooth blend is on." />
               </StackPanel>
 
               <TextBlock Classes="caption" Text="If Bluetooth lights trail the screen, combine neighbouring segments on the Layout page." />

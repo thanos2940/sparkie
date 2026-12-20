@@ -167,8 +167,8 @@
               </StackPanel>
             </Grid>
 
-            <Button Classes="link" HorizontalAlignment="Left" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}"
-                    ToolTip.Tip="Warmth, gamma, smoothing details, black bars, scenes and more">
+            <Button Classes="link" HorizontalAlignment="Left" Command="{Binding Main.OpenAdvancedColourSettingsCommand}"
+                    ToolTip.Tip="Gamma, black level, minimum brightness, sampling, and smoothing details">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <TextBlock Text="More colour settings" VerticalAlignment="Center" />
                 <PathIcon Width="14" Height="14" Data="{StaticResource IconArrowRight}" />
