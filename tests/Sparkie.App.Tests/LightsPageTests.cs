@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Net;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -794,6 +796,172 @@ public sealed class LightsPageTests
         Assert.False(page.HasNamesStatus);
         Assert.False(page.HasNamesBanner);
         Assert.False(dismissButton.IsEffectivelyVisible);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Discovery_caps_non_govee_ble_with_lru_retains_lan_and_govee_and_clears_stale_on_close_or_rescan()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        // Add 2 LAN lights and 3 Govee BLE lights.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.10"), "AA:BB:CC:DD:EE:10", "H6056", "1.0", "1.0", "1.0", "1.0"));
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.11"), "AA:BB:CC:DD:EE:11", "H6022", "1.0", "1.0", "1.0", "1.0"));
+        for (var i = 0; i < 3; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"A4:C1:38:00:01:{i:X2}", $"ihoment_H6008_01{i:X2}", (short)(-55 - i), "H6008", true));
+        }
+
+        // Feed MaxNonGoveeBleEntries + 30 non-Govee BLE devices, refreshing the oldest one before eviction.
+        var totalNonGovee = DevicesPageViewModel.MaxNonGoveeBleEntries + 30;
+        for (var i = 0; i < DevicesPageViewModel.MaxNonGoveeBleEntries; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"DE:AD:BE:00:{(i >> 8) & 0xFF:X2}:{i & 0xFF:X2}", $"Phone {i}", -75, null, false));
+        }
+
+        // Touch device 0 so it becomes most recently seen; device 1 should be evicted first.
+        page.OnBleFound(new BleAdvertisement("DE:AD:BE:00:00:00", "Phone 0", -72, null, false));
+
+        // Promote device 2 from non-Govee to Govee; it must never be evicted.
+        page.OnBleFound(new BleAdvertisement("DE:AD:BE:00:00:02", "ihoment_H6008_0002", -68, "H6008", true));
+
+        for (var i = DevicesPageViewModel.MaxNonGoveeBleEntries; i < totalNonGovee; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"DE:AD:BE:00:{(i >> 8) & 0xFF:X2}:{i & 0xFF:X2}", $"Phone {i}", -75, null, false));
+        }
+
+        // 2 LAN + 4 Govee BLE (including promoted device 2) + 200 capped non-Govee BLE = 206 total.
+        Assert.Equal(2 + 4 + DevicesPageViewModel.MaxNonGoveeBleEntries, page.FoundCount);
+        Assert.Equal(6, page.Discovered.Count);
+
+        page.ShowAllBluetooth = true;
+        Assert.Equal(2 + 4 + DevicesPageViewModel.MaxNonGoveeBleEntries, page.Discovered.Count);
+        Assert.Contains(page.Discovered, d => d.Address == "DE:AD:BE:00:00:00");
+        Assert.Contains(page.Discovered, d => d.Address == "DE:AD:BE:00:00:02");
+        Assert.DoesNotContain(page.Discovered, d => d.Address == "DE:AD:BE:00:00:01");
+
+        // CloseDiscovery clears stale non-Govee entries while retaining LAN and Govee entries.
+        page.CloseDiscoveryCommand.Execute(null);
+        Assert.Equal(6, page.FoundCount);
+        Assert.Equal(6, page.Discovered.Count);
+
+        // Re-populate non-Govee entries and verify a new FindLightsAsync session clears them.
+        page.OnBleFound(new BleAdvertisement("DE:AD:BE:11:22:33", "Stale Headset", -80, null, false));
+        Assert.Equal(7, page.FoundCount);
+        var search = page.FindLightsCommand.ExecuteAsync(null);
+        page.StopDiscoveryCommand.Execute(null);
+        await search;
+        Assert.Equal(6, page.FoundCount);
+        Assert.DoesNotContain(page.Discovered, d => d.Address == "DE:AD:BE:11:22:33");
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Discovery_indexed_lookups_update_signal_isAdded_and_preserve_ordering()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Name = "Ble Lower", Sku = "H6008", Transport = TransportKind.Ble, Address = "a4-c1-38-11-22-33" },
+                new DeviceConfig { Name = "Lan By Id", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.20", LanDeviceId = "AA:BB:CC:DD:EE:20" },
+                new DeviceConfig { Name = "Lan Manual No Id", Sku = "H6022", Transport = TransportKind.Lan, Address = "192.168.1.21", LanDeviceId = "" },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        // BLE signal update matches normalized address regardless of formatting.
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:11:22:33", "ihoment_H6008_2233", -61, "H6008", true));
+        Assert.Equal((short)-61, ui.Main.Devices[0].SignalDbm);
+        Assert.True(page.Discovered.Single(d => d.Address == "A4:C1:38:11:22:33").IsAdded);
+
+        // LAN with matching DeviceId on a moved IP -> IsAdded = true.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.99"), "aa:bb:cc:dd:ee:20", "H6056", "1.0", "1.0", "1.0", "1.0"));
+        Assert.True(page.Discovered.Single(d => d.DeviceId == "aa:bb:cc:dd:ee:20").IsAdded);
+
+        // LAN with matching IP and SKU against manual device with empty LanDeviceId -> IsAdded = true.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.21"), "11:22:33:44:55:21", "H6022", "1.0", "1.0", "1.0", "1.0"));
+        Assert.True(page.Discovered.Single(d => d.DeviceId == "11:22:33:44:55:21").IsAdded);
+
+        // LAN with different DeviceId on Lan By Id's IP -> never falls back to IP -> IsAdded = false.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.20"), "FF:FF:FF:FF:FF:20", "H6056", "1.0", "1.0", "1.0", "1.0"));
+        Assert.False(page.Discovered.Single(d => d.DeviceId == "FF:FF:FF:FF:FF:20").IsAdded);
+
+        // Incremental BLE updates preserve LAN-first, SortRssi descending, Title ascending ordering.
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:00:00:AA", "ihoment_H6199_00AA", -50, "H6199", true));
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:00:00:BB", "ihoment_H6008_00BB", -70, "H6008", true));
+        // Live RSSI jitter must NOT reorder rows because SortRssi captures first observed RSSI.
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:00:00:BB", "ihoment_H6008_00BB", -40, "H6008", true));
+
+        // First 3 items are LAN, followed by BLE sorted by SortRssi (-50, -61, -70).
+        Assert.Equal(6, page.Discovered.Count);
+        Assert.All(page.Discovered.Take(3), d => Assert.True(d.IsLan));
+        var bleOrder = page.Discovered.Skip(3).Select(d => d.Address).ToList();
+        Assert.Equal(["A4:C1:38:00:00:AA", "A4:C1:38:11:22:33", "A4:C1:38:00:00:BB"], bleOrder);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Discovered_list_virtualizes_rows_and_scales_with_dense_ble_and_cloud_names()
+    {
+        var config = new AppConfig();
+        for (var n = 0; n < 55; n++)
+        {
+            config.GoveeNames.Add(new GoveeName
+            {
+                DeviceId = $"11:22:A4:C1:38:00:{n:X2}:{(n * 3) & 0xFF:X2}",
+                Sku = "H6008",
+                Name = $"Room Bulb {n}",
+            });
+        }
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        var sw = Stopwatch.StartNew();
+        // 20 Govee BLE devices + 220 non-Govee BLE devices (240 total advertisements).
+        for (var i = 0; i < 20; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"A4:C1:38:00:{i:X2}:{(i * 3) & 0xFF:X2}", $"ihoment_H6008_{i:X2}{(i * 3) & 0xFF:X2}", (short)(-50 - i), "H6008", true));
+        }
+
+        for (var i = 0; i < 220; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"FA:CE:00:00:{(i >> 8) & 0xFF:X2}:{i & 0xFF:X2}", $"Nearby BLE {i}", (short)(-60 - (i % 30)), null, false));
+        }
+
+        page.ShowAllBluetooth = true;
+        sw.Stop();
+        UiHarness.Pump();
+
+        // 20 Govee + 200 capped non-Govee = 220 visible items.
+        Assert.Equal(220, page.Discovered.Count);
+        Assert.Contains(page.Discovered, d => d.Title == "Room Bulb 0");
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected 240 BLE advertisements + ShowAllBluetooth toggle to complete quickly, took {sw.ElapsedMilliseconds} ms.");
+
+        // Inspect DevicesPage.axaml visual tree: ListBox.discoveredRows with MaxHeight=200, owned ScrollViewer, VirtualizingStackPanel.
+        var discoveredList = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("discoveredRows"));
+        Assert.Equal(200, discoveredList.MaxHeight);
+        Assert.NotNull(discoveredList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault());
+        Assert.IsType<VirtualizingStackPanel>(discoveredList.ItemsPanelRoot);
+
+        // Virtualization check: materialized ListBoxItem count stays proportional to the 200px viewport, far below 220.
+        var materialized = discoveredList.GetVisualDescendants().OfType<ListBoxItem>().Count();
+        Assert.InRange(materialized, 1, 25);
+        ui.Screenshot("lights-discovery-virtualized");
         AssertNoBindingErrors(ui);
     }
 

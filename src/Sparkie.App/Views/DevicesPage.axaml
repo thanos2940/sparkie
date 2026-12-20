@@ -89,30 +89,36 @@
         <TextBlock Classes="caption" Text="{Binding DiscoveryStatus}" IsVisible="{Binding !IsDiscovering}" />
         <TextBlock Classes="caption warning" Text="{Binding LanProblem}" IsVisible="{Binding HasLanProblem}" />
         <TextBlock Classes="caption warning" Text="{Binding BluetoothProblem}" IsVisible="{Binding HasBluetoothProblem}" />
-        <ScrollViewer MaxHeight="200">
-          <ItemsControl ItemsSource="{Binding Discovered}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:DiscoveredDeviceViewModel">
-                <Border Background="{StaticResource SubtleFill2Brush}" CornerRadius="10" Padding="12,8" Margin="0,0,0,6">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Spacing="2" Margin="0,0,8,0">
-                      <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        <Border Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding !IsLan}">
-                          <TextBlock Text="{Binding TransportLabel}" />
-                        </Border>
-                      </StackPanel>
-                      <TextBlock Classes="caption" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+        <ListBox Classes="discoveredRows"
+                 MaxHeight="200"
+                 ItemsSource="{Binding Discovered}"
+                 AutomationProperties.Name="Nearby lights">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate>
+              <VirtualizingStackPanel />
+            </ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:DiscoveredDeviceViewModel">
+              <Border Background="{StaticResource SubtleFill2Brush}" CornerRadius="10" Padding="12,8" Margin="0,0,0,6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="2" Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Border Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding !IsLan}">
+                        <TextBlock Text="{Binding TransportLabel}" />
+                      </Border>
                     </StackPanel>
-                    <Button Grid.Column="1" VerticalAlignment="Center" Content="Add" IsVisible="{Binding CanAdd}" Command="{Binding AddCommand}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
-                               Foreground="{StaticResource GoodBrush}" Text="Added ✓" IsVisible="{Binding IsAdded}" />
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
+                    <TextBlock Classes="caption" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                  </StackPanel>
+                  <Button Grid.Column="1" VerticalAlignment="Center" Content="Add" IsVisible="{Binding CanAdd}" Command="{Binding AddCommand}" />
+                  <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
+                             Foreground="{StaticResource GoodBrush}" Text="Added ✓" IsVisible="{Binding IsAdded}" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
         <CheckBox Content="Show all Bluetooth devices" IsChecked="{Binding ShowAllBluetooth}" FontSize="12" />
       </StackPanel>
     </Border>
