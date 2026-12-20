@@ -60,10 +60,28 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public Choice<CaptureBackendKind> Backend
     {
         get => Choices.Find(Backends, Capture.Backend);
-        set => Set(Capture.Backend, value?.Value ?? Capture.Backend, v => Capture.Backend = v, [nameof(IsTestPattern)]);
+        set => Set(Capture.Backend, value?.Value ?? Capture.Backend, v => Capture.Backend = v, [nameof(IsTestPattern), nameof(CanExitTestPattern)]);
     }
 
-    public bool IsTestPattern => Capture.Backend is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
+    public bool IsTestPattern => IsTestPatternBackend(Capture.Backend);
+
+    public bool CanExitTestPattern => IsTestPattern && FirstLiveBackend is not null;
+
+    private Choice<CaptureBackendKind>? FirstLiveBackend =>
+        Backends.FirstOrDefault(b => b.Value == CaptureBackendKind.Auto)
+        ?? Backends.FirstOrDefault(b => !IsTestPatternBackend(b.Value));
+
+    private static bool IsTestPatternBackend(CaptureBackendKind kind) =>
+        kind is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
+
+    [RelayCommand]
+    private void ExitTestPattern()
+    {
+        if (CanExitTestPattern && FirstLiveBackend is { } liveBackend)
+        {
+            Backend = liveBackend;
+        }
+    }
 
     public double TargetFps
     {
