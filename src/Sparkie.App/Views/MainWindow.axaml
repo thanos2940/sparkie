@@ -89,7 +89,7 @@
 
     <DockPanel Grid.Column="1">
       <!-- Updates download in the background; this asks only once there's something to do. -->
-      <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding ShowUpdateBanner}">
+      <Border DockPanel.Dock="Top" Classes="notice" Margin="32,18,32,0" IsVisible="{Binding ShowUpdateBanner}">
         <StackPanel Spacing="8">
           <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
             <StackPanel Spacing="2" VerticalAlignment="Center">
@@ -108,7 +108,7 @@
           <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding HasUpdateError}" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
-      <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding HasNotice}">
+      <Border DockPanel.Dock="Top" Classes="notice" Margin="32,18,32,0" IsVisible="{Binding HasNotice}">
         <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
           <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
           <Button Grid.Column="1" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"

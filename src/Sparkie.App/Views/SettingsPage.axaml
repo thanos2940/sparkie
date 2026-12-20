@@ -5,11 +5,11 @@
              x:Class="Sparkie.App.Views.SettingsPage"
              x:DataType="vm:SettingsPageViewModel">
   <ScrollViewer>
-    <StackPanel Margin="32,20,32,28" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
+    <StackPanel Margin="32,26,32,32" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
       <TextBlock Classes="h1" Text="Settings" />
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="10">
+      <Border Classes="card">
+        <StackPanel Spacing="8">
           <TextBlock Classes="h2" Text="Screen capture" />
           <Grid ColumnDefinitions="*,16,Auto">
             <StackPanel>
@@ -52,8 +52,8 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="10">
+      <Border Classes="card">
+        <StackPanel Spacing="8">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Classes="h2" Text="Colour" VerticalAlignment="Center" />
             <Button Grid.Column="1" Content="Reset" Command="{Binding ResetColorCommand}" />
@@ -155,19 +155,28 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="8">
+      <Border Classes="card">
+        <StackPanel Spacing="4">
           <TextBlock Classes="h2" Text="Startup" />
-          <CheckBox Content="Start sync when Sparkie opens" IsChecked="{Binding StartSyncOnLaunch}" />
-          <CheckBox Content="Start hidden in the notification area" IsChecked="{Binding StartMinimized}" />
-          <CheckBox Content="Closing the window keeps Sparkie running in the notification area" IsChecked="{Binding MinimizeToTray}" />
-          <CheckBox Content="Start Sparkie when I sign in to Windows" IsChecked="{Binding StartWithWindows}" IsVisible="{Binding CanStartWithWindows}" />
+          <ToggleSwitch IsChecked="{Binding StartSyncOnLaunch}"
+                        OnContent="Start sync when Sparkie opens"
+                        OffContent="Start sync when Sparkie opens" />
+          <ToggleSwitch IsChecked="{Binding StartMinimized}"
+                        OnContent="Start hidden in the notification area"
+                        OffContent="Start hidden in the notification area" />
+          <ToggleSwitch IsChecked="{Binding MinimizeToTray}"
+                        OnContent="Closing the window keeps Sparkie running in the notification area"
+                        OffContent="Closing the window keeps Sparkie running in the notification area" />
+          <ToggleSwitch IsChecked="{Binding StartWithWindows}"
+                        IsVisible="{Binding CanStartWithWindows}"
+                        OnContent="Start Sparkie when I sign in to Windows"
+                        OffContent="Start Sparkie when I sign in to Windows" />
           <TextBlock Classes="caption warning" Text="{Binding StartupProblem}" IsVisible="{Binding StartupProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="8">
+      <Border Classes="card">
+        <StackPanel Spacing="6">
           <TextBlock Classes="h2" Text="Network" />
           <TextBlock Classes="caption" Text="Extra light IP addresses to ask directly, one per line. Use this when Find lights misses a Wi-Fi light (for example on another subnet, or a router that blocks multicast)." />
           <TextBox AcceptsReturn="True" MinHeight="56" FontFamily="{StaticResource MonoFont}" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42"
@@ -176,12 +185,14 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
+      <Border Classes="card">
         <StackPanel Spacing="10">
           <TextBlock Classes="h2" Text="About" />
           <TextBlock Classes="caption" Text="{Binding Version, StringFormat='Sparkie {0}. Not affiliated with Govee.'}" />
           <TextBlock Classes="caption" Text="{Binding ConfigPath, StringFormat='Settings file: {0}'}" />
-          <CheckBox Content="Check for updates automatically" IsChecked="{Binding CheckForUpdatesOnLaunch}" />
+          <ToggleSwitch IsChecked="{Binding CheckForUpdatesOnLaunch}"
+                        OnContent="Check for updates automatically"
+                        OffContent="Check for updates automatically" />
           <TextBlock Classes="caption" TextWrapping="Wrap"
                      Text="Sparkie looks for a new version when it opens and twice a day, downloads it in the background, and installs it in place when you restart or quit Sparkie." />
           <WrapPanel>

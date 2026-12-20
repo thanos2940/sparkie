@@ -421,7 +421,7 @@
 
                     <!-- COLOUR -->
                     <StackPanel Spacing="16" IsVisible="{Binding Page.IsColourTab}">
-                      <Border Background="#1F1A12" BorderBrush="#5A4424" BorderThickness="1" CornerRadius="12" Padding="16,14"
+                      <Border Classes="callout"
                               IsVisible="{Binding !Page.IsCalibrating}">
                         <Grid ColumnDefinitions="*,Auto">
                           <StackPanel Spacing="3" Margin="0,0,12,0">
