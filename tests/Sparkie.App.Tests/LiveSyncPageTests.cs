@@ -225,7 +225,7 @@ public sealed class LiveSyncPageTests
         UiHarness.Pump();
 
         var texts = ui.VisibleTexts().ToList();
-        Assert.Contains("Sync off", texts);
+        Assert.Contains("Switch to sync", texts);
         Assert.Contains("Turn off", texts);
         Assert.Contains("Ambient lighting is active", texts);
         Assert.Contains(ui.Main.AmbientPreviewOverlayText, texts);

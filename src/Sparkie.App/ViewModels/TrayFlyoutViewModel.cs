@@ -13,6 +13,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
     private readonly Action _openWindow;
     private readonly Action _quit;
+    private IReadOnlyList<LightingSceneItemViewModel> _quickScenes;
     private bool _disposed;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
@@ -22,7 +23,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit = quit;
 
         QuickSwatches = BuildQuickSwatches(main.AmbientPage);
-        QuickScenes = [.. main.AmbientPage.Scenes.Take(4)];
+        _quickScenes = BuildQuickScenes(main.AmbientPage, main.Host.Config.Lighting.SceneId);
 
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
@@ -34,8 +35,12 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Curated quick white and colour swatches shown in Solid mode.</summary>
     public IReadOnlyList<LightingSwatchItemViewModel> QuickSwatches { get; }
 
-    /// <summary>Compact scene presets shown in Scenes mode.</summary>
-    public IReadOnlyList<LightingSceneItemViewModel> QuickScenes { get; }
+    /// <summary>Compact scene presets shown in Scenes mode, promoting the active scene into the fourth slot when outside the first four.</summary>
+    public IReadOnlyList<LightingSceneItemViewModel> QuickScenes
+    {
+        get => _quickScenes;
+        private set => SetProperty(ref _quickScenes, value);
+    }
 
     /// <summary>Raised before the flyout hands off to the app, so the window can hide itself first.</summary>
     public event Action? CloseRequested;
@@ -76,10 +81,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Lights on/off" in ambient modes.</summary>
+    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Ambient on/off" in ambient modes.</summary>
     public string PowerButtonText => IsScreenSyncMode
         ? (Main.IsSyncing ? "Sync on" : "Sync off")
-        : (Main.IsSyncing ? "Lights on" : "Lights off");
+        : (Main.IsSyncing ? "Ambient on" : "Ambient off");
 
     public string PowerButtonToolTip => IsScreenSyncMode
         ? "Turn screen sync on or off. When it is off your lights go back to normal."
@@ -121,6 +126,16 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenSparkie()
     {
+        CloseRequested?.Invoke();
+        _openWindow();
+    }
+
+    /// <summary>Opens Sparkie directly on the Ambient page with the Scenes tab selected.</summary>
+    [RelayCommand]
+    private void OpenAllScenes()
+    {
+        Main.AmbientPage.IsSceneMode = true;
+        Main.CurrentPage = AppPage.Ambient;
         CloseRequested?.Invoke();
         _openWindow();
     }
@@ -180,6 +195,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }
+
+        RefreshQuickScenes();
     }
 
     private void NotifyModeState()
@@ -191,6 +208,16 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
+        RefreshQuickScenes();
+    }
+
+    private void RefreshQuickScenes()
+    {
+        var updated = BuildQuickScenes(Main.AmbientPage, Main.Host.Config.Lighting.SceneId);
+        if (!updated.SequenceEqual(_quickScenes))
+        {
+            QuickScenes = updated;
+        }
     }
 
     public void Dispose()
@@ -227,5 +254,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 result.Add(match);
             }
         }
+    }
+
+    private static List<LightingSceneItemViewModel> BuildQuickScenes(AmbientPageViewModel ambient, string? activeSceneId)
+    {
+        const int MaxQuickScenes = 4;
+        var result = ambient.Scenes.Take(MaxQuickScenes).ToList();
+        var resolvedId = LightingScenes.Find(activeSceneId).Id;
+        if (result.Count == MaxQuickScenes &&
+            !result.Any(s => string.Equals(s.Id, resolvedId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var active = ambient.Scenes.FirstOrDefault(s => string.Equals(s.Id, resolvedId, StringComparison.OrdinalIgnoreCase));
+            if (active is not null)
+            {
+                result[^1] = active;
+            }
+        }
+
+        return result;
     }
 }

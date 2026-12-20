@@ -50,7 +50,10 @@ public sealed class AmbientPageTests
             var card = lightCards[i];
             var device = ui.Main.Devices[i];
             var toggle = card.GetVisualDescendants().OfType<ToggleButton>().Single(b => b.Classes.Contains("lightCard"));
-            Assert.Equal($"Use {device.Title} when syncing", AutomationProperties.GetName(toggle));
+            Assert.Equal($"Use {device.Title}", AutomationProperties.GetName(toggle));
+            var tip = ToolTip.GetTip(toggle) as string;
+            Assert.NotNull(tip);
+            Assert.DoesNotContain("syncing", tip, StringComparison.OrdinalIgnoreCase);
             var headerGrid = card.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "HeaderGrid");
             Assert.Equal(5, headerGrid.ColumnDefinitions.Count);
             var gear = card.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("cardIcon"));
@@ -84,7 +87,7 @@ public sealed class AmbientPageTests
         // Switching directly from Ambient to ScreenSync without stopping the engine.
         Assert.Equal("Ambient on", vm.AmbientPowerText);
         ui.ShowPage(AppPage.Sync);
-        Assert.Equal("Sync off", ui.Main.PowerButtonText);
+        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Main.IsScreenSyncActive);
@@ -130,14 +133,19 @@ public sealed class AmbientPageTests
 
         var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
         Assert.DoesNotContain("on", power.Classes);
-        Assert.Equal("Sync off", ui.Main.PowerButtonText);
+        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+        var ambientTip = ToolTip.GetTip(power) as string;
+        Assert.NotNull(ambientTip);
+        Assert.Contains("switch", ambientTip, StringComparison.OrdinalIgnoreCase);
 
         var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<Sparkie.App.Controls.ScreenPreview>());
         Assert.Contains("off", preview.Classes);
 
         var texts = ui.VisibleTexts().ToList();
         Assert.Contains("Ambient · 3 lights showing #2AA8F8", texts);
-        Assert.Contains("Sync off", texts);
+        Assert.Contains("Turn off", texts);
+        Assert.Contains("Switch to sync", texts);
+        Assert.DoesNotContain("Sync off", texts);
         Assert.Contains("Ambient lighting is active", texts);
         Assert.Contains("Your lights are showing a solid colour. Switch to live sync to follow your screen.", texts);
         Assert.Contains("Switch to live sync", texts);
@@ -277,10 +285,11 @@ public sealed class AmbientPageTests
         Assert.Equal(3, gears.Count);
 
         // Accessible names on cards and gears, and gear is a sibling overlaid on each card (no 38px blank gap).
+        Assert.Equal("Click to use or skip this light", new LightCardControl().CardToolTip);
         for (var i = 0; i < cards.Count; i++)
         {
             var title = ui.Main.Devices[i].Title;
-            Assert.Equal($"Use {title} when syncing", AutomationProperties.GetName(cards[i]));
+            Assert.Equal($"Use {title}", AutomationProperties.GetName(cards[i]));
             Assert.Equal($"Light settings for {title}", AutomationProperties.GetName(gears[i]));
             Assert.DoesNotContain(gears[i].GetVisualAncestors(), a => a is ToggleButton);
             var cardRect = WindowRect(ui.Window, cards[i]);
