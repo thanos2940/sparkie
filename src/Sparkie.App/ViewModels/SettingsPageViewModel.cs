@@ -17,9 +17,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private readonly MainViewModel _main;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
-    private string? _startupProblem;
-    private bool _showAdvancedCapture;
-    private bool _showAdvancedColour;
 
     public SettingsPageViewModel(MainViewModel main)
     {
@@ -30,17 +27,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         RefreshMonitors();
     }
 
-    public bool ShowAdvancedCapture
-    {
-        get => _showAdvancedCapture;
-        set => SetProperty(ref _showAdvancedCapture, value);
-    }
+    [ObservableProperty]
+    public partial bool ShowAdvancedCapture { get; set; }
 
-    public bool ShowAdvancedColour
-    {
-        get => _showAdvancedColour;
-        set => SetProperty(ref _showAdvancedColour, value);
-    }
+    [ObservableProperty]
+    public partial bool ShowAdvancedColour { get; set; }
 
     public MainViewModel Main => _main;
 
@@ -347,11 +338,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         }
     }
 
-    public string? StartupProblem
-    {
-        get => _startupProblem;
-        private set => SetProperty(ref _startupProblem, value);
-    }
+    [ObservableProperty]
+    public partial string? StartupProblem { get; private set; }
 
     /// <summary>Lights to ask directly, one IP per line: for lights on another subnet or networks that block multicast.</summary>
     public string ExtraLanAddresses
