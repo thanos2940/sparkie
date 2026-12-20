@@ -685,12 +685,17 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal([2, 3, 4, 5], layout.SelectedSegments);
         Assert.Empty(bars.Model.SegmentRegions);
 
-        // The grip in the middle of the selection moves every selected area together.
+        // The grip on the inward-facing border of the selection moves every selected area together.
         layout.SelectedSegments = [2, 3];
         UiHarness.Pump();
         ui.Screenshot("layout-step3-handles");
         var union = Union(zones[2]!.Value, zones[3]!.Value);
-        var grip = At(union);
+        var unionPx = new Rect(
+            content.X + (union.X * content.Width),
+            content.Y + (union.Y * content.Height),
+            union.W * content.Width,
+            union.H * content.Height);
+        var grip = ScreenPreview.MoveGripCentre(unionPx, content);
         DragAcross(ui.Window, preview, grip, grip + new Point(content.Width * 0.30, 0));
         Assert.Equal(2, bars.Model.SegmentRegions.Count);
         var moved2 = bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 2).Area;
@@ -700,10 +705,15 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal(zones[2]!.Value.W, moved2.W, 4);
         Assert.Equal(zones[3]!.Value.H, moved3.H, 4);
 
-        // A corner handle (just outside the box) resizes them, scaling each area within the box.
+        // A corner handle (anchored on the box corner, clamped inside contentRect) resizes them, scaling each area within the box.
         UiHarness.Pump();
         var box = Union(moved2, moved3);
-        var bottomRight = new Point(content.X + (box.Right * content.Width) + 9, content.Y + (box.Bottom * content.Height) + 9);
+        var boxPx = new Rect(
+            content.X + (box.X * content.Width),
+            content.Y + (box.Y * content.Height),
+            box.W * content.Width,
+            box.H * content.Height);
+        var bottomRight = ScreenPreview.HandleCentres(boxPx, content)[2];
         DragAcross(ui.Window, preview, bottomRight, bottomRight + new Point(content.Width * box.W, 0));
         var resized2 = bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 2).Area;
         Assert.Equal(moved2.X, resized2.X, 2);
@@ -734,6 +744,154 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Same(tv, layout.SelectedDevice);
         Assert.Equal([6], layout.SelectedSegments);
         Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Perimeter_preset_matches_inset_and_legacy_configs_and_preview_handles_stay_clamped()
+    {
+        // Legacy full-span saved perimeter config (From = 0, To = 1 on all 4 edges).
+        var legacyDevice = new DeviceConfig
+        {
+            Name = "Legacy Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:11",
+            SegmentCount = 15,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left, From = 0, To = 1, Depth = 0.15, Reverse = true },
+                new SegmentRun { Start = 3, Count = 5, Edge = EdgePreset.Top, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 8, Count = 3, Edge = EdgePreset.Right, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 11, Count = 4, Edge = EdgePreset.Bottom, From = 0, To = 1, Depth = 0.15, Reverse = true },
+            ],
+        };
+
+        // New inset perimeter config with non-default depth.
+        var insetDevice = new DeviceConfig
+        {
+            Name = "Inset Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:12",
+            SegmentCount = 15,
+            Runs = LayoutBuilder.Perimeter(3, 5, 3, 4, StartCorner.BottomLeft, clockwise: true, depth: 0.12),
+        };
+
+        // Custom partial edge runs should still be treated as custom.
+        var customDevice = new DeviceConfig
+        {
+            Name = "Custom Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:13",
+            SegmentCount = 15,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left, From = 0.3, To = 0.7, Depth = 0.15, Reverse = true },
+                new SegmentRun { Start = 3, Count = 5, Edge = EdgePreset.Top, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 8, Count = 3, Edge = EdgePreset.Right, From = 0.3, To = 0.7, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 11, Count = 4, Edge = EdgePreset.Bottom, From = 0, To = 1, Depth = 0.15, Reverse = true },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(new AppConfig
+        {
+            Capture = { Backend = CaptureBackendKind.TestEdges },
+            Devices = [legacyDevice, insetDevice, customDevice],
+        });
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        layout.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        layout.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        layout.SelectedDevice = ui.Main.Devices[2];
+        UiHarness.Pump();
+        Assert.True(layout.IsCustomShape);
+
+        // Select a single edge segment on the inset perimeter in Step 3 and capture a screenshot.
+        layout.SelectedDevice = ui.Main.Devices[1];
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        layout.SelectedSegments = [0];
+        UiHarness.Pump();
+        ui.Screenshot("layout-step3-perimeter-single-segment");
+
+        // Verify geometric invariants of HandleCentres, HitCorner, MoveGripCentre, and HitGrip.
+        var content = new Rect(40, 40, 560, 315);
+        var halfHandle = ScreenPreview.HandleSize * 0.5;
+        var edgeSelections = new[]
+        {
+            new Rect(content.Left, content.Top, 112, 47),                     // top-left
+            new Rect(content.Right - 112, content.Top, 112, 47),              // top-right
+            new Rect(content.Left, content.Bottom - 47, 140, 47),             // bottom-left
+            new Rect(content.Right - 140, content.Bottom - 47, 140, 47),      // bottom-right
+            new Rect(content.Left, content.Top + 47, 84, 73),                 // left edge
+            new Rect(content.Right - 84, content.Top + 47, 84, 73),           // right edge
+            content,                                                           // full screen
+        };
+
+        foreach (var sel in edgeSelections)
+        {
+            var centres = ScreenPreview.HandleCentres(sel, content);
+            Assert.Equal(4, centres.Length);
+            foreach (var c in centres)
+            {
+                Assert.True(c.X - halfHandle >= content.Left, $"Handle {c} extends past left edge of {content}.");
+                Assert.True(c.X + halfHandle <= content.Right, $"Handle {c} extends past right edge of {content}.");
+                Assert.True(c.Y - halfHandle >= content.Top, $"Handle {c} extends past top edge of {content}.");
+                Assert.True(c.Y + halfHandle <= content.Bottom, $"Handle {c} extends past bottom edge of {content}.");
+            }
+
+            // Move grip stays strictly inside contentRect and away from the centered single-segment label.
+            var grip = ScreenPreview.MoveGripCentre(sel, content);
+            Assert.True(grip.X - ScreenPreview.GripRadius >= content.Left);
+            Assert.True(grip.X + ScreenPreview.GripRadius <= content.Right);
+            Assert.True(grip.Y - ScreenPreview.GripRadius >= content.Top);
+            Assert.True(grip.Y + ScreenPreview.GripRadius <= content.Bottom);
+            var distFromCenter = double.Hypot(grip.X - sel.Center.X, grip.Y - sel.Center.Y);
+            Assert.True(distFromCenter > ScreenPreview.GripRadius, $"Grip {grip} covers label center {sel.Center} for {sel}.");
+
+            // >= 22x22 px hit box around the move grip.
+            Assert.True(ScreenPreview.HitGrip(sel, content, grip + new Point(11, 11)));
+            Assert.True(ScreenPreview.HitGrip(sel, content, grip + new Point(-11, -11)));
+            Assert.False(ScreenPreview.HitGrip(sel, content, grip + new Point(12, 0)));
+        }
+
+        // Normal selection: >= 22x22 px hit box around each corner handle.
+        var normal = new Rect(content.Left + 100, content.Top + 80, 120, 90);
+        var normalCentres = ScreenPreview.HandleCentres(normal, content);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(i, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(11, 11)));
+            Assert.Equal(i, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(-11, -11)));
+            Assert.Equal(-1, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(12, 0)));
+        }
+
+        // Tiny selection: effective hit radius shrinks so adjacent corners do not overlap.
+        var tiny = new Rect(content.Left + 100, content.Top + 80, 14, 14);
+        var tinyCentres = ScreenPreview.HandleCentres(tiny, content);
+        Assert.Equal(0, ScreenPreview.HitCorner(tiny, content, tinyCentres[0]));
+        Assert.Equal(1, ScreenPreview.HitCorner(tiny, content, tinyCentres[1]));
+        Assert.Equal(2, ScreenPreview.HitCorner(tiny, content, tinyCentres[2]));
+        Assert.Equal(3, ScreenPreview.HitCorner(tiny, content, tinyCentres[3]));
+        // Midpoint between corner 0 and corner 1 is outside both shrunk hit targets.
+        var midTop = new Point((tinyCentres[0].X + tinyCentres[1].X) * 0.5, tinyCentres[0].Y);
+        Assert.Equal(-1, ScreenPreview.HitCorner(tiny, content, midTop));
 
         AssertNoBindingErrors(ui);
     }

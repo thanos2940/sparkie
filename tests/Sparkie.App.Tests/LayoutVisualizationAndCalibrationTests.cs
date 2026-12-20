@@ -380,12 +380,12 @@ public sealed class LayoutVisualizationAndCalibrationTests
             Assert.Equal(0.20, m.Area.H, 2);
         }
 
-        // Tall region (H > W) with SpreadMode == Auto -> splits vertically
+        // Tall region (H > W) with SpreadMode == Auto -> splits vertically (start on empty screen space, not the active top-left resize handle)
         DragAcross(
             ui.Window,
             layoutPreview,
-            new Point(content.X + (content.Width * 0.10), content.Y + (content.Height * 0.10)),
-            new Point(content.X + (content.Width * 0.20), content.Y + (content.Height * 0.90)));
+            new Point(content.X + (content.Width * 0.20), content.Y + (content.Height * 0.90)),
+            new Point(content.X + (content.Width * 0.10), content.Y + (content.Height * 0.10)));
         for (var i = 0; i < 4; i++)
         {
             var m = barsVm.Model.SegmentRegions[i];

@@ -1815,13 +1815,33 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 if (expected.Count == runs.Count && expected.Zip(runs).All(p =>
                         p.First.Start == p.Second.Start && p.First.Count == p.Second.Count &&
                         p.First.Edge == p.Second.Edge && p.First.Reverse == p.Second.Reverse &&
-                        p.Second.From <= 0.0001 && p.Second.To >= 0.9999))
+                        MatchesPerimeterSpan(p.Second, top > 0, bottom > 0)))
                 {
                     PerimeterStart = corner;
                     PerimeterClockwise = clockwise;
                     return true;
                 }
             }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesPerimeterSpan(SegmentRun run, bool hasTop, bool hasBottom)
+    {
+        const double tolerance = 0.0001;
+        // Legacy full-span saved runs (From = 0, To = 1) and horizontal runs.
+        if (run.From <= tolerance && run.To >= 1 - tolerance)
+        {
+            return true;
+        }
+
+        if (run.Edge is EdgePreset.Left or EdgePreset.Right)
+        {
+            var expectedFrom = hasTop ? run.Depth : 0;
+            var expectedTo = hasBottom ? 1 - run.Depth : 1;
+            return Math.Abs(run.From - expectedFrom) <= tolerance &&
+                   Math.Abs(run.To - expectedTo) <= tolerance;
         }
 
         return false;

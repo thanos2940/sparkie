@@ -357,6 +357,72 @@ public class LayoutTests
     }
 
     [Fact]
+    public void Perimeter_FourSided_HasZeroCornerOverlap()
+    {
+        const double depth = 0.15;
+        var runs = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 4, StartCorner.BottomLeft, clockwise: true, depth: depth);
+
+        foreach (var run in runs)
+        {
+            if (run.Edge is EdgePreset.Left or EdgePreset.Right)
+            {
+                Assert.Equal(depth, run.From, 6);
+                Assert.Equal(1 - depth, run.To, 6);
+            }
+            else
+            {
+                Assert.Equal(0, run.From, 6);
+                Assert.Equal(1, run.To, 6);
+            }
+        }
+
+        var zones = LayoutBuilder.BuildZones(15, runs);
+        AssertNoZoneOverlap(zones);
+    }
+
+    [Fact]
+    public void Perimeter_ThreeSided_InsetsOnlyPresentHorizontalEndsAndHasZeroOverlap()
+    {
+        const double depth = 0.15;
+
+        // Top present, bottom absent: vertical runs inset at top only (From = depth, To = 1).
+        var noBottom = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 0, StartCorner.BottomLeft, clockwise: true, depth: depth);
+        foreach (var run in noBottom.Where(r => r.Edge is EdgePreset.Left or EdgePreset.Right))
+        {
+            Assert.Equal(depth, run.From, 6);
+            Assert.Equal(1, run.To, 6);
+        }
+
+        AssertNoZoneOverlap(LayoutBuilder.BuildZones(11, noBottom));
+
+        // Bottom present, top absent: vertical runs inset at bottom only (From = 0, To = 1 - depth).
+        var noTop = LayoutBuilder.Perimeter(left: 3, top: 0, right: 3, bottom: 4, StartCorner.TopLeft, clockwise: false, depth: depth);
+        foreach (var run in noTop.Where(r => r.Edge is EdgePreset.Left or EdgePreset.Right))
+        {
+            Assert.Equal(0, run.From, 6);
+            Assert.Equal(1 - depth, run.To, 6);
+        }
+
+        AssertNoZoneOverlap(LayoutBuilder.BuildZones(10, noTop));
+    }
+
+    private static void AssertNoZoneOverlap(RectN?[] zones)
+    {
+        for (var i = 0; i < zones.Length; i++)
+        {
+            var a = zones[i]!.Value;
+            for (var j = i + 1; j < zones.Length; j++)
+            {
+                var b = zones[j]!.Value;
+                var overlapW = Math.Min(a.Right, b.Right) - Math.Max(a.X, b.X);
+                var overlapH = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Y, b.Y);
+                var area = Math.Max(0, overlapW) * Math.Max(0, overlapH);
+                Assert.True(area < 1e-9, $"Zones {i} ({a}) and {j} ({b}) overlap with area {area}.");
+            }
+        }
+    }
+
+    [Fact]
     public void Within_MapsIntoContentArea()
     {
         var content = new RectN(0, 0.1, 1, 0.8);
