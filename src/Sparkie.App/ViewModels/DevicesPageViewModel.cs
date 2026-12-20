@@ -381,13 +381,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool ShowNameImport
     {
         get => _showNameImport;
-        set
-        {
-            if (SetProperty(ref _showNameImport, value))
-            {
-                OnPropertyChanged(nameof(NamesButtonText));
-            }
-        }
+        set => SetProperty(ref _showNameImport, value);
     }
 
     public bool IsFetchingNames
@@ -441,8 +435,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         1 => "Using 1 name from the Govee Home app.",
         var n => $"Using {n} names from the Govee Home app.",
     };
-
-    public string NamesButtonText => ShowNameImport ? "Hide" : _main.Host.Config.GoveeNames.Count == 0 ? "Get names" : "Update";
 
     [RelayCommand]
     private async Task FindLightsAsync()
@@ -531,9 +523,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private void StopDiscovery() => _discovery?.Cancel();
 
     [RelayCommand]
-    private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
-
-    [RelayCommand]
     private void DismissNamesStatus()
     {
         IsNamesError = false;
@@ -562,7 +551,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             NamesStatus = Describe(names.Count, result);
             ShowNameImport = false;
             OnPropertyChanged(nameof(NamesSummary));
-            OnPropertyChanged(nameof(NamesButtonText));
         }
         catch (GoveeCloudException ex)
         {

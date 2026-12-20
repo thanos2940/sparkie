@@ -136,7 +136,7 @@ public sealed class TrayFlyoutTests
     public async Task Flyout_and_tray_metadata_adapt_between_ambient_and_screen_sync_modes()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
-        var (window, view, _) = ShowFlyout(ui);
+        var (window, view, vm) = ShowFlyout(ui);
         try
         {
             ui.Main.IsWindowVisible = false;
@@ -163,7 +163,7 @@ public sealed class TrayFlyoutTests
             Assert.False(ui.Host.Engine.PreviewFrames);
 
             // Mode-aware labels, native tray menu text, and tooltip.
-            Assert.Equal("Ambient on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Lights on", vm.PowerButtonText);
             Assert.Equal("Stop ambient", ui.Main.SyncButtonText);
             Assert.Equal("Sparkie · Ambient on", ui.Main.TrayToolTipText);
             var texts = UiHarness.VisibleTexts(view).ToList();
@@ -189,7 +189,7 @@ public sealed class TrayFlyoutTests
                 $"TrayHeadline: {ui.Main.TrayHeadline}");
             UiHarness.Pump();
 
-            Assert.Equal("Sync on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Sync on", vm.PowerButtonText);
             Assert.Equal("Stop sync", ui.Main.SyncButtonText);
             Assert.Equal("Sparkie · Screen sync on", ui.Main.TrayToolTipText);
             texts = UiHarness.VisibleTexts(view).ToList();

@@ -30,8 +30,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private readonly MainViewModel _main;
     private bool _disposed;
     private DeviceViewModel? _selectedDevice;
-    private decimal? _combineFirst = 1;
-    private decimal? _combineLast = 2;
     private string _groupStatus = string.Empty;
     private decimal? _perimeterLeft = 10;
     private decimal? _perimeterTop = 18;
@@ -121,20 +119,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public ObservableCollection<GroupViewModel> Groups { get; } = [];
 
     public bool HasGroups => Groups.Count > 0;
-
-    /// <summary>First segment (1-based) of the range to combine.</summary>
-    public decimal? CombineFirst
-    {
-        get => _combineFirst;
-        set => SetProperty(ref _combineFirst, Math.Clamp(value ?? 1, 1, 255));
-    }
-
-    /// <summary>Last segment (1-based) of the range to combine.</summary>
-    public decimal? CombineLast
-    {
-        get => _combineLast;
-        set => SetProperty(ref _combineLast, Math.Clamp(value ?? 1, 1, 255));
-    }
 
     public string GroupStatus
     {
@@ -387,8 +371,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 OnPropertyChanged(nameof(IsSpreadAuto));
                 OnPropertyChanged(nameof(IsSpreadHorizontal));
                 OnPropertyChanged(nameof(IsSpreadVertical));
-                OnPropertyChanged(nameof(IsSpreadShared));
-                OnPropertyChanged(nameof(IsSameAreaMode));
                 OnPropertyChanged(nameof(IsSpreadAlongArea));
                 OnPropertyChanged(nameof(IsSameArea));
             }
@@ -398,13 +380,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public bool IsSpreadAuto => SpreadMode == RegionSpreadAxis.Auto;
     public bool IsSpreadHorizontal => SpreadMode == RegionSpreadAxis.Horizontal;
     public bool IsSpreadVertical => SpreadMode == RegionSpreadAxis.Vertical;
-    public bool IsSpreadShared => SpreadMode == RegionSpreadAxis.Shared;
-
-    public bool IsSameAreaMode
-    {
-        get => SpreadMode == RegionSpreadAxis.Shared;
-        set => SpreadMode = value ? RegionSpreadAxis.Shared : RegionSpreadAxis.Auto;
-    }
 
     public bool HasCustomRegions => SelectedDevice?.Model.SegmentRegions.Count > 0;
 
@@ -932,12 +907,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     /// <summary>Selected segments split the area between them (along its longer side unless set under Advanced).</summary>
     public bool IsSpreadAlongArea
     {
-        get => !IsSameAreaMode;
+        get => SpreadMode != RegionSpreadAxis.Shared;
         set
         {
-            if (value && IsSameAreaMode)
+            if (value && SpreadMode == RegionSpreadAxis.Shared)
             {
-                IsSameAreaMode = false;
+                SpreadMode = RegionSpreadAxis.Auto;
             }
         }
     }
@@ -945,12 +920,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     /// <summary>Every selected segment samples the whole area.</summary>
     public bool IsSameArea
     {
-        get => IsSameAreaMode;
+        get => SpreadMode == RegionSpreadAxis.Shared;
         set
         {
             if (value)
             {
-                IsSameAreaMode = true;
+                SpreadMode = RegionSpreadAxis.Shared;
             }
         }
     }
@@ -1479,38 +1454,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         RebuildRuns();
         RebuildDeviceGeometry();
         _main.NotifyDeviceChanged(device);
-    }
-
-    [RelayCommand]
-    private void Combine()
-    {
-        if (SelectedDevice is not { } device)
-        {
-            return;
-        }
-
-        var segments = device.Model.SegmentCount;
-        var first = (int)(CombineFirst ?? 1);
-        var last = (int)(CombineLast ?? 1);
-        if (last < first)
-        {
-            (first, last) = (last, first);
-        }
-
-        last = Math.Min(last, segments);
-        if (first >= last)
-        {
-            GroupStatus = segments < 2
-                ? "This light has only one segment."
-                : $"Pick two or more segments, from 1 to {segments}.";
-            return;
-        }
-
-        var replaced = SegmentGroups.Combine(device.Model.Groups, first - 1, last - first + 1);
-        GroupStatus = replaced.Count == 0
-            ? $"Segments {first}–{last} now act as one."
-            : $"Segments {first}–{last} now act as one (replacing {string.Join(", ", replaced.Select(g => $"{g.Start + 1}–{g.End}"))}).";
-        OnGroupsChanged(device);
     }
 
     /// <summary>Re-reads the selected light's runs and physical geometry (after they were changed elsewhere).</summary>

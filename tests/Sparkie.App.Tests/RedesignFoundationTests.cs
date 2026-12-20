@@ -39,18 +39,12 @@ public sealed class RedesignFoundationTests
         var raised = new List<string?>();
         PropertyChangedEventHandler handler = (_, e) => raised.Add(e.PropertyName);
         settings.PropertyChanged += handler;
-        settings.SmoothingMs = 200;
+        settings.ReactionSpeed = 80;
         settings.PropertyChanged -= handler;
         Assert.Contains(nameof(SettingsPageViewModel.ReactionSpeed), raised);
         Assert.Contains(nameof(SettingsPageViewModel.ReactionSpeedText), raised);
-        Assert.Equal(200, ui.Host.Config.Color.SmoothingMs);
-
-        raised.Clear();
-        settings.PropertyChanged += handler;
-        settings.ReactionSpeed = 80;
-        settings.PropertyChanged -= handler;
-        Assert.Contains(nameof(SettingsPageViewModel.SmoothingMs), raised);
         Assert.Equal(ReactionSpeedScale.ToSmoothingMs(80), ui.Host.Config.Color.SmoothingMs);
+        Assert.Equal(ReactionSpeedScale.Describe(80), settings.ReactionSpeedText);
         AssertNoBindingErrors(ui);
     }
 

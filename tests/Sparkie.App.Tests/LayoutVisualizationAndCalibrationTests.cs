@@ -396,7 +396,7 @@ public sealed class LayoutVisualizationAndCalibrationTests
         }
 
         // Same Area (Shared) mode assigns exact RectN to every selected segment
-        layoutVm.IsSameAreaMode = true;
+        layoutVm.IsSameArea = true;
         Assert.Equal(RegionSpreadAxis.Shared, layoutVm.SpreadMode);
         layoutVm.ApplyRegionPresetCommand.Execute("Center");
         Assert.All(barsVm.Model.SegmentRegions, m => Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), m.Area));

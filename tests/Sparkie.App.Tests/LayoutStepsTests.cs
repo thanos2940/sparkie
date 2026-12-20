@@ -179,9 +179,8 @@ public sealed class LayoutStepsTests
         var layout = ui.Main.LayoutPage;
         var tv = ui.Main.Devices[1];
         layout.SelectedDevice = tv;
-        layout.CombineFirst = 5;
-        layout.CombineLast = 7;
-        layout.CombineCommand.Execute(null);
+        layout.SelectedSegments = [4, 5, 6];
+        layout.MergeSelectionCommand.Execute(null);
         Assert.True(layout.HasGroups);
 
         layout.CurrentStep = LayoutStep.Shape;

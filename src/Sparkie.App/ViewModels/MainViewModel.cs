@@ -141,21 +141,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SettingsPage = new SettingsPageViewModel(this);
         LogPage = new LogPageViewModel(host.Log, Path.GetDirectoryName(host.LogPath ?? host.ConfigPath));
 
-        SettingsPage.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
-            {
-                OnPropertyChanged(nameof(ActiveBrightnessPercent));
-            }
-        };
-        AmbientPage.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
-            {
-                OnPropertyChanged(nameof(ActiveBrightnessPercent));
-            }
-        };
-
         _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed)
@@ -311,21 +296,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : IsScreenSyncActive ? "Stop sync"
         : "Stop ambient";
 
-    public string SyncStateText => !IsSyncing ? "Not syncing"
-        : IsScreenSyncActive ? "Syncing with your screen"
-        : "Ambient lighting active";
-
     /// <summary>The Live sync power button's label: reflects screen sync state only ("Sync on" / "Sync off").</summary>
     public string PowerButtonText => IsScreenSyncActive ? "Sync on" : "Sync off";
-
-    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Ambient on", or "Sync off").</summary>
-    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
-        : IsScreenSyncActive ? "Sync on"
-        : "Ambient on";
-
-    public string TrayPowerButtonToolTip => IsAmbientActive
-        ? "Turn ambient lighting off and return your lights to normal."
-        : "Turn screen sync on or off. When it is off your lights go back to normal.";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync or ambient lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -344,27 +316,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public string AmbientPreviewOverlayText => Host.Config.Lighting.Mode == LightingMode.Scene
         ? "Your lights are playing an ambient scene. Switch to live sync to follow your screen."
         : "Your lights are showing a solid colour. Switch to live sync to follow your screen.";
-
-    /// <summary>Software brightness for the active mode: ambient brightness during ambient lighting, screen sync brightness otherwise.</summary>
-    public double ActiveBrightnessPercent
-    {
-        get => IsAmbientActive ? AmbientPage.BrightnessPercent : SettingsPage.BrightnessPercent;
-        set
-        {
-            if (IsAmbientActive)
-            {
-                AmbientPage.BrightnessPercent = value;
-            }
-            else
-            {
-                SettingsPage.BrightnessPercent = value;
-            }
-        }
-    }
-
-    public string ActiveBrightnessToolTip => IsAmbientActive
-        ? "How bright the ambient lighting is"
-        : "How bright the synced colours are";
 
     /// <summary>The active lighting mode (Live sync, Solid colour, or Scenes).</summary>
     public LightingMode LightingMode => Host.Config.Lighting.Mode;
@@ -1928,15 +1879,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(IsAmbientActive));
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
-        OnPropertyChanged(nameof(SyncStateText));
-        OnPropertyChanged(nameof(TrayPowerButtonText));
-        OnPropertyChanged(nameof(TrayPowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
-        OnPropertyChanged(nameof(ActiveBrightnessPercent));
-        OnPropertyChanged(nameof(ActiveBrightnessToolTip));
     }
 
     private void UpdateSyncSummary()

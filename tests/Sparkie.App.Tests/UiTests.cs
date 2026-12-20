@@ -180,9 +180,9 @@ public sealed class UiTests
 
         // A wrong key is explained, and kept so it can be corrected.
         ui.Cloud.Respond = _ => (HttpStatusCode.Unauthorized, "");
-        Assert.Equal("Get names", page.NamesButtonText);
-        page.ToggleNameImportCommand.Execute(null);
-        Assert.Equal("Hide", page.NamesButtonText);
+        Assert.False(page.ShowNameImport);
+        page.ShowNameImport = true;
+        Assert.True(page.ShowNameImport);
         page.ApiKey = "wrong-key";
         await page.GetNamesCommand.ExecuteAsync(null);
         Assert.Contains("didn't accept that API key", page.NamesStatus);
@@ -210,7 +210,6 @@ public sealed class UiTests
             "Read 3 names from the Govee Home app. Renamed 1 light. 1 light you named here kept its name. 2 lights aren't in " +
             "Govee's list (often lights that only have Bluetooth): type their names under Name.",
             page.NamesStatus);
-        Assert.Equal("Update", page.NamesButtonText);
         Assert.Equal("Using 3 names from the Govee Home app.", page.NamesSummary);
         ui.ShowPage(AppPage.Lights);
         ui.Screenshot("discovery-names");
@@ -298,9 +297,8 @@ public sealed class UiTests
         var device = tv.Model;
 
         // Three segments in the middle of the top edge (segments 4–8) become one area...
-        layout.CombineFirst = 5;
-        layout.CombineLast = 7;
-        layout.CombineCommand.Execute(null);
+        layout.SelectedSegments = [4, 5, 6];
+        layout.MergeSelectionCommand.Execute(null);
         var group = Assert.Single(device.Groups);
         Assert.Equal((4, 3), (group.Start, group.Count));
         Assert.Equal("Segments 5–7 now act as one.", layout.GroupStatus);
@@ -353,7 +351,7 @@ public sealed class UiTests
         }
 
         Assert.DoesNotContain(advancedButtons, b => ReferenceEquals(b.Command, layout.SetSpreadModeCommand));
-        Assert.DoesNotContain(advancedButtons, b => ReferenceEquals(b.Command, layout.CombineCommand));
+        Assert.DoesNotContain(advancedButtons, b => ReferenceEquals(b.Command, layout.MergeSelectionCommand));
         Assert.Equal(layout.Runs.Count, advancedButtons.Count(b => Equals(b.Content, "Remove")));
         Assert.Equal(layout.SupportsOrientationToggle, advancedButtons.Any(b => ReferenceEquals(b.Command, layout.SetVerticalCommand)));
         Assert.Equal(layout.SupportsOrientationToggle, advancedButtons.Any(b => ReferenceEquals(b.Command, layout.SetHorizontalCommand)));
@@ -379,9 +377,8 @@ public sealed class UiTests
         Assert.True(top.ActsAsOne);
 
         // Combining across it replaces it, and says so.
-        layout.CombineFirst = 8;
-        layout.CombineLast = 10;
-        layout.CombineCommand.Execute(null);
+        layout.SelectedSegments = [7, 8, 9];
+        layout.MergeSelectionCommand.Execute(null);
         group = Assert.Single(device.Groups);
         Assert.Equal((7, 3), (group.Start, group.Count));
         Assert.Equal("Segments 8–10 now act as one (replacing 4–9).", layout.GroupStatus);
@@ -396,8 +393,10 @@ public sealed class UiTests
 
         // A one-segment light has nothing to combine.
         layout.SelectedDevice = ui.Main.Devices[2];
-        layout.CombineCommand.Execute(null);
-        Assert.Equal("This light has only one segment.", layout.GroupStatus);
+        layout.SelectedSegments = [0];
+        Assert.False(layout.CanMergeSelection);
+        layout.MergeSelectionCommand.Execute(null);
+        Assert.Empty(layout.SelectedDevice.Model.Groups);
         Assert.False(layout.Runs[0].CanActAsOne);
 
         layout.SelectedDevice = tv;
