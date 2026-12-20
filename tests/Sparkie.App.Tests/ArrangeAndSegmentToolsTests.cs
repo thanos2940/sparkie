@@ -1403,6 +1403,173 @@ public sealed class ArrangeAndSegmentToolsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task No_op_arrange_commands_leave_preset_layout_and_undo_history_untouched()
+    {
+        var config = BarsConfig();
+        config.Devices[0].Calibration = new SegmentCalibration { FlipHorizontal = true };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.ShowSelectionOnLight = false;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        void AssertStillPreset()
+        {
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.False(layout.CanUndo);
+            Assert.Null(bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+        }
+
+        AssertStillPreset();
+
+        // NamePart with no selected segments must not materialize CustomLayout or clear PartName.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.PartName = "Top";
+        layout.NamePartCommand.Execute(null);
+        Assert.Equal("Top", layout.PartName);
+        AssertStillPreset();
+
+        // RepeatShape when no following segments exist must report status without materializing CustomLayout.
+        layout.SelectedSegments = [11];
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        AssertStillPreset();
+
+        layout.SelectedSegments = [6, 7, 8, 9, 10, 11];
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        AssertStillPreset();
+
+        // MakeParts with no valid target segments must not materialize CustomLayout.
+        layout.SelectedSegments = [10, 11];
+        bars.Model.SegmentCount = 6;
+        layout.MakePartsCommand.Execute(null);
+        bars.Model.SegmentCount = 12;
+        AssertStillPreset();
+
+        // ResizeGrid and MakeParts with no selected device must be safe no-ops.
+        layout.SelectedDevice = null;
+        layout.MakePartsCommand.Execute(null);
+        layout.FinerGridCommand.Execute(null);
+        layout.CoarserGridCommand.Execute(null);
+        layout.SelectedDevice = bars;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        AssertStillPreset();
+
+        // ResizeGrid at MinGridRows / MaxGridRows must return early without adding extra undo steps.
+        var resizeSteps = 0;
+        while (layout.ArrangeGridRows > CustomSegmentLayout.MinGridRows)
+        {
+            layout.CoarserGridCommand.Execute(null);
+            resizeSteps++;
+        }
+
+        Assert.Equal(CustomSegmentLayout.MinGridRows, layout.ArrangeGridRows);
+        var statusAtMin = layout.ArrangeStatus;
+        layout.CoarserGridCommand.Execute(null);
+        Assert.Equal(CustomSegmentLayout.MinGridRows, layout.ArrangeGridRows);
+        Assert.Equal(statusAtMin, layout.ArrangeStatus);
+
+        while (layout.ArrangeGridRows < CustomSegmentLayout.MaxGridRows)
+        {
+            layout.FinerGridCommand.Execute(null);
+            resizeSteps++;
+        }
+
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.ArrangeGridRows);
+        var statusAtMax = layout.ArrangeStatus;
+        layout.FinerGridCommand.Execute(null);
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.ArrangeGridRows);
+        Assert.Equal(statusAtMax, layout.ArrangeStatus);
+
+        var undone = 0;
+        while (layout.CanUndo)
+        {
+            layout.UndoCommand.Execute(null);
+            undone++;
+        }
+
+        Assert.Equal(resizeSteps, undone);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.HasCustomArrangement);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Reset_arrangement_refreshes_status_and_restores_redundant_wiring_while_preserving_custom_wiring()
+    {
+        // Preset transform flags: ResetArrangement clears the redundant VisualToHardware snapshot while keeping wiring.
+        var flippedConfig = BarsConfig();
+        flippedConfig.Devices[0].Calibration = new SegmentCalibration { FlipHorizontal = true };
+        await using (var ui = UiHarness.Create(flippedConfig))
+        {
+            ui.ShowPage(AppPage.Layout);
+            var layout = ui.Main.LayoutPage;
+            var bars = ui.Main.Devices[0];
+            layout.SelectedDevice = bars;
+            layout.ShowSelectionOnLight = false;
+            var wiring = layout.VisualToHardware.ToArray();
+
+            await layout.StartArrangeCommand.ExecuteAsync(null);
+            layout.SelectedSegments = [0, 1, 2];
+            layout.ArrangeInLineCommand.Execute("LeftToRight");
+            Assert.NotNull(bars.Model.CustomLayout);
+            Assert.Equal(wiring, bars.Model.Calibration.VisualToHardware);
+            Assert.StartsWith("Segments 1–3", layout.ArrangeStatus);
+
+            layout.ResetArrangementCommand.Execute(null);
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.Null(bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(wiring, layout.VisualToHardware);
+            Assert.Equal("Back to the model's shape.", layout.ArrangeStatus);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+
+            // Undo restores the custom arrangement.
+            Assert.True(layout.CanUndo);
+            layout.UndoCommand.Execute(null);
+            Assert.NotNull(bars.Model.CustomLayout);
+            Assert.True(layout.HasCustomArrangement);
+
+            AssertNoBindingErrors(ui);
+        }
+
+        // Custom interactive wiring: ResetArrangement preserves Calibration.VisualToHardware.
+        int[] customWiring = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        var customConfig = BarsConfig();
+        customConfig.Devices[0].Calibration = new SegmentCalibration { VisualToHardware = [.. customWiring] };
+        await using (var ui = UiHarness.Create(customConfig))
+        {
+            ui.ShowPage(AppPage.Layout);
+            var layout = ui.Main.LayoutPage;
+            var bars = ui.Main.Devices[0];
+            layout.SelectedDevice = bars;
+            layout.ShowSelectionOnLight = false;
+
+            await layout.StartArrangeCommand.ExecuteAsync(null);
+            layout.SelectedSegments = [0, 1, 2];
+            layout.ArrangeInLineCommand.Execute("LeftToRight");
+            Assert.NotNull(bars.Model.CustomLayout);
+
+            layout.ResetArrangementCommand.Execute(null);
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.Equal(customWiring, bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(customWiring, layout.VisualToHardware);
+            Assert.Equal("Back to the model's shape.", layout.ArrangeStatus);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+
+            AssertNoBindingErrors(ui);
+        }
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------
 
     private static AppConfig BarsConfig()

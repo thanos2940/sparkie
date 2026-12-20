@@ -364,7 +364,20 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        HistoryOf(device);
         device.Model.CustomLayout = null;
+        if (device.Model.Calibration.VisualToHardware is { } explicitMap)
+        {
+            var presetLayout = DeviceGeometryBuilder.Build(device.Model);
+            var presetCalibration = device.Model.Calibration.Clone();
+            presetCalibration.VisualToHardware = null;
+            if (explicitMap.SequenceEqual(presetCalibration.ResolveVisualToHardware(presetLayout)))
+            {
+                device.Model.Calibration.VisualToHardware = null;
+            }
+        }
+
+        ArrangeStatus = "Back to the model's shape.";
         CommitCalibrationChange(device);
         OnPropertyChanged(nameof(HasCustomArrangement));
     }
@@ -420,7 +433,7 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void NamePart()
     {
-        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device || SelectedSegments.Count == 0)
+        if (SelectedDevice is not { } device || SelectedSegments.Count == 0 || EditableArrangement() is not { } custom)
         {
             return;
         }
