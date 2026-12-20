@@ -16,8 +16,8 @@ internal sealed class GdiScreenCapture : IScreenCapture
 
     private readonly string? _monitorId;
     private readonly int _maxWidth;
-    private readonly IntPtr _memoryDc;
-    private readonly IntPtr _previous;
+    private IntPtr _memoryDc;
+    private IntPtr _previous;
     private WindowsMonitor _monitor;
     private string _description;
     private int _width;
@@ -41,6 +41,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         var screen = NativeMethods.GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero)
         {
+            GC.SuppressFinalize(this);
             throw new Win32Exception(Marshal.GetLastPInvokeError(), "GetDC failed");
         }
 
@@ -76,21 +77,8 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
         catch
         {
-            if (_previous != IntPtr.Zero && _memoryDc != IntPtr.Zero)
-            {
-                NativeMethods.SelectObject(_memoryDc, _previous);
-            }
-
-            if (_bitmap != IntPtr.Zero)
-            {
-                NativeMethods.DeleteObject(_bitmap);
-            }
-
-            if (_memoryDc != IntPtr.Zero)
-            {
-                NativeMethods.DeleteDC(_memoryDc);
-            }
-
+            Dispose(disposing: false);
+            GC.SuppressFinalize(this);
             throw;
         }
         finally
@@ -132,7 +120,15 @@ internal sealed class GdiScreenCapture : IScreenCapture
         return new ScreenFrame(_width, _height, pixels, ++_sequence);
     }
 
+    ~GdiScreenCapture() => Dispose(disposing: false);
+
     public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private void Dispose(bool disposing)
     {
         if (_disposed)
         {
@@ -140,9 +136,25 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
 
         _disposed = true;
-        NativeMethods.SelectObject(_memoryDc, _previous);
-        NativeMethods.DeleteObject(_bitmap);
-        NativeMethods.DeleteDC(_memoryDc);
+        if (_previous != IntPtr.Zero && _memoryDc != IntPtr.Zero)
+        {
+            NativeMethods.SelectObject(_memoryDc, _previous);
+            _previous = IntPtr.Zero;
+        }
+
+        if (_bitmap != IntPtr.Zero)
+        {
+            NativeMethods.DeleteObject(_bitmap);
+            _bitmap = IntPtr.Zero;
+        }
+
+        if (_memoryDc != IntPtr.Zero)
+        {
+            NativeMethods.DeleteDC(_memoryDc);
+            _memoryDc = IntPtr.Zero;
+        }
+
+        _bits = IntPtr.Zero;
     }
 
     private void RefreshMonitor(IntPtr screen)
@@ -191,20 +203,22 @@ internal sealed class GdiScreenCapture : IScreenCapture
         var newBitmap = NativeMethods.CreateDIBSection(screen, ref header, 0, out var newBits, IntPtr.Zero, 0);
         if (newBitmap == IntPtr.Zero || newBits == IntPtr.Zero)
         {
+            var error = Marshal.GetLastPInvokeError();
             if (newBitmap != IntPtr.Zero)
             {
                 NativeMethods.DeleteObject(newBitmap);
             }
 
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), "CreateDIBSection failed");
+            throw new Win32Exception(error, "CreateDIBSection failed");
         }
 
         var oldBitmap = _bitmap;
         var selected = NativeMethods.SelectObject(_memoryDc, newBitmap);
         if (selected == IntPtr.Zero)
         {
+            var error = Marshal.GetLastPInvokeError();
             NativeMethods.DeleteObject(newBitmap);
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), "SelectObject failed");
+            throw new Win32Exception(error, "SelectObject failed");
         }
 
         NativeMethods.DeleteObject(oldBitmap);
