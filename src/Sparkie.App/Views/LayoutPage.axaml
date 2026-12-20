@@ -620,40 +620,7 @@
                   <!-- Idle selection toolbar -->
                   <Border Background="{StaticResource SubtleFill2Brush}" BorderBrush="{StaticResource LineBrush}"
                           BorderThickness="0,0,0,1" Padding="16,8" IsVisible="{Binding IsArrangeIdle}">
-                    <StackPanel Spacing="6">
-                      <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                          <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
-                          <Button Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
-                          <Button Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
-                        </StackPanel>
-                        <TextBox Grid.Column="1" Margin="10,0,6,0" Classes="segmentRange" Text="{Binding SegmentRangeText}"
-                                 PlaceholderText="Segment numbers, e.g. 1-6, 9" AutomationProperties.Name="Segment numbers" />
-                        <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
-                                ToolTip.Tip="Pick the segments typed on the left (Enter)" />
-                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" Margin="6,0,0,0" IsEnabled="{Binding HasSelectedSegments}">
-                          <Button Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}"
-                                  ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
-                          <Button Padding="10,4" Content="›" Command="{Binding PickNextCommand}"
-                                  ToolTip.Tip="Pick as many segments again, just after these: work through a long light a block at a time" AutomationProperties.Name="Next segments" />
-                        </StackPanel>
-                      </Grid>
-                      <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
-                      <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}">
-                        <ItemsControl.ItemsPanel>
-                          <ItemsPanelTemplate>
-                            <WrapPanel />
-                          </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate x:DataType="x:String">
-                            <Button Margin="0,0,6,2" Padding="9,4" Content="{Binding}"
-                                    Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
-                                    CommandParameter="{Binding}" />
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-                    </StackPanel>
+                    <c:SegmentPickerBar Compact="True" />
                   </Border>
 
                   <!-- Placing by lighting: one segment at a time -->

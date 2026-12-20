@@ -476,114 +476,71 @@
                                   </StackPanel>
 
                                   <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
-                                    <Grid ColumnDefinitions="180,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-                                      <Grid.Styles>
-                                        <Style Selector="Slider">
-                                          <Setter Property="MinHeight" Value="32" />
-                                          <Setter Property="Margin" Value="0,-2" />
-                                        </Style>
-                                      </Grid.Styles>
-                                      <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowWarmthControl}" />
-                                      <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowWarmthControl}" AutomationProperties.Name="Warmth" />
-                                      <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowWarmthControl}" />
+                                    <StackPanel Spacing="0">
+                                      <c:DeviceCalibrationSliders Classes="compact"
+                                                                  Device="{Binding Device}"
+                                                                  ShowWarmth="{Binding ShowWarmthControl}"
+                                                                  ShowBrightness="{Binding ShowBrightnessControl}"
+                                                                  ShowRelativeBrightness="False"
+                                                                  ShowGamma="{Binding ShowGammaControl}"
+                                                                  ShowRgbGains="{Binding ShowRgbGainControls}" />
 
-                                      <TextBlock Grid.Row="1" Text="Gamma" VerticalAlignment="Center" IsVisible="{Binding ShowGammaControl}" />
-                                      <Slider Grid.Row="1" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" IsVisible="{Binding ShowGammaControl}" AutomationProperties.Name="Gamma" />
-                                      <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding ShowGammaControl}" />
-
-                                      <TextBlock Grid.Row="2" Text="Brightness" VerticalAlignment="Center" IsVisible="{Binding ShowBrightnessControl}" />
-                                      <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowBrightnessControl}" AutomationProperties.Name="Brightness" />
-                                      <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBrightnessControl}" />
-
-                                      <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                  IsVisible="{Binding ShowBlackLevelControls}"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                        <TextBlock Text="Black threshold" VerticalAlignment="Center" />
-                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                        </Border>
-                                      </StackPanel>
-                                      <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Black threshold"
-                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}" IsVisible="{Binding ShowBlackLevelControls}" />
-
-                                      <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                  IsVisible="{Binding ShowBlackLevelControls}"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                        <TextBlock Text="Min brightness" VerticalAlignment="Center" />
-                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                        </Border>
-                                      </StackPanel>
-                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness Brightness"
-                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                      <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
-
-                                      <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                  IsVisible="{Binding ShowSaturationControl}"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                        <TextBlock Text="Saturation" VerticalAlignment="Center" />
-                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                        </Border>
-                                      </StackPanel>
-                                      <Slider Grid.Row="5" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}" IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
-                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                      <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowSaturationControl}" />
-
-                                      <TextBlock Grid.Row="6" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Red" />
-                                      <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-
-                                      <TextBlock Grid.Row="7" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Green" />
-                                      <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-
-                                      <TextBlock Grid.Row="8" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="8" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Blue" />
-                                      <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-                                    </Grid>
-
-                                    <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="10,8">
-                                      <Grid ColumnDefinitions="160,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                      <Grid ColumnDefinitions="180,*,105" RowDefinitions="Auto,Auto,Auto">
                                         <Grid.Styles>
                                           <Style Selector="Slider">
                                             <Setter Property="MinHeight" Value="32" />
                                             <Setter Property="Margin" Value="0,-2" />
                                           </Style>
                                         </Grid.Styles>
-                                        <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowMoreWarmthControl}" />
-                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowMoreWarmthControl}" AutomationProperties.Name="Warmth" />
-                                        <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowMoreWarmthControl}" />
+                                        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                    IsVisible="{Binding ShowBlackLevelControls}"
+                                                    ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                          <TextBlock Text="Black threshold" VerticalAlignment="Center" />
+                                          <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                            <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                          </Border>
+                                        </StackPanel>
+                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Black threshold"
+                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                        <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}" IsVisible="{Binding ShowBlackLevelControls}" />
 
-                                        <TextBlock Grid.Row="1" Text="Brightness" VerticalAlignment="Center" IsVisible="{Binding ShowMoreBrightnessControl}" />
-                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowMoreBrightnessControl}" AutomationProperties.Name="Brightness" />
-                                        <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreBrightnessControl}" />
+                                        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                    IsVisible="{Binding ShowBlackLevelControls}"
+                                                    ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                          <TextBlock Text="Min brightness" VerticalAlignment="Center" />
+                                          <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                            <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                          </Border>
+                                        </StackPanel>
+                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness"
+                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                        <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
 
-                                        <TextBlock Grid.Row="2" Text="Relative brightness" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" />
-                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RelativeBrightnessPercent}" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" AutomationProperties.Name="Relative brightness"
-                                                ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
-                                        <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" />
-
-                                        <TextBlock Grid.Row="3" Text="Gamma" VerticalAlignment="Center" IsVisible="{Binding ShowMoreGammaControl}" />
-                                        <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" IsVisible="{Binding ShowMoreGammaControl}" AutomationProperties.Name="Gamma" />
-                                        <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding ShowMoreGammaControl}" />
-
-                                        <TextBlock Grid.Row="4" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                        <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" AutomationProperties.Name="Red" />
-                                        <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
-
-                                        <TextBlock Grid.Row="5" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                        <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" AutomationProperties.Name="Green" />
-                                        <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
-
-                                        <TextBlock Grid.Row="6" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                        <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" AutomationProperties.Name="Blue" />
-                                        <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                    IsVisible="{Binding ShowSaturationControl}"
+                                                    ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                          <TextBlock Text="Saturation" VerticalAlignment="Center" />
+                                          <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
+                                            <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                          </Border>
+                                        </StackPanel>
+                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}" IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
+                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                        <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowSaturationControl}" />
                                       </Grid>
+                                    </StackPanel>
+
+                                    <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="10,8">
+                                      <c:DeviceCalibrationSliders Classes="compact"
+                                                                  Device="{Binding Device}"
+                                                                  ShowWarmth="{Binding ShowMoreWarmthControl}"
+                                                                  ShowBrightness="{Binding ShowMoreBrightnessControl}"
+                                                                  ShowRelativeBrightness="{Binding ShowMoreRelativeBrightnessControl}"
+                                                                  ShowGamma="{Binding ShowMoreGammaControl}"
+                                                                  ShowRgbGains="{Binding ShowMoreRgbGainControls}" />
                                     </Expander>
                                   </StackPanel>
                                 </Grid>
@@ -607,7 +564,7 @@
                       </ContentControl>
 
                       <StackPanel Spacing="14" IsVisible="{Binding !Page.IsCalibrating}">
-                        <c:DeviceCalibrationSliders DataContext="{Binding Device}" />
+                        <c:DeviceCalibrationSliders Device="{Binding Device}" />
                         <Button HorizontalAlignment="Left" Content="Reset to defaults" Command="{Binding Page.ResetColourCalibrationCommand}" />
                       </StackPanel>
                     </StackPanel>

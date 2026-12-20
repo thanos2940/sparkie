@@ -22,7 +22,6 @@
       <SolidColorBrush x:Key="AccentFillBrush" Color="#2B2317" />
       <SolidColorBrush x:Key="FocusRingBrush" Color="#FFC278" />
       <BoxShadows x:Key="FocusRingShadow">inset 0 0 0 2 #FFFFC278, inset 0 0 0 3 #0E1015</BoxShadows>
-      <BoxShadows x:Key="InsetFocusRingShadow">inset 0 0 0 2 #FFFFC278, inset 0 0 0 3 #0E1015</BoxShadows>
       <SolidColorBrush x:Key="GoodBrush" Color="#4ADE80" />
       <SolidColorBrush x:Key="SubtleFill2Brush" Color="#1A1D25" />
       <SolidColorBrush x:Key="ControlBorderBrush" Color="#2E3340" />
@@ -206,33 +205,6 @@
       <Setter Property="Foreground" Value="#B7BDC9" />
     </Style>
 
-    <!-- Light cards on the Sync page: a whole card is a button that opens the light's settings. -->
-    <Style Selector="Button.lightCard">
-      <Setter Property="Background" Value="{StaticResource CardBrush}" />
-      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="12" />
-      <Setter Property="Padding" Value="16" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="VerticalAlignment" Value="Stretch" />
-      <Setter Property="Cursor" Value="Hand" />
-      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-      <Setter Property="FocusAdorner" Value="{x:Null}" />
-    </Style>
-    <Style Selector="Button.lightCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#1B1F27" />
-      <Setter Property="BorderBrush" Value="#3A3F4B" />
-      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-    </Style>
-    <Style Selector="Button.lightCard:pressed /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#20242D" />
-      <Setter Property="BorderBrush" Value="#6B4A1F" />
-    </Style>
-    <Style Selector="Button.lightCard:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
-    </Style>
-
     <!-- The big sync power button: grey when off, glowing amber when on. -->
     <Style Selector="Button.power">
       <Setter Property="CornerRadius" Value="14" />
@@ -414,11 +386,11 @@
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
     <Style Selector="ListBox.tabs ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="ListBox.tabs ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
     <!-- Wrapping pills to pick one item, such as the light picker on the Layout page. -->
@@ -462,11 +434,11 @@
     </Style>
     <Style Selector="ListBox.chips ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="ListBox.chips ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
     <!-- Light rows on the Lights page: the selected row gets an amber outline, not an amber fill. -->
@@ -502,11 +474,11 @@
     </Style>
     <Style Selector="ListBox.lightRows ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="ListBox.lightRows ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
     <!-- Key facts under a light's name on the Lights page (status, updates/s, mode). -->
@@ -882,45 +854,11 @@
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
-    </Style>
-
-    <Style Selector="ListBox.cards">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="FocusAdorner" Value="{x:Null}" />
-    </Style>
-    <Style Selector="ListBox.cards:focus-visible">
-      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-    </Style>
-    <Style Selector="ListBox.cards ListBoxItem">
-      <Setter Property="Padding" Value="12,10" />
-      <Setter Property="Margin" Value="0,0,0,6" />
-      <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Background" Value="{StaticResource CardBrush}" />
-      <Setter Property="FocusAdorner" Value="{x:Null}" />
-    </Style>
-    <Style Selector="ListBox.cards ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#1C2028" />
-    </Style>
-    <Style Selector="ListBox.cards ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#262116" />
-      <Setter Property="BorderBrush" Value="#6B4A1F" />
-      <Setter Property="BorderThickness" Value="1" />
-    </Style>
-    <Style Selector="ListBox.cards ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#2C261A" />
-    </Style>
-    <Style Selector="ListBox.cards ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
-    </Style>
-    <Style Selector="ListBox.cards ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
-      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
     <Style Selector="ListBox.log ListBoxItem">
