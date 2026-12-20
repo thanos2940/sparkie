@@ -1,5 +1,8 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
@@ -328,6 +331,172 @@ public sealed class SyncPresetsAndCalibrationUiTests
         satSlider.Value = 155;
         UiHarness.Pump();
         Assert.Equal(155, ui.Main.SettingsPage.SaturationPercent);
+
+        await page.CloseCalibrationAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_keeps_slider_tracks_usable_and_warmth_text_unclipped_at_1000px_and_1280px()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        ui.Main.SettingsPage.SaturationPercent = 140;
+        UiHarness.Pump();
+
+        var captureScreenshots = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS"));
+        var sizes = new (double Width, double Height)[]
+        {
+            (1000, 640),
+            (1280, 800),
+        };
+
+        foreach (var (width, height) in sizes)
+        {
+            ui.Window.Width = width;
+            ui.Window.Height = height;
+            UiHarness.Pump();
+
+            for (var step = 0; step < CalibrationPresets.Steps.Count; step++)
+            {
+                await cal.GoToStepAsync(step);
+                UiHarness.Pump();
+
+                var card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+                    .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+
+                if (step == 2)
+                {
+                    var minBrightnessSlider = card.GetVisualDescendants().OfType<Slider>()
+                        .Single(s => s.IsEffectivelyVisible && s.Maximum == 25);
+                    Assert.Equal("Min brightness", AutomationProperties.GetName(minBrightnessSlider));
+
+                    foreach (var labelText in new[] { "Black threshold", "Min brightness" })
+                    {
+                        var labelBlock = card.GetVisualDescendants().OfType<TextBlock>()
+                            .Single(t => t.IsEffectivelyVisible && t.Text == labelText);
+                        var labelPanel = Assert.IsType<StackPanel>(labelBlock.Parent);
+                        Assert.True(labelPanel.DesiredSize.Width <= 170.5,
+                            $"{width}x{height} step {step + 1} '{labelText}' label+badge exceeded 170px column: {labelPanel.DesiredSize.Width:F1}");
+
+                        var row = Grid.GetRow(labelPanel);
+                        var rowSlider = card.GetVisualDescendants().OfType<Slider>()
+                            .Single(s => s.IsEffectivelyVisible && ReferenceEquals(s.Parent, labelPanel.Parent) && Grid.GetRow(s) == row);
+                        var labelRect = WindowRect(ui.Window, labelPanel);
+                        var sliderRect = WindowRect(ui.Window, rowSlider);
+                        Assert.True(labelRect.Right <= sliderRect.Left + 0.5,
+                            $"{width}x{height} step {step + 1} '{labelText}' overlapped slider: {labelRect} vs {sliderRect}");
+                    }
+                }
+
+                foreach (var expanded in new[] { false, true })
+                {
+                    cal.IsMoreSlidersExpanded = expanded;
+                    UiHarness.Pump();
+
+                    var visibleSliders = card.GetVisualDescendants().OfType<Slider>()
+                        .Where(s => s.IsEffectivelyVisible)
+                        .ToList();
+                    Assert.NotEmpty(visibleSliders);
+
+                    foreach (var slider in visibleSliders)
+                    {
+                        Assert.True(slider.Bounds.Width >= 80,
+                            $"{width}x{height} step {step + 1} (expanded={expanded}) slider '{AutomationProperties.GetName(slider)}' collapsed to width {slider.Bounds.Width:F1}px");
+
+                        var track = slider.GetTemplateDescendants().OfType<Track>().FirstOrDefault(t => t.IsEffectivelyVisible);
+                        if (track is not null)
+                        {
+                            Assert.True(track.Bounds.Width >= 80,
+                                $"{width}x{height} step {step + 1} (expanded={expanded}) slider '{AutomationProperties.GetName(slider)}' track collapsed to {track.Bounds.Width:F1}px");
+                        }
+                    }
+
+                    // Verify ColorTemperatureText is unclipped at both 2000 K and 10000 K whenever Warmth is visible.
+                    var warmthSliders = visibleSliders
+                        .Where(s => string.Equals(AutomationProperties.GetName(s), "Warmth", StringComparison.Ordinal))
+                        .ToList();
+                    if (warmthSliders.Count > 0)
+                    {
+                        foreach (var kelvin in new[] { 2000, 10000 })
+                        {
+                            device.ColorTemperatureK = kelvin;
+                            UiHarness.Pump();
+
+                            var expectedText = device.ColorTemperatureText;
+                            var valueBlock = card.GetVisualDescendants().OfType<TextBlock>()
+                                .Single(t => t.IsEffectivelyVisible && t.Text == expectedText);
+                            Assert.True(valueBlock.Bounds.Width >= valueBlock.DesiredSize.Width - 0.5,
+                                $"{width}x{height} step {step + 1} (expanded={expanded}) '{expectedText}' clipped: bounds {valueBlock.Bounds.Width:F1} < desired {valueBlock.DesiredSize.Width:F1}");
+
+                            var valueRect = WindowRect(ui.Window, valueBlock);
+                            var sliderRect = WindowRect(ui.Window, warmthSliders[0]);
+                            Assert.True(sliderRect.Right <= valueRect.Left + 0.5,
+                                $"{width}x{height} step {step + 1} (expanded={expanded}) '{expectedText}' overlapped slider: {sliderRect} vs {valueRect}");
+                            Assert.True(valueRect.Right <= ui.Window.Bounds.Width,
+                                $"{width}x{height} step {step + 1} (expanded={expanded}) '{expectedText}' clipped at window edge: {valueRect}");
+                        }
+                    }
+
+                    // At 1280x800 with More light sliders collapsed, verify the full card including footer fits vertically.
+                    if (width == 1280 && height == 800 && !expanded)
+                    {
+                        var footerButtons = new[] { "Reset this light", "Restore global", "Previous", step < 4 ? "Next" : "Done" };
+                        foreach (var buttonText in footerButtons)
+                        {
+                            var button = card.GetVisualDescendants().OfType<Button>()
+                                .Last(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
+                            var rect = WindowRect(ui.Window, button);
+                            Assert.True(rect.Top >= 0 && rect.Bottom <= ui.Window.Bounds.Height,
+                                $"1280x800 step {step + 1} button '{buttonText}' clipped vertically: {rect}");
+                        }
+                    }
+
+                    if (captureScreenshots && !expanded)
+                    {
+                        if (width == 1000 && step == 0)
+                        {
+                            device.ColorTemperatureK = 2000;
+                            ui.ScrollToEnd();
+                            ui.Screenshot("calibration-1000x640-step1");
+                            foreach (var scroller in ui.Window.GetVisualDescendants().OfType<ScrollViewer>().Where(v => v.IsEffectivelyVisible))
+                            {
+                                scroller.ScrollToHome();
+                            }
+
+                            UiHarness.Pump();
+                        }
+                        else if (width == 1000 && step == 2)
+                        {
+                            ui.ScrollToEnd();
+                            ui.Screenshot("calibration-1000x640-step3");
+                            foreach (var scroller in ui.Window.GetVisualDescendants().OfType<ScrollViewer>().Where(v => v.IsEffectivelyVisible))
+                            {
+                                scroller.ScrollToHome();
+                            }
+
+                            UiHarness.Pump();
+                        }
+                        else if (width == 1280 && step == 3)
+                        {
+                            ui.Screenshot("calibration-1280x800-step4");
+                        }
+                    }
+                }
+            }
+        }
 
         await page.CloseCalibrationAsync();
         Assert.Empty(ui.BindingErrors);
