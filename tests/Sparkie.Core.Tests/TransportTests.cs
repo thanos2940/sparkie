@@ -435,6 +435,66 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(3, _light.RazerEnables);
     }
 
+    [Theory]
+    [InlineData(0.25f)]
+    [InlineData(0.50f)]
+    public async Task GroupedSegments_WithSpatialBlend_ContiguousGroupIsSymmetricAcrossMembers(float spatialBlend)
+    {
+        var config = TwoSegmentConfig();
+        config.Color.SpatialBlend = spatialBlend;
+        var device = config.Devices[0];
+        device.SegmentCount = 4;
+        device.Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }];
+        SegmentGroups.Combine(device.Groups, 1, 2);
+
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        var normal = await _light.WaitForRazerFrameAsync(f => f.Length == 4 && f[0].R > f[0].B && f[3].B > f[3].R, TimeSpan.FromSeconds(5));
+        Assert.NotNull(normal);
+        Assert.Equal(normal[1], normal[2]);
+
+        // Reversing the symmetric split screen swaps left/right neighbours; the group's colour must remain identical
+        // (no one-sided leader contamination from the preceding neighbour).
+        device.Runs[0].Reverse = true;
+        engine.UpdateConfig(config);
+
+        var reversed = await _light.WaitForRazerFrameAsync(f => f.Length == 4 && f[0].B > f[0].R && f[3].R > f[3].B, TimeSpan.FromSeconds(5));
+        Assert.NotNull(reversed);
+        Assert.Equal(reversed[1], reversed[2]);
+        Assert.Equal(normal[1], reversed[1]);
+    }
+
+    [Theory]
+    [InlineData(0.25f)]
+    [InlineData(0.50f)]
+    public async Task GroupedSegments_WithSpatialBlend_NonContiguousGroupIsSymmetricAcrossMembers(float spatialBlend)
+    {
+        var config = TwoSegmentConfig();
+        config.Color.SpatialBlend = spatialBlend;
+        var device = config.Devices[0];
+        device.SegmentCount = 6;
+        device.Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }];
+        SegmentGroups.Merge(device.Groups, [1, 4]);
+
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        var normal = await _light.WaitForRazerFrameAsync(f => f.Length == 6 && f[0].R > f[0].B && f[5].B > f[5].R, TimeSpan.FromSeconds(5));
+        Assert.NotNull(normal);
+        Assert.Equal(normal[1], normal[4]);
+
+        // Reversing the symmetric split screen swaps the ungrouped neighbours around segments 1 and 4;
+        // both members must still match each other and produce the same group colour.
+        device.Runs[0].Reverse = true;
+        engine.UpdateConfig(config);
+
+        var reversed = await _light.WaitForRazerFrameAsync(f => f.Length == 6 && f[0].B > f[0].R && f[5].R > f[5].B, TimeSpan.FromSeconds(5));
+        Assert.NotNull(reversed);
+        Assert.Equal(reversed[1], reversed[4]);
+        Assert.Equal(normal[1], reversed[1]);
+    }
+
     [Fact]
     public async Task StillScreen_IsNotResentEveryFrame_ButKeptAlive()
     {
