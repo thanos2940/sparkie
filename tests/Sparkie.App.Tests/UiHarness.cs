@@ -28,7 +28,8 @@ public sealed class UiHarness : IAsyncDisposable
         bool canInstallUpdates,
         bool updateFolderNeedsPermission,
         int? listenPort,
-        TimeSpan? listenRetryInterval)
+        TimeSpan? listenRetryInterval,
+        IStartupRegistration? startup)
     {
         Logger.Sink = Sink;
         Sink.Clear();
@@ -71,8 +72,9 @@ public sealed class UiHarness : IAsyncDisposable
                 UseMulticast = false,
                 UseBroadcast = false,
             },
-            Platform = _ => new PlatformServices(new PortableCaptureProvider(), Bluetooth, null),
+            Platform = _ => new PlatformServices(new PortableCaptureProvider(), Bluetooth, startup),
         });
+        Host.Platform.Startup?.Reconcile();
         Main = new MainViewModel(Host);
         Window = new MainWindow { DataContext = Main, Width = 1280, Height = 840 };
         Window.Show();
@@ -107,8 +109,9 @@ public sealed class UiHarness : IAsyncDisposable
         bool canInstallUpdates = true,
         bool updateFolderNeedsPermission = false,
         int? listenPort = null,
-        TimeSpan? listenRetryInterval = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval);
+        TimeSpan? listenRetryInterval = null,
+        IStartupRegistration? startup = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {
