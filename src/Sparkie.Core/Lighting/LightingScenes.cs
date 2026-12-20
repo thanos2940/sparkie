@@ -75,7 +75,7 @@ public static class LightingScenes
         new("aurora", "Aurora", "Nature", "Flowing emerald, teal, cyan, and deep violet ribbons.", AuroraPalette,
             (dst, t) => RenderPaletteWave(dst, AuroraLab, t * 0.12, spatialCycles: 1.15)),
 
-        new("sunset", "Sunset", "Calm", "Golden peach melting into coral, rose, and twilight indigo.", SunsetPalette,
+        new("sunset", "Sunset", "Calm", "Warm peach melting into coral, rose, and indigo.", SunsetPalette,
             (dst, t) => RenderPaletteWave(dst, SunsetLab, t * 0.08, spatialCycles: 0.85)),
 
         new("fireplace", "Fireplace", "Cozy", "Organic hearth embers with gentle warm amber flickers.", FireplacePalette,
@@ -99,7 +99,7 @@ public static class LightingScenes
         new("ember", "Northern Ember", "Vibrant", "Slow volcanic red, molten orange, and warm gold pulse.", EmberPalette,
             RenderEmber),
 
-        new("rainbow", "Rainbow Flow", "Vibrant", "Perceptually even OKLab spectrum glide across all lights.", RainbowPalette,
+        new("rainbow", "Rainbow Flow", "Vibrant", "Smooth spectrum wave gliding across all lights.", RainbowPalette,
             (dst, t) => RenderPaletteWave(dst, RainbowLab, t * 0.14, spatialCycles: 1.0)),
     ];
 
