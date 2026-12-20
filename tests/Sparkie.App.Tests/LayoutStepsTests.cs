@@ -737,6 +737,223 @@ public sealed class LayoutStepsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Step3_captures_idle_snapshot_when_sync_is_stopped_without_driving_lights()
+    {
+        var provider = new FakeSnapshotCaptureProvider(
+        [
+            CreateSolidFrame(160, 90, new Rgb(40, 120, 220), sequence: 1),
+            CreateSolidFrame(160, 100, new Rgb(220, 140, 40), sequence: 2),
+        ]);
+        await using var ui = UiHarness.Create(WalkConfig(), captureProvider: provider);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 1 }, Timeout),
+            "Expected Step 3 to capture an idle preview snapshot while sync is stopped.");
+
+        var preview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");
+        Assert.Same(layout.StageFrame, preview.Frame);
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.Equal(160.0 / 90.0, layout.StageAspectRatio, precision: 4);
+        Assert.Equal(new Rgb(40, 120, 220), layout.StageFrame!.GetPixel(0, 0));
+        Assert.Equal(1, provider.CreatedCount);
+        Assert.Equal(1, provider.DisposedCount);
+        Assert.Empty(ui.Light.RazerFrames);
+        Assert.Empty(ui.Bluetooth.Frames);
+
+        // Refresh snapshot button is visible on Step 3 while Screen Sync is inactive and captures a fresh frame.
+        var refreshButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.RefreshPreviewSnapshotCommand));
+        Assert.Equal("Refresh snapshot", refreshButton.Content);
+
+        layout.SelectPartCommand.Execute("Left Bar");
+        UiHarness.Pump();
+        ui.Screenshot("layout-step3-idle-snapshot");
+        layout.ClearSegmentSelectionCommand.Execute(null);
+
+        layout.RefreshPreviewSnapshotCommand.Execute(null);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 2 }, Timeout),
+            "Expected RefreshPreviewSnapshotCommand to capture a new snapshot.");
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.Equal(160.0 / 100.0, layout.StageAspectRatio, precision: 4);
+        Assert.Equal(new Rgb(220, 140, 40), layout.StageFrame!.GetPixel(0, 0));
+        Assert.Equal(2, provider.CreatedCount);
+        Assert.Equal(2, provider.DisposedCount);
+
+        // Leaving Step 3, leaving Layout, or hiding the window clears the cached snapshot.
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+        Assert.Null(layout.StageFrame);
+        Assert.False(layout.ShowRefreshSnapshotButton);
+
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is not null, Timeout),
+            "Expected re-entering Step 3 to recapture the idle snapshot.");
+
+        ui.Main.IsWindowVisible = false;
+        UiHarness.Pump();
+        Assert.Null(layout.StageFrame);
+
+        ui.Main.IsWindowVisible = true;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is not null, Timeout),
+            "Expected restoring window visibility on Step 3 to recapture the idle snapshot.");
+
+        ui.ShowPage(AppPage.Lights);
+        Assert.Null(layout.StageFrame);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_captures_idle_snapshot_during_ambient_mode_and_switches_to_live_frame_during_screen_sync()
+    {
+        var provider = new FakeSnapshotCaptureProvider(
+        [
+            CreateSolidFrame(160, 90, new Rgb(60, 180, 120), sequence: 10),
+        ]);
+        await using var ui = UiHarness.Create(WalkConfig(), captureProvider: provider);
+
+        // Start Ambient mode first so IsSyncing is true while IsScreenSyncActive is false.
+        await ui.Main.AmbientPage.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.False(ui.Main.IsScreenSyncActive);
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 10 }, Timeout),
+            "Expected Step 3 to populate StageFrame while Ambient mode is active.");
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.True(layout.ShowRefreshSnapshotButton);
+
+        // Switching to Screen Sync clears the idle snapshot, hides Refresh snapshot, and binds StageFrame to Main.Preview.Frame.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        Assert.False(layout.ShowRefreshSnapshotButton);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.Preview.Frame is not null && ReferenceEquals(layout.StageFrame, ui.Main.Preview.Frame), Timeout),
+            "Expected StageFrame to follow Main.Preview.Frame while Screen Sync is active.");
+
+        await ui.Main.StopSyncAsync();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !ui.Main.IsScreenSyncActive && layout.StageFrame is { Sequence: 10 }, Timeout),
+            "Expected stopping Screen Sync on Step 3 to capture an idle snapshot again.");
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.True(layout.ShowRefreshSnapshotButton);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_idle_snapshot_retries_null_frames_and_recovers_from_capture_errors()
+    {
+        var provider = new FakeSnapshotCaptureProvider(
+            [CreateSolidFrame(160, 90, new Rgb(90, 90, 200), sequence: 5)],
+            nullsBeforeFirstFrame: 2,
+            throwOnNextCapture: false);
+        await using var ui = UiHarness.Create(WalkConfig(), captureProvider: provider);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 5 }, Timeout),
+            "Expected idle snapshot capture to retry when CaptureFrame initially returns null.");
+
+        // If a subsequent refresh fails, keep the previous snapshot rather than blanking or crashing.
+        provider.ThrowOnNextCreate = true;
+        layout.RefreshPreviewSnapshotCommand.Execute(null);
+        await Task.Delay(100);
+        UiHarness.Pump();
+
+        Assert.NotNull(layout.StageFrame);
+        Assert.Equal(5, layout.StageFrame!.Sequence);
+        AssertNoBindingErrors(ui);
+    }
+
+    private static ScreenFrame CreateSolidFrame(int width, int height, Rgb color, long sequence)
+    {
+        var bgra = new byte[width * height * 4];
+        for (var i = 0; i < bgra.Length; i += 4)
+        {
+            bgra[i] = color.B;
+            bgra[i + 1] = color.G;
+            bgra[i + 2] = color.R;
+            bgra[i + 3] = 255;
+        }
+
+        return new ScreenFrame(width, height, bgra, sequence);
+    }
+
+    private sealed class FakeSnapshotCaptureProvider : IScreenCaptureProvider
+    {
+        private readonly ScreenFrame[] _frames;
+        private readonly int _nullsBeforeFirstFrame;
+        private int _createIndex;
+        private int _disposedCount;
+
+        public FakeSnapshotCaptureProvider(ScreenFrame[] frames, int nullsBeforeFirstFrame = 0, bool throwOnNextCapture = false)
+        {
+            _frames = frames;
+            _nullsBeforeFirstFrame = nullsBeforeFirstFrame;
+            ThrowOnNextCreate = throwOnNextCapture;
+        }
+
+        public int CreatedCount => Volatile.Read(ref _createIndex);
+
+        public int DisposedCount => Volatile.Read(ref _disposedCount);
+
+        public bool ThrowOnNextCreate { get; set; }
+
+        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestEdges];
+
+        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [new MonitorDescriptor("fake", "Fake monitor", 1920, 1080, true)];
+
+        public IScreenCapture Create(CaptureSettings settings)
+        {
+            if (ThrowOnNextCreate)
+            {
+                ThrowOnNextCreate = false;
+                throw new InvalidOperationException("Transient DXGI failure");
+            }
+
+            var index = Interlocked.Increment(ref _createIndex) - 1;
+            var frame = _frames[Math.Min(index, _frames.Length - 1)];
+            return new FakeCapture(frame, index == 0 ? _nullsBeforeFirstFrame : 0, () => Interlocked.Increment(ref _disposedCount));
+        }
+
+        private sealed class FakeCapture : IScreenCapture
+        {
+            private readonly ScreenFrame _frame;
+            private readonly Action _onDispose;
+            private int _remainingNulls;
+
+            public FakeCapture(ScreenFrame frame, int nullsBeforeFrame, Action onDispose)
+            {
+                _frame = frame;
+                _remainingNulls = nullsBeforeFrame;
+                _onDispose = onDispose;
+            }
+
+            public string Description => "Fake capture";
+
+            public ScreenFrame? CaptureFrame(int timeoutMs)
+            {
+                if (_remainingNulls > 0)
+                {
+                    _remainingNulls--;
+                    return null;
+                }
+
+                return _frame;
+            }
+
+            public void Dispose() => _onDispose();
+        }
+    }
+
     private static bool OnlyLit(Rgb[] frame, int index, Rgb colour)
     {
         if (frame.Length != 12 || (uint)index >= (uint)frame.Length || frame[index] != colour)
