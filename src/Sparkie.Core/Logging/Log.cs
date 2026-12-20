@@ -48,7 +48,7 @@ public sealed class NullLog : ILog
 /// </summary>
 public sealed class MemoryLog : ILog, IDisposable
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly LogEntry[] _buffer;
     private readonly StreamWriter? _file;
     private int _start;

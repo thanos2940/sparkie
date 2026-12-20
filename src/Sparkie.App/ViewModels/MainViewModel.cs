@@ -43,6 +43,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     /// <summary>Minimum interval between UI exception banner updates so repeated errors don't flood the banner.</summary>
     internal static readonly TimeSpan UiExceptionCooldown = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan GateDrainTimeout = TimeSpan.FromMilliseconds(500);
 
     private enum NoticeKind
     {
@@ -60,6 +61,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly DispatcherTimer _testUpdateTimer;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly SemaphoreSlim _testGate = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
     private readonly Action<string?> _configSaveResult;
@@ -74,7 +76,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool _isBusy;
     private bool _stopPending;
     private bool _isSavePending;
-    private bool _disposed;
+    private int _disposeStarted;
+    private volatile bool _disposed;
     private string? _notice;
     private NoticeKind _activeNoticeKind;
     private string? _configLoadWarning;
@@ -723,7 +726,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await _syncGate.WaitAsync();
+        if (!await TryEnterGateAsync(_syncGate))
+        {
+            return;
+        }
+
         try
         {
             if (IsSyncing || _disposed)
@@ -773,7 +780,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _syncGate.Release();
+            ReleaseGate(_syncGate);
         }
 
         SyncStateChanged?.Invoke();
@@ -788,7 +795,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await _syncGate.WaitAsync();
+        if (!await TryEnterGateAsync(_syncGate))
+        {
+            return;
+        }
+
         try
         {
             if (!IsSyncing && !Host.Engine.IsRunning)
@@ -828,7 +839,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _syncGate.Release();
+            ReleaseGate(_syncGate);
         }
 
         SyncStateChanged?.Invoke();
@@ -837,10 +848,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
     public async Task RunTestAsync(DeviceViewModel device, TestPattern pattern)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         await LayoutPage.CancelSegmentCalibrationAsync();
         await LightsPage.CloseCalibrationAsync();
         await LightsPage.CloseSegmentFinderAsync();
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopCalibrationCoreAsync();
@@ -913,20 +933,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
     public async Task StopTestAsync()
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopTestCoreAsync();
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -936,7 +960,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// </summary>
     public async Task<bool> StopTestIfAsync(DeviceViewModel device, TestPattern pattern)
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return false;
+        }
+
         try
         {
             if (_disposed || TestingDevice != device || ActiveTestPattern != pattern)
@@ -949,7 +977,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -987,7 +1015,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await _testGate.WaitAsync(CancellationToken.None);
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             if (ct.IsCancellationRequested || !IsStaticFrameOwned(device))
@@ -1028,7 +1060,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -1071,7 +1103,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Stops the test output if it is still driving <paramref name="device"/>.</summary>
     public async Task StopTestIfDeviceAsync(DeviceViewModel device)
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             if (!_disposed && TestingDevice == device)
@@ -1081,7 +1117,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -1091,13 +1127,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// </summary>
     public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         await LayoutPage.CancelSegmentCalibrationAsync();
         if (IsSyncing)
         {
             await StopSyncAsync();
         }
 
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopTestCoreAsync();
@@ -1139,20 +1184,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
     public async Task StopCalibrationAsync()
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopCalibrationCoreAsync();
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -1329,15 +1378,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public void Dispose()
     {
-        if (DisposeCore() is { } calOutput)
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+        {
+            return;
+        }
+
+        var calOutput = DisposeCore();
+        _disposeCts.Cancel();
+        if (calOutput is not null)
         {
             _ = ObserveCalibrationDisposeAsync(calOutput.DisposeAsync().AsTask());
         }
+
+        _syncGate.Dispose();
+        _testGate.Dispose();
+        _disposeCts.Dispose();
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (DisposeCore() is { } calOutput)
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+        {
+            return;
+        }
+
+        var calOutput = DisposeCore();
+        await _disposeCts.CancelAsync().ConfigureAwait(false);
+        if (calOutput is not null)
         {
             try
             {
@@ -1348,15 +1415,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 Host.Log.Warn(Source, "Error stopping calibration output", ex);
             }
         }
+
+        await Task.WhenAll(
+            DrainAndDisposeGateAsync(_syncGate),
+            DrainAndDisposeGateAsync(_testGate)).ConfigureAwait(false);
+        _disposeCts.Dispose();
     }
 
     private ILightOutput? DisposeCore()
     {
-        if (_disposed)
-        {
-            return null;
-        }
-
         _disposed = true;
         DisposeUpdates();
         _applyTimer.Stop();
@@ -1380,6 +1447,63 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _calibrationDevice = null;
         _calibrationReferenceColor = null;
         return calOutput;
+    }
+
+    private async Task<bool> TryEnterGateAsync(SemaphoreSlim gate)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        try
+        {
+            await gate.WaitAsync(_disposeCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException) when (_disposed)
+        {
+            return false;
+        }
+
+        if (_disposed)
+        {
+            ReleaseGate(gate);
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void ReleaseGate(SemaphoreSlim gate)
+    {
+        try
+        {
+            gate.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+            // MainViewModel was disposed while an operation was still winding down.
+        }
+    }
+
+    private static async Task DrainAndDisposeGateAsync(SemaphoreSlim gate)
+    {
+        try
+        {
+            _ = await gate.WaitAsync(GateDrainTimeout).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        finally
+        {
+            gate.Dispose();
+        }
     }
 
     private async Task ObserveCalibrationDisposeAsync(Task disposeTask)
@@ -1641,7 +1765,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private async Task RefreshActiveTestAsync(DeviceViewModel device)
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             if (_disposed || TestingDevice != device || IsSyncing)
@@ -1658,7 +1786,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 

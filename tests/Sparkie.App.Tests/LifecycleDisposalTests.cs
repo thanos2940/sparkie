@@ -166,6 +166,50 @@ public sealed class LifecycleDisposalTests
         shutdownSession.Dispose();
     }
 
+    [AvaloniaFact]
+    public async Task MainViewModel_ConcurrentDisposeAsync_WhileSyncAndTestOperationsInFlight_DoesNotThrowObjectDisposedException()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var device = ui.Main.Devices[0];
+
+        // Kick off sync and test operations, then dispose concurrently while they may be in flight or queued.
+        var startSync = ui.Main.StartSyncAsync();
+        var runTest = ui.Main.RunTestAsync(device, TestPattern.Rainbow);
+        var stopTest = ui.Main.StopTestAsync();
+        var disposeAsync = ui.Main.DisposeAsync().AsTask();
+
+        await Task.WhenAll(startSync, runTest, stopTest, disposeAsync).WaitAsync(Timeout);
+
+        // Post-disposal calls must exit cleanly without throwing ObjectDisposedException.
+        await ui.Main.StartSyncAsync().WaitAsync(Timeout);
+        await ui.Main.StopSyncAsync().WaitAsync(Timeout);
+        await ui.Main.RunTestAsync(device, TestPattern.White).WaitAsync(Timeout);
+        await ui.Main.StopTestAsync().WaitAsync(Timeout);
+        Assert.False(await ui.Main.StopTestIfAsync(device, TestPattern.White).WaitAsync(Timeout));
+        await ui.Main.StopTestIfDeviceAsync(device).WaitAsync(Timeout);
+        await ui.Main.StopCalibrationAsync().WaitAsync(Timeout);
+    }
+
+    [AvaloniaFact]
+    public async Task MainViewModel_SyncDispose_WhileOperationsInFlight_DoesNotThrowObjectDisposedException()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var device = ui.Main.Devices[0];
+
+        var runTest = ui.Main.RunTestAsync(device, TestPattern.Rainbow);
+        var startSync = ui.Main.StartSyncAsync();
+
+        ui.Main.Dispose();
+        ui.Main.Dispose();
+
+        await Task.WhenAll(runTest, startSync).WaitAsync(Timeout);
+
+        await ui.Main.StartSyncAsync().WaitAsync(Timeout);
+        await ui.Main.StopSyncAsync().WaitAsync(Timeout);
+        await ui.Main.RunTestAsync(device, TestPattern.Rainbow).WaitAsync(Timeout);
+        await ui.Main.StopTestAsync().WaitAsync(Timeout);
+    }
+
     private sealed class StubCalibrationOutput(DeviceConfig device, Func<Task> onDisposeAsync) : ILightOutput
     {
         private int _disposeCount;

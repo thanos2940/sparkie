@@ -51,7 +51,7 @@ internal sealed class WinRtBleLink : IBleLink
     /// </summary>
     private static readonly ConcurrentDictionary<ulong, byte> NeedsAdvertisementCheck = new();
 
-    private static readonly object ActiveLinksGate = new();
+    private static readonly Lock ActiveLinksGate = new();
     private static readonly HashSet<WinRtBleLink> ActiveLinks = [];
     private static long s_rebalanceGeneration;
     private static int s_connectingLinks;
@@ -59,7 +59,7 @@ internal sealed class WinRtBleLink : IBleLink
     private readonly ILog _log;
     private readonly bool _preferHighThroughput;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly object _paramGate = new();
+    private readonly Lock _paramGate = new();
     private BluetoothLEDevice? _device;
     private GattSession? _session;
     private GattDeviceService? _service;
@@ -377,7 +377,7 @@ internal sealed class WinRtBleLink : IBleLink
     /// </summary>
     private static class SharedAdvertisementWatcher
     {
-        private static readonly object Gate = new();
+        private static readonly Lock Gate = new();
         private static readonly List<Waiter> Waiters = [];
         private static BluetoothLEAdvertisementWatcher? s_watcher;
 

@@ -51,9 +51,9 @@ public sealed class GoveeLanClient : IDisposable
     private readonly ConcurrentDictionary<long, ScanWaiter> _scanWaiters = new();
     private readonly ConcurrentDictionary<IPAddress, DatagramPacer> _pacers = new();
     private readonly CancellationTokenSource _cts = new();
-    private readonly object _startGate = new();
-    private readonly object _scanGate = new();
-    private readonly object _scanSendGate = new();
+    private readonly Lock _startGate = new();
+    private readonly Lock _scanGate = new();
+    private readonly Lock _scanSendGate = new();
     private Socket? _command;
     private volatile Socket? _listen;
     private Timer? _listenRetry;
@@ -284,7 +284,6 @@ public sealed class GoveeLanClient : IDisposable
             }
             catch (SocketException ex)
             {
-                shared?.Dispose();
                 if (logContention)
                 {
                     _log.Debug(Source, $"Shared fallback bind on UDP {_options.ListenPort} also failed: {ex.SocketErrorCode}");

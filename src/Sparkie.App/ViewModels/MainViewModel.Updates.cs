@@ -395,9 +395,18 @@ public sealed partial class MainViewModel
 
     private async Task DownloadUpdateAsync(UpdateRelease release)
     {
-        _updateCts?.Cancel();
-        _updateCts?.Dispose();
+        var previousCts = _updateCts;
         var cts = _updateCts = new CancellationTokenSource();
+        if (previousCts is not null)
+        {
+            await previousCts.CancelAsync();
+            previousCts.Dispose();
+        }
+
+        if (_disposed || !ReferenceEquals(_updateCts, cts))
+        {
+            return;
+        }
         var version = VersionText(release.Version);
         DownloadFailed = false;
         UpdateError = null;
@@ -495,8 +504,10 @@ public sealed partial class MainViewModel
             _updateCheckTimer = null;
         }
 
-        _updateCts?.Cancel();
-        _updateCts?.Dispose();
+        var cts = _updateCts;
+        _updateCts = null;
+        cts?.Cancel();
+        cts?.Dispose();
     }
 
     private static string VersionText(Version version) => $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";

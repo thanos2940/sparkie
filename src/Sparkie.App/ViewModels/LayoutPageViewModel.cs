@@ -839,7 +839,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var device = _walkDevice;
         _walkCts = null;
         _walkTask = null;
-        cts.Cancel();
+        await cts.CancelAsync();
         if (task is not null)
         {
             try

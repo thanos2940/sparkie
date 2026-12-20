@@ -1323,4 +1323,68 @@ public class ConnectivityAndLifecycleTests
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
+
+    [Fact]
+    public async Task DeviceTestRunner_RapidStartStopAndReplaceCycles_DisposesAllTimersAndOutputsCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var createdLinks = new ConcurrentBag<FakeBleLink>();
+        var platform = new DelegateBluetoothPlatform((_, _) =>
+        {
+            var link = new FakeBleLink();
+            createdLinks.Add(link);
+            return link;
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenPort = LanTransportTests.FreeUdpPort(),
+        });
+        var factory = new LightOutputFactory(lan, platform, NullLog.Instance);
+        await using var runner = new DeviceTestRunner(factory);
+
+        static DeviceConfig MakeBleDevice(string id, string address, BleStreamMode mode) => new()
+        {
+            Id = id,
+            Name = id,
+            Transport = TransportKind.Ble,
+            Address = address,
+            BleMode = mode,
+            SegmentCount = 4,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+        };
+
+        var devA = MakeBleDevice("devA", "A4:C1:38:00:00:11", BleStreamMode.Segments);
+        var devB = MakeBleDevice("devB", "A4:C1:38:00:00:12", BleStreamMode.SingleColor);
+        var staticFrame = new Rgb[] { new(255, 0, 0), new(0, 255, 0), new(0, 0, 255), Rgb.White };
+
+        // Sequential rapid start, in-place update, replace, static frame, and stop cycles.
+        for (var i = 0; i < 6; i++)
+        {
+            await runner.RunAsync(devA, TestPattern.Rainbow).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await runner.RunAsync(devA, TestPattern.White).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await runner.RunStaticFrameAsync(devB, staticFrame).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await runner.RunStaticFrameAsync(devB, staticFrame).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await runner.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Null(runner.Output);
+        }
+
+        // Concurrent overlapping start/replace/stop calls exercising the replacedTimer/replaced output paths.
+        var concurrentTasks = new List<Task>();
+        for (var i = 0; i < 8; i++)
+        {
+            var device = (i & 1) == 0 ? devA : devB;
+            concurrentTasks.Add(Task.Run(() => runner.RunAsync(device, TestPattern.Rainbow), ct));
+            concurrentTasks.Add(Task.Run(() => runner.RunStaticFrameAsync(device, staticFrame), ct));
+        }
+
+        await Task.WhenAll(concurrentTasks).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await runner.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Null(runner.Output);
+        Assert.NotEmpty(createdLinks);
+    }
 }

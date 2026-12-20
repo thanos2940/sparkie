@@ -277,7 +277,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         _closed = true;
         if (!_disposed)
         {
-            _lifetimeCts.Cancel();
+            await _lifetimeCts.CancelAsync();
         }
 
         CancelSweep();
@@ -303,7 +303,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         _closed = true;
         if (!_disposed)
         {
-            _lifetimeCts.Cancel();
+            await _lifetimeCts.CancelAsync();
         }
 
         CancelSweep();

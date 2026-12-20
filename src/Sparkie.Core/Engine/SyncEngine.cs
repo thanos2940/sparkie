@@ -27,7 +27,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly LightOutputFactory _factory;
     private readonly ILog _log;
     private readonly IPrecisionTiming? _timing;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Dictionary<string, DeviceSlot> _slots = [];
     private readonly ConcurrentDictionary<string, TestPattern> _tests = new();
     private readonly ConcurrentDictionary<string, Rgb[]> _staticFrames = new();
