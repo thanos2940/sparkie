@@ -363,6 +363,159 @@ public sealed class LiveSyncPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Sync_grid_stays_symmetric_with_smooth_blend_off_and_on_at_1000_and_1280()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+
+        foreach (var width in new[] { 1280.0, 1000.0 })
+        {
+            ui.Window.Width = width;
+            foreach (var blendOn in new[] { false, true })
+            {
+                ui.Main.SettingsPage.IsBlendTransition = blendOn;
+                UiHarness.Pump();
+
+                var sliders = ui.Window.GetVisualDescendants().OfType<Slider>().ToList();
+                var reaction = sliders.Single(s => AutomationProperties.GetName(s) == "Reaction speed");
+                var brightness = sliders.Single(s => AutomationProperties.GetName(s) == "Brightness");
+                var relBrightness = sliders.Single(s => AutomationProperties.GetName(s) == "Relative brightness");
+                var saturation = sliders.Single(s => AutomationProperties.GetName(s) == "Saturation");
+
+                var reactionRect = WindowRect(ui.Window, reaction);
+                var brightnessRect = WindowRect(ui.Window, brightness);
+                var relRect = WindowRect(ui.Window, relBrightness);
+                var satRect = WindowRect(ui.Window, saturation);
+
+                // Row 0 sliders align vertically and Row 1 sliders align vertically with no gap under Brightness.
+                Assert.True(Math.Abs(reactionRect.Top - brightnessRect.Top) < 1.0,
+                    $"Width {width}, blend {blendOn}: Reaction ({reactionRect.Top}) vs Brightness ({brightnessRect.Top})");
+                Assert.True(Math.Abs(relRect.Top - satRect.Top) < 1.0,
+                    $"Width {width}, blend {blendOn}: RelBrightness ({relRect.Top}) vs Saturation ({satRect.Top})");
+                Assert.True(relRect.Top > reactionRect.Bottom && relRect.Top - reactionRect.Bottom < 65,
+                    $"Width {width}, blend {blendOn}: unexpected gap between Row 0 and Row 1 ({relRect.Top - reactionRect.Bottom:F1}px)");
+
+                var blendToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+                    .Single(t => Equals(t.OffContent, "Smooth blend"));
+                var blendRect = WindowRect(ui.Window, blendToggle);
+                Assert.True(blendRect.Top > relRect.Bottom,
+                    $"Width {width}, blend {blendOn}: Smooth blend ({blendRect.Top}) should sit below Row 1 ({relRect.Bottom})");
+
+                if (blendOn)
+                {
+                    var ignoreSlider = sliders.Single(s => AutomationProperties.GetName(s) == "Ignore small changes");
+                    var ignoreRect = WindowRect(ui.Window, ignoreSlider);
+                    Assert.True(ignoreSlider.IsEffectivelyVisible);
+                    Assert.True(ignoreRect.Top > blendRect.Bottom);
+                    ui.Screenshot($"sync-blend-on-{(int)width}");
+                }
+            }
+        }
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Light_card_list_adapts_columns_and_aligns_flush_right_on_sync_and_ambient_pages()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        foreach (var page in new[] { AppPage.Sync, AppPage.Ambient })
+        {
+            ui.ShowPage(page);
+
+            foreach (var (width, expectedColumns) in new[] { (1280.0, 3), (1000.0, 2) })
+            {
+                ui.Window.Width = width;
+                UiHarness.Pump();
+
+                var list = Assert.Single(ui.Window.GetVisualDescendants().OfType<LightCardList>());
+                var grid = Assert.Single(list.GetVisualDescendants().OfType<ResponsiveUniformGrid>());
+                Assert.Equal(expectedColumns, grid.Columns);
+
+                var cards = list.GetVisualDescendants().OfType<LightCardControl>().ToList();
+                Assert.Equal(3, cards.Count);
+
+                var listRect = WindowRect(ui.Window, list);
+                var firstRowCards = cards.Take(expectedColumns).Select(c => WindowRect(ui.Window, c)).ToList();
+
+                // Cards in the first row have equal width and align flush with the right edge of LightCardList.
+                for (var i = 1; i < firstRowCards.Count; i++)
+                {
+                    Assert.True(Math.Abs(firstRowCards[i].Width - firstRowCards[0].Width) < 1.5,
+                        $"{page} @ {width}: unequal card widths {firstRowCards[0].Width:F1} vs {firstRowCards[i].Width:F1}");
+                }
+
+                Assert.True(Math.Abs(firstRowCards[^1].Right - listRect.Right) < 2.0,
+                    $"{page} @ {width}: right edge {firstRowCards[^1].Right:F1} != list right {listRect.Right:F1}");
+            }
+        }
+
+        // Verify DetailsLine wraps up to 2 lines at 1000px with ShowDetails enabled.
+        ui.ShowPage(AppPage.Sync);
+        ui.Window.Width = 1000;
+        ui.Main.SyncPage.ShowDetails = true;
+        UiHarness.Pump();
+        ui.Screenshot("idle-sync-details-narrow");
+
+        var detailBlocks = ui.Window.GetVisualDescendants().OfType<LightCardControl>()
+            .Select(c => c.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == ((DeviceViewModel)c.DataContext!).DetailsLine))
+            .ToList();
+        Assert.Equal(3, detailBlocks.Count);
+        Assert.All(detailBlocks, tb =>
+        {
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, tb.TextWrapping);
+            Assert.Equal(2, tb.MaxLines);
+        });
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Narrow_sync_mode_captions_and_preview_overlays_fit_cleanly_at_1000px()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+
+        // Part and All captions inside SyncModeToggle should both occupy 2 balanced lines (matching heights).
+        var modeToggle = Assert.Single(ui.Window.GetVisualDescendants().OfType<SyncModeToggle>());
+        var captions = modeToggle.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Classes.Contains("caption") && t.IsEffectivelyVisible)
+            .ToList();
+        Assert.Equal(2, captions.Count);
+        Assert.True(Math.Abs(captions[0].Bounds.Height - captions[1].Bounds.Height) < 2.0,
+            $"Part caption height ({captions[0].Bounds.Height:F1}) != All caption height ({captions[1].Bounds.Height:F1})");
+
+        // Sync is off overlay fits inside the ScreenPreview screen rectangle.
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
+        Assert.True(preview.TryGetScreenRect(out var screenRect, out _));
+        var previewOrigin = preview.TranslatePoint(default, ui.Window) ?? throw new InvalidOperationException();
+        var screenInWindow = new Rect(previewOrigin + screenRect.Position, screenRect.Size);
+
+        var syncOffTitle = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == "Sync is off");
+        var syncOffOverlay = WindowRect(ui.Window, syncOffTitle.GetVisualAncestors().OfType<Border>().First());
+        Assert.True(screenInWindow.Contains(syncOffOverlay.TopLeft) && screenInWindow.Contains(syncOffOverlay.BottomRight),
+            $"Sync is off overlay {syncOffOverlay} exceeds screen rect {screenInWindow}");
+
+        // Ambient lighting is active overlay also fits inside the ScreenPreview screen rectangle at 1000px.
+        ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var ambientTitle = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == "Ambient lighting is active");
+        var ambientOverlay = WindowRect(ui.Window, ambientTitle.GetVisualAncestors().OfType<Border>().First());
+        Assert.True(screenInWindow.Contains(ambientOverlay.TopLeft) && screenInWindow.Contains(ambientOverlay.BottomRight),
+            $"Ambient overlay {ambientOverlay} exceeds screen rect {screenInWindow}");
+
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        AssertNoBindingErrors(ui);
+    }
+
     private static void Click(Window window, Control control, Point local)
     {
         control.BringIntoView();
