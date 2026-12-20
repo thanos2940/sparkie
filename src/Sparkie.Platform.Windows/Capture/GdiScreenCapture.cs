@@ -196,7 +196,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
                 NativeMethods.DeleteObject(newBitmap);
             }
 
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateDIBSection failed");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "CreateDIBSection failed");
         }
 
         var oldBitmap = _bitmap;
@@ -204,7 +204,7 @@ internal sealed class GdiScreenCapture : IScreenCapture
         if (selected == IntPtr.Zero)
         {
             NativeMethods.DeleteObject(newBitmap);
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "SelectObject failed");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "SelectObject failed");
         }
 
         NativeMethods.DeleteObject(oldBitmap);

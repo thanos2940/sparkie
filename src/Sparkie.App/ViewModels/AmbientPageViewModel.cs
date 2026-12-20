@@ -84,6 +84,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private IBrush _previewBrush = Brushes.Transparent;
     private IBrush _hueBrush = Brushes.Red;
     private IBrush _saturationTrackBrush = Brushes.Transparent;
+    private double _lastBrushHue = double.NaN;
     private bool _updatingColor;
 
     public AmbientPageViewModel(MainViewModel main)
@@ -176,7 +177,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 Lighting.Brightness = clamped;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(AmbientHeadline));
-                if (!IsAmbientActive)
+                if (!IsAmbientActive && !_main.IsScreenSyncActive)
                 {
                     Lighting.Mode = _activeAmbientTab;
                     _ = EnsureAmbientRunningAsync();
@@ -225,7 +226,6 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var clamped = Math.Clamp(value, 0, 360);
             if (SetProperty(ref _hue, clamped))
             {
-                UpdateHueBrushes();
                 ApplyHsb();
             }
         }
@@ -493,6 +493,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private void UpdateHueBrushes()
     {
+        if (_hue == _lastBrushHue)
+        {
+            return;
+        }
+
+        _lastBrushHue = _hue;
         var pureHue = Rgb.FromHsv(_hue / 360.0, 1.0, 1.0);
         var hueColor = Color.FromRgb(pureHue.R, pureHue.G, pureHue.B);
         HueBrush = new ImmutableSolidColorBrush(hueColor);

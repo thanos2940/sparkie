@@ -105,9 +105,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test).
         main.SyncStateChanged += RequestSelectionLight;
-        main.SaveStateChanged += () => OnPropertyChanged(nameof(FooterSaveStatus));
+        main.SaveStateChanged += OnSaveStateChanged;
         SelectedDevice = main.Devices.FirstOrDefault();
     }
+
+    private void OnSaveStateChanged() => OnPropertyChanged(nameof(FooterSaveStatus));
 
     public MainViewModel Main => _main;
 
@@ -1215,6 +1217,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         _disposed = true;
         _lightCancelled = true;
+        _main.VisualColorsChanged -= OnVisualColorsChanged;
+        _main.SyncStateChanged -= RequestSelectionLight;
+        _main.SaveStateChanged -= OnSaveStateChanged;
 
         var walkCts = _walkCts;
         _walkCts = null;
