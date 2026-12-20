@@ -36,10 +36,10 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
 
         try
         {
-            var dxgi = new DxgiScreenCapture(monitor, settings.SampleWidth);
+            var dxgi = new DxgiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
             return settings.Backend == CaptureBackendKind.Auto
                 ? new AutoUpgradeCapture(
-                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
+                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
                     IsTransientDxgiError,
                     dxgi,
                     log,
@@ -60,7 +60,7 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
             try
             {
                 var wrapped = new AutoUpgradeCapture(
-                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
+                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
                     IsTransientDxgiError,
                     fallback,
                     log,
