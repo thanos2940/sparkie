@@ -278,7 +278,12 @@ public sealed class SyncEngine : IAsyncDisposable
             }
         }
 
-        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), config.Lighting.Clone(), [.. _slots.Values]);
+        var lightingCopy = config.Lighting.Clone();
+        var activeScene = lightingCopy.Mode == LightingMode.Scene ? LightingScenes.Find(lightingCopy.SceneId) : null;
+        var ambientDescription = lightingCopy.Mode == LightingMode.SolidColor
+            ? "Solid colour"
+            : $"Scene · {(activeScene ?? LightingScenes.Find(lightingCopy.SceneId)).Name}";
+        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), lightingCopy, activeScene, ambientDescription, [.. _slots.Values]);
     }
 
     /// <summary>
@@ -365,9 +370,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 failures = 0;
                 _captureError = null;
                 _captureNotice = null;
-                _captureDescription = pipeline.Lighting.Mode == LightingMode.SolidColor
-                    ? "Solid colour"
-                    : $"Scene · {LightingScenes.Find(pipeline.Lighting.SceneId).Name}";
+                _captureDescription = pipeline.AmbientDescription;
 
                 var nowLighting = clock.Elapsed;
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
@@ -385,7 +388,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
                     try
                     {
-                        slot.ProcessLighting(pipeline.Lighting, dtLighting, nowLighting.TotalSeconds, sceneTime, test, staticFrame);
+                        slot.ProcessLighting(pipeline.Lighting, pipeline.ActiveScene, dtLighting, nowLighting.TotalSeconds, sceneTime, test, staticFrame);
                     }
                     catch (Exception ex)
                     {
@@ -587,7 +590,12 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        var devices = pipeline.Slots.Select(s => s.Snapshot()).ToArray();
+        var slots = pipeline.Slots;
+        var devices = new DeviceSnapshot[slots.Length];
+        for (var i = 0; i < slots.Length; i++)
+        {
+            devices[i] = slots[i].Snapshot();
+        }
 
         // Captures reuse their pixel buffers, so the preview gets its own copy (only while a preview is shown).
         var copy = frame is null || !_previewFrames ? null : CopyForPreview(frame);
@@ -677,7 +685,13 @@ public sealed class SyncEngine : IAsyncDisposable
         return Math.Clamp(maxFps, 5, 120);
     }
 
-    private sealed record Pipeline(CaptureSettings Capture, ColorSettings Color, LightingSettings Lighting, DeviceSlot[] Slots);
+    private sealed record Pipeline(
+        CaptureSettings Capture,
+        ColorSettings Color,
+        LightingSettings Lighting,
+        LightingScene? ActiveScene,
+        string AmbientDescription,
+        DeviceSlot[] Slots);
 
     /// <summary>Per-light state owned by the engine thread (layout config is swapped atomically).</summary>
     private sealed class DeviceSlot
@@ -765,7 +779,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public void Update(DeviceConfig device, ColorSettings? color = null) => _config = SlotConfig.For(device, color);
 
-        public void ProcessLighting(LightingSettings lighting, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame = null)
+        public void ProcessLighting(LightingSettings lighting, LightingScene? activeScene, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame = null)
         {
             var config = _config;
             var device = config.Device;
@@ -792,7 +806,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             else
             {
-                var scene = LightingScenes.Find(lighting.SceneId);
+                var scene = activeScene ?? LightingScenes.Find(lighting.SceneId);
                 scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), sceneSeconds);
             }
 

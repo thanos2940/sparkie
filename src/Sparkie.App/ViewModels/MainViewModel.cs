@@ -1523,10 +1523,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private async Task SaveConfigInBackgroundAsync()
     {
         var snapshot = Host.Config.Clone();
-        await Task.Run(() => Host.SaveConfigSnapshot(snapshot, out _));
+        var saveError = await Task.Run(() =>
+        {
+            Host.SaveConfigSnapshot(snapshot, out var err);
+            return err;
+        });
         if (!_disposed)
         {
-            ApplyConfigSaveResult(Host.LastConfigSaveError);
+            ApplyConfigSaveResult(saveError);
+            if (saveError is null && !_saveTimer.IsEnabled)
+            {
+                SetSavePending(false);
+            }
         }
     }
 
@@ -1990,8 +1998,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             if (!_zones.TryGetValue(device.Id, out var placed))
             {
-                placed = (LayoutBuilder.ResolveVisualZones(device.Model),
-                    SegmentGroups.Leaders(device.Model.SegmentCount, device.Model.Groups));
+                var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
+                placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups));
                 _zones[device.Id] = placed;
             }
 

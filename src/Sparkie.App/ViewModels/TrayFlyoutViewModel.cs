@@ -9,10 +9,11 @@ namespace Sparkie.App.ViewModels;
 /// contextual controls (Part/All, swatches, or scenes), mode-aware brightness, each light's switch and a
 /// downloaded update. Opening the main window and quitting are handed back to the app, which owns the window and the
 /// full clean-up.</summary>
-public sealed partial class TrayFlyoutViewModel : ObservableObject
+public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
     private readonly Action _openWindow;
     private readonly Action _quit;
+    private bool _disposed;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
     {
@@ -190,6 +191,19 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Main.PropertyChanged -= OnMainPropertyChanged;
+        Main.SettingsPage.PropertyChanged -= OnSettingsPropertyChanged;
+        Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
     }
 
     private static List<LightingSwatchItemViewModel> BuildQuickSwatches(AmbientPageViewModel ambient)

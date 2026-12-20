@@ -716,6 +716,27 @@ public sealed class LayoutStepsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Step3_auto_save_clears_saving_changes_footer_back_to_saved_automatically()
+    {
+        await using var ui = UiHarness.Create(WalkConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSavePending);
+        Assert.Equal("Saved automatically", layout.FooterSaveStatus);
+
+        ui.Main.ConfigChanged();
+        Assert.True(ui.Main.IsSavePending);
+        Assert.Equal("Saving changes…", layout.FooterSaveStatus);
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !ui.Main.IsSavePending && layout.FooterSaveStatus == "Saved automatically", TimeSpan.FromSeconds(4)),
+            $"Footer stayed at '{layout.FooterSaveStatus}' (IsSavePending={ui.Main.IsSavePending}).");
+        AssertNoBindingErrors(ui);
+    }
+
     private static bool OnlyLit(Rgb[] frame, int index, Rgb colour)
     {
         if (frame.Length != 12 || (uint)index >= (uint)frame.Length || frame[index] != colour)

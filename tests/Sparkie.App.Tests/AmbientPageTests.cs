@@ -212,10 +212,12 @@ public sealed class AmbientPageTests
         Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
         Assert.True(ui.Main.IsScreenSyncActive);
 
-        // Editing Hue, Saturation, and HexColor stages settings without hijacking screen sync.
+        // Editing Hue, Saturation, Brightness, and HexColor stages settings without hijacking screen sync.
         vm.Hue = 210;
         vm.SaturationPercent = 80;
+        vm.BrightnessPercent = 52;
         UiHarness.Pump();
+        Assert.Equal(0.52, ui.Host.Config.Lighting.Brightness, 3);
         Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.False(ui.Main.IsAmbientActive);

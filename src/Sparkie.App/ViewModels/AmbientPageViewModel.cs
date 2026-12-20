@@ -177,7 +177,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 Lighting.Brightness = clamped;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(AmbientHeadline));
-                if (!IsAmbientActive)
+                if (!IsAmbientActive && !_main.IsScreenSyncActive)
                 {
                     Lighting.Mode = _activeAmbientTab;
                     _ = EnsureAmbientRunningAsync();
