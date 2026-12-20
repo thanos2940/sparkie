@@ -500,4 +500,55 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Ambient_scenes_spatial_toggle_and_flow_direction_update_config_live()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var spatialToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "SpatialScenesToggle");
+        var directionSlider = ui.Window.GetVisualDescendants().OfType<Slider>()
+            .Single(s => s.Name == "SceneDirectionSlider");
+
+        Assert.True(vm.SpatialScenes);
+        Assert.Equal("Room sync", vm.SpatialModeText);
+        Assert.Equal(true, spatialToggle.IsChecked);
+        Assert.True(directionSlider.IsEnabled);
+        Assert.Equal(0.0, vm.SceneDirectionDegrees);
+        Assert.Equal("0° →", vm.SceneDirectionText);
+
+        // Adjusting flow direction updates LightingSettings live without stopping sync.
+        vm.SceneDirectionDegrees = 90;
+        UiHarness.Pump();
+        Assert.Equal(90.0, ui.Host.Config.Lighting.SceneDirectionDegrees, 4);
+        Assert.Equal("90° ↓", vm.SceneDirectionText);
+        Assert.True(ui.Main.IsSyncing);
+
+        vm.SceneDirectionDegrees = 180;
+        UiHarness.Pump();
+        Assert.Equal("180° ←", vm.SceneDirectionText);
+
+        vm.SceneDirectionDegrees = 270;
+        UiHarness.Pump();
+        Assert.Equal("270° ↑", vm.SceneDirectionText);
+
+        // Toggling off SpatialScenes switches to Per device and disables Flow direction slider.
+        vm.SpatialScenes = false;
+        UiHarness.Pump();
+        Assert.False(ui.Host.Config.Lighting.SpatialScenes);
+        Assert.Equal("Per device", vm.SpatialModeText);
+        Assert.Equal(false, spatialToggle.IsChecked);
+        Assert.False(directionSlider.IsEnabled);
+        Assert.True(ui.Main.IsSyncing);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

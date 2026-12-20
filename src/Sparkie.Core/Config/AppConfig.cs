@@ -177,6 +177,7 @@ public static class ConfigStore
         config.Lighting.Brightness = FiniteOr(config.Lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
         config.Lighting.SceneSpeed = FiniteOr(config.Lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
         config.Lighting.SceneId = LightingScenes.Find(config.Lighting.SceneId).Id;
+        config.Lighting.SceneDirectionDegrees = NormalizeDegrees(config.Lighting.SceneDirectionDegrees);
 
         config.Devices ??= [];
         config.Devices.RemoveAll(d => d is null);
@@ -252,4 +253,20 @@ public static class ConfigStore
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+    private static double NormalizeDegrees(double degrees)
+    {
+        if (!double.IsFinite(degrees))
+        {
+            return 0.0;
+        }
+
+        var wrapped = degrees % 360.0;
+        if (wrapped < 0.0)
+        {
+            wrapped += 360.0;
+        }
+
+        return wrapped >= 360.0 || wrapped == 0.0 ? 0.0 : wrapped;
+    }
 }

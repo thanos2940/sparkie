@@ -213,6 +213,70 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public string SceneSpeedText => $"{Lighting.SceneSpeed:0.0}×";
 
+    public bool SpatialScenes
+    {
+        get => Lighting.SpatialScenes;
+        set
+        {
+            if (Lighting.SpatialScenes != value)
+            {
+                Lighting.SpatialScenes = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SpatialModeText));
+                _main.ConfigChanged();
+            }
+        }
+    }
+
+    public string SpatialModeText => Lighting.SpatialScenes ? "Room sync" : "Per device";
+
+    public double SceneDirectionDegrees
+    {
+        get => Math.Round(Lighting.SceneDirectionDegrees);
+        set
+        {
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
+            var normalized = Math.Round(value) % 360.0;
+            if (normalized < 0.0)
+            {
+                normalized += 360.0;
+            }
+
+            if (normalized >= 360.0)
+            {
+                normalized = 0.0;
+            }
+
+            if (Math.Abs(Lighting.SceneDirectionDegrees - normalized) > 1e-6)
+            {
+                Lighting.SceneDirectionDegrees = normalized;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SceneDirectionText));
+                _main.ConfigChanged();
+            }
+        }
+    }
+
+    public string SceneDirectionText
+    {
+        get
+        {
+            var deg = Math.Round(Lighting.SceneDirectionDegrees) % 360;
+            return deg switch
+            {
+                0 => "0° →",
+                90 => "90° ↓",
+                180 => "180° ←",
+                270 => "270° ↑",
+                _ => $"{deg:0}°",
+            };
+        }
+    }
+
     public double Hue
     {
         get => _hue;
@@ -398,6 +462,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
+        OnPropertyChanged(nameof(SpatialScenes));
+        OnPropertyChanged(nameof(SpatialModeText));
+        OnPropertyChanged(nameof(SceneDirectionDegrees));
+        OnPropertyChanged(nameof(SceneDirectionText));
         RefreshSelections();
     }
 
