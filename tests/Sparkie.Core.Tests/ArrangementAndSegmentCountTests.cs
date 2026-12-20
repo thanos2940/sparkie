@@ -1551,6 +1551,347 @@ public class LanReplyPortTests
 
         Assert.Throws<System.Net.Sockets.SocketException>(() => probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port)));
     }
+
+    [Fact]
+    public void Contested_shared_fallback_retry_ticks_do_not_dispose_socket_or_enumerate_interfaces()
+    {
+        var occupier = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        occupier.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        var createdSockets = new System.Collections.Concurrent.ConcurrentQueue<System.Net.Sockets.Socket>();
+        var socketFactoryCalls = 0;
+        var interfaceProviderCalls = 0;
+        var retryTicks = 0;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(30),
+            MaxListenRetryInterval = TimeSpan.FromMilliseconds(60),
+        })
+        {
+            SocketFactory = () =>
+            {
+                Interlocked.Increment(ref socketFactoryCalls);
+                var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+                createdSockets.Enqueue(s);
+                return s;
+            },
+            InterfaceProvider = () =>
+            {
+                Interlocked.Increment(ref interfaceProviderCalls);
+                return [(System.Net.IPAddress.Loopback, null)];
+            },
+            ListenRetryScheduled = _ => Interlocked.Increment(ref retryTicks),
+        };
+
+        try
+        {
+            client.Start();
+            Assert.True(client.IsListenPortContested);
+            Assert.True(client.IsSharedListenFallback);
+
+            var socketsAfterStart = Volatile.Read(ref socketFactoryCalls);
+            var interfacesAfterStart = Volatile.Read(ref interfaceProviderCalls);
+            var ticksAfterStart = Volatile.Read(ref retryTicks);
+            var fallbackSocket = createdSockets.Last();
+            Assert.False(fallbackSocket.SafeHandle.IsClosed);
+
+            // Wait for several background retry ticks while the ReuseAddress occupier remains open.
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref retryTicks) >= ticksAfterStart + 3, 5000),
+                "Expected multiple contested retry ticks to run.");
+
+            // Also verify manual RetryListen() does not tear down the active fallback socket while contested.
+            Assert.False(client.RetryListen());
+
+            Assert.Equal(socketsAfterStart, Volatile.Read(ref socketFactoryCalls));
+            Assert.Equal(interfacesAfterStart, Volatile.Read(ref interfaceProviderCalls));
+            Assert.False(fallbackSocket.SafeHandle.IsClosed);
+            Assert.True(client.IsSharedListenFallback);
+            Assert.True(client.IsListenPortContested);
+        }
+        finally
+        {
+            occupier.Dispose();
+        }
+
+        // Once the occupier closes, Sparkie upgrades to Exclusive ownership automatically.
+        Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested && client.ListeningForBroadcasts, 5000),
+            "Sparkie did not reclaim exclusive ownership after the occupier exited.");
+        Assert.False(client.IsListenRetryActive);
+        Assert.Null(client.ListenWarning);
+    }
+
+    [Fact]
+    public void RetryListen_regression_does_not_dispose_shared_fallback_while_another_listener_holds_port()
+    {
+        using var occupier = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        occupier.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        var createdSockets = new List<System.Net.Sockets.Socket>();
+        var listenerCount = 2;
+        var interfaceCalls = 0;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromSeconds(30),
+        })
+        {
+            SocketFactory = () =>
+            {
+                var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+                createdSockets.Add(s);
+                return s;
+            },
+            InterfaceProvider = () =>
+            {
+                Interlocked.Increment(ref interfaceCalls);
+                return [(System.Net.IPAddress.Loopback, null)];
+            },
+            UdpListenerCounter = _ => Volatile.Read(ref listenerCount),
+        };
+
+        client.Start();
+        Assert.True(client.IsSharedListenFallback);
+        var fallbackSocket = createdSockets[^1];
+        var socketsAfterStart = createdSockets.Count;
+        var interfacesAfterStart = Volatile.Read(ref interfaceCalls);
+
+        // Regression check: RetryListen must NOT dispose the active SharedFallback socket while listenerCount > 1.
+        Assert.False(client.RetryListen());
+        Assert.False(fallbackSocket.SafeHandle.IsClosed);
+        Assert.Equal(socketsAfterStart, createdSockets.Count);
+        Assert.Equal(interfacesAfterStart, Volatile.Read(ref interfaceCalls));
+
+        // Once only Sparkie remains bound, RetryListen releases the fallback socket and claims Exclusive ownership.
+        occupier.Dispose();
+        Volatile.Write(ref listenerCount, 1);
+        Assert.True(client.RetryListen());
+        Assert.True(fallbackSocket.SafeHandle.IsClosed);
+        Assert.True(client.ListeningForBroadcasts);
+        Assert.False(client.IsListenPortContested);
+        Assert.False(client.IsListenRetryActive);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RetryListen_falls_back_to_teardown_probe_when_listener_inspection_throws(bool throwNetworkInfo)
+    {
+        var occupier = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        occupier.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(40),
+            MaxListenRetryInterval = TimeSpan.FromMilliseconds(120),
+        })
+        {
+            UdpListenerCounter = _ => throw (throwNetworkInfo
+                ? new System.Net.NetworkInformation.NetworkInformationException()
+                : new PlatformNotSupportedException()),
+        };
+
+        client.Start();
+        Assert.True(client.IsSharedListenFallback);
+        Assert.True(client.IsListenPortContested);
+
+        // Still contested while occupier is open.
+        Assert.False(client.RetryListen());
+        Assert.True(client.IsSharedListenFallback);
+        Assert.True(client.IsListenPortContested);
+
+        // Once occupier exits, fallback teardown-and-probe recovers Exclusive ownership.
+        occupier.Dispose();
+        Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested && client.ListeningForBroadcasts, 5000),
+            "Fallback teardown-and-probe failed to recover exclusive ownership.");
+        Assert.False(client.IsListenRetryActive);
+    }
+
+    [Fact]
+    public void Retry_backoff_doubles_up_to_max_interval_resets_on_manual_retry_network_change_and_stops_when_exclusive()
+    {
+        var occupier = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        occupier.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        var scheduledDelays = new System.Collections.Concurrent.ConcurrentQueue<TimeSpan>();
+        var listenerCount = 2;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(30),
+            MaxListenRetryInterval = TimeSpan.FromMilliseconds(100),
+        })
+        {
+            UdpListenerCounter = _ => Volatile.Read(ref listenerCount),
+            ListenRetryScheduled = d => scheduledDelays.Enqueue(d),
+        };
+
+        try
+        {
+            client.Start();
+
+            // Wait for 4 scheduled delays: 30ms -> 60ms -> 100ms -> 100ms.
+            Assert.True(SpinWait.SpinUntil(() => scheduledDelays.Count >= 4, 5000),
+                $"Expected at least 4 scheduled retry delays, got {scheduledDelays.Count}.");
+
+            var firstFour = scheduledDelays.ToArray().Take(4).ToArray();
+            Assert.Equal(
+                [
+                    TimeSpan.FromMilliseconds(30),
+                    TimeSpan.FromMilliseconds(60),
+                    TimeSpan.FromMilliseconds(100),
+                    TimeSpan.FromMilliseconds(100),
+                ],
+                firstFour);
+
+            // Manual UI RetryListen() resets backoff back to ListenRetryInterval (30ms).
+            while (scheduledDelays.TryDequeue(out _))
+            {
+            }
+
+            Assert.False(client.RetryListen());
+            Assert.True(scheduledDelays.TryDequeue(out var afterManualRetry));
+            Assert.Equal(TimeSpan.FromMilliseconds(30), afterManualRetry);
+
+            // Let backoff advance to 60ms, then trigger NetworkAddressChanged and verify reset to 30ms.
+            Assert.True(SpinWait.SpinUntil(() => scheduledDelays.Any(d => d >= TimeSpan.FromMilliseconds(60)), 5000),
+                "Expected backoff to advance after manual retry.");
+            while (scheduledDelays.TryDequeue(out _))
+            {
+            }
+
+            client.HandleNetworkAddressChanged();
+            Assert.True(scheduledDelays.TryDequeue(out var afterNetworkChange));
+            Assert.Equal(TimeSpan.FromMilliseconds(30), afterNetworkChange);
+        }
+        finally
+        {
+            occupier.Dispose();
+        }
+
+        // Release contention and verify retries stop once Exclusive ownership is claimed.
+        Volatile.Write(ref listenerCount, 1);
+        Assert.True(SpinWait.SpinUntil(() => !client.IsListenPortContested && client.ListeningForBroadcasts, 5000),
+            "Sparkie never claimed exclusive ownership.");
+        Assert.False(client.IsListenRetryActive);
+        var countAfterExclusive = scheduledDelays.Count;
+        Thread.Sleep(150);
+        Assert.Equal(countAfterExclusive, scheduledDelays.Count);
+    }
+
+    [Fact]
+    public void Retry_backoff_resets_when_bind_mode_changes_from_unavailable_to_shared_fallback()
+    {
+        var exclusiveBlocker = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp)
+        {
+            ExclusiveAddressUse = true,
+        };
+        exclusiveBlocker.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0));
+        var port = ((System.Net.IPEndPoint)exclusiveBlocker.LocalEndPoint!).Port;
+
+        var scheduledDelays = new System.Collections.Concurrent.ConcurrentQueue<TimeSpan>();
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = port,
+            UseMulticast = false,
+            UseBroadcast = false,
+            ListenRetryInterval = TimeSpan.FromMilliseconds(30),
+            MaxListenRetryInterval = TimeSpan.FromMilliseconds(120),
+        })
+        {
+            ListenRetryScheduled = d => scheduledDelays.Enqueue(d),
+        };
+
+        client.Start();
+        Assert.False(client.IsSharedListenFallback);
+
+        // Wait until backoff has advanced past the initial 30ms interval.
+        Assert.True(SpinWait.SpinUntil(() => scheduledDelays.Any(d => d >= TimeSpan.FromMilliseconds(60)), 5000),
+            "Expected backoff to advance while port is unavailable.");
+
+        // Swap exclusive blocker for a shared blocker so bind mode transitions Unavailable -> SharedFallback.
+        using var sharedBlocker = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+        sharedBlocker.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        while (scheduledDelays.TryDequeue(out _))
+        {
+        }
+
+        exclusiveBlocker.Dispose();
+        sharedBlocker.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Any, port));
+
+        Assert.True(SpinWait.SpinUntil(() => client.IsSharedListenFallback && !scheduledDelays.IsEmpty, 5000),
+            "Sparkie never transitioned to SharedFallback and scheduled the reset retry.");
+        Assert.Contains(TimeSpan.FromMilliseconds(30), scheduledDelays.ToArray());
+    }
+
+    [Fact]
+    public async Task JoinMulticastGroups_runs_outside_start_gate_so_concurrent_RefreshMulticast_and_Scan_do_not_block()
+    {
+        using var enteredStartJoin = new ManualResetEventSlim(false);
+        using var releaseStartJoin = new ManualResetEventSlim(false);
+        var providerCalls = 0;
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = 0,
+            ScanPort = 0,
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            InterfaceProvider = () =>
+            {
+                if (Interlocked.Increment(ref providerCalls) == 1)
+                {
+                    enteredStartJoin.Set();
+                    releaseStartJoin.Wait(TimeSpan.FromSeconds(10));
+                }
+
+                return [(System.Net.IPAddress.Loopback, null)];
+            },
+        };
+
+        var ct = TestContext.Current.CancellationToken;
+        var startTask = Task.Run(() => client.Start(), ct);
+        try
+        {
+            Assert.True(enteredStartJoin.Wait(TimeSpan.FromSeconds(5), ct), "Start never entered JoinMulticastGroups.");
+
+            // While Start() is blocked inside JoinMulticastGroups, RefreshMulticast (needs _startGate)
+            // and Scan (needs Start() -> _startGate and _scanSendGate) must complete without blocking.
+            var refreshTask = Task.Run(() => client.RefreshMulticast(), ct);
+            var scanTask = Task.Run(() => client.Scan(), ct);
+
+            await Task.WhenAll(refreshTask, scanTask).WaitAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.False(startTask.IsCompleted, "Start's JoinMulticastGroups should still be blocked on releaseStartJoin.");
+            Assert.True(client.ScanCount >= 1);
+        }
+        finally
+        {
+            releaseStartJoin.Set();
+            await startTask;
+        }
+    }
 }
 
 /// <summary>Smooth blend: Govee-style fades with an eased start and finish, scene cuts included.</summary>
