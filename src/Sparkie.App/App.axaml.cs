@@ -254,6 +254,7 @@ public partial class App : Application
             return;
         }
 
+        (_flyout.DataContext as IDisposable)?.Dispose();
         try
         {
             _flyout.AllowClose = true;

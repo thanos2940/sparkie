@@ -38,7 +38,20 @@ public sealed class AppConfig
     /// </summary>
     public List<GoveeName> GoveeNames { get; set; } = [];
 
-    public AppConfig Clone() => ConfigStore.Deserialize(ConfigStore.Serialize(this));
+    public AppConfig Clone() => new()
+    {
+        SchemaVersion = SchemaVersion,
+        Capture = Capture.Clone(),
+        Color = Color.Clone(),
+        Lighting = Lighting.Clone(),
+        Devices = Devices.ConvertAll(static d => d.Clone()),
+        ExtraLanAddresses = [.. ExtraLanAddresses],
+        StartSyncOnLaunch = StartSyncOnLaunch,
+        StartMinimized = StartMinimized,
+        MinimizeToTray = MinimizeToTray,
+        CheckForUpdatesOnLaunch = CheckForUpdatesOnLaunch,
+        GoveeNames = GoveeNames.ConvertAll(static n => n.Clone()),
+    };
 }
 
 public static class ConfigStore

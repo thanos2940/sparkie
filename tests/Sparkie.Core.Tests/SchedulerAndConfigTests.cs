@@ -232,6 +232,58 @@ public class ConfigTests
     }
 
     [Fact]
+    public void Clone_DeepCopiesAllNestedCollectionsAndScalarFlagsWithoutJsonDrift()
+    {
+        var original = new AppConfig
+        {
+            SchemaVersion = 2,
+            StartSyncOnLaunch = true,
+            StartMinimized = true,
+            MinimizeToTray = false,
+            CheckForUpdatesOnLaunch = false,
+            ExtraLanAddresses = ["192.168.1.50"],
+            GoveeNames = [new Cloud.GoveeName { DeviceId = "AA:BB", Sku = "H6054", Name = "Desk Bars" }],
+            Lighting =
+            {
+                Mode = Lighting.LightingMode.Scene,
+                SceneId = "aurora",
+                Brightness = 0.65,
+                SceneSpeed = 1.4,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "d1",
+                    Name = "Rope",
+                    Sku = "H61D5",
+                    SegmentCount = 13,
+                    Runs = [new Layout.SegmentRun { Start = 0, Count = 13 }],
+                    Groups = [new Layout.SegmentGroup { Start = 0, Count = 2 }],
+                },
+            ],
+        };
+
+        var clone = original.Clone();
+        Assert.Equal(ConfigStore.Serialize(original), ConfigStore.Serialize(clone));
+
+        // Mutating nested collections/objects on the clone never mutates the original.
+        clone.ExtraLanAddresses.Add("10.0.0.9");
+        clone.GoveeNames[0].Name = "Changed";
+        clone.Lighting.Brightness = 0.2;
+        clone.Devices[0].Name = "Mutated";
+        clone.Devices[0].Runs[0].Count = 5;
+        clone.Devices[0].Groups[0].Count = 4;
+
+        Assert.Single(original.ExtraLanAddresses);
+        Assert.Equal("Desk Bars", original.GoveeNames[0].Name);
+        Assert.Equal(0.65, original.Lighting.Brightness);
+        Assert.Equal("Rope", original.Devices[0].Name);
+        Assert.Equal(13, original.Devices[0].Runs[0].Count);
+        Assert.Equal(2, original.Devices[0].Groups[0].Count);
+    }
+
+    [Fact]
     public void Load_MissingFile_GivesDefaults_CorruptFile_IsSetAside()
     {
         var dir = Directory.CreateTempSubdirectory("sparkie-test").FullName;
