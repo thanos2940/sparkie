@@ -754,12 +754,13 @@ public sealed class LightsPageTests
         Assert.False(readNamesButton.IsEnabled);
         Assert.False(page.HasNamesBanner);
 
-        // Fail with 401: flyout stays open, Read names re-enables, inline error is shown, no top banner.
+        // Fail with 401: flyout stays open, ApiKey clears, Read names re-enables, inline error is shown, no top banner.
         gate.SetResult((HttpStatusCode.Unauthorized, ""));
         Assert.True(await UiHarness.WaitUntilAsync(() => !page.IsFetchingNames, Timeout));
         UiHarness.Pump();
         Assert.True(flyout.IsOpen);
         Assert.True(page.ShowNameImport);
+        Assert.Equal(string.Empty, page.ApiKey);
         Assert.True(readNamesButton.IsEnabled);
         Assert.True(page.HasNamesError);
         Assert.False(page.HasNamesBanner);
@@ -794,6 +795,101 @@ public sealed class LightsPageTests
         Assert.False(page.HasNamesStatus);
         Assert.False(page.HasNamesBanner);
         Assert.False(dismissButton.IsEffectivelyVisible);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Govee_names_light_dismiss_surfaces_progress_and_error_in_banner_and_always_clears_api_key()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Name = "ihoment_H6008_E14F", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:12:E1:4F" },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var goveeButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "GoveeNamesButton");
+        var flyout = Assert.IsType<Flyout>(goveeButton.Flyout);
+
+        // Opening the flyout focuses the API key box; dismissing without submitting clears the typed key.
+        flyout.ShowAt(goveeButton);
+        UiHarness.Pump();
+        var flyoutContent = Assert.IsAssignableFrom<Control>(flyout.Content);
+        var apiKeyBox = flyoutContent.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "GoveeApiKeyBox");
+        Assert.True(apiKeyBox.IsFocused, "Opening the Govee names flyout should focus GoveeApiKeyBox.");
+
+        page.ApiKey = "unsent-secret-key";
+        flyout.Hide();
+        UiHarness.Pump();
+        Assert.False(page.ShowNameImport);
+        Assert.Equal(string.Empty, page.ApiKey);
+
+        // Reopen, start an in-flight request, then light-dismiss (hide) the flyout while fetching.
+        var gate = new TaskCompletionSource<(HttpStatusCode, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Cloud.RespondAsync = (_, _) => gate.Task;
+
+        flyout.ShowAt(goveeButton);
+        UiHarness.Pump();
+        page.ApiKey = "inflight-secret-key";
+        var fetchTask = page.GetNamesCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout));
+        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.False(page.HasNamesBanner);
+
+        // Dismiss the flyout while the cloud request is still in flight.
+        flyout.Hide();
+        UiHarness.Pump();
+
+        Assert.False(flyout.IsOpen);
+        Assert.False(page.ShowNameImport);
+        Assert.True(page.HasNamesBanner);
+
+        var banner = ui.Window.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Classes.Contains("notice") && b.IsEffectivelyVisible);
+        var bannerText = banner.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Text == page.NamesStatus);
+        var bannerProgress = banner.GetVisualDescendants().OfType<ProgressBar>().Single();
+        var dismissButton = banner.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Dismiss"));
+        var tryAgainButton = banner.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Try again"));
+
+        Assert.Equal(page.NamesStatus, bannerText.Text);
+        Assert.DoesNotContain("error", bannerText.Classes);
+        Assert.True(bannerProgress.IsEffectivelyVisible);
+        Assert.False(dismissButton.IsEffectivelyVisible);
+        Assert.False(tryAgainButton.IsEffectivelyVisible);
+        ui.Screenshot("lights-govee-banner-fetching");
+
+        // Fail the in-flight request while the flyout is closed: error banner stays visible with Try again and Dismiss.
+        gate.SetResult((HttpStatusCode.Unauthorized, ""));
+        await fetchTask;
+        UiHarness.Pump();
+
+        Assert.Equal((GoveeCloudClient.DevicesUri, "inflight-secret-key"), Assert.Single(ui.Cloud.Requests));
+        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.True(page.HasNamesError);
+        Assert.True(page.HasNamesBanner);
+        Assert.True(banner.IsEffectivelyVisible);
+        Assert.Contains("error", bannerText.Classes);
+        Assert.False(bannerProgress.IsEffectivelyVisible);
+        Assert.True(dismissButton.IsEffectivelyVisible);
+        Assert.True(tryAgainButton.IsEffectivelyVisible);
+        ui.Screenshot("lights-govee-banner-error");
+
+        // Clicking Try again reopens the flyout, hides the top banner, keeps the inline error, and focuses GoveeApiKeyBox.
+        tryAgainButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.True(page.ShowNameImport);
+        Assert.True(flyout.IsOpen);
+        Assert.False(page.HasNamesBanner);
+        Assert.False(banner.IsEffectivelyVisible);
+        Assert.True(page.HasNamesError);
+        Assert.True(apiKeyBox.IsFocused, "Clicking Try again should reopen the flyout and focus GoveeApiKeyBox.");
         AssertNoBindingErrors(ui);
     }
 
