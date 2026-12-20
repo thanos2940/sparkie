@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Controls;
 using Sparkie.Core.Layout;
@@ -16,23 +17,17 @@ public sealed partial class LayoutPageViewModel
 
     private readonly Dictionary<string, LayoutHistory> _histories = new(StringComparer.Ordinal);
     private string? _undoMergeKey;
-    private bool _snapToGrid = true;
-    private string _arrangeStatus = string.Empty;
     private string _segmentRangeText = string.Empty;
-    private string _rangeError = string.Empty;
     private IReadOnlyList<int> _segmentGroupIds = [];
     private IReadOnlyList<int> _unplacedSegments = [];
 
     // Placing by lighting: the segments still to place, and what each step changed so Back can put it back.
-    private bool _isPlacing;
     private List<int> _placeQueue = [];
     private int _placePosition;
     private int _placedCount;
     private readonly Stack<PlacementStep> _placeSteps = new();
     private (int Column, int Row)? _previousPlacedCell;
     private (int Column, int Row)? _lastPlacedCell;
-    private RectN? _placementGhost;
-    private string _placementPrompt = string.Empty;
 
     /// <summary>One placement: the node and where it was, the node it swapped with (or -1), and the cells placed before.</summary>
     private readonly record struct PlacementStep(
@@ -148,17 +143,9 @@ public sealed partial class LayoutPageViewModel
     // ---- The arranging grid -----------------------------------------------------------------------------------
 
     /// <summary>Dragged tiles land on whole grid cells. Off: they go exactly where they are dropped.</summary>
-    public bool SnapToGrid
-    {
-        get => _snapToGrid;
-        set
-        {
-            if (SetProperty(ref _snapToGrid, value))
-            {
-                OnPropertyChanged(nameof(GridExpanderHeader));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GridExpanderHeader))]
+    public partial bool SnapToGrid { get; set; }
 
     private ArrangeGrid? CurrentGrid
     {
@@ -233,18 +220,9 @@ public sealed partial class LayoutPageViewModel
     // ---- Arranging tools --------------------------------------------------------------------------------------
 
     /// <summary>What the last arranging tool did, or how to use it.</summary>
-    public string ArrangeStatus
-    {
-        get => _arrangeStatus;
-        private set
-        {
-            if (SetProperty(ref _arrangeStatus, value ?? string.Empty))
-            {
-                OnPropertyChanged(nameof(HasArrangeStatus));
-                OnPropertyChanged(nameof(ArrangeFooterText));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasArrangeStatus), nameof(ArrangeFooterText))]
+    public partial string ArrangeStatus { get; private set; }
 
     public bool HasArrangeStatus => ArrangeStatus.Length > 0;
 
@@ -378,17 +356,9 @@ public sealed partial class LayoutPageViewModel
     }
 
     /// <summary>Why the typed segment numbers couldn't be picked, or empty.</summary>
-    public string RangeError
-    {
-        get => _rangeError;
-        private set
-        {
-            if (SetProperty(ref _rangeError, value ?? string.Empty))
-            {
-                OnPropertyChanged(nameof(HasRangeError));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasRangeError))]
+    public partial string RangeError { get; private set; }
 
     public bool HasRangeError => RangeError.Length > 0;
 
@@ -496,40 +466,22 @@ public sealed partial class LayoutPageViewModel
     /// Placing segments one at a time: each lights up white on the real light and a click on the grid says where it
     /// is. The fastest way to arrange a light nothing is known about.
     /// </summary>
-    public bool IsPlacing
-    {
-        get => _isPlacing;
-        private set
-        {
-            if (SetProperty(ref _isPlacing, value))
-            {
-                NotifyPickingPoints();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool IsPlacing { get; private set; }
+
+    partial void OnIsPlacingChanged(bool value) => NotifyPickingPoints();
 
     /// <summary>"Segment 5 is lit white on your light…": what to do for the segment being placed.</summary>
-    public string PlacementPrompt
-    {
-        get => _placementPrompt;
-        private set => SetProperty(ref _placementPrompt, value);
-    }
+    [ObservableProperty]
+    public partial string PlacementPrompt { get; private set; }
 
     /// <summary>"3 of 20".</summary>
     public string PlacementProgress => IsPlacing ? $"{Math.Min(_placePosition + 1, _placeQueue.Count)} of {_placeQueue.Count}" : string.Empty;
 
     /// <summary>Where the next segment probably is (the line the last two continued), drawn dashed; Enter takes it.</summary>
-    public RectN? PlacementGhost
-    {
-        get => _placementGhost;
-        private set
-        {
-            if (SetProperty(ref _placementGhost, value))
-            {
-                OnPropertyChanged(nameof(HasPlacementGhost));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPlacementGhost))]
+    public partial RectN? PlacementGhost { get; private set; }
 
     public bool HasPlacementGhost => PlacementGhost is not null;
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Controls;
 using Sparkie.Core.Layout;
@@ -17,12 +18,9 @@ public sealed partial class LayoutPageViewModel
     private CanvasPoint _arrangeViewCenter = new(0.5, 0.5);
 
     // Drawing a line: the segments to spread along it, the corners clicked so far, and the selection to go back to.
-    private bool _isDrawingPath;
     private List<int> _pathNodes = [];
     private readonly List<CanvasPoint> _pathPoints = [];
     private IReadOnlyList<int> _selectionBeforePath = [];
-    private PathDraft? _pathDraft;
-    private string _pathPrompt = string.Empty;
     private int _partSize = 10;
 
     // ---- Zoom -------------------------------------------------------------------------------------------------
@@ -103,17 +101,10 @@ public sealed partial class LayoutPageViewModel
     // ---- Drawing a line for segments to run along -------------------------------------------------------------
 
     /// <summary>A line is being drawn on the grid for the picked segments to be spread along.</summary>
-    public bool IsDrawingPath
-    {
-        get => _isDrawingPath;
-        private set
-        {
-            if (SetProperty(ref _isDrawingPath, value))
-            {
-                NotifyPickingPoints();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool IsDrawingPath { get; private set; }
+
+    partial void OnIsDrawingPathChanged(bool value) => NotifyPickingPoints();
 
     /// <summary>Clicks on the grid say where things are (placing by lighting, drawing a line) instead of picking tiles.</summary>
     public bool IsPickingPoints => IsPlacing || IsDrawingPath;
@@ -122,18 +113,12 @@ public sealed partial class LayoutPageViewModel
     public bool IsArrangeIdle => !IsPickingPoints;
 
     /// <summary>The line drawn so far, for the canvas to show with the tiles it would give.</summary>
-    public PathDraft? PathDraft
-    {
-        get => _pathDraft;
-        private set => SetProperty(ref _pathDraft, value);
-    }
+    [ObservableProperty]
+    public partial PathDraft? PathDraft { get; private set; }
 
     /// <summary>What to click next while drawing a line.</summary>
-    public string PathPrompt
-    {
-        get => _pathPrompt;
-        private set => SetProperty(ref _pathPrompt, value);
-    }
+    [ObservableProperty]
+    public partial string PathPrompt { get; private set; }
 
     /// <summary>The line has both ends, so the segments can be laid along it (Enter).</summary>
     public bool CanFinishPath => _pathPoints.Count >= 2;
