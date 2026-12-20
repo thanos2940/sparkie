@@ -103,6 +103,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private Rgb? _calibrationReferenceColor;
     private bool _isWindowVisible = true;
     private bool _isTrayFlyoutVisible;
+    private bool _hasRoomGroups;
     private IReadOnlyList<Rgb> _screenStripColors = [];
 
     /// <summary>The tray strip's colours alternate between two reused arrays: no churn at 30 updates a second, and the
@@ -116,10 +117,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public MainViewModel(AppHost host)
     {
         Host = host;
-        foreach (var device in host.Config.Devices)
+        if (host.Config.Devices.Count > 1)
         {
+            var ordered = host.Config.Devices
+                .Select((device, index) => (device, index))
+                .OrderBy(x => x.device.SortOrder)
+                .ThenBy(x => x.index)
+                .Select(x => x.device)
+                .ToList();
+            host.Config.Devices.Clear();
+            host.Config.Devices.AddRange(ordered);
+        }
+
+        for (var i = 0; i < host.Config.Devices.Count; i++)
+        {
+            var device = host.Config.Devices[i];
+            device.SortOrder = i;
             Devices.Add(new DeviceViewModel(device, OnDeviceChanged));
         }
+
+        SyncRoomGroups();
 
         _applyTimer = new DispatcherTimer { Interval = ApplyDelay };
         _applyTimer.Tick += OnApplyTick;
@@ -205,6 +222,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public AppHost Host { get; }
 
     public ObservableCollection<DeviceViewModel> Devices { get; } = [];
+
+    /// <summary>Flat list of devices populated only when no device has a room tag (avoids duplicate hidden visual trees).</summary>
+    public ObservableCollection<DeviceViewModel> FlatDevices { get; } = [];
+
+    /// <summary>Room-grouped devices populated when at least one device has a room tag.</summary>
+    public ObservableCollection<DeviceRoomGroupViewModel> RoomGroups { get; } = [];
+
+    public bool HasRoomGroups
+    {
+        get => _hasRoomGroups;
+        private set
+        {
+            if (SetProperty(ref _hasRoomGroups, value))
+            {
+                OnPropertyChanged(nameof(ShowFlatDevices));
+            }
+        }
+    }
+
+    public bool ShowFlatDevices => Devices.Count > 0 && !HasRoomGroups;
 
     public PreviewState Preview { get; }
 
@@ -1241,9 +1278,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public DeviceViewModel AddDevice(DeviceConfig device)
     {
+        device.SortOrder = Devices.Count;
         Host.Config.Devices.Add(device);
         var vm = new DeviceViewModel(device, OnDeviceChanged);
         Devices.Add(vm);
+        SyncRoomGroups();
+        LightsPage?.RefreshProjection();
         ConfigChanged();
         return vm;
     }
@@ -1279,7 +1319,211 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _visualColors.Remove(device.Id);
         Host.Config.Devices.Remove(device.Model);
         Devices.Remove(device);
+        NormalizeDeviceSortOrders();
+        SyncRoomGroups();
+        LightsPage?.RefreshProjection();
         ConfigChanged();
+    }
+
+    /// <summary>Moves a light to <paramref name="targetIndex"/> in <see cref="Devices"/>, updates SortOrder, and triggers one save/sync update.</summary>
+    public bool MoveDevice(DeviceViewModel device, int targetIndex)
+    {
+        var currentIndex = Devices.IndexOf(device);
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= Devices.Count || currentIndex == targetIndex)
+        {
+            return false;
+        }
+
+        Host.Config.Devices.RemoveAt(currentIndex);
+        Host.Config.Devices.Insert(targetIndex, device.Model);
+        Devices.Move(currentIndex, targetIndex);
+        NormalizeDeviceSortOrders();
+        SyncRoomGroups();
+        LightsPage?.RefreshProjection();
+        ConfigChanged();
+        return true;
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.Enabled"/> for every light in the given room in one batch.</summary>
+    public void SetRoomEnabled(string roomKey, bool enabled)
+    {
+        var normalizedKey = (roomKey ?? string.Empty).Trim();
+        var changedDevices = new List<DeviceViewModel>();
+        foreach (var device in Devices)
+        {
+            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
+                device.SetEnabledSilent(enabled))
+            {
+                changedDevices.Add(device);
+            }
+        }
+
+        if (changedDevices.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var device in changedDevices)
+        {
+            _zones.Remove(device.Id);
+            LayoutPage.OnDeviceModelChanged(device);
+            LightsPage.OnDeviceModelChanged(device);
+        }
+
+        RefreshRoomGroupStates();
+        LightsPage.RefreshRoomGroupStates();
+        if (IsSyncing)
+        {
+            UpdateSyncSummary();
+        }
+
+        ConfigChanged();
+    }
+
+    internal static string NormalizeRoomKey(string? room) => (room ?? string.Empty).Trim();
+
+    internal static List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> BuildRoomGroups(IEnumerable<DeviceViewModel> devices)
+    {
+        var byKey = new Dictionary<string, (string Name, List<DeviceViewModel> Devices)>(StringComparer.OrdinalIgnoreCase);
+        var ungrouped = new List<DeviceViewModel>();
+        foreach (var device in devices)
+        {
+            var trimmed = NormalizeRoomKey(device.Room);
+            if (trimmed.Length == 0)
+            {
+                ungrouped.Add(device);
+                continue;
+            }
+
+            if (!byKey.TryGetValue(trimmed, out var entry))
+            {
+                entry = (trimmed, []);
+                byKey[trimmed] = entry;
+            }
+
+            entry.Devices.Add(device);
+        }
+
+        var result = byKey.Values
+            .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (Key: g.Name, g.Name, IsUngrouped: false, g.Devices))
+            .ToList();
+
+        if (ungrouped.Count > 0)
+        {
+            result.Add((string.Empty, DeviceRoomGroupViewModel.UngroupedName, true, ungrouped));
+        }
+
+        return result;
+    }
+
+    private void NormalizeDeviceSortOrders()
+    {
+        for (var i = 0; i < Devices.Count; i++)
+        {
+            Devices[i].SetSortOrderSilent(i);
+        }
+    }
+
+    private void SyncRoomGroups()
+    {
+        var hasAnyRoom = Devices.Any(d => d.HasRoom);
+        if (!hasAnyRoom)
+        {
+            if (RoomGroups.Count > 0)
+            {
+                RoomGroups.Clear();
+            }
+
+            SyncCollectionInPlace(FlatDevices, Devices);
+            HasRoomGroups = false;
+            OnPropertyChanged(nameof(ShowFlatDevices));
+            return;
+        }
+
+        if (FlatDevices.Count > 0)
+        {
+            FlatDevices.Clear();
+        }
+
+        var desired = BuildRoomGroups(Devices);
+        if (MatchesCurrentRoomGroups(desired))
+        {
+            RefreshRoomGroupStates();
+        }
+        else
+        {
+            RoomGroups.Clear();
+            foreach (var (key, name, isUngrouped, members) in desired)
+            {
+                RoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => SetRoomEnabled(group.Key, enabled)));
+            }
+        }
+
+        HasRoomGroups = true;
+        OnPropertyChanged(nameof(ShowFlatDevices));
+    }
+
+    private bool MatchesCurrentRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
+    {
+        if (RoomGroups.Count != desired.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var current = RoomGroups[i];
+            var target = desired[i];
+            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
+                current.IsUngrouped != target.IsUngrouped ||
+                current.Devices.Count != target.Devices.Count)
+            {
+                return false;
+            }
+
+            for (var j = 0; j < target.Devices.Count; j++)
+            {
+                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void RefreshRoomGroupStates()
+    {
+        foreach (var group in RoomGroups)
+        {
+            group.RefreshState();
+        }
+    }
+
+    internal static void SyncCollectionInPlace<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
+    {
+        for (var i = target.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(target[i]))
+            {
+                target.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var current = target.IndexOf(desired[i]);
+            if (current < 0)
+            {
+                target.Insert(i, desired[i]);
+            }
+            else if (current != i)
+            {
+                target.Move(current, i);
+            }
+        }
     }
 
     /// <summary>True while a debounced auto-save is queued on the 1-second timer.</summary>
@@ -1665,6 +1909,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private void OnDeviceChanged(DeviceViewModel device)
     {
         _zones.Remove(device.Id);
+        SyncRoomGroups();
         ConfigChanged();
         LayoutPage.OnDeviceModelChanged(device);
         LightsPage.OnDeviceModelChanged(device);

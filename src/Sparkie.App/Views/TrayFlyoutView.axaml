@@ -142,25 +142,67 @@
         <TextBlock Classes="sliderName" Text="Lights" />
         <TextBlock Classes="caption" Text="No lights yet. Open Sparkie to find them." IsVisible="{Binding !Main.Devices.Count}" />
         <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled">
-          <ItemsControl ItemsSource="{Binding Main.Devices}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:DeviceViewModel">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="36">
-                  <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                           Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                               Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
-                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+          <StackPanel Margin="0,0,10,0">
+            <ItemsControl ItemsSource="{Binding Main.FlatDevices}" IsVisible="{Binding Main.ShowFlatDevices}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:DeviceViewModel">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="36">
+                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
+                                 Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
+                                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+                                  ToolTip.Tip="Use this light while syncing"
+                                  AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <ItemsControl ItemsSource="{Binding Main.RoomGroups}" IsVisible="{Binding Main.HasRoomGroups}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:DeviceRoomGroupViewModel">
+                  <StackPanel Margin="0,0,0,6">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" MinHeight="26" Margin="0,2,0,2">
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <TextBlock Classes="caption" Text="{Binding CompactCount}" VerticalAlignment="Center" />
+                      </StackPanel>
+                      <ToggleSwitch Grid.Column="1" Classes="bare"
+                                    IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
+                                    VerticalAlignment="Center"
+                                    ToolTip.Tip="{Binding ToggleToolTip}"
+                                    AutomationProperties.Name="{Binding Name, StringFormat='Toggle all lights in {0}'}" />
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding Devices}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:DeviceViewModel">
+                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="32" Margin="8,0,0,0">
+                            <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                                     Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                              <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
+                                         Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
+                                         TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+                                          ToolTip.Tip="Use this light while syncing"
+                                          AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                   </StackPanel>
-                  <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
-                                ToolTip.Tip="Use this light while syncing"
-                                AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}" />
-                </Grid>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
         </ScrollViewer>
       </StackPanel>
 

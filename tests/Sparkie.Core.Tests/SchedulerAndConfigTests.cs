@@ -474,4 +474,113 @@ public class ConfigTests
         Assert.Equal(0.25f, nan.Color.SpatialBlend);
         Assert.Equal(0.02f, nan.Color.EdgeInset);
     }
+
+    [Fact]
+    public void LegacyConfig_WithoutRoomOrSortOrder_LoadsWithoutWarningsAndPreservesOrder()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sparkie-legacy-room-{Guid.NewGuid():N}.json");
+        try
+        {
+            const string legacyJson = """
+                {
+                  "schemaVersion": 1,
+                  "devices": [
+                    { "id": "first", "name": "Desk Bars", "sku": "H6056", "address": "192.168.1.10" },
+                    { "id": "second", "name": "Wall Strip", "sku": "H6199", "address": "192.168.1.11" },
+                    { "id": "third", "name": "Floor Lamp", "sku": "H6076", "address": "192.168.1.12" }
+                  ]
+                }
+                """;
+            File.WriteAllText(path, legacyJson);
+
+            var loaded = ConfigStore.Load(path, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(1, loaded.SchemaVersion);
+            Assert.Equal(["first", "second", "third"], loaded.Devices.Select(d => d.Id).ToArray());
+            Assert.All(loaded.Devices, d => Assert.Equal(string.Empty, d.Room));
+            Assert.Equal([0, 1, 2], loaded.Devices.Select(d => d.SortOrder).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_Normalize_TrimsRoomAndNormalizesSortOrderDeterministically()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "a",
+                    Name = "A",
+                    Room = "  Desk  ",
+                    SortOrder = 10,
+                    Groups = [new SegmentGroup { Members = [0, 1] }],
+                },
+                new DeviceConfig
+                {
+                    Id = "b",
+                    Name = "B",
+                    Room = null!,
+                    SortOrder = -2,
+                },
+                new DeviceConfig
+                {
+                    Id = "c",
+                    Name = "C",
+                    Room = "   ",
+                    SortOrder = 10,
+                },
+            ],
+        };
+
+        ConfigStore.Normalize(config);
+
+        Assert.Equal(["b", "a", "c"], config.Devices.Select(d => d.Id).ToArray());
+        Assert.Equal([0, 1, 2], config.Devices.Select(d => d.SortOrder).ToArray());
+        Assert.Equal(string.Empty, config.Devices[0].Room);
+        Assert.Equal("Desk", config.Devices[1].Room);
+        Assert.Equal(string.Empty, config.Devices[2].Room);
+        // DeviceConfig.Groups remains dedicated to per-device segment groups.
+        var group = Assert.Single(config.Devices[1].Groups);
+        Assert.Equal(0, group.Start);
+        Assert.Equal(2, group.Count);
+    }
+
+    [Fact]
+    public void RoomAndSortOrder_RoundTripAndClonePreserveValuesWithoutBumpingSchemaVersion()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-1",
+                    Name = "Desk Left",
+                    Room = "Desk",
+                    SortOrder = 2,
+                },
+            ],
+        };
+
+        Assert.Equal(1, config.SchemaVersion);
+        var cloned = config.Clone();
+        Assert.Equal("Desk", cloned.Devices[0].Room);
+        Assert.Equal(2, cloned.Devices[0].SortOrder);
+
+        var json = ConfigStore.Serialize(config);
+        Assert.Contains("\"room\": \"Desk\"", json);
+        Assert.Contains("\"sortOrder\": 2", json);
+
+        var loaded = ConfigStore.Deserialize(json);
+        Assert.Equal(1, loaded.SchemaVersion);
+        var device = Assert.Single(loaded.Devices);
+        Assert.Equal("Desk", device.Room);
+        Assert.Equal(2, device.SortOrder);
+    }
 }
