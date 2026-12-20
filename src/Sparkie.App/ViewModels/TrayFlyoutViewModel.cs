@@ -140,35 +140,26 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit();
     }
 
-    private void SetLightingMode(LightingMode mode)
-    {
-        if (Main.Host.Config.Lighting.Mode == mode)
-        {
-            return;
-        }
-
-        Main.Host.Config.Lighting.Mode = mode;
-        Main.ConfigChanged();
-        if (Main.IsSyncing)
-        {
-            Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
-        }
-
-        Main.RefreshLightingStatus();
-        NotifyModeState();
-    }
+    private void SetLightingMode(LightingMode mode) =>
+        _ = Main.SetLightingModeAsync(mode, startIfStopped: false);
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsSyncing) or nameof(MainViewModel.LightingMode))
+        if (string.IsNullOrEmpty(e.PropertyName)
+            || e.PropertyName is nameof(MainViewModel.IsSyncing) or nameof(MainViewModel.LightingMode))
         {
             NotifyModeState();
+        }
+        else if (e.PropertyName == nameof(MainViewModel.ActiveBrightnessPercent))
+        {
+            OnPropertyChanged(nameof(BrightnessPercent));
         }
     }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent) && IsScreenSyncMode)
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
+            && IsScreenSyncMode)
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }
@@ -176,7 +167,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent) && !IsScreenSyncMode)
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
+            && !IsScreenSyncMode)
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }

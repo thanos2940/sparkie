@@ -174,7 +174,7 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
-    public async Task Ambient_page_does_not_hijack_active_screen_sync_on_tab_or_color_edits()
+    public async Task Ambient_page_colour_edits_switch_from_screen_sync_while_tab_browsing_stays_non_intrusive()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
@@ -186,6 +186,15 @@ public sealed class AmbientPageTests
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
         Assert.True(syncDot.IsVisible);
         Assert.False(ambientDot.IsVisible);
+
+        var engineStopped = false;
+        ui.Main.SyncStateChanged += () =>
+        {
+            if (!ui.Main.IsSyncing)
+            {
+                engineStopped = true;
+            }
+        };
 
         // Open AmbientPage while screen sync runs.
         ui.ShowPage(AppPage.Ambient);
@@ -212,9 +221,7 @@ public sealed class AmbientPageTests
         Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
         Assert.True(ui.Main.IsScreenSyncActive);
 
-        // Editing Hue, Saturation, Brightness, and HexColor stages settings without hijacking screen sync.
-        vm.Hue = 210;
-        vm.SaturationPercent = 80;
+        // Adjusting ambient brightness while screen sync runs stages Lighting.Brightness without hijacking sync.
         vm.BrightnessPercent = 52;
         UiHarness.Pump();
         Assert.Equal(0.52, ui.Host.Config.Lighting.Brightness, 3);
@@ -222,20 +229,61 @@ public sealed class AmbientPageTests
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.False(ui.Main.IsAmbientActive);
 
-        vm.HexColor = "#22AAFF";
-        UiHarness.Pump();
-        Assert.Equal(new Rgb(0x22, 0xAA, 0xFF), ui.Host.Config.Lighting.SolidColor);
-        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
-        Assert.True(ui.Main.IsScreenSyncActive);
-        Assert.True(syncDot.IsVisible);
-        Assert.False(ambientDot.IsVisible);
-
         // Clicking Switch to ambient switches in place without stopping the engine.
         await vm.ToggleAmbientCommand.ExecuteAsync(null);
         UiHarness.Pump();
+        Assert.False(engineStopped);
         Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
         Assert.True(ui.Main.IsAmbientActive);
         Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Contains("on", power.Classes);
+        Assert.False(syncDot.IsVisible);
+        Assert.True(ambientDot.IsVisible);
+
+        // Switch back to screen sync and verify Hue switches live to SolidColor without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        vm.Hue = 210;
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.False(syncDot.IsVisible);
+        Assert.True(ambientDot.IsVisible);
+
+        // Switch back to screen sync and verify SaturationPercent switches live to SolidColor without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        vm.SaturationPercent = 80;
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+
+        // Switch back to screen sync and verify valid HexColor switches live to SolidColor without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        vm.HexColor = "#22AAFF";
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(new Rgb(0x22, 0xAA, 0xFF), ui.Host.Config.Lighting.SolidColor);
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.Equal("Ambient on", vm.AmbientPowerText);
         Assert.Contains("on", power.Classes);
