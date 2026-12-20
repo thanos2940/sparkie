@@ -88,37 +88,56 @@
     </Border>
 
     <DockPanel Grid.Column="1">
-      <!-- Updates download in the background; this asks only once there's something to do. -->
-      <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding ShowUpdateBanner}">
-        <StackPanel Spacing="8">
-          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
-            <StackPanel Spacing="2" VerticalAlignment="Center">
-              <TextBlock Text="{Binding UpdateBannerTitle}" FontWeight="SemiBold" />
-              <TextBlock Classes="caption" Text="{Binding UpdateBannerCaption}" TextWrapping="Wrap" />
-            </StackPanel>
-            <Button Grid.Column="1" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
-                    IsVisible="{Binding CanInstallUpdates}" IsEnabled="{Binding !IsWaitingToInstall}"
-                    Command="{Binding InstallUpdateCommand}"
-                    ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
-            <Button Grid.Column="2" Content="What's new" VerticalAlignment="Center" IsVisible="{Binding HasReleaseNotes}"
-                    Command="{Binding OpenReleaseNotesCommand}" ToolTip.Tip="Read about this version on its release page" />
-            <Button Grid.Column="3" Content="Later" VerticalAlignment="Center" Command="{Binding DismissUpdateBannerCommand}" />
+      <!-- Single prioritized global banner host: renders only the highest-priority active notice or update banner. -->
+      <Border Name="GlobalBanner"
+              DockPanel.Dock="Top"
+              Classes="banner"
+              Classes.info="{Binding IsBannerInfo}"
+              Classes.success="{Binding IsBannerSuccess}"
+              Classes.warning="{Binding IsBannerWarning}"
+              Classes.error="{Binding IsBannerError}"
+              Margin="28,18,28,0"
+              IsVisible="{Binding HasBanner}">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+          <Border Classes="bannerAccent" />
+
+          <!-- Update banner content -->
+          <StackPanel Grid.Column="1" Spacing="8" IsVisible="{Binding IsUpdateBannerActive}">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+              <StackPanel Spacing="2" VerticalAlignment="Center">
+                <TextBlock Text="{Binding UpdateBannerTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock Classes="caption" Text="{Binding UpdateBannerCaption}" TextWrapping="Wrap" />
+              </StackPanel>
+              <Border Grid.Column="1" Name="UpdateQueuedBadge" Classes="bannerQueueBadge" IsVisible="{Binding HasQueuedBanners}">
+                <TextBlock Text="{Binding QueuedBannersText}" />
+              </Border>
+              <Button Grid.Column="2" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
+                      IsVisible="{Binding CanInstallUpdates}" IsEnabled="{Binding !IsWaitingToInstall}"
+                      Command="{Binding InstallUpdateCommand}"
+                      ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+              <Button Grid.Column="3" Content="What's new" VerticalAlignment="Center" IsVisible="{Binding HasReleaseNotes}"
+                      Command="{Binding OpenReleaseNotesCommand}" ToolTip.Tip="Read about this version on its release page" />
+              <Button Grid.Column="4" Content="Later" VerticalAlignment="Center" Command="{Binding DismissUpdateBannerCommand}" />
+            </Grid>
+            <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgressPercent}" IsVisible="{Binding IsWaitingToInstall}" />
+            <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding HasUpdateError}" TextWrapping="Wrap" />
+          </StackPanel>
+
+          <!-- Runtime notice / update outcome banner content -->
+          <Grid Grid.Column="1" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8" IsVisible="{Binding IsNoticeBannerActive}">
+            <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            <Border Grid.Column="1" Name="NoticeQueuedBadge" Classes="bannerQueueBadge" IsVisible="{Binding HasQueuedBanners}">
+              <TextBlock Text="{Binding QueuedBannersText}" />
+            </Border>
+            <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
+                    IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
+                    Command="{Binding RetryNoticeCommand}" />
+            <Button Grid.Column="3" Content="View log" VerticalAlignment="Center"
+                    IsVisible="{Binding ShowNoticeLogAction}"
+                    Command="{Binding ViewLogFromNoticeCommand}" />
+            <Button Grid.Column="4" Content="Dismiss" VerticalAlignment="Center"
+                    Command="{Binding DismissNoticeCommand}" />
           </Grid>
-          <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgressPercent}" IsVisible="{Binding IsWaitingToInstall}" />
-          <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding HasUpdateError}" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
-      <Border DockPanel.Dock="Top" Classes="notice" Margin="28,18,28,0" IsVisible="{Binding HasNotice}">
-        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
-          <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
-                  IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
-                  Command="{Binding RetryNoticeCommand}" />
-          <Button Grid.Column="2" Content="View log" VerticalAlignment="Center"
-                  IsVisible="{Binding ShowNoticeLogAction}"
-                  Command="{Binding ViewLogFromNoticeCommand}" />
-          <Button Grid.Column="3" Content="Dismiss" VerticalAlignment="Center"
-                  Command="{Binding DismissNoticeCommand}" />
         </Grid>
       </Border>
       <ContentControl Content="{Binding CurrentPageViewModel}" />
