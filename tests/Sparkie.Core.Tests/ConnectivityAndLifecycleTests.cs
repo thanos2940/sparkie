@@ -942,8 +942,6 @@ public class ConnectivityAndLifecycleTests
     {
         public IBleLinkFactory Links => this;
 
-        public IBleLink Create(string address) => create(address, false);
-
         public IBleLink Create(string address, bool highThroughput) => create(address, highThroughput);
 
         public IBleScanner CreateScanner() => throw new NotSupportedException();
@@ -1006,7 +1004,7 @@ public class ConnectivityAndLifecycleTests
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1046,7 +1044,7 @@ public class ConnectivityAndLifecycleTests
 
         public event Action? Disconnected;
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1089,7 +1087,7 @@ public class ConnectivityAndLifecycleTests
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1132,7 +1130,7 @@ public class ConnectivityAndLifecycleTests
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1191,7 +1189,7 @@ public class ConnectivityAndLifecycleTests
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1258,7 +1256,7 @@ public class ConnectivityAndLifecycleTests
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1299,7 +1297,7 @@ public class ConnectivityAndLifecycleTests
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;

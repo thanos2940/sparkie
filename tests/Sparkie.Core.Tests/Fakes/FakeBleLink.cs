@@ -52,7 +52,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
         return [.. times.Zip(times.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b))];
     }
 
-    public IBleLink Create(string address)
+    public IBleLink Create(string address, bool highThroughput)
     {
         Address = address;
         return this;

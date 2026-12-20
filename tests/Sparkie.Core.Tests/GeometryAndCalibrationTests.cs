@@ -352,13 +352,13 @@ public class GeometryAndCalibrationTests
             Runs = [run],
         };
 
-        // Default and explicit zero parameters produce identical zones matching ZoneAt(int)
+        // Default and explicit zero parameters produce identical zones matching ZoneAt(i, 0, 0)
         var defaultZones = LayoutBuilder.ResolveVisualZones(device);
         var zeroZones = LayoutBuilder.ResolveVisualZones(device, overlap: 0, edgeInset: 0);
         Assert.Equal(defaultZones, zeroZones);
         for (var i = 0; i < 4; i++)
         {
-            Assert.Equal(run.ZoneAt(i), defaultZones[i]);
+            Assert.Equal(run.ZoneAt(i, overlap: 0, edgeInset: 0), defaultZones[i]);
         }
 
         // Non-zero overlap and edgeInset forward to SegmentRun.ZoneAt(int, double, double)
@@ -397,7 +397,7 @@ public class GeometryAndCalibrationTests
         var defaultZones = LayoutBuilder.ResolveVisualZones(device);
         var zeroZones = LayoutBuilder.ResolveVisualZones(device, overlap: 0, edgeInset: 0);
         Assert.Equal(defaultZones, zeroZones);
-        Assert.Equal(run.ZoneAt(0), Assert.Single(defaultZones));
+        Assert.Equal(run.ZoneAt(0, overlap: 0, edgeInset: 0), Assert.Single(defaultZones));
 
         const double overlap = 0.2;
         const double edgeInset = 0.05;

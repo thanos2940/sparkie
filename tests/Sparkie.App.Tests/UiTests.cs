@@ -447,15 +447,15 @@ public sealed class UiTests
         const string id = "11:22:33:44:55:66:77:88";
 
         // A scan reply from the light's address teaches Sparkie its device id...
-        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Loopback, id, "H6056", "", "", "", ""));
+        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Loopback, id, "H6056"));
         Assert.Equal(id, bars.Model.LanDeviceId);
 
         // ...so a later reply from another address means the router gave it a new one.
-        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Parse("192.168.1.77"), id, "H6056", "", "", "", ""));
+        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Parse("192.168.1.77"), id, "H6056"));
         Assert.Equal("192.168.1.77", bars.Address);
 
         // Other lights are left alone.
-        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Parse("192.168.1.78"), "99:99:99:99:99:99:99:99", "H6056", "", "", "", ""));
+        ui.Main.OnLanDeviceSeen(new LanDeviceInfo(IPAddress.Parse("192.168.1.78"), "99:99:99:99:99:99:99:99", "H6056"));
         Assert.Equal("192.168.1.77", bars.Address);
 
         ui.Main.FlushSave();
@@ -610,7 +610,7 @@ public sealed class UiTests
         var lightsPage = ui.Main.LightsPage;
         lightsPage.ShowDiscovery = true;
         lightsPage.OnBleFound(new BleAdvertisement("A4:C1:38:00:11:22", "ihoment_H6199_1A2B", -42, "H6199", true));
-        lightsPage.OnLanDevice(new LanDeviceInfo(IPAddress.Parse("192.168.1.99"), "AA:BB:CC:DD:EE:FF:00:11", "H6056", "", "", "", ""));
+        lightsPage.OnLanDevice(new LanDeviceInfo(IPAddress.Parse("192.168.1.99"), "AA:BB:CC:DD:EE:FF:00:11", "H6056"));
         UiHarness.Pump();
 
         Assert.Equal(2, lightsPage.Discovered.Count);

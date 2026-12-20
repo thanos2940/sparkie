@@ -409,42 +409,6 @@ public sealed class ColorProcessor
         return 1f - ((1f - g) * (1f - d));
     }
 
-    /// <summary>Stateless part of the pipeline with neutral white balance (exposed for tests and previews).</summary>
-    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma) =>
-        Correct(color, blackThreshold, saturation, gamma, Vector3.One, 0f);
-
-    /// <summary>
-    /// Stateless colour correction pipeline: soft-knee black level, saturation,
-    /// sRGB re-encoding, output gamma, and post-tone white balance.
-    /// </summary>
-    public static Vector3 Correct(Rgb color, int blackThreshold, float saturation, float gamma, Vector3 whiteBalanceLinear) =>
-        Correct(color, blackThreshold, saturation, gamma, whiteBalanceLinear, 0f);
-
-    /// <summary>
-    /// Stateless colour correction pipeline: soft-knee black level, linear-light / OKLab saturation,
-    /// sRGB re-encoding, output gamma, optional hue-preserving relative brightness boost, and post-tone white balance.
-    /// </summary>
-    public static Vector3 Correct(
-        Rgb color,
-        int blackThreshold,
-        float saturation,
-        float gamma,
-        Vector3 whiteBalanceLinear,
-        float relativeBrightness)
-    {
-        var blackScale = SoftKneeBlackScale(color.Max, blackThreshold);
-        if (blackScale <= 0.0)
-        {
-            return Vector3.Zero;
-        }
-
-        var linearRgb = new Vector3(
-            (float)Srgb.ToLinear(color.R),
-            (float)Srgb.ToLinear(color.G),
-            (float)Srgb.ToLinear(color.B));
-        return CorrectLinear(linearRgb, blackScale, saturation, gamma, whiteBalanceLinear, relativeBrightness);
-    }
-
     /// <summary>
     /// Stateless linear-light colour correction pipeline: applies <paramref name="blackScale"/>,
     /// saturation (linear-light Rec.709 desaturation for &lt;= 1, OKLab chroma scaling with constant-hue gamut
@@ -537,32 +501,6 @@ public sealed class ColorProcessor
         }
 
         return c;
-    }
-
-    /// <summary>
-    /// Smooth Hermite soft-knee attenuation for dark zones: returns 0 below <paramref name="blackThreshold"/>,
-    /// smoothly ramps from 0 to 1 over the knee width above it, and returns 1 above the knee.
-    /// </summary>
-    public static double SoftKneeBlackScale(int maxChannel, int blackThreshold)
-    {
-        if (blackThreshold <= 0)
-        {
-            return 1.0;
-        }
-
-        if (maxChannel < blackThreshold)
-        {
-            return 0.0;
-        }
-
-        var kneeWidth = Math.Max(blackThreshold, 12);
-        if (maxChannel >= blackThreshold + kneeWidth)
-        {
-            return 1.0;
-        }
-
-        var t = (maxChannel - (blackThreshold - 1)) / (double)(kneeWidth + 1);
-        return t * t * (3.0 - (2.0 * t));
     }
 
     /// <summary>Continuous sRGB (0..255) soft-knee black level attenuation for linear-light inputs.</summary>
