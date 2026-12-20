@@ -108,22 +108,32 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
 
-        <ItemsControl ItemsSource="{Binding QuickScenes}" IsVisible="{Binding IsSceneMode}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <UniformGrid Columns="4" ColumnSpacing="6" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:LightingSceneItemViewModel">
-              <Button Classes="trayPill" Classes.selected="{Binding IsSelected}"
-                      Command="{Binding SelectCommand}"
-                      ToolTip.Tip="{Binding Description}">
-                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+        <StackPanel Spacing="8" IsVisible="{Binding IsSceneMode}">
+          <ItemsControl ItemsSource="{Binding QuickScenes}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="2" ColumnSpacing="6" RowSpacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:LightingSceneItemViewModel">
+                <Button Classes="trayPill" Classes.selected="{Binding IsSelected}"
+                        Command="{Binding SelectCommand}"
+                        ToolTip.Tip="{Binding Description}">
+                  <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="link" HorizontalAlignment="Right"
+                  Command="{Binding OpenAmbientCommand}"
+                  ToolTip.Tip="Open the Ambient page to adjust scene speed and lighting options">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="More scene controls" FontSize="12" VerticalAlignment="Center" />
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
       </StackPanel>
 
       <!-- Mode-aware brightness: screen sync colour brightness or ambient lighting brightness. -->

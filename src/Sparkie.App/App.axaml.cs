@@ -203,18 +203,21 @@ public partial class App : Application
             var screen = (cursor is { } point ? _flyout.Screens.ScreenFromPoint(point) : null) ?? _flyout.Screens.Primary;
             if (screen is null)
             {
+                _flyout.SetAnchor(null);
                 _flyout.Show();
                 _flyout.Activate();
                 return;
             }
 
             var scaling = screen.Scaling;
+            var marginPx = (int)Math.Round(12 * scaling);
+            _flyout.SetAnchor(new TrayFlyoutAnchor(screen.Bounds, screen.WorkingArea, scaling, cursor, marginPx));
             _flyout.MaxHeight = Math.Max(200, (screen.WorkingArea.Height / scaling) - 24);
 
             // Place it before it becomes visible, with the best size known so far, so it never flashes elsewhere.
-            PlaceFlyout(screen, cursor, TrayFlyoutPlacement.EstimateSize(_flyout.FrameSize, _flyout.MaxHeight));
+            PlaceFlyout(TrayFlyoutPlacement.EstimateSize(_flyout.FrameSize, _flyout.MaxHeight));
             _flyout.Show();
-            PlaceFlyout(screen, cursor);
+            PlaceFlyout();
             _flyout.Activate();
 
             // SizeToContent settles after the first layout pass: place it again with the final size.
@@ -222,7 +225,7 @@ public partial class App : Application
             {
                 if (_flyout is { IsVisible: true } flyout)
                 {
-                    PlaceFlyout(screen, cursor);
+                    PlaceFlyout();
                     flyout.Activate();
                 }
             }, DispatcherPriority.Loaded);
@@ -235,17 +238,7 @@ public partial class App : Application
         }
     }
 
-    private void PlaceFlyout(Avalonia.Platform.Screen screen, PixelPoint? cursor, Size? size = null)
-    {
-        if (_flyout is null)
-        {
-            return;
-        }
-
-        var scaling = screen.Scaling;
-        var flyoutPx = TrayFlyoutPlacement.ToPixels(size ?? _flyout.FrameSize ?? _flyout.Bounds.Size, scaling);
-        _flyout.Position = TrayFlyoutPlacement.Compute(screen.Bounds, screen.WorkingArea, flyoutPx, cursor, (int)Math.Round(12 * scaling));
-    }
+    private void PlaceFlyout(Size? size = null) => _flyout?.Place(size);
 
     private void CloseFlyout()
     {

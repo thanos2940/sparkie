@@ -10,6 +10,7 @@ using Sparkie.App.Services;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Color;
+using Sparkie.Core.Devices;
 using Sparkie.Core.Lighting;
 using Xunit;
 
@@ -538,6 +539,215 @@ public sealed class TrayFlyoutTests
             flyout.AllowClose = true;
             flyout.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task Scenes_mode_shows_all_ten_scenes_with_selection_and_tooltips_and_opens_ambient_scenes_tab()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "cyberpunk";
+
+        await using var ui = UiHarness.Create(config);
+        ui.Main.CurrentPage = AppPage.Sync;
+        ui.Main.AmbientPage.IsSolidMode = true;
+        ui.Main.IsWindowVisible = false;
+
+        var opened = 0;
+        var vm = new TrayFlyoutViewModel(ui.Main, () => opened++, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+        try
+        {
+            flyout.Show();
+            UiHarness.Pump();
+
+            // All ten built-in scenes are exposed in the ViewModel and rendered as tray pills with tooltips.
+            Assert.Equal(LightingScenes.All.Count, vm.QuickScenes.Count);
+            Assert.Equal(10, vm.QuickScenes.Count);
+
+            var pills = flyout.GetVisualDescendants()
+                .OfType<Button>()
+                .Where(b => b.Classes.Contains("trayPill") && b.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(LightingScenes.All.Count, pills.Count);
+
+            var visibleTexts = UiHarness.VisibleTexts(flyout).ToList();
+            foreach (var scene in LightingScenes.All)
+            {
+                Assert.Contains(scene.Name, visibleTexts);
+                var pill = pills.Single(p => p.DataContext is LightingSceneItemViewModel item && item.Id == scene.Id);
+                Assert.Equal(scene.Description, ToolTip.GetTip(pill));
+            }
+
+            // Active scene beyond the first four (Cyberpunk) is highlighted.
+            var cyberpunkPill = pills.Single(p => p.DataContext is LightingSceneItemViewModel { Id: "cyberpunk" });
+            Assert.Contains("selected", cyberpunkPill.Classes);
+            Assert.Single(pills, p => p.Classes.Contains("selected"));
+
+            // Clicking a scene beyond the first four (Rainbow Flow) starts that scene without closing the flyout or enabling PreviewFrames.
+            var rainbowItem = vm.QuickScenes.Single(s => s.Id == "rainbow");
+            rainbowItem.SelectCommand.Execute(null);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "rainbow"
+                    && ui.Main.TrayHeadline == "Ambient · 3 lights playing Rainbow Flow", Timeout),
+                $"Tray status: {ui.Main.TrayHeadline}");
+            UiHarness.Pump();
+
+            Assert.True(flyout.IsVisible);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            var rainbowPill = pills.Single(p => p.DataContext is LightingSceneItemViewModel { Id: "rainbow" });
+            Assert.Contains("selected", rainbowPill.Classes);
+            Assert.DoesNotContain("selected", cyberpunkPill.Classes);
+            ui.Screenshot(flyout, "tray-flyout-all-scenes");
+
+            // Clicking the Ambient shortcut hides the flyout, opens the main window, navigates to Ambient, and activates the Scenes tab.
+            await ui.Main.StopSyncAsync();
+            ui.Main.CurrentPage = AppPage.Sync;
+            ui.Main.AmbientPage.IsSolidMode = true;
+            UiHarness.Pump();
+            Assert.False(ui.Main.AmbientPage.IsSceneMode);
+
+            var ambientLink = flyout.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => b.Classes.Contains("link") && b.IsEffectivelyVisible);
+            Assert.Same(vm.OpenAmbientCommand, ambientLink.Command);
+
+            ambientLink.Command!.Execute(null);
+            UiHarness.Pump();
+
+            Assert.False(flyout.IsVisible);
+            Assert.False(ui.Main.IsTrayFlyoutVisible);
+            Assert.Equal(1, opened);
+            Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+            Assert.True(ui.Main.AmbientPage.IsSceneMode);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Flyout_window_reanchors_on_live_size_changes_across_taskbar_edges_and_guards_hidden_or_zero_delta_moves()
+    {
+        var handler = new UpdateUiTests.FakeReleaseHandler();
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler);
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        var positionChanges = 0;
+        flyout.PositionChanged += (_, _) => positionChanges++;
+
+        try
+        {
+            var bottomArea = new PixelRect(0, 0, 1920, 1032);
+            var bottomAnchor = new TrayFlyoutAnchor(FullHd, bottomArea, Scaling: 1.0, Cursor: new PixelPoint(1750, 1060), MarginPx: 12);
+            flyout.MaxHeight = (bottomArea.Height / bottomAnchor.Scaling) - 24;
+            flyout.SetAnchor(bottomAnchor);
+            flyout.Place(TrayFlyoutPlacement.EstimateSize(null, flyout.MaxHeight));
+            flyout.Show();
+            UiHarness.Pump();
+
+            AssertAnchored(flyout, bottomAnchor);
+            var heightInLiveSync = flyout.Bounds.Height;
+            var yInLiveSync = flyout.Position.Y;
+
+            // Calling Place() again with no size change is a zero-pixel delta and does not move the window.
+            var movesBeforeNoOp = positionChanges;
+            Assert.False(flyout.Place());
+            Assert.Equal(movesBeforeNoOp, positionChanges);
+
+            // Switch to Scenes: 10 scene pills + Ambient link make the flyout taller, so it grows upward from the bottom taskbar.
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
+            Assert.True(flyout.Bounds.Height > heightInLiveSync, $"Expected Scenes height ({flyout.Bounds.Height}) > Live sync height ({heightInLiveSync}).");
+            Assert.True(flyout.Position.Y < yInLiveSync, $"Expected flyout to shift upward ({flyout.Position.Y} < {yInLiveSync}).");
+            AssertAnchored(flyout, bottomAnchor);
+
+            // Show device warning ProblemText and a ready-to-install update banner: flyout grows further and stays anchored inside the working area.
+            var heightBeforeNotices = flyout.Bounds.Height;
+            var yBeforeNotices = flyout.Position.Y;
+            ui.Main.Devices[0].ApplyRuntime(OutputState.Unavailable, "The light isn't answering");
+            await ui.Main.CheckForUpdatesAsync(silent: true);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+            UiHarness.Pump();
+            Assert.True(flyout.Bounds.Height > heightBeforeNotices, $"Expected notices to increase height ({flyout.Bounds.Height} > {heightBeforeNotices}).");
+            Assert.True(flyout.Position.Y < yBeforeNotices, $"Expected notices to shift flyout upward ({flyout.Position.Y} < {yBeforeNotices}).");
+            AssertAnchored(flyout, bottomAnchor);
+
+            // Switch to Solid: flyout shrinks and re-anchors cleanly above the bottom taskbar.
+            var heightWithNoticesAndScenes = flyout.Bounds.Height;
+            vm.IsSolidColorMode = true;
+            UiHarness.Pump();
+            Assert.True(flyout.Bounds.Height < heightWithNoticesAndScenes);
+            AssertAnchored(flyout, bottomAnchor);
+
+            // Top taskbar: height changes keep the top edge pinned to workingArea.Y + margin with zero redundant moves.
+            var topArea = new PixelRect(0, 48, 1920, 1032);
+            var topAnchor = new TrayFlyoutAnchor(FullHd, topArea, Scaling: 1.0, Cursor: new PixelPoint(1750, 20), MarginPx: 12);
+            flyout.SetAnchor(topAnchor);
+            flyout.Place();
+            UiHarness.Pump();
+            AssertAnchored(flyout, topAnchor);
+            var topMovesBefore = positionChanges;
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
+            AssertAnchored(flyout, topAnchor);
+            Assert.Equal(topMovesBefore, positionChanges);
+
+            // Left taskbar (high-DPI 1.5x): shrinking back to Solid re-anchors against left + bottom edges with 18px scaled margin.
+            var bounds4k = new PixelRect(0, 0, 3840, 2160);
+            var leftArea = new PixelRect(96, 0, 3744, 2160);
+            var leftAnchor = new TrayFlyoutAnchor(bounds4k, leftArea, Scaling: 1.5, Cursor: new PixelPoint(40, 2000), MarginPx: 18);
+            flyout.SetAnchor(leftAnchor);
+            flyout.Place();
+            UiHarness.Pump();
+            AssertAnchored(flyout, leftAnchor);
+            vm.IsSolidColorMode = true;
+            UiHarness.Pump();
+            AssertAnchored(flyout, leftAnchor);
+
+            // Right taskbar: expanding to Scenes re-anchors against right + bottom edges.
+            var rightArea = new PixelRect(0, 0, 1856, 1080);
+            var rightAnchor = new TrayFlyoutAnchor(FullHd, rightArea, Scaling: 1.0, Cursor: new PixelPoint(1890, 1050), MarginPx: 12);
+            flyout.SetAnchor(rightAnchor);
+            flyout.Place();
+            UiHarness.Pump();
+            AssertAnchored(flyout, rightAnchor);
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
+            AssertAnchored(flyout, rightAnchor);
+
+            // Hidden window guard: changing mode/content while hidden must not move the window.
+            flyout.HideFlyout();
+            UiHarness.Pump();
+            var hiddenPos = flyout.Position;
+            var hiddenMovesBefore = positionChanges;
+            vm.IsScreenSyncMode = true;
+            UiHarness.Pump();
+            Assert.Equal(hiddenPos, flyout.Position);
+            Assert.Equal(hiddenMovesBefore, positionChanges);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+        }
+    }
+
+    private static void AssertAnchored(TrayFlyoutWindow flyout, TrayFlyoutAnchor anchor)
+    {
+        var size = flyout.FrameSize is { Width: > 0, Height: > 0 } frame ? frame : flyout.Bounds.Size;
+        var flyoutPx = TrayFlyoutPlacement.ToPixels(size, anchor.Scaling);
+        var expected = TrayFlyoutPlacement.Compute(anchor.Bounds, anchor.WorkingArea, flyoutPx, anchor.Cursor, anchor.MarginPx);
+        Assert.Equal(expected, flyout.Position);
+        AssertInside(anchor.WorkingArea, flyout.Position, flyoutPx, anchor.MarginPx);
     }
 
     /// <summary>

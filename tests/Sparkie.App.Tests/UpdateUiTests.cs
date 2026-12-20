@@ -371,7 +371,7 @@ public sealed class UpdateUiTests
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
 
     /// <summary>GitHub Releases: the latest release (9.9.9), its Sparkie.exe and the exe's SHA-256.</summary>
-    private sealed class FakeReleaseHandler : HttpMessageHandler
+    internal sealed class FakeReleaseHandler : HttpMessageHandler
     {
         public static readonly byte[] Program = [(byte)'M', (byte)'Z', .. Encoding.ASCII.GetBytes(" Sparkie 9.9.9")];
 
