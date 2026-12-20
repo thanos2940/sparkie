@@ -7,20 +7,22 @@ using Sparkie.Core.Layout;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>One run of consecutive segments laid along an edge or area of the screen.</summary>
-public sealed class RunViewModel : ViewModelBase
+public sealed partial class RunViewModel : ViewModelBase
 {
     private readonly Action _changed;
+    private readonly Action<RunViewModel> _remove;
     private readonly IRunGrouping? _grouping;
 
     public RunViewModel(SegmentRun model, Action changed, Action<RunViewModel> remove, IRunGrouping? grouping = null)
     {
         Model = model;
         _changed = changed;
+        _remove = remove;
         _grouping = grouping;
-        RemoveCommand = new RelayCommand(() => remove(this));
     }
 
-    public IRelayCommand RemoveCommand { get; }
+    [RelayCommand]
+    private void Remove() => _remove(this);
 
     public SegmentRun Model { get; }
 
