@@ -1248,6 +1248,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return vm;
     }
 
+    public DeviceViewModel RestoreDevice(DeviceConfig device, int index)
+    {
+        var configIndex = Math.Clamp(index, 0, Host.Config.Devices.Count);
+        Host.Config.Devices.Insert(configIndex, device);
+        var vm = new DeviceViewModel(device, OnDeviceChanged);
+        var listIndex = Math.Clamp(index, 0, Devices.Count);
+        Devices.Insert(listIndex, vm);
+        ConfigChanged();
+        return vm;
+    }
+
     public async Task RemoveDeviceAsync(DeviceViewModel device)
     {
         if (LayoutPage.OwnsStaticFrame(device))

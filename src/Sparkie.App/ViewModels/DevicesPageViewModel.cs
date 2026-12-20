@@ -26,6 +26,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>How long Identify blinks a light before it stops by itself.</summary>
     internal static readonly TimeSpan IdentifyDuration = TimeSpan.FromSeconds(3);
 
+    /// <summary>How long the undo banner stays visible after removing a light.</summary>
+    internal static readonly TimeSpan UndoWindow = TimeSpan.FromSeconds(10);
+
     /// <summary>Detail tab indexes for <see cref="SelectedDetailTab"/>.</summary>
     public const int OverviewTab = 0;
     public const int ConnectionTab = 1;
@@ -36,6 +39,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private readonly ConcurrentQueue<BleAdvertisement> _pendingBle = new();
     private readonly DispatcherTimer _bleFlushTimer;
     private readonly DispatcherTimer _identifyTimer;
+    private readonly DispatcherTimer _undoTimer;
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly NotifyCollectionChangedEventHandler _devicesChanged;
     private int _bleFlushScheduled;
@@ -58,6 +62,10 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private int[] _selectedDeviceVisualToHardware = [];
     private int _selectedDetailTab;
     private DeviceViewModel? _identifyDevice;
+    private bool _isConfirmingRemove;
+    private DeviceConfig? _removedDevice;
+    private int _removedDeviceIndex;
+    private string _removedDeviceBannerText = string.Empty;
 
     public DevicesPageViewModel(MainViewModel main)
     {
@@ -68,6 +76,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         _bleFlushTimer.Tick += OnBleFlushTick;
         _identifyTimer = new DispatcherTimer { Interval = IdentifyDuration };
         _identifyTimer.Tick += OnIdentifyTick;
+        _undoTimer = new DispatcherTimer { Interval = UndoWindow };
+        _undoTimer.Tick += OnUndoTimerTick;
 
         _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
         {
@@ -160,6 +170,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var previousTab = _selectedDetailTab;
             if (SetProperty(ref _selectedDetailTab, Math.Min(value, ColourTab)))
             {
+                IsConfirmingRemove = false;
                 if (previousTab == ColourTab && _selectedDetailTab != ColourTab)
                 {
                     _ = CloseCalibrationAsync();
@@ -185,6 +196,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedDevice, value))
             {
+                IsConfirmingRemove = false;
                 if (Calibration is not null && Calibration.Device != value)
                 {
                     _ = CloseCalibrationAsync();
@@ -198,6 +210,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
+                OnPropertyChanged(nameof(RemoveConfirmMessage));
                 OnPropertyChanged(nameof(SelectedDeviceVisualColors));
                 OnPropertyChanged(nameof(HasSelectedDeviceVisualColors));
                 OnPropertyChanged(nameof(SelectedTestDescription));
@@ -621,18 +634,109 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         SelectedDetailTab = ConnectionTab;
     }
 
+    /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
+    public bool IsConfirmingRemove
+    {
+        get => _isConfirmingRemove;
+        private set
+        {
+            if (SetProperty(ref _isConfirmingRemove, value))
+            {
+                OnPropertyChanged(nameof(RemoveConfirmMessage));
+            }
+        }
+    }
+
+    public string RemoveConfirmMessage => SelectedDevice is { } device
+        ? $"Remove \"{device.Title}\"? Its layout and colour calibration will be removed."
+        : string.Empty;
+
+    /// <summary>True while a recently removed light can be restored from the top undo banner.</summary>
+    public bool HasRemovedDeviceUndo => _removedDevice is not null;
+
+    public string RemovedDeviceBannerText
+    {
+        get => _removedDeviceBannerText;
+        private set => SetProperty(ref _removedDeviceBannerText, value);
+    }
+
+    internal void SetUndoTimeoutForTesting(TimeSpan timeout) => _undoTimer.Interval = timeout;
+
     [RelayCommand]
-    private async Task RemoveSelectedAsync()
+    private void RequestRemoveSelected()
+    {
+        if (SelectedDevice is null)
+        {
+            return;
+        }
+
+        IsConfirmingRemove = true;
+    }
+
+    [RelayCommand]
+    private void CancelRemoveSelected() => IsConfirmingRemove = false;
+
+    [RelayCommand]
+    private async Task ConfirmRemoveSelectedAsync()
     {
         if (SelectedDevice is not { } device)
         {
             return;
         }
 
+        IsConfirmingRemove = false;
         var index = Devices.IndexOf(device);
+        var snapshot = device.Model.Clone();
+        var title = device.Title;
+
         await _main.RemoveDeviceAsync(device);
+        if (_disposed)
+        {
+            return;
+        }
+
         SelectedDevice = Devices.Count == 0 ? null : Devices[Math.Clamp(index, 0, Devices.Count - 1)];
         RefreshAdded();
+
+        _removedDevice = snapshot;
+        _removedDeviceIndex = index;
+        RemovedDeviceBannerText = $"Removed \"{title}\".";
+        OnPropertyChanged(nameof(HasRemovedDeviceUndo));
+        _undoTimer.Stop();
+        _undoTimer.Start();
+    }
+
+    [RelayCommand]
+    private void UndoRemove()
+    {
+        if (_removedDevice is not { } device)
+        {
+            return;
+        }
+
+        var index = _removedDeviceIndex;
+        ClearRemovedDeviceUndo();
+        var restored = _main.RestoreDevice(device.Clone(), index);
+        SelectedDevice = restored;
+        RefreshAdded();
+    }
+
+    [RelayCommand]
+    private void DismissUndo() => ClearRemovedDeviceUndo();
+
+    private void OnUndoTimerTick(object? sender, EventArgs e) => ClearRemovedDeviceUndo();
+
+    private void ClearRemovedDeviceUndo()
+    {
+        _undoTimer.Stop();
+        var hadUndo = _removedDevice is not null;
+        _removedDevice = null;
+        _removedDeviceIndex = 0;
+        RemovedDeviceBannerText = string.Empty;
+        if (hadUndo)
+        {
+            OnPropertyChanged(nameof(HasRemovedDeviceUndo));
+        }
     }
 
     [RelayCommand]
@@ -813,6 +917,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         _bleFlushTimer.Tick -= OnBleFlushTick;
         _identifyTimer.Stop();
         _identifyTimer.Tick -= OnIdentifyTick;
+        _undoTimer.Stop();
+        _undoTimer.Tick -= OnUndoTimerTick;
+        _removedDevice = null;
         _main.Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         _main.Devices.CollectionChanged -= _devicesChanged;
         _main.VisualColorsChanged -= OnVisualColorsChanged;
