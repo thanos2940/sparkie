@@ -145,13 +145,6 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
             return;
         }
 
-        var model = Device.Model;
-        var before = model.SegmentCount;
-        if (model.Runs.Count == 1 && model.Runs[0].Count == before)
-        {
-            model.Runs[0].Count = count;
-        }
-
         Device.SegmentCount = count;
         await CloseAsync();
     }

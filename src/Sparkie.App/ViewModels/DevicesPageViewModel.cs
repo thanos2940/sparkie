@@ -657,9 +657,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         var before = device.Model.SegmentCount;
         ModelCatalog.ApplyDefaults(device.Model);
-        if (device.Model.SegmentCount != before && device.Model.Runs.Count == 1 && device.Model.Runs[0].Count == before)
+        var after = device.Model.SegmentCount;
+        if (after != before)
         {
-            device.Model.Runs[0].Count = device.Model.SegmentCount;
+            device.Model.SegmentCount = before;
+            device.Model.SetSegmentCount(after);
         }
 
         device.Refresh();

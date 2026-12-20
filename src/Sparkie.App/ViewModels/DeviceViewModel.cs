@@ -5,6 +5,7 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Protocol;
 
 namespace Sparkie.App.ViewModels;
 
@@ -55,7 +56,7 @@ public sealed class DeviceViewModel : ViewModelBase
     public Choice<TransportKind> Transport
     {
         get => Choices.Find(Choices.Transports, Model.Transport);
-        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
+        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
     }
 
     public string Address
@@ -76,13 +77,28 @@ public sealed class DeviceViewModel : ViewModelBase
     public decimal? SegmentCount
     {
         get => Model.SegmentCount;
-        set => Set(Model.SegmentCount, (int)Math.Clamp(value ?? 1, 1, 255), v => Model.SegmentCount = v, [nameof(ChannelSummary), nameof(ListMeta)]);
+        set
+        {
+            var max = SupportsMultipleSegments ? Model.SegmentChannelLimit : GoveeRazer.MaxColors;
+            var next = (int)Math.Clamp(value ?? 1, 1, max);
+            Set(Model.SegmentCount, next, Model.SetSegmentCount, [nameof(ChannelSummary), nameof(ListMeta)]);
+        }
     }
+
+    /// <summary>True when the chosen transport and mode can colour more than one segment.</summary>
+    public bool SupportsMultipleSegments => Model.SegmentChannelLimit > 1;
+
+    /// <summary>
+    /// Upper bound for the Overview segment counter: the active protocol's limit when multi-segment, or
+    /// <see cref="GoveeRazer.MaxColors"/> while disabled in single-colour mode so switching temporarily to
+    /// single-colour does not coerce a saved multi-segment count down to 1.
+    /// </summary>
+    public decimal MaxSegmentCount => SupportsMultipleSegments ? Model.SegmentChannelLimit : GoveeRazer.MaxColors;
 
     public Choice<LanStreamMode> LanMode
     {
         get => Choices.Find(Choices.LanModes, Model.LanMode);
-        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
+        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
     }
 
     public bool RazerGradient
@@ -100,7 +116,7 @@ public sealed class DeviceViewModel : ViewModelBase
     public Choice<BleStreamMode> BleMode
     {
         get => Choices.Find(Choices.BleModes, Model.BleMode);
-        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary), nameof(ListMeta), nameof(ModeLabel)]);
+        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(ListMeta), nameof(ModeLabel)]);
     }
 
     public Choice<BleEncryptionMode> BleEncryption
@@ -363,6 +379,14 @@ public sealed class DeviceViewModel : ViewModelBase
         get
         {
             var count = Model.EffectiveSegmentCount;
+            var limit = Model.SegmentChannelLimit;
+            if (Model.SegmentCount > limit)
+            {
+                return limit == 1
+                    ? "Sends one colour for the whole light (current mode supports 1 segment)."
+                    : $"Sends {count} colours (current mode supports up to {limit} segments).";
+            }
+
             return count == 1 ? "Sends one colour for the whole light." : $"Sends {count} colours, one per segment.";
         }
     }
