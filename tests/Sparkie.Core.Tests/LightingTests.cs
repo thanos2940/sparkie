@@ -493,6 +493,139 @@ public class LightingTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task SyncEngine_AmbientLighting_IgnoresDeviceRelativeBrightness_WhilePreservingOtherAdjustments()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6199");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var darkGrey = new Rgb(64, 64, 64);
+        var capture = new CountingCaptureProvider(darkGrey);
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap => Volatile.Write(ref latestSnapshot, snap);
+
+        DeviceConfig MakeDevice(string id, float relativeBrightness) => new()
+        {
+            Id = id,
+            Name = id,
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            Address = "127.0.0.1",
+            SegmentCount = 4,
+            RazerStartDelayMs = 0,
+            Brightness = 1.0,
+            RedGain = 0.8,
+            GreenGain = 1.0,
+            BlueGain = 0.9,
+            Gamma = 1.2f,
+            RelativeBrightness = relativeBrightness,
+            Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+        };
+
+        var zeroDevice = MakeDevice("zero", 0f);
+        var boostedDevice = MakeDevice("boosted", 0.8f);
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = darkGrey,
+                Brightness = 1.0,
+            },
+            Color = new ColorSettings
+            {
+                Brightness = 1.0,
+                Saturation = 1.0,
+                Gamma = 1.0,
+                BlackThreshold = 0,
+                MinBrightness = 0f,
+                RelativeBrightness = 0f,
+                SmoothingMs = 0,
+            },
+            Devices = [zeroDevice, boostedDevice],
+        };
+
+        // Compute the expected neutral-boost output (preserving RedGain/GreenGain/BlueGain/Gamma).
+        var expectedProcessor = new ColorProcessor();
+        var expectedLinear = new Vector3((float)Srgb.ToLinear(darkGrey.R), (float)Srgb.ToLinear(darkGrey.G), (float)Srgb.ToLinear(darkGrey.B));
+        var expectedOut = new Rgb[1];
+        expectedProcessor.ProcessLinear(
+            [expectedLinear],
+            expectedOut,
+            new ColorSettings { Brightness = 1.0, Saturation = 1.0, Gamma = 1.0, BlackThreshold = 0, MinBrightness = 0f, RelativeBrightness = 0f, SmoothingMs = 0 },
+            zeroDevice.ColorAdjust,
+            0);
+        var expectedSolid = expectedOut[0];
+        Assert.True(expectedSolid.R < expectedSolid.G, "Expected RedGain=0.8 to remain applied.");
+
+        engine.Start(config);
+
+        async Task<(DeviceSnapshot Zero, DeviceSnapshot Boosted)> WaitForPairAsync(Func<DeviceSnapshot, DeviceSnapshot, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                if (snap is not null)
+                {
+                    var z = snap.Devices.FirstOrDefault(d => d.DeviceId == "zero");
+                    var b = snap.Devices.FirstOrDefault(d => d.DeviceId == "boosted");
+                    if (z is { Colors.Count: 4 } && b is { Colors.Count: 4 } && predicate(z, b))
+                    {
+                        return (z, b);
+                    }
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for matching device snapshots.");
+        }
+
+        // 1. Ambient SolidColor ignores per-device RelativeBrightness while keeping other device adjustments.
+        var (solidZero, solidBoosted) = await WaitForPairAsync((z, b) =>
+            z.Colors.All(c => c == expectedSolid) && b.Colors.SequenceEqual(z.Colors));
+        Assert.All(solidZero.Colors, c => Assert.Equal(expectedSolid, c));
+        Assert.Equal(solidZero.Colors, solidBoosted.Colors);
+        Assert.Equal(0, capture.CreateCount);
+
+        // 2. Ambient Scene playback also ignores per-device RelativeBrightness.
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "ocean";
+        engine.UpdateConfig(config);
+
+        var (sceneZero, sceneBoosted) = await WaitForPairAsync((z, b) =>
+            z.Colors.Any(c => c.DistanceTo(expectedSolid) > 10) && b.Colors.SequenceEqual(z.Colors));
+        Assert.Equal(sceneZero.Colors, sceneBoosted.Colors);
+        Assert.Equal(0, capture.CreateCount);
+
+        // 3. Live ScreenSync still applies per-device RelativeBrightness.
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        engine.UpdateConfig(config);
+
+        var (syncZero, syncBoosted) = await WaitForPairAsync((z, b) =>
+            capture.CreateCount > 0 &&
+            z.Colors.All(c => c == expectedSolid) &&
+            b.Colors.All(c => c.R > z.Colors[0].R + 20 && c.G > z.Colors[0].G + 20 && c.B > z.Colors[0].B + 20));
+        Assert.True(syncBoosted.Colors[0].R > syncZero.Colors[0].R + 20);
+
+        await engine.StopAsync();
+    }
+
     private static void AssertValidLinear(Vector3 v, string sceneId)
     {
         Assert.True(float.IsFinite(v.X) && v.X is >= 0f and <= 1f, $"{sceneId} R out of range: {v.X}");

@@ -433,6 +433,79 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Guided_calibration_suppresses_device_relative_brightness_in_steps_1_and_2_and_restores_in_step_3()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        config.Devices[0].RelativeBrightness = 0f;
+        config.Color.RelativeBrightness = 0f;
+        config.Color.BlackThreshold = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        ui.ShowPage(AppPage.Lights);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var cal = page.Calibration!;
+        Assert.Equal(0, cal.StepIndex);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        var step1Baseline = ui.Light.RazerFrames.Last()[0];
+
+        // Step 1 (White Balance): non-zero per-device RelativeBrightness must not alter output or reset the saved value.
+        var beforeCount = ui.Light.RazerFrames.Count;
+        bars.RelativeBrightnessPercent = 80;
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.Equal(step1Baseline, ui.Light.RazerFrames.Last()[0]);
+        Assert.Equal(80, bars.RelativeBrightnessPercent);
+
+        // Step 2 (Mid-Grey & Gamma): non-zero per-device RelativeBrightness must be suppressed.
+        beforeCount = ui.Light.RazerFrames.Count;
+        await cal.GoToStepAsync(1);
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        var step2WithDeviceBoost = ui.Light.RazerFrames.Last()[0];
+
+        beforeCount = ui.Light.RazerFrames.Count;
+        bars.RelativeBrightnessPercent = 0;
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        var step2Baseline = ui.Light.RazerFrames.Last()[0];
+        Assert.Equal(step2Baseline, step2WithDeviceBoost);
+
+        // Step 3 (Dark Scene & Black Level): per-device RelativeBrightness is re-enabled and lifts the dark patch.
+        beforeCount = ui.Light.RazerFrames.Count;
+        await cal.GoToStepAsync(2);
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        var step3Baseline = ui.Light.RazerFrames.Last()[0];
+
+        beforeCount = ui.Light.RazerFrames.Count;
+        bars.RelativeBrightnessPercent = 80;
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        var step3Boosted = ui.Light.RazerFrames.Last()[0];
+        Assert.True(step3Boosted.R > step3Baseline.R, $"Expected Step 3 to lift R from {step3Baseline.R}, got {step3Boosted.R}");
+        Assert.True(step3Boosted.G > step3Baseline.G, $"Expected Step 3 to lift G from {step3Baseline.G}, got {step3Boosted.G}");
+        Assert.True(step3Boosted.B > step3Baseline.B, $"Expected Step 3 to lift B from {step3Baseline.B}, got {step3Boosted.B}");
+
+        // Stepping back from Step 3 to Step 2 immediately suppresses the boost again without resetting the saved slider value.
+        beforeCount = ui.Light.RazerFrames.Count;
+        await cal.GoToStepAsync(1);
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.Equal(step2Baseline, ui.Light.RazerFrames.Last()[0]);
+        Assert.Equal(80, bars.RelativeBrightnessPercent);
+        Assert.Equal(0.8f, bars.Model.RelativeBrightness, 3);
+
+        await page.CloseCalibrationAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static Rect WindowRect(Window window, Visual visual) =>
         new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
 }

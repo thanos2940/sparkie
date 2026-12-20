@@ -793,7 +793,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _lightingColor.Brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
-            _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
+            _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust with { RelativeBrightness = 0f }, dt, ShouldSpatialDither(device, channels));
 
             MapAndSubmit(config, channels);
         }
