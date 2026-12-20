@@ -169,14 +169,7 @@ public static class ConfigStore
             : ColorSettings.DefaultBlendDeadband;
 
         config.Lighting ??= new LightingSettings();
-        if (!Enum.IsDefined(config.Lighting.Mode))
-        {
-            config.Lighting.Mode = LightingMode.ScreenSync;
-        }
-
-        config.Lighting.Brightness = FiniteOr(config.Lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
-        config.Lighting.SceneSpeed = FiniteOr(config.Lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
-        config.Lighting.SceneId = LightingScenes.Find(config.Lighting.SceneId).Id;
+        NormalizeLighting(config.Lighting);
 
         config.Devices ??= [];
         config.Devices.RemoveAll(d => d is null);
@@ -243,11 +236,28 @@ public static class ConfigStore
             device.ColorTemperatureK = Math.Clamp(device.ColorTemperatureK, 2000, 10000);
             device.Gamma = float.IsFinite(device.Gamma) ? Math.Clamp(device.Gamma, 0.5f, 3.0f) : 1.0f;
             device.RelativeBrightness = float.IsFinite(device.RelativeBrightness) ? Math.Clamp(device.RelativeBrightness, 0f, 1f) : 0f;
+            if (device.LightingOverride is { } lightingOverride)
+            {
+                NormalizeLighting(lightingOverride);
+            }
+
             if (string.IsNullOrWhiteSpace(device.Id))
             {
                 device.Id = Guid.NewGuid().ToString("N");
             }
         }
+    }
+
+    private static void NormalizeLighting(LightingSettings lighting)
+    {
+        if (!Enum.IsDefined(lighting.Mode))
+        {
+            lighting.Mode = LightingMode.ScreenSync;
+        }
+
+        lighting.Brightness = FiniteOr(lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+        lighting.SceneSpeed = FiniteOr(lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
+        lighting.SceneId = LightingScenes.Find(lighting.SceneId).Id;
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>

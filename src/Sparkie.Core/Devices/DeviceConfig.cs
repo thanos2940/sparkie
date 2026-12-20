@@ -1,5 +1,6 @@
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Devices;
 
@@ -126,6 +127,11 @@ public sealed class DeviceConfig
     /// </summary>
     public CustomSegmentLayout? CustomLayout { get; set; }
 
+    /// <summary>
+    /// Optional per-light lighting mode override (null: follows the global <see cref="Config.AppConfig.Lighting"/>).
+    /// </summary>
+    public LightingSettings? LightingOverride { get; set; }
+
     public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma, RelativeBrightness);
 
     public DeviceConfig Clone()
@@ -136,6 +142,7 @@ public sealed class DeviceConfig
         copy.Calibration = Calibration?.Clone() ?? new SegmentCalibration();
         copy.SegmentRegions = SegmentRegions?.Select(r => r.Clone()).ToList() ?? [];
         copy.CustomLayout = CustomLayout?.Clone();
+        copy.LightingOverride = LightingOverride?.Clone();
         return copy;
     }
 

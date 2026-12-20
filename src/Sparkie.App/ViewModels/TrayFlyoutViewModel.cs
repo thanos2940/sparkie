@@ -40,9 +40,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Raised before the flyout hands off to the app, so the window can hide itself first.</summary>
     public event Action? CloseRequested;
 
+    public bool IsMixedMode => Main.IsMixedMode;
+
     public bool IsScreenSyncMode
     {
-        get => Main.Host.Config.Lighting.Mode == LightingMode.ScreenSync;
+        get => !Main.IsMixedMode && Main.Host.Config.Lighting.Mode == LightingMode.ScreenSync;
         set
         {
             if (value)
@@ -54,7 +56,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public bool IsSolidColorMode
     {
-        get => Main.Host.Config.Lighting.Mode == LightingMode.SolidColor;
+        get => !Main.IsMixedMode && Main.Host.Config.Lighting.Mode == LightingMode.SolidColor;
         set
         {
             if (value)
@@ -66,7 +68,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public bool IsSceneMode
     {
-        get => Main.Host.Config.Lighting.Mode == LightingMode.Scene;
+        get => !Main.IsMixedMode && Main.Host.Config.Lighting.Mode == LightingMode.Scene;
         set
         {
             if (value)
@@ -76,22 +78,24 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Lights on/off" in ambient modes.</summary>
+    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Lights on/off" in ambient or mixed modes.</summary>
     public string PowerButtonText => IsScreenSyncMode
         ? (Main.IsSyncing ? "Sync on" : "Sync off")
         : (Main.IsSyncing ? "Lights on" : "Lights off");
 
-    public string PowerButtonToolTip => IsScreenSyncMode
-        ? "Turn screen sync on or off. When it is off your lights go back to normal."
-        : "Turn ambient lighting on or off. When it is off your lights go back to normal.";
+    public string PowerButtonToolTip => IsMixedMode
+        ? "Turn mixed lighting on or off. When it is off your lights go back to normal."
+        : IsScreenSyncMode
+            ? "Turn screen sync on or off. When it is off your lights go back to normal."
+            : "Turn ambient lighting on or off. When it is off your lights go back to normal.";
 
-    /// <summary>Mode-aware brightness: edits ColorSettings.Brightness in ScreenSync and LightingSettings.Brightness in ambient modes.</summary>
+    /// <summary>Mode-aware brightness: edits ColorSettings.Brightness in ScreenSync/Mixed and LightingSettings.Brightness in ambient-only modes.</summary>
     public double BrightnessPercent
     {
-        get => IsScreenSyncMode ? Main.SettingsPage.BrightnessPercent : Main.AmbientPage.BrightnessPercent;
+        get => (IsScreenSyncMode || IsMixedMode) ? Main.SettingsPage.BrightnessPercent : Main.AmbientPage.BrightnessPercent;
         set
         {
-            if (IsScreenSyncMode)
+            if (IsScreenSyncMode || IsMixedMode)
             {
                 Main.SettingsPage.BrightnessPercent = value;
             }
@@ -102,7 +106,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string BrightnessToolTip => IsScreenSyncMode
+    public string BrightnessToolTip => (IsScreenSyncMode || IsMixedMode)
         ? "How bright the synced colours are"
         : "How bright the ambient lighting is";
 
@@ -142,7 +146,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void SetLightingMode(LightingMode mode)
     {
-        if (Main.Host.Config.Lighting.Mode == mode)
+        var cleared = Main.ClearAllLightingOverrides(notify: false);
+        if (!cleared && Main.Host.Config.Lighting.Mode == mode)
         {
             return;
         }
@@ -160,7 +165,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsSyncing) or nameof(MainViewModel.LightingMode))
+        if (e.PropertyName is nameof(MainViewModel.IsSyncing)
+            or nameof(MainViewModel.LightingMode)
+            or nameof(MainViewModel.IsMixedMode)
+            or nameof(MainViewModel.IsScreenSyncActive)
+            or nameof(MainViewModel.IsAmbientActive))
         {
             NotifyModeState();
         }
@@ -168,7 +177,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent) && IsScreenSyncMode)
+        if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent) && (IsScreenSyncMode || IsMixedMode))
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }
@@ -176,7 +185,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent) && !IsScreenSyncMode)
+        if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent) && !IsScreenSyncMode && !IsMixedMode)
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }
@@ -184,6 +193,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void NotifyModeState()
     {
+        OnPropertyChanged(nameof(IsMixedMode));
         OnPropertyChanged(nameof(IsScreenSyncMode));
         OnPropertyChanged(nameof(IsSolidColorMode));
         OnPropertyChanged(nameof(IsSceneMode));
