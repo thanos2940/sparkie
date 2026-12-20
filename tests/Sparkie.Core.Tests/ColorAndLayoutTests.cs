@@ -373,11 +373,180 @@ public class LayoutTests
         Assert.Equal(0.05, z0.X, 6);
         Assert.Equal(0.05, z0.Y, 6);
         Assert.Equal(0.28125, z0.W, 6);
-        Assert.Equal(0.15, z0.H, 6);
+        Assert.Equal(0.2, z0.H, 6);
 
         var z1 = run.ZoneAt(1, overlap: 0.25, edgeInset: 0.05);
         Assert.Equal(0.21875, z1.X, 6);
         Assert.Equal(0.3375, z1.W, 6);
+    }
+
+    [Fact]
+    public void ZoneAt_WhenEdgeInsetMeetsOrExceedsDepth_ShiftsAllFourEdgesInward()
+    {
+        const double depth = 0.08;
+        const double inset = 0.10;
+
+        var left = new SegmentRun { Count = 1, Edge = EdgePreset.Left, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, left.X, 6);
+        Assert.Equal(0.08, left.W, 6);
+        Assert.Equal(0.10, left.Y, 6);
+        Assert.Equal(0.80, left.H, 6);
+
+        var right = new SegmentRun { Count = 1, Edge = EdgePreset.Right, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.82, right.X, 6);
+        Assert.Equal(0.08, right.W, 6);
+        Assert.Equal(0.90, right.Right, 6);
+        Assert.Equal(0.10, right.Y, 6);
+        Assert.Equal(0.80, right.H, 6);
+
+        var top = new SegmentRun { Count = 1, Edge = EdgePreset.Top, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, top.X, 6);
+        Assert.Equal(0.80, top.W, 6);
+        Assert.Equal(0.10, top.Y, 6);
+        Assert.Equal(0.08, top.H, 6);
+
+        var bottom = new SegmentRun { Count = 1, Edge = EdgePreset.Bottom, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, bottom.X, 6);
+        Assert.Equal(0.80, bottom.W, 6);
+        Assert.Equal(0.82, bottom.Y, 6);
+        Assert.Equal(0.08, bottom.H, 6);
+        Assert.Equal(0.90, bottom.Bottom, 6);
+    }
+
+    [Fact]
+    public void Perimeter_WithMaxEdgeInset_PreservesDefaultDepthInsideContentArea()
+    {
+        const double inset = 0.10;
+        var runs = LayoutBuilder.Perimeter(left: 2, top: 2, right: 2, bottom: 2, StartCorner.BottomLeft, clockwise: true);
+        var zones = LayoutBuilder.BuildZones(8, runs, overlap: 0, edgeInset: inset);
+
+        // Left side: segments 0..1
+        for (var i = 0; i < 2; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.10, z.X, 6);
+            Assert.Equal(0.15, z.W, 6);
+            Assert.True(z.Y >= inset - 1e-9 && z.Bottom <= 1 - inset + 1e-9);
+        }
+
+        // Top side: segments 2..3
+        for (var i = 2; i < 4; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.10, z.Y, 6);
+            Assert.Equal(0.15, z.H, 6);
+            Assert.True(z.X >= inset - 1e-9 && z.Right <= 1 - inset + 1e-9);
+        }
+
+        // Right side: segments 4..5
+        for (var i = 4; i < 6; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.75, z.X, 6);
+            Assert.Equal(0.15, z.W, 6);
+            Assert.Equal(0.90, z.Right, 6);
+            Assert.True(z.Y >= inset - 1e-9 && z.Bottom <= 1 - inset + 1e-9);
+        }
+
+        // Bottom side: segments 6..7
+        for (var i = 6; i < 8; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.75, z.Y, 6);
+            Assert.Equal(0.15, z.H, 6);
+            Assert.Equal(0.90, z.Bottom, 6);
+            Assert.True(z.X >= inset - 1e-9 && z.Right <= 1 - inset + 1e-9);
+        }
+    }
+
+    [Fact]
+    public void ZoneAt_LargeDepthWithEdgeInset_ClampsToInsetContentSpan()
+    {
+        const double inset = 0.10;
+
+        var left = new SegmentRun { Count = 1, Edge = EdgePreset.Left, Depth = 0.90 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, left.X, 6);
+        Assert.Equal(0.80, left.W, 6);
+        Assert.Equal(0.90, left.Right, 6);
+
+        var right = new SegmentRun { Count = 1, Edge = EdgePreset.Right, Depth = 0.90 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, right.X, 6);
+        Assert.Equal(0.80, right.W, 6);
+        Assert.Equal(0.90, right.Right, 6);
+
+        var top = new SegmentRun { Count = 1, Edge = EdgePreset.Top, Depth = 0.95 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, top.Y, 6);
+        Assert.Equal(0.80, top.H, 6);
+        Assert.Equal(0.90, top.Bottom, 6);
+
+        var bottom = new SegmentRun { Count = 1, Edge = EdgePreset.Bottom, Depth = 0.95 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, bottom.Y, 6);
+        Assert.Equal(0.80, bottom.H, 6);
+        Assert.Equal(0.90, bottom.Bottom, 6);
+    }
+
+    [Fact]
+    public void ZoneAt_CustomAndCenterRuns_HandleBorderTouchingDegenerateAndInteriorAreas()
+    {
+        const double inset = 0.10;
+
+        // Narrow custom area touching left border shifts inward preserving width.
+        var narrowLeft = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(0, 0.25, 0.05, 0.5),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, narrowLeft.X, 6);
+        Assert.Equal(0.05, narrowLeft.W, 6);
+        Assert.Equal(0.25, narrowLeft.Y, 6);
+        Assert.Equal(0.50, narrowLeft.H, 6);
+
+        // Narrow custom area touching bottom-right corner shifts both axes inward.
+        var narrowCorner = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(0.94, 0.95, 0.06, 0.05),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.84, narrowCorner.X, 6);
+        Assert.Equal(0.06, narrowCorner.W, 6);
+        Assert.Equal(0.85, narrowCorner.Y, 6);
+        Assert.Equal(0.05, narrowCorner.H, 6);
+
+        // Degenerate zero-width custom area touching right border stays inside [inset, 1 - inset] with 0.001 span.
+        var degenerateRight = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(1, 0.3, 0, 0.4),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.899, degenerateRight.X, 6);
+        Assert.Equal(0.001, degenerateRight.W, 6);
+        Assert.Equal(0.90, degenerateRight.Right, 6);
+        Assert.Equal(0.3, degenerateRight.Y, 6);
+        Assert.Equal(0.4, degenerateRight.H, 6);
+
+        // Interior Center and Custom runs remain unchanged.
+        var center = new SegmentRun { Count = 1, Edge = EdgePreset.Center }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), center);
+
+        var interior = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(0.2, 0.3, 0.4, 0.3),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.2, interior.X, 6);
+        Assert.Equal(0.3, interior.Y, 6);
+        Assert.Equal(0.4, interior.W, 6);
+        Assert.Equal(0.3, interior.H, 6);
+
+        var fullScreen = new SegmentRun { Count = 1, Edge = EdgePreset.FullScreen }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, fullScreen.X, 6);
+        Assert.Equal(0.10, fullScreen.Y, 6);
+        Assert.Equal(0.80, fullScreen.W, 6);
+        Assert.Equal(0.80, fullScreen.H, 6);
     }
 }
 
