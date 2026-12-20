@@ -54,6 +54,10 @@ public sealed class FakeGoveeLanDevice : IDisposable
 
     public ConcurrentQueue<Rgb[]> RazerFrames { get; } = new();
 
+    public ConcurrentQueue<long> RazerEnableTimestamps { get; } = new();
+
+    public ConcurrentQueue<long> RazerFrameTimestamps { get; } = new();
+
     public ConcurrentQueue<byte[]> PtRealFrames { get; } = new();
 
     /// <summary>Gradient flag of the latest razer frame.</summary>
@@ -200,7 +204,16 @@ public sealed class FakeGoveeLanDevice : IDisposable
         if (pt[3] == 0xB1)
         {
             RazerArmed = pt[4] == 1;
-            Interlocked.Increment(ref RazerArmed ? ref RazerEnables : ref RazerDisables);
+            if (RazerArmed)
+            {
+                RazerEnableTimestamps.Enqueue(Stopwatch.GetTimestamp());
+                Interlocked.Increment(ref RazerEnables);
+            }
+            else
+            {
+                Interlocked.Increment(ref RazerDisables);
+            }
+
             return;
         }
 
@@ -220,6 +233,7 @@ public sealed class FakeGoveeLanDevice : IDisposable
             }
 
             LastGradient = pt[4] != 0;
+            RazerFrameTimestamps.Enqueue(Stopwatch.GetTimestamp());
             RazerFrames.Enqueue(colors);
         }
     }
