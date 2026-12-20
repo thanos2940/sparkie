@@ -1085,22 +1085,50 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
+    /// <summary>True while Guided Calibration is active for <paramref name="device"/>.</summary>
+    public bool IsCalibrationOwned(DeviceViewModel device) => LightsPage.Calibration?.Device == device;
+
     /// <summary>
     /// Drives a single light with a calibrated solid reference colour during Guided Calibration.
     /// Applies global <see cref="ColorSettings"/> and the light's <see cref="DeviceConfig.ColorAdjust"/> live.
     /// </summary>
-    public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor)
+    public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor, CancellationToken ct = default)
     {
+        if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+        {
+            return;
+        }
+
         await LayoutPage.CancelSegmentCalibrationAsync();
+        if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+        {
+            return;
+        }
+
         if (IsSyncing)
         {
             await StopSyncAsync();
         }
 
-        await _testGate.WaitAsync();
+        if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+        {
+            return;
+        }
+
+        await _testGate.WaitAsync(CancellationToken.None);
         try
         {
+            if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+            {
+                return;
+            }
+
             await StopTestCoreAsync();
+            if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+            {
+                return;
+            }
+
             _calibrationDevice = device;
             _calibrationReferenceColor = referenceColor;
 
@@ -1117,6 +1145,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 if (_calibrationOutput is null || _calibrationKey != key)
                 {
                     await DisposeCalibrationOutputAsync();
+                    if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+                    {
+                        _calibrationDevice = null;
+                        _calibrationReferenceColor = null;
+                        return;
+                    }
+
                     var output = Host.Factory.Create(device.Model.Clone());
                     output.Start();
                     _calibrationOutput = output;
@@ -1393,6 +1428,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             Host.Log.Warn(Source, "Error stopping calibration output", ex);
         }
     }
+
+    internal ILightOutput? CalibrationOutputForTesting => _calibrationOutput;
 
     internal void SetCalibrationOutputForTesting(ILightOutput? output) => _calibrationOutput = output;
 

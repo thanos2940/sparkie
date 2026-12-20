@@ -433,6 +433,172 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Guided_calibration_startup_cancelled_while_stop_sync_pending_leaves_no_stranded_output()
+    {
+        var actions = new (string Name, Func<UiHarness, DevicesPageViewModel, DeviceViewModel, Task> Interrupt)[]
+        {
+            ("close", async (_, page, _) => await page.CloseCalibrationAsync()),
+            ("switch-tab", (_, page, _) =>
+            {
+                page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+                return Task.CompletedTask;
+            }),
+            ("switch-light", (ui, page, _) =>
+            {
+                page.SelectedDevice = ui.Main.Devices[1];
+                return Task.CompletedTask;
+            }),
+            ("remove-light", async (ui, _, device) => await ui.Main.RemoveDeviceAsync(device)),
+        };
+
+        foreach (var (name, interrupt) in actions)
+        {
+            var config = UiTests.DemoConfig();
+            config.Devices[0].RazerStartDelayMs = 0;
+            await using var ui = UiHarness.Create(config);
+            var page = ui.Main.LightsPage;
+            var device = ui.Main.Devices[0];
+            page.SelectedDevice = device;
+            page.SelectedDetailTab = DevicesPageViewModel.ColourTab;
+            ui.ShowPage(AppPage.Lights);
+
+            await ui.Main.StartSyncAsync();
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout), $"[{name}] Sync never produced frames.");
+
+            var startTask = page.StartCalibrationCommand.ExecuteAsync(null);
+            Assert.False(startTask.IsCompleted, $"[{name}] Expected StopSyncAsync to be pending during calibration startup.");
+            Assert.NotNull(page.Calibration);
+
+            await interrupt(ui, page, device);
+            await startTask.WaitAsync(Timeout);
+            UiHarness.Pump();
+
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => page.Calibration is null && ui.Main.CalibrationOutputForTesting is null, Timeout),
+                $"[{name}] Stranded calibration output remained active after interruption.");
+            Assert.False(page.IsCalibrating, $"[{name}] Calibration UI should be closed.");
+            Assert.Null(ui.Main.CalibrationOutputForTesting);
+            Assert.Empty(ui.BindingErrors);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Rapid_swatch_clicks_and_post_disposal_clicks_never_strand_calibration_output()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = ui.Main.Devices[0];
+        ui.ShowPage(AppPage.Lights);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        await cal.GoToStepAsync(3); // Step 4 has multiple primary swatches.
+        Assert.True(cal.Swatches.Count > 1);
+
+        // Rapidly click across all swatches, then immediately close calibration.
+        for (var i = 0; i < 3; i++)
+        {
+            foreach (var swatch in cal.Swatches)
+            {
+                swatch.SelectCommand.Execute(null);
+            }
+        }
+
+        await page.CloseCalibrationAsync();
+        UiHarness.Pump();
+
+        Assert.Null(page.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.CalibrationOutputForTesting is null, Timeout));
+
+        // Clicking swatches or calling StartAsync/GoToStepAsync after disposal must be ignored safely.
+        var framesAfterClose = ui.Light.RazerFrames.Count;
+        cal.Swatches[0].SelectCommand.Execute(null);
+        await cal.StartAsync();
+        await cal.GoToStepAsync(0);
+        UiHarness.Pump();
+
+        Assert.Null(ui.Main.CalibrationOutputForTesting);
+        Assert.Equal(framesAfterClose, ui.Light.RazerFrames.Count);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Switching_from_overview_to_colour_tab_closes_segment_finder_and_stops_test_output()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = ui.Main.Devices[0];
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        ui.ShowPage(AppPage.Lights);
+
+        await page.FindSegmentCountCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.NotNull(page.SegmentFinder);
+        Assert.NotNull(ui.Host.Tests.Output);
+
+        page.SelectedDetailTab = DevicesPageViewModel.ColourTab;
+        UiHarness.Pump();
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => page.SegmentFinder is null && ui.Host.Tests.Output is null, Timeout),
+            "Leaving OverviewTab should close SegmentFinder and stop its hardware test output.");
+        Assert.False(page.IsFindingSegments);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Starting_calibration_while_segment_finder_is_open_closes_segment_finder_first()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = ui.Main.Devices[0];
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        ui.ShowPage(AppPage.Lights);
+
+        await page.FindSegmentCountCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.NotNull(page.SegmentFinder);
+        Assert.NotNull(ui.Host.Tests.Output);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Null(page.SegmentFinder);
+        Assert.False(page.IsFindingSegments);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.Equal(DevicesPageViewModel.ColourTab, page.SelectedDetailTab);
+        Assert.NotNull(page.Calibration);
+        Assert.NotNull(ui.Main.CalibrationOutputForTesting);
+
+        await page.CloseCalibrationAsync();
+        Assert.Null(ui.Main.CalibrationOutputForTesting);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Colour_tab_calibration_banner_explains_that_calibration_pauses_live_sync()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = ui.Main.Devices[0];
+        page.SelectedDetailTab = DevicesPageViewModel.ColourTab;
+        ui.ShowPage(AppPage.Lights);
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Guided colour calibration", texts);
+        Assert.Contains(texts, t => t.Contains("pauses live sync", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static Rect WindowRect(Window window, Visual visual) =>
         new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
 }

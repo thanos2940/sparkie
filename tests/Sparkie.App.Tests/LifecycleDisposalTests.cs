@@ -116,6 +116,38 @@ public sealed class LifecycleDisposalTests
     }
 
     [AvaloniaFact]
+    public async Task DevicesPageViewModel_DisposesCalibration_OnCloseAndDispose_WithoutObjectDisposedException()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Lights);
+        var lightsPage = ui.Main.LightsPage;
+        lightsPage.SelectedDevice = ui.Main.Devices[0];
+
+        await lightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var firstSession = Assert.IsType<GuidedCalibrationViewModel>(lightsPage.Calibration);
+        await lightsPage.CloseCalibrationAsync();
+        UiHarness.Pump();
+
+        Assert.Null(lightsPage.Calibration);
+        firstSession.Abort();
+        firstSession.Dispose();
+        firstSession.Dispose();
+
+        await lightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var secondSession = Assert.IsType<GuidedCalibrationViewModel>(lightsPage.Calibration);
+        lightsPage.Dispose();
+        lightsPage.Dispose();
+        secondSession.Abort();
+        secondSession.Dispose();
+    }
+
+    [AvaloniaFact]
     public async Task LayoutPageViewModel_DisposesSegmentCalibrationAndSelectionLight_OnCancelCloseAndDispose()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
