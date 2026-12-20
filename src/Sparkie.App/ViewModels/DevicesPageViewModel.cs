@@ -40,30 +40,17 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private readonly NotifyCollectionChangedEventHandler _devicesChanged;
     private int _bleFlushScheduled;
     private bool _disposed;
-    private DeviceViewModel? _selectedDevice;
-    private GuidedCalibrationViewModel? _calibration;
-    private SegmentCountFinderViewModel? _segmentFinder;
-    private bool _isDiscovering;
-    private bool _showDiscovery;
-    private bool _showAllBluetooth;
-    private string _discoveryStatus = string.Empty;
-    private string? _bluetoothProblem;
     private CancellationTokenSource? _discovery;
     private string _apiKey = string.Empty;
-    private string _namesStatus = string.Empty;
-    private bool _isNamesError;
-    private bool _showNameImport;
-    private bool _isFetchingNames;
-    private DevicePhysicalLayout? _selectedDeviceLayout;
-    private int[] _selectedDeviceVisualToHardware = [];
     private int _selectedDetailTab;
     private DeviceViewModel? _identifyDevice;
 
     public DevicesPageViewModel(MainViewModel main)
     {
         _main = main;
-        _selectedDevice = main.Devices.FirstOrDefault();
-        Editor = _selectedDevice is null ? null : new DeviceEditorViewModel(this, _selectedDevice);
+        SelectedDeviceVisualToHardware = [];
+        DiscoveryStatus = string.Empty;
+        NamesStatus = string.Empty;
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
         _bleFlushTimer.Tick += OnBleFlushTick;
         _identifyTimer = new DispatcherTimer { Interval = IdentifyDuration };
@@ -88,6 +75,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         main.Devices.CollectionChanged += _devicesChanged;
         main.VisualColorsChanged += OnVisualColorsChanged;
         main.PropertyChanged += OnMainPropertyChanged;
+        SelectedDevice = main.Devices.FirstOrDefault();
         RefreshSelectedGeometry();
     }
 
@@ -178,46 +166,37 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool IsColourTab => SelectedDetailTab == ColourTab;
 
-    public DeviceViewModel? SelectedDevice
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(HasSelection),
+        nameof(SelectedDeviceVisualColors),
+        nameof(HasSelectedDeviceVisualColors),
+        nameof(SelectedTestDescription),
+        nameof(CanFindSegments))]
+    public partial DeviceViewModel? SelectedDevice { get; set; }
+
+    partial void OnSelectedDeviceChanged(DeviceViewModel? value)
     {
-        get => _selectedDevice;
-        set
+        if (Calibration is not null && Calibration.Device != value)
         {
-            if (SetProperty(ref _selectedDevice, value))
-            {
-                if (Calibration is not null && Calibration.Device != value)
-                {
-                    _ = CloseCalibrationAsync();
-                }
-
-                if (SegmentFinder is not null && SegmentFinder.Device != value)
-                {
-                    _ = CloseSegmentFinderAsync();
-                }
-
-                Editor = value is null ? null : new DeviceEditorViewModel(this, value);
-                OnPropertyChanged(nameof(Editor));
-                OnPropertyChanged(nameof(HasSelection));
-                OnPropertyChanged(nameof(SelectedDeviceVisualColors));
-                OnPropertyChanged(nameof(HasSelectedDeviceVisualColors));
-                OnPropertyChanged(nameof(SelectedTestDescription));
-                OnPropertyChanged(nameof(CanFindSegments));
-                RefreshSelectedGeometry();
-            }
+            _ = CloseCalibrationAsync();
         }
+
+        if (SegmentFinder is not null && SegmentFinder.Device != value)
+        {
+            _ = CloseSegmentFinderAsync();
+        }
+
+        Editor = value is null ? null : new DeviceEditorViewModel(this, value);
+        OnPropertyChanged(nameof(Editor));
+        RefreshSelectedGeometry();
     }
 
-    public DevicePhysicalLayout? SelectedDeviceLayout
-    {
-        get => _selectedDeviceLayout;
-        private set => SetProperty(ref _selectedDeviceLayout, value);
-    }
+    [ObservableProperty]
+    public partial DevicePhysicalLayout? SelectedDeviceLayout { get; private set; }
 
-    public int[] SelectedDeviceVisualToHardware
-    {
-        get => _selectedDeviceVisualToHardware;
-        private set => SetProperty(ref _selectedDeviceVisualToHardware, value);
-    }
+    [ObservableProperty]
+    public partial int[] SelectedDeviceVisualToHardware { get; private set; }
 
     public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
 
@@ -229,33 +208,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public DeviceEditorViewModel? Editor { get; private set; }
 
     /// <summary>Active guided colour calibration session for the selected light, or null when closed.</summary>
-    public GuidedCalibrationViewModel? Calibration
-    {
-        get => _calibration;
-        private set
-        {
-            if (SetProperty(ref _calibration, value))
-            {
-                OnPropertyChanged(nameof(IsCalibrating));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCalibrating))]
+    public partial GuidedCalibrationViewModel? Calibration { get; private set; }
 
     public bool IsCalibrating => Calibration is not null;
 
     /// <summary>The "find the number of segments" questions for the selected light, or null when closed.</summary>
-    public SegmentCountFinderViewModel? SegmentFinder
-    {
-        get => _segmentFinder;
-        private set
-        {
-            if (SetProperty(ref _segmentFinder, value))
-            {
-                OnPropertyChanged(nameof(IsFindingSegments));
-                OnPropertyChanged(nameof(CanFindSegments));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFindingSegments), nameof(CanFindSegments))]
+    public partial SegmentCountFinderViewModel? SegmentFinder { get; private set; }
 
     public bool IsFindingSegments => SegmentFinder is not null;
 
@@ -309,61 +271,27 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         finder.Dispose();
     }
 
-    public bool IsDiscovering
-    {
-        get => _isDiscovering;
-        private set
-        {
-            if (SetProperty(ref _isDiscovering, value))
-            {
-                OnPropertyChanged(nameof(DiscoveryTitle));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DiscoveryTitle))]
+    public partial bool IsDiscovering { get; private set; }
 
     public string DiscoveryTitle => IsDiscovering ? "Looking for nearby lights…" : "Nearby lights";
 
-    public bool ShowDiscovery
-    {
-        get => _showDiscovery;
-        set
-        {
-            if (SetProperty(ref _showDiscovery, value))
-            {
-                OnPropertyChanged(nameof(ShowGoveeNamesButton));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGoveeNamesButton))]
+    public partial bool ShowDiscovery { get; set; }
 
-    public bool ShowAllBluetooth
-    {
-        get => _showAllBluetooth;
-        set
-        {
-            if (SetProperty(ref _showAllBluetooth, value))
-            {
-                RebuildDiscovered();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool ShowAllBluetooth { get; set; }
 
-    public string DiscoveryStatus
-    {
-        get => _discoveryStatus;
-        private set => SetProperty(ref _discoveryStatus, value);
-    }
+    partial void OnShowAllBluetoothChanged(bool value) => RebuildDiscovered();
 
-    public string? BluetoothProblem
-    {
-        get => _bluetoothProblem;
-        private set
-        {
-            if (SetProperty(ref _bluetoothProblem, value))
-            {
-                OnPropertyChanged(nameof(HasBluetoothProblem));
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial string DiscoveryStatus { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBluetoothProblem))]
+    public partial string? BluetoothProblem { get; private set; }
 
     public bool HasBluetoothProblem => !string.IsNullOrEmpty(BluetoothProblem);
 
@@ -378,56 +306,21 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _apiKey, value ?? string.Empty);
     }
 
-    public bool ShowNameImport
-    {
-        get => _showNameImport;
-        set
-        {
-            if (SetProperty(ref _showNameImport, value))
-            {
-                OnPropertyChanged(nameof(NamesButtonText));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NamesButtonText))]
+    public partial bool ShowNameImport { get; set; }
 
-    public bool IsFetchingNames
-    {
-        get => _isFetchingNames;
-        private set
-        {
-            if (SetProperty(ref _isFetchingNames, value))
-            {
-                OnPropertyChanged(nameof(HasNamesBanner));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNamesBanner))]
+    public partial bool IsFetchingNames { get; private set; }
 
-    public string NamesStatus
-    {
-        get => _namesStatus;
-        private set
-        {
-            if (SetProperty(ref _namesStatus, value))
-            {
-                OnPropertyChanged(nameof(HasNamesStatus));
-                OnPropertyChanged(nameof(HasNamesError));
-                OnPropertyChanged(nameof(HasNamesBanner));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNamesStatus), nameof(HasNamesError), nameof(HasNamesBanner))]
+    public partial string NamesStatus { get; private set; }
 
-    public bool IsNamesError
-    {
-        get => _isNamesError;
-        private set
-        {
-            if (SetProperty(ref _isNamesError, value))
-            {
-                OnPropertyChanged(nameof(HasNamesError));
-                OnPropertyChanged(nameof(HasNamesBanner));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNamesError), nameof(HasNamesBanner))]
+    public partial bool IsNamesError { get; private set; }
 
     public bool HasNamesStatus => NamesStatus.Length > 0;
 
@@ -1083,7 +976,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 }
 
 /// <summary>Pairs the selected light with the page's commands for the editor panel.</summary>
-public sealed class DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
+public sealed partial class DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
 {
     public DevicesPageViewModel Page { get; } = page;
 
