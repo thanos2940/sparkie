@@ -139,7 +139,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         LightsPage = new DevicesPageViewModel(this);
         LayoutPage = new LayoutPageViewModel(this);
         SettingsPage = new SettingsPageViewModel(this);
-        LogPage = new LogPageViewModel(host.Log, Path.GetDirectoryName(host.LogPath ?? host.ConfigPath));
+        LogPage = new LogPageViewModel(
+            host.Log,
+            Path.GetDirectoryName(host.LogPath ?? host.ConfigPath),
+            CreateLogDiagnostics);
 
         SettingsPage.PropertyChanged += (_, e) =>
         {
@@ -2013,6 +2016,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         Preview.Layers = layers;
+    }
+
+    private LogDiagnosticSnapshot CreateLogDiagnostics()
+    {
+        var version = typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        var os = System.Runtime.InteropServices.RuntimeInformation.OSDescription;
+        var providerName = Host.Platform.Capture.GetType().Name;
+        var captureDetail = IsSyncing && !string.IsNullOrWhiteSpace(_latest?.CaptureDescription)
+            ? $"{providerName} ({_latest.CaptureDescription})"
+            : $"{providerName} ({Host.Config.Capture.Backend})";
+        return new LogDiagnosticSnapshot(version, os, captureDetail, Devices.Count);
     }
 }
 
