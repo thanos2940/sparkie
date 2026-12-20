@@ -46,6 +46,13 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 {
     private readonly MainViewModel _main;
     private readonly Func<Task> _onDone;
+    private readonly double _initialBrightness;
+    private readonly float _initialRelativeBrightness;
+    private readonly double _initialRedGain;
+    private readonly double _initialGreenGain;
+    private readonly double _initialBlueGain;
+    private readonly int _initialColorTemperatureK;
+    private readonly float _initialGamma;
     private readonly double _initialBlackThreshold;
     private readonly double _initialMinBrightnessPercent;
     private readonly double _initialSaturationPercent;
@@ -59,6 +66,13 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         _main = main;
         Device = device;
         _onDone = onDone;
+        _initialBrightness = device.Model.Brightness;
+        _initialRelativeBrightness = device.Model.RelativeBrightness;
+        _initialRedGain = device.Model.RedGain;
+        _initialGreenGain = device.Model.GreenGain;
+        _initialBlueGain = device.Model.BlueGain;
+        _initialColorTemperatureK = device.Model.ColorTemperatureK;
+        _initialGamma = device.Model.Gamma;
         _initialBlackThreshold = Settings.BlackThreshold;
         _initialMinBrightnessPercent = Settings.MinBrightnessPercent;
         _initialSaturationPercent = Settings.SaturationPercent;
@@ -91,6 +105,8 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
                 OnPropertyChanged(nameof(ShowRgbGainControls));
                 OnPropertyChanged(nameof(ShowBlackLevelControls));
                 OnPropertyChanged(nameof(ShowSaturationControl));
+                OnPropertyChanged(nameof(ShowPrimaryLightSliders));
+                OnPropertyChanged(nameof(ShowGlobalControlsSection));
                 OnPropertyChanged(nameof(ShowMoreWarmthControl));
                 OnPropertyChanged(nameof(ShowMoreBrightnessControl));
                 OnPropertyChanged(nameof(ShowMoreRelativeBrightnessControl));
@@ -123,6 +139,11 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     public bool ShowSaturationControl =>
         string.Equals(CurrentStep.Id, "primaries-saturation", StringComparison.Ordinal)
         || string.Equals(CurrentStep.Id, "skin-tones-warm", StringComparison.Ordinal);
+
+    public bool ShowPrimaryLightSliders =>
+        ShowWarmthControl || ShowGammaControl || ShowBrightnessControl || ShowRgbGainControls;
+
+    public bool ShowGlobalControlsSection => ShowBlackLevelControls || ShowSaturationControl;
 
     public bool ShowMoreWarmthControl => !ShowWarmthControl;
 
@@ -195,6 +216,21 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     [RelayCommand]
     public Task DoneAsync() => _onDone();
+
+    [RelayCommand]
+    public Task CancelAsync()
+    {
+        Device.RestoreColorCalibration(
+            _initialBrightness,
+            _initialRelativeBrightness,
+            _initialRedGain,
+            _initialGreenGain,
+            _initialBlueGain,
+            _initialColorTemperatureK,
+            _initialGamma);
+        RestoreGlobalSettings();
+        return _onDone();
+    }
 
     public Task GoToStepAsync(int index)
     {

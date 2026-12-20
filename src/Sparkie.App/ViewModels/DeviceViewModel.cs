@@ -200,6 +200,26 @@ public sealed class DeviceViewModel : ViewModelBase
         _changed(this);
     }
 
+    public void RestoreColorCalibration(
+        double brightness,
+        float relativeBrightness,
+        double redGain,
+        double greenGain,
+        double blueGain,
+        int colorTemperatureK,
+        float gamma)
+    {
+        Model.Brightness = brightness;
+        Model.RelativeBrightness = relativeBrightness;
+        Model.RedGain = redGain;
+        Model.GreenGain = greenGain;
+        Model.BlueGain = blueGain;
+        Model.ColorTemperatureK = colorTemperatureK;
+        Model.Gamma = gamma;
+        Refresh();
+        _changed(this);
+    }
+
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<TransportKind>> TransportChoices => Choices.Transports;
 
