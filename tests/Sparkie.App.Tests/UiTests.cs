@@ -586,10 +586,11 @@ public sealed class UiTests
         Assert.Equal(1.0f, normalized.Color.RelativeBrightness, 3);
         Assert.Equal(0.0f, normalized.Devices[0].RelativeBrightness, 3);
 
-        // Reset commands restore defaults to 0.
+        // Global colour reset is scoped to advanced tuning and leaves Live sync Relative brightness intact;
+        // per-light calibration reset still restores the device's Relative brightness to 0.
         settings.ResetColorCommand.Execute(null);
-        Assert.Equal(0, settings.RelativeBrightnessPercent);
-        Assert.Equal(0.0f, ui.Host.Config.Color.RelativeBrightness, 3);
+        Assert.Equal(40, settings.RelativeBrightnessPercent);
+        Assert.Equal(0.40f, ui.Host.Config.Color.RelativeBrightness, 3);
 
         device.ResetColorCalibration();
         Assert.Equal(0, device.RelativeBrightnessPercent);
@@ -665,7 +666,7 @@ public sealed class UiTests
         settings.ResetColorCommand.Execute(null);
         Assert.Equal(new ColorSettings().Gamma, settings.Gamma);
         Assert.Equal(new ColorSettings().BlackThreshold, settings.BlackThreshold);
-        Assert.Equal(new ColorSettings().Saturation, settings.Saturation);
+        Assert.Equal(1.8, settings.Saturation);
 
         // Expanding Advanced colour tuning shows all 9 non-duplicated controls in plain language without DSP jargon.
         settings.ShowAdvancedColour = true;
@@ -822,6 +823,166 @@ public sealed class UiTests
     }
 
     [AvaloniaFact]
+    public async Task Scoped_colour_reset_undo_deep_link_blend_gating_and_live_screen_recovery_work_end_to_end()
+    {
+        var config = DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        await using var ui = UiHarness.Create(config);
+        var settings = ui.Main.SettingsPage;
+
+        // 1. Live sync "More colour settings" tooltip omits warmth/scenes and deep-links with Advanced colour tuning expanded.
+        ui.ShowPage(AppPage.Sync);
+        Assert.False(settings.ShowAdvancedColour);
+
+        var moreColourButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "More colour settings"));
+        var moreColourTip = ToolTip.GetTip(moreColourButton)?.ToString() ?? string.Empty;
+        Assert.DoesNotContain("warmth", moreColourTip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("scenes", moreColourTip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("gamma", moreColourTip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("black level", moreColourTip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("smoothing", moreColourTip, StringComparison.OrdinalIgnoreCase);
+
+        moreColourButton.Command!.Execute(moreColourButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Settings, ui.Main.CurrentPage);
+        Assert.True(settings.ShowAdvancedColour);
+
+        // 2. Scoped reset button sits inside Advanced colour tuning with clear tooltip, resets only the 9 advanced fields, and supports Undo.
+        var resetButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => Equals(b.Content, "Reset advanced defaults"));
+        var resetTip = ToolTip.GetTip(resetButton)?.ToString() ?? string.Empty;
+        Assert.Contains("Live sync", resetTip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Reset"));
+
+        // Set non-default Live sync fields.
+        settings.BrightnessPercent = 70;
+        settings.Saturation = 1.65;
+        settings.RelativeBrightnessPercent = 45;
+        settings.ReactionSpeed = 25;
+        settings.SyncMode = SyncMode.All;
+        settings.IsBlendTransition = true;
+        settings.IgnoreSmallChanges = 60;
+        var expectedReactionSpeed = settings.ReactionSpeed;
+        var expectedSmoothingMs = ui.Host.Config.Color.SmoothingMs;
+        var expectedDeadband = ui.Host.Config.Color.BlendDeadband;
+
+        // Set non-default advanced tuning fields.
+        settings.Gamma = 2.0;
+        settings.BlackThreshold = 38;
+        settings.MinBrightnessPercent = 15;
+        settings.FastChangeThreshold = 60;
+        settings.ChromaWeightPercent = 80;
+        settings.SpatialBlendPercent = 65;
+        settings.EdgeInsetPercent = 7;
+        settings.AdaptiveSmoothing = false;
+        settings.EyeComfortDamping = false;
+        UiHarness.Pump();
+
+        Assert.False(settings.CanUndoColorReset);
+
+        resetButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        var defaults = new ColorSettings();
+        Assert.Equal(defaults.Gamma, settings.Gamma);
+        Assert.Equal(defaults.BlackThreshold, settings.BlackThreshold);
+        Assert.Equal(Math.Round(defaults.MinBrightness * 100), settings.MinBrightnessPercent);
+        Assert.Equal(defaults.FastChangeThreshold, settings.FastChangeThreshold);
+        Assert.Equal(Math.Round(defaults.ChromaWeight * 100), settings.ChromaWeightPercent);
+        Assert.Equal(Math.Round(defaults.SpatialBlend * 100), settings.SpatialBlendPercent);
+        Assert.Equal(Math.Round(defaults.EdgeInset * 100), settings.EdgeInsetPercent);
+        Assert.Equal(defaults.AdaptiveSmoothing, settings.AdaptiveSmoothing);
+        Assert.Equal(defaults.EyeComfortDamping, settings.EyeComfortDamping);
+
+        // Live sync fields remain intact.
+        Assert.Equal(70, settings.BrightnessPercent);
+        Assert.Equal(1.65, settings.Saturation);
+        Assert.Equal(45, settings.RelativeBrightnessPercent);
+        Assert.Equal(expectedReactionSpeed, settings.ReactionSpeed);
+        Assert.Equal(expectedSmoothingMs, ui.Host.Config.Color.SmoothingMs);
+        Assert.Equal(SyncMode.All, settings.SyncMode);
+        Assert.True(settings.IsBlendTransition);
+        Assert.Equal(expectedDeadband, ui.Host.Config.Color.BlendDeadband);
+
+        // Inline Undo notice appears and survives non-colour edits.
+        Assert.True(settings.CanUndoColorReset);
+        var undoButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Undo"));
+        ui.Screenshot("settings-advanced-colour-undo");
+
+        settings.TargetFps = 45;
+        UiHarness.Pump();
+        Assert.True(settings.CanUndoColorReset);
+
+        // Clicking Undo restores exact pre-reset ColorSettings and hides the notice.
+        undoButton.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.False(settings.CanUndoColorReset);
+        Assert.Equal(2.0, settings.Gamma);
+        Assert.Equal(38, settings.BlackThreshold);
+        Assert.Equal(15, settings.MinBrightnessPercent);
+        Assert.Equal(60, settings.FastChangeThreshold);
+        Assert.Equal(80, settings.ChromaWeightPercent);
+        Assert.Equal(65, settings.SpatialBlendPercent);
+        Assert.Equal(7, settings.EdgeInsetPercent);
+        Assert.False(settings.AdaptiveSmoothing);
+        Assert.False(settings.EyeComfortDamping);
+
+        // Editing another colour setting after Reset clears the Undo snapshot.
+        resetButton.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.True(settings.CanUndoColorReset);
+        settings.Gamma = 1.55;
+        UiHarness.Pump();
+        Assert.False(settings.CanUndoColorReset);
+
+        // 3. Eye-comfort flash damping disables when Smooth blend is off and enables when on.
+        var eyeComfortToggle = ui.Window.GetVisualDescendants()
+            .OfType<ToggleSwitch>()
+            .Single(t => Equals(t.OnContent, "Eye-comfort flash damping"));
+        Assert.True(settings.IsBlendTransition);
+        Assert.True(eyeComfortToggle.IsEnabled);
+        Assert.Contains(ui.VisibleTexts(), t => t.Contains("Applies when Smooth blend is on.", StringComparison.Ordinal));
+
+        settings.IsBlendTransition = false;
+        UiHarness.Pump();
+        Assert.False(eyeComfortToggle.IsEnabled);
+
+        settings.IsBlendTransition = true;
+        UiHarness.Pump();
+        Assert.True(eyeComfortToggle.IsEnabled);
+
+        // 4. Test pattern warning banner offers one-click "Use live screen" recovery to the previous live backend.
+        var liveBackend = settings.Backends.Any(b => b.Value == CaptureBackendKind.Gdi)
+            ? CaptureBackendKind.Gdi
+            : CaptureBackendKind.Auto;
+        settings.Backend = Choices.Find(settings.Backends, liveBackend);
+        settings.Backend = Choices.Find(settings.Backends, CaptureBackendKind.TestEdges);
+        settings.ShowAdvancedCapture = false;
+        settings.ShowAdvancedColour = false;
+        UiHarness.Pump();
+
+        Assert.True(settings.IsTestPattern);
+        var useLiveButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Use live screen"));
+        ui.Screenshot("settings-test-pattern-banner");
+
+        useLiveButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(settings.IsTestPattern);
+        Assert.Equal(liveBackend, ui.Host.Config.Capture.Backend);
+        Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Use live screen"));
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task Test_pattern_banner_offers_inline_exit_only_when_live_capture_is_supported()
     {
         // Live-capture platform: button is visible when a test pattern is active and returns to Auto in one click.
@@ -838,7 +999,7 @@ public sealed class UiTests
 
             var exitButton = ui.Window.GetVisualDescendants()
                 .OfType<Button>()
-                .Single(b => string.Equals(b.Content?.ToString(), "Return to live capture", StringComparison.Ordinal));
+                .Single(b => string.Equals(b.Content?.ToString(), "Use live screen", StringComparison.Ordinal));
             Assert.True(exitButton.IsEffectivelyVisible);
 
             ui.Screenshot("settings-test-pattern-inline-exit");
@@ -866,7 +1027,7 @@ public sealed class UiTests
 
             var exitButton = ui.Window.GetVisualDescendants()
                 .OfType<Button>()
-                .Single(b => string.Equals(b.Content?.ToString(), "Return to live capture", StringComparison.Ordinal));
+                .Single(b => string.Equals(b.Content?.ToString(), "Use live screen", StringComparison.Ordinal));
             Assert.False(exitButton.IsEffectivelyVisible);
             AssertNoBindingErrors(ui);
         }
@@ -882,6 +1043,28 @@ public sealed class UiTests
 
         public IScreenCapture Create(CaptureSettings settings) =>
             new TestPatternCapture(settings.Backend == CaptureBackendKind.TestEdges ? TestPatternKind.Edges : TestPatternKind.Rainbow);
+    }
+
+    [AvaloniaFact]
+    public async Task Use_live_screen_falls_back_to_automatic_when_started_in_test_pattern_mode()
+    {
+        var config = DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        await using var ui = UiHarness.Create(config);
+        var settings = ui.Main.SettingsPage;
+        ui.ShowPage(AppPage.Settings);
+
+        Assert.True(settings.IsTestPattern);
+        var useLiveButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Use live screen"));
+
+        useLiveButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(settings.IsTestPattern);
+        Assert.Equal(CaptureBackendKind.Auto, ui.Host.Config.Capture.Backend);
+        AssertNoBindingErrors(ui);
     }
 
     internal static AppConfig DemoConfig()

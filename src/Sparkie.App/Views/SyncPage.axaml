@@ -173,7 +173,7 @@
             </Border>
 
             <Button Classes="link" HorizontalAlignment="Left" Command="{Binding Main.OpenAdvancedColourSettingsCommand}"
-                    ToolTip.Tip="Gamma, black level, minimum brightness, smoothing options, black bars and more">
+                    ToolTip.Tip="Gamma, black level, minimum brightness, sampling, and smoothing details">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <TextBlock Text="More colour settings" VerticalAlignment="Center" />
                 <PathIcon Width="14" Height="14" Data="{StaticResource IconArrowRight}" />
