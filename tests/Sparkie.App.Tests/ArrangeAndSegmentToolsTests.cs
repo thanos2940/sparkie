@@ -263,12 +263,12 @@ public sealed class ArrangeAndSegmentToolsTests
         var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
         Assert.Equal((grid.Columns, grid.Rows), (layout.ArrangeGridColumns, layout.ArrangeGridRows));
         Assert.Equal((grid.Columns, grid.Rows), (view.GridColumns, view.GridRows));
-        Assert.Equal($"{grid.Columns} Ã— {grid.Rows}", layout.GridSizeText);
+        Assert.Equal($"{grid.Columns} Ãƒâ€” {grid.Rows}", layout.GridSizeText);
         Assert.True(view.SnapToGrid);
         Assert.False(layout.CanUndo);
         Assert.Null(bars.Model.CustomLayout);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Arrange tools", "Place by lightingâ€¦", "Draw where they runâ€¦", "Number order", "Shape selection", "Merge and name", "Undo", "Redo" })
+        foreach (var expected in new[] { "Arrange tools", "Place by lightingÃ¢â‚¬Â¦", "Draw where they runÃ¢â‚¬Â¦", "Number order", "Shape selection", "Merge and name", "Undo", "Redo" })
         {
             Assert.Contains(expected, texts);
         }
@@ -284,7 +284,7 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.False(layout.HasRangeError);
         layout.SelectRangeCommand.Execute(null);
         Assert.Equal([0, 1, 2, 3, 4, 5], layout.SelectedSegments);
-        Assert.Equal("1â€“6", layout.SegmentRangeText);
+        Assert.Equal("1Ã¢â‚¬â€œ6", layout.SegmentRangeText);
 
         // In number order: a grid cell each, left to right, from where they were.
         var before = Bounds(bars);
@@ -298,7 +298,7 @@ public sealed class ArrangeAndSegmentToolsTests
         }
 
         Assert.Equal(before.Skip(6), row.Skip(6));
-        Assert.StartsWith("Segments 1â€“6 run left to right", layout.ArrangeStatus);
+        Assert.StartsWith("Segments 1Ã¢â‚¬â€œ6 run left to right", layout.ArrangeStatus);
 
         // Ctrl+Z undoes it and Ctrl+Y does it again.
         view.Focus();
@@ -332,7 +332,7 @@ public sealed class ArrangeAndSegmentToolsTests
             Assert.Equal(mirrored[i].Y + dy, repeated[i + 6].Y, 6);
         }
 
-        Assert.StartsWith("Segments 7â€“12 are laid out like 1â€“6 now.", layout.ArrangeStatus);
+        Assert.StartsWith("Segments 7Ã¢â‚¬â€œ12 are laid out like 1Ã¢â‚¬â€œ6 now.", layout.ArrangeStatus);
         layout.RepeatShapeCommand.Execute(null);
         Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
         Assert.Equal(repeated, Bounds(bars));
@@ -569,7 +569,7 @@ public sealed class ArrangeAndSegmentToolsTests
         ui.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
         UiHarness.Pump();
         Assert.Equal([1, 3, 4], layout.SelectedSegments);
-        Assert.Equal("2, 4â€“5", box.Text);
+        Assert.Equal("2, 4Ã¢â‚¬â€œ5", box.Text);
 
         // Screen areas uses the same "Clear" label and tooltip as Arrange mode, and clears the selection.
         Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "None"));
@@ -834,7 +834,7 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.CurrentStep = LayoutStep.ScreenAreas;
         layout.ShowSelectionOnLight = false;
 
-        // The TV backlight's left side is counted bottom to top (segments 1â€“3): spread down the left edge, segment 1
+        // The TV backlight's left side is counted bottom to top (segments 1Ã¢â‚¬â€œ3): spread down the left edge, segment 1
         // (the lowest) takes the lowest slice.
         layout.SelectedSegments = [0, 1, 2];
         layout.ApplyRegionPresetCommand.Execute("LeftEdge");
@@ -1177,7 +1177,7 @@ public sealed class ArrangeAndSegmentToolsTests
         ClickAt(0.8, 0.88);
         Assert.False(layout.IsDrawingPath);
         Assert.True(layout.IsArrangeIdle);
-        Assert.Equal("Segments 26â€“75 run along the line now.", layout.ArrangeStatus);
+        Assert.Equal("Segments 26Ã¢â‚¬â€œ75 run along the line now.", layout.ArrangeStatus);
         Assert.Equal(top, layout.SelectedSegments);
 
         // In number order and evenly spaced along the line (measured with the canvas's width as wide as it looks).
@@ -1216,7 +1216,7 @@ public sealed class ArrangeAndSegmentToolsTests
         ClickAt(0.95, 0.52);
         Press(Key.Enter, PhysicalKey.Enter);
         Assert.False(layout.IsDrawingPath);
-        Assert.Equal("Segments 1â€“100 run along the line now.", layout.ArrangeStatus);
+        Assert.Equal("Segments 1Ã¢â‚¬â€œ100 run along the line now.", layout.ArrangeStatus);
         laid = Bounds(strip);
         Assert.All(laid, b => Assert.Equal(laid[0].Y, b.Y, 9));
         Assert.All(Enumerable.Range(1, 99), i => Assert.True(laid[i].X > laid[i - 1].X, $"Segment {i + 1} is out of order."));
@@ -1244,11 +1244,11 @@ public sealed class ArrangeAndSegmentToolsTests
         var (layout, strip, _) = await ArrangeAsync(ui);
         static int[] Block(int from, int count) => [.. Enumerable.Range(from, count)];
 
-        // â€¹ and â€º pick as many segments again just before or after the picked ones.
+        // Ã¢â‚¬Â¹ and Ã¢â‚¬Âº pick as many segments again just before or after the picked ones.
         layout.SelectedSegments = Block(0, 10);
         layout.PickNextCommand.Execute(null);
         Assert.Equal(Block(10, 10), layout.SelectedSegments);
-        var next = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "â€º"));
+        var next = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Ã¢â‚¬Âº"));
         Click(ui.Window, next, new Point(next.Bounds.Width / 2, next.Bounds.Height / 2));
         Assert.Equal(Block(20, 10), layout.SelectedSegments);
         layout.PickPreviousCommand.Execute(null);
@@ -1266,11 +1266,11 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.PartSize = 10;
         layout.MakePartsCommand.Execute(null);
         Assert.Equal("Made 10 parts of up to 10 segments. Pick one with its button, or double-click any of its tiles.", layout.ArrangeStatus);
-        string[] names = [.. Enumerable.Range(0, 10).Select(p => $"{(p * 10) + 1}â€“{(p * 10) + 10}")];
+        string[] names = [.. Enumerable.Range(0, 10).Select(p => $"{(p * 10) + 1}Ã¢â‚¬â€œ{(p * 10) + 10}")];
         Assert.Equal(names, layout.PartHeaders);
         UiHarness.Pump();
-        Assert.Contains("41â€“50", ui.VisibleTexts());
-        layout.SelectPartCommand.Execute("41â€“50");
+        Assert.Contains("41Ã¢â‚¬â€œ50", ui.VisibleTexts());
+        layout.SelectPartCommand.Execute("41Ã¢â‚¬â€œ50");
         Assert.Equal(Block(40, 10), layout.SelectedSegments);
         ui.Screenshot("layout-arrange-many-parts");
 
@@ -1278,8 +1278,8 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.SelectedSegments = Block(0, 25);
         layout.PartSize = 25;
         layout.MakePartsCommand.Execute(null);
-        Assert.Equal("Segments 1â€“25 are one part now.", layout.ArrangeStatus);
-        Assert.Equal("1â€“25", layout.PartHeaders[0]);
+        Assert.Equal("Segments 1Ã¢â‚¬â€œ25 are one part now.", layout.ArrangeStatus);
+        Assert.Equal("1Ã¢â‚¬â€œ25", layout.PartHeaders[0]);
         layout.UndoCommand.Execute(null);
         Assert.Equal(names, layout.PartHeaders);
         Assert.Equal(100, strip.Model.CustomLayout!.Nodes.Count);
@@ -1307,8 +1307,8 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.TidyToGridCommand.Execute(null);
         UiHarness.Pump();
         var grid = strip.Model.CustomLayout!.Grid;
-        Assert.True(grid.Rows > rows, $"The grid stayed {grid.Columns} Ã— {grid.Rows}.");
-        Assert.Equal($"Every segment sits in a grid cell of its own now. The grid got finer ({grid.Columns} Ã— {grid.Rows}) to keep them in line.", layout.ArrangeStatus);
+        Assert.True(grid.Rows > rows, $"The grid stayed {grid.Columns} Ãƒâ€” {grid.Rows}.");
+        Assert.Equal($"Every segment sits in a grid cell of its own now. The grid got finer ({grid.Columns} Ãƒâ€” {grid.Rows}) to keep them in line.", layout.ArrangeStatus);
         Assert.Equal(grid.Rows, layout.ArrangeGridRows);
         Assert.Equal(grid.Rows, view.GridRows);
 
@@ -1339,7 +1339,7 @@ public sealed class ArrangeAndSegmentToolsTests
         UiHarness.Pump();
 
         Assert.True(layout.ShowStepWorkspace);
-        Assert.Contains("3 Â· Screen areas", ui.VisibleTexts());
+        Assert.Contains("3 Ã‚Â· Screen areas", ui.VisibleTexts());
 
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
@@ -1347,13 +1347,13 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.True(layout.IsArrangeMode);
         Assert.False(layout.ShowStepWorkspace);
         Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
-        Assert.Equal("Opened from Step 3 Â· Screen areas", layout.ArrangeOriginText);
+        Assert.Equal("Opened from Step 3 Ã‚Â· Screen areas", layout.ArrangeOriginText);
         var texts = ui.VisibleTexts().ToList();
         Assert.Contains("Arrange segments", texts);
-        Assert.Contains("Opened from Step 3 Â· Screen areas", texts);
+        Assert.Contains("Opened from Step 3 Ã‚Â· Screen areas", texts);
         Assert.Contains("Arrange tools", texts);
-        Assert.DoesNotContain("2 Â· Orientation", texts);
-        Assert.DoesNotContain("3 Â· Screen areas", texts);
+        Assert.DoesNotContain("2 Ã‚Â· Orientation", texts);
+        Assert.DoesNotContain("3 Ã‚Â· Screen areas", texts);
 
         layout.FinishArrangeCommand.Execute(null);
         UiHarness.Pump();
@@ -1361,14 +1361,14 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.False(layout.IsArrangeMode);
         Assert.True(layout.ShowStepWorkspace);
         Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
-        Assert.Contains("3 Â· Screen areas", ui.VisibleTexts());
+        Assert.Contains("3 Ã‚Â· Screen areas", ui.VisibleTexts());
 
         // Opening from Step 2 returns to Step 2 as well.
         layout.CurrentStep = LayoutStep.Orientation;
         UiHarness.Pump();
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.Equal("Opened from Step 2 Â· Orientation", layout.ArrangeOriginText);
+        Assert.Equal("Opened from Step 2 Ã‚Â· Orientation", layout.ArrangeOriginText);
         layout.FinishArrangeCommand.Execute(null);
         UiHarness.Pump();
         Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
@@ -1453,7 +1453,7 @@ public sealed class ArrangeAndSegmentToolsTests
             UiHarness.Pump();
             var windowRect = new Rect(0, 0, ui.Window.Bounds.Width, ui.Window.Bounds.Height);
             Assert.True(view.Bounds.Height > 150, $"Canvas collapsed in {state}: {view.Bounds.Height}px.");
-            foreach (var label in new[] { "Undo", "Redo", "Done arranging", "âˆ’", "+", "Picked", "Whole light" })
+            foreach (var label in new[] { "Undo", "Redo", "Done arranging", "Ã¢Ë†â€™", "+", "Picked", "Whole light" })
             {
                 var button = ui.Window.GetVisualDescendants().OfType<Button>()
                     .FirstOrDefault(b => b.IsEffectivelyVisible && Equals(b.Content, label));
@@ -1763,7 +1763,7 @@ public sealed class ArrangeAndSegmentToolsTests
             layout.ArrangeInLineCommand.Execute("LeftToRight");
             Assert.NotNull(bars.Model.CustomLayout);
             Assert.Equal(wiring, bars.Model.Calibration.VisualToHardware);
-            Assert.StartsWith("Segments 1–3", layout.ArrangeStatus);
+            Assert.StartsWith("Segments 1â€“3", layout.ArrangeStatus);
 
             layout.ResetArrangementCommand.Execute(null);
             Assert.Null(bars.Model.CustomLayout);
@@ -1809,6 +1809,168 @@ public sealed class ArrangeAndSegmentToolsTests
 
             AssertNoBindingErrors(ui);
         }
+    }
+
+        // The grip on the inward-facing border of the selection moves every selected area together.
+        var unionPx = new Rect(
+            content.X + (union.X * content.Width),
+            content.Y + (union.Y * content.Height),
+            union.W * content.Width,
+            union.H * content.Height);
+        var grip = ScreenPreview.MoveGripCentre(unionPx, content);
+        // A corner handle (anchored on the box corner, clamped inside contentRect) resizes them, scaling each area within the box.
+        var boxPx = new Rect(
+            content.X + (box.X * content.Width),
+            content.Y + (box.Y * content.Height),
+            box.W * content.Width,
+            box.H * content.Height);
+        var bottomRight = ScreenPreview.HandleCentres(boxPx, content)[2];
+    [AvaloniaFact]
+    public async Task Perimeter_preset_matches_inset_and_legacy_configs_and_preview_handles_stay_clamped()
+    {
+        // Legacy full-span saved perimeter config (From = 0, To = 1 on all 4 edges).
+        var legacyDevice = new DeviceConfig
+        {
+            Name = "Legacy Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:11",
+            SegmentCount = 15,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left, From = 0, To = 1, Depth = 0.15, Reverse = true },
+                new SegmentRun { Start = 3, Count = 5, Edge = EdgePreset.Top, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 8, Count = 3, Edge = EdgePreset.Right, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 11, Count = 4, Edge = EdgePreset.Bottom, From = 0, To = 1, Depth = 0.15, Reverse = true },
+            ],
+        };
+
+        // New inset perimeter config with non-default depth.
+        var insetDevice = new DeviceConfig
+        {
+            Name = "Inset Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:12",
+            SegmentCount = 15,
+            Runs = LayoutBuilder.Perimeter(3, 5, 3, 4, StartCorner.BottomLeft, clockwise: true, depth: 0.12),
+        };
+
+        // Custom partial edge runs should still be treated as custom.
+        var customDevice = new DeviceConfig
+        {
+            Name = "Custom Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:13",
+            SegmentCount = 15,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left, From = 0.3, To = 0.7, Depth = 0.15, Reverse = true },
+                new SegmentRun { Start = 3, Count = 5, Edge = EdgePreset.Top, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 8, Count = 3, Edge = EdgePreset.Right, From = 0.3, To = 0.7, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 11, Count = 4, Edge = EdgePreset.Bottom, From = 0, To = 1, Depth = 0.15, Reverse = true },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(new AppConfig
+        {
+            Capture = { Backend = CaptureBackendKind.TestEdges },
+            Devices = [legacyDevice, insetDevice, customDevice],
+        });
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        layout.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        layout.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        layout.SelectedDevice = ui.Main.Devices[2];
+        UiHarness.Pump();
+        Assert.True(layout.IsCustomShape);
+
+        // Select a single edge segment on the inset perimeter in Step 3 and capture a screenshot.
+        layout.SelectedDevice = ui.Main.Devices[1];
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        layout.SelectedSegments = [0];
+        UiHarness.Pump();
+        ui.Screenshot("layout-step3-perimeter-single-segment");
+
+        // Verify geometric invariants of HandleCentres, HitCorner, MoveGripCentre, and HitGrip.
+        var content = new Rect(40, 40, 560, 315);
+        var halfHandle = ScreenPreview.HandleSize * 0.5;
+        var edgeSelections = new[]
+        {
+            new Rect(content.Left, content.Top, 112, 47),                     // top-left
+            new Rect(content.Right - 112, content.Top, 112, 47),              // top-right
+            new Rect(content.Left, content.Bottom - 47, 140, 47),             // bottom-left
+            new Rect(content.Right - 140, content.Bottom - 47, 140, 47),      // bottom-right
+            new Rect(content.Left, content.Top + 47, 84, 73),                 // left edge
+            new Rect(content.Right - 84, content.Top + 47, 84, 73),           // right edge
+            content,                                                           // full screen
+        };
+
+        foreach (var sel in edgeSelections)
+        {
+            var centres = ScreenPreview.HandleCentres(sel, content);
+            Assert.Equal(4, centres.Length);
+            foreach (var c in centres)
+            {
+                Assert.True(c.X - halfHandle >= content.Left, $"Handle {c} extends past left edge of {content}.");
+                Assert.True(c.X + halfHandle <= content.Right, $"Handle {c} extends past right edge of {content}.");
+                Assert.True(c.Y - halfHandle >= content.Top, $"Handle {c} extends past top edge of {content}.");
+                Assert.True(c.Y + halfHandle <= content.Bottom, $"Handle {c} extends past bottom edge of {content}.");
+            }
+
+            // Move grip stays strictly inside contentRect and away from the centered single-segment label.
+            var grip = ScreenPreview.MoveGripCentre(sel, content);
+            Assert.True(grip.X - ScreenPreview.GripRadius >= content.Left);
+            Assert.True(grip.X + ScreenPreview.GripRadius <= content.Right);
+            Assert.True(grip.Y - ScreenPreview.GripRadius >= content.Top);
+            Assert.True(grip.Y + ScreenPreview.GripRadius <= content.Bottom);
+            var distFromCenter = double.Hypot(grip.X - sel.Center.X, grip.Y - sel.Center.Y);
+            Assert.True(distFromCenter > ScreenPreview.GripRadius, $"Grip {grip} covers label center {sel.Center} for {sel}.");
+
+            // >= 22x22 px hit box around the move grip.
+            Assert.True(ScreenPreview.HitGrip(sel, content, grip + new Point(11, 11)));
+            Assert.True(ScreenPreview.HitGrip(sel, content, grip + new Point(-11, -11)));
+            Assert.False(ScreenPreview.HitGrip(sel, content, grip + new Point(12, 0)));
+        }
+
+        // Normal selection: >= 22x22 px hit box around each corner handle.
+        var normal = new Rect(content.Left + 100, content.Top + 80, 120, 90);
+        var normalCentres = ScreenPreview.HandleCentres(normal, content);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(i, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(11, 11)));
+            Assert.Equal(i, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(-11, -11)));
+            Assert.Equal(-1, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(12, 0)));
+        }
+
+        // Tiny selection: effective hit radius shrinks so adjacent corners do not overlap.
+        var tiny = new Rect(content.Left + 100, content.Top + 80, 14, 14);
+        var tinyCentres = ScreenPreview.HandleCentres(tiny, content);
+        Assert.Equal(0, ScreenPreview.HitCorner(tiny, content, tinyCentres[0]));
+        Assert.Equal(1, ScreenPreview.HitCorner(tiny, content, tinyCentres[1]));
+        Assert.Equal(2, ScreenPreview.HitCorner(tiny, content, tinyCentres[2]));
+        Assert.Equal(3, ScreenPreview.HitCorner(tiny, content, tinyCentres[3]));
+        // Midpoint between corner 0 and corner 1 is outside both shrunk hit targets.
+        var midTop = new Point((tinyCentres[0].X + tinyCentres[1].X) * 0.5, tinyCentres[0].Y);
+        Assert.Equal(-1, ScreenPreview.HitCorner(tiny, content, midTop));
+
+        AssertNoBindingErrors(ui);
     }
 
     // ---- Helpers -----------------------------------------------------------------------------------------------

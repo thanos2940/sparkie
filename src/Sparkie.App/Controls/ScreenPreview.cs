@@ -136,14 +136,23 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private const double MinDragPixels = 4.0;
     private const double MinDragNormalized = 0.02;
 
-    /// <summary>Size of a resize handle, drawn just outside each corner of the selection's box.</summary>
-    private const double HandleSize = 8;
+    /// <summary>Size of a resize handle, anchored on each corner of the selection's box and clamped inside the screen.</summary>
+    internal const double HandleSize = 10;
 
-    /// <summary>How far a handle's centre sits outside the selection box's corner (so a drag from the corner still draws).</summary>
-    private const double HandleOffset = 7;
+    /// <summary>Half-size of a resize handle's hit box (22x22 px on normal selections).</summary>
+    internal const double HandleHitRadius = 11;
 
-    /// <summary>Radius of the move grip in the middle of the selection's box.</summary>
-    private const double GripRadius = 8;
+    /// <summary>Padding from <c>contentRect</c> edges so a resize handle and its stroke stay strictly inside the screen.</summary>
+    private const double HandleClampPad = (HandleSize * 0.5) + 1.0;
+
+    /// <summary>Radius of the move grip anchored on the inward-facing border of the selection's box.</summary>
+    internal const double GripRadius = 8;
+
+    /// <summary>Half-size of the move grip's hit area (22x22 px).</summary>
+    internal const double GripHitRadius = 11;
+
+    /// <summary>Padding from <c>contentRect</c> edges so the move grip and its stroke stay strictly inside the screen.</summary>
+    private const double GripClampPad = GripRadius + 1.0;
 
     private static readonly IBrush BezelBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0B, 0x0C, 0x10));
     private static readonly IBrush EmptyScreenBrush = new ImmutableLinearGradientBrush(
@@ -187,6 +196,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private ScreenFrame? _bitmapFrame;
     private long _bitmapUploadCount;
     private readonly List<Rect> _groupBuffer = [];
+    private readonly List<(string Text, Rect Rect)> _labelBuffer = [];
     private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
@@ -511,8 +521,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
         if (ShowSelectionBounds && TrySelectionUnion(content, out var unionN, out var unionPx))
         {
-            var corner = HitCorner(unionPx, pos);
-            if (corner >= 0 || HitGrip(unionPx, pos))
+            var corner = HitCorner(unionPx, content, pos);
+            if (corner >= 0 || HitGrip(unionPx, content, pos))
             {
                 _mode = corner >= 0 ? DragMode.Resize : DragMode.Move;
                 _resizeCorner = corner;
@@ -836,34 +846,95 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return true;
     }
 
-    /// <summary>Centres of the four resize handles (top-left, top-right, bottom-right, bottom-left), just outside the box.</summary>
-    private static Point[] HandleCentres(Rect union)
+    /// <summary>Centres of the four resize handles (top-left, top-right, bottom-right, bottom-left), anchored on the box corners and clamped inside <paramref name="contentRect"/>.</summary>
+    internal static Point[] HandleCentres(Rect union, Rect contentRect)
     {
-        var box = union.Inflate(2);
         return
         [
-            new Point(box.Left - HandleOffset, box.Top - HandleOffset),
-            new Point(box.Right + HandleOffset, box.Top - HandleOffset),
-            new Point(box.Right + HandleOffset, box.Bottom + HandleOffset),
-            new Point(box.Left - HandleOffset, box.Bottom + HandleOffset),
+            ClampInside(new Point(union.Left, union.Top), contentRect, HandleClampPad),
+            ClampInside(new Point(union.Right, union.Top), contentRect, HandleClampPad),
+            ClampInside(new Point(union.Right, union.Bottom), contentRect, HandleClampPad),
+            ClampInside(new Point(union.Left, union.Bottom), contentRect, HandleClampPad),
         ];
     }
 
-    private static int HitCorner(Rect union, Point pos)
+    internal static int HitCorner(Rect union, Rect contentRect, Point pos)
     {
-        var centres = HandleCentres(union);
+        var centres = HandleCentres(union, contentRect);
+        var dx = Math.Abs(centres[1].X - centres[0].X);
+        var dy = Math.Abs(centres[3].Y - centres[0].Y);
+        var rx = dx < HandleHitRadius * 2 ? Math.Max(1.0, (dx * 0.5) - 0.5) : HandleHitRadius;
+        var ry = dy < HandleHitRadius * 2 ? Math.Max(1.0, (dy * 0.5) - 0.5) : HandleHitRadius;
+
+        var best = -1;
+        var bestDistSq = double.MaxValue;
         for (var i = 0; i < centres.Length; i++)
         {
-            if (Math.Abs(pos.X - centres[i].X) <= HandleSize * 0.5 + 1 && Math.Abs(pos.Y - centres[i].Y) <= HandleSize * 0.5 + 1)
+            var offX = Math.Abs(pos.X - centres[i].X);
+            var offY = Math.Abs(pos.Y - centres[i].Y);
+            if (offX <= rx && offY <= ry)
             {
-                return i;
+                var distSq = (offX * offX) + (offY * offY);
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    best = i;
+                }
             }
         }
 
-        return -1;
+        return best;
     }
 
-    private static bool HitGrip(Rect union, Point pos) => Distance(union.Center, pos) <= GripRadius;
+    /// <summary>Centre of the move grip, anchored on the inward-facing border of <paramref name="union"/> and clamped inside <paramref name="contentRect"/>.</summary>
+    internal static Point MoveGripCentre(Rect union, Rect contentRect)
+    {
+        var width = Math.Max(1.0, contentRect.Width);
+        var height = Math.Max(1.0, contentRect.Height);
+        var distTop = Math.Max(0, union.Top - contentRect.Top) / height;
+        var distBottom = Math.Max(0, contentRect.Bottom - union.Bottom) / height;
+        var distLeft = Math.Max(0, union.Left - contentRect.Left) / width;
+        var distRight = Math.Max(0, contentRect.Right - union.Right) / width;
+
+        // Pick the side with the most room toward the screen interior (ties break Top -> Bottom -> Right -> Left).
+        var best = distTop;
+        var anchor = new Point(union.Center.X, union.Top);
+        if (distBottom > best)
+        {
+            best = distBottom;
+            anchor = new Point(union.Center.X, union.Bottom);
+        }
+
+        if (distRight > best)
+        {
+            best = distRight;
+            anchor = new Point(union.Right, union.Center.Y);
+        }
+
+        if (distLeft > best)
+        {
+            anchor = new Point(union.Left, union.Center.Y);
+        }
+
+        return ClampInside(anchor, contentRect, GripClampPad);
+    }
+
+    internal static bool HitGrip(Rect union, Rect contentRect, Point pos)
+    {
+        var grip = MoveGripCentre(union, contentRect);
+        return Math.Abs(pos.X - grip.X) <= GripHitRadius && Math.Abs(pos.Y - grip.Y) <= GripHitRadius;
+    }
+
+    private static Point ClampInside(Point point, Rect bounds, double pad)
+    {
+        var x = bounds.Width <= pad * 2
+            ? bounds.Center.X
+            : Math.Clamp(point.X, bounds.Left + pad, bounds.Right - pad);
+        var y = bounds.Height <= pad * 2
+            ? bounds.Center.Y
+            : Math.Clamp(point.Y, bounds.Top + pad, bounds.Bottom - pad);
+        return new Point(x, y);
+    }
 
     /// <summary>The box with <paramref name="corner"/> dragged to <paramref name="pointer"/> and the opposite corner fixed.</summary>
     private static RectN ResizedRect(RectN from, int corner, Point pointer)
@@ -909,14 +980,14 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         Cursor? cursor = null;
         if (ShowSelectionBounds && TrySelectionUnion(content, out _, out var unionPx))
         {
-            var corner = HitCorner(unionPx, pos);
+            var corner = HitCorner(unionPx, content, pos);
             if (corner >= 0)
             {
                 cursor = corner is 0 or 2
                     ? _resizeNwseCursor ??= new Cursor(StandardCursorType.TopLeftCorner)
                     : _resizeNeswCursor ??= new Cursor(StandardCursorType.TopRightCorner);
             }
-            else if (HitGrip(unionPx, pos))
+            else if (HitGrip(unionPx, content, pos))
             {
                 cursor = _moveCursor ??= new Cursor(StandardCursorType.SizeAll);
             }
@@ -1161,7 +1232,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         if (AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
             TrySelectionUnion(contentRect, out _, out var handlesFor))
         {
-            DrawSelectionHandles(context, handlesFor);
+            DrawSelectionHandles(context, handlesFor, contentRect);
         }
     }
 
@@ -1186,16 +1257,16 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         context.DrawRectangle(SelectionBoundsPen, Map(_editTo, content).Inflate(2), 3);
     }
 
-    /// <summary>The move grip in the middle of the selection's box and a resize handle outside each corner.</summary>
-    private static void DrawSelectionHandles(DrawingContext context, Rect union)
+    /// <summary>The move grip on the inward-facing border of the selection's box and a resize handle clamped to each corner.</summary>
+    private static void DrawSelectionHandles(DrawingContext context, Rect union, Rect contentRect)
     {
-        foreach (var centre in HandleCentres(union))
+        foreach (var centre in HandleCentres(union, contentRect))
         {
             var handle = new Rect(centre.X - (HandleSize * 0.5), centre.Y - (HandleSize * 0.5), HandleSize, HandleSize);
             context.DrawRectangle(HandleBrush, HandlePen, handle, 1.5, 1.5);
         }
 
-        var c = union.Center;
+        var c = MoveGripCentre(union, contentRect);
         context.DrawEllipse(HandleBrush, HandlePen, c, GripRadius, GripRadius);
         const double arm = 4.5;
         context.DrawLine(GripArrowPen, new Point(c.X - arm, c.Y), new Point(c.X + arm, c.Y));
@@ -1832,6 +1903,10 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var zones = layer.Zones;
         var leaders = layer.Leaders;
         var buffer = _groupBuffer;
+        var labelBuffer = _labelBuffer;
+        labelBuffer.Clear();
+
+        // Pass 1: draw all zone fills and outlines before any labels so opaque idle fills never cover earlier labels.
         for (var i = 0; i < zones.Count;)
         {
             // Segments that act as one share a box, a colour and a label ("4–6").
@@ -1854,13 +1929,13 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             {
                 var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
                 var brush = _brushes.Get(alpha, rgb.R, rgb.G, rgb.B);
-                var text = end - i == 1
-                    ? TextLayoutCache.Number(i + 1)
-                    : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
                 var labelRect = DrawGroup(context, buffer, brush, pen);
                 if (labels && labelRect.Width >= 16 && labelRect.Height >= 14)
                 {
-                    DrawLabel(context, text, labelRect);
+                    var text = end - i == 1
+                        ? TextLayoutCache.Number(i + 1)
+                        : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
+                    labelBuffer.Add((text, labelRect));
                 }
             }
 
@@ -1902,6 +1977,15 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 }
             }
         }
+
+        // Pass 2: draw all segment labels on top of every zone fill and outline.
+        for (var i = 0; i < labelBuffer.Count; i++)
+        {
+            var (text, labelRect) = labelBuffer[i];
+            DrawLabel(context, text, labelRect);
+        }
+
+        labelBuffer.Clear();
     }
 
     private static (Rect Union, Rect Largest, bool Tiles) MeasureGroup(List<Rect> rects)
