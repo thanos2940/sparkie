@@ -26,6 +26,22 @@ public static class Srgb
         return srgb <= 0.04045 ? srgb / 12.92 : Math.Pow((srgb + 0.055) / 1.055, 2.4);
     }
 
+    /// <summary>Converts a unit sRGB float value (0..1, or above 1 for >1 gain) to linear light.</summary>
+    public static float ToLinearUnit(float srgb)
+    {
+        if (!(srgb > 0f))
+        {
+            return 0f;
+        }
+
+        if (srgb <= 0.04045f)
+        {
+            return srgb / 12.92f;
+        }
+
+        return srgb == 1f ? 1f : MathF.Pow((srgb + 0.055f) / 1.055f, 2.4f);
+    }
+
     /// <summary>Converts a linear-light value (clamped to 0..1) to a unit sRGB value (0..1).</summary>
     public static double FromLinearUnit(double linear)
     {
@@ -40,6 +56,22 @@ public static class Srgb
         }
 
         return linear <= 0.0031308 ? 12.92 * linear : (1.055 * Math.Pow(linear, 1 / 2.4)) - 0.055;
+    }
+
+    /// <summary>Converts a linear-light float value (clamped to 0..1) to a unit sRGB value (0..1).</summary>
+    public static float FromLinearUnit(float linear)
+    {
+        if (!(linear > 0f))
+        {
+            return 0f;
+        }
+
+        if (linear >= 1f)
+        {
+            return 1f;
+        }
+
+        return linear <= 0.0031308f ? 12.92f * linear : (1.055f * MathF.Pow(linear, 1f / 2.4f)) - 0.055f;
     }
 
     /// <summary>Encodes linear light (clamped to 0..1) as an 8-bit sRGB value.</summary>
