@@ -1069,4 +1069,157 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
+using Avalonia.Automation;
+using Sparkie.Core.Layout;
+using Sparkie.Core.Protocol;
+    [AvaloniaFact]
+    public async Task Editing_segment_count_syncs_default_run_and_preserves_custom_runs()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        // A manually added light starts with 1 segment and a single full-screen run covering it.
+        page.AddManuallyCommand.Execute(null);
+        var manual = page.SelectedDevice!;
+        Assert.Equal(1, manual.Model.SegmentCount);
+        Assert.Equal(1, manual.Model.Runs.Single().Count);
+
+        // Raising and lowering SegmentCount stretches and shrinks the default run so no segments stay dark.
+        manual.SegmentCount = 15;
+        Assert.Equal(15, manual.Model.SegmentCount);
+        Assert.Equal(15, manual.Model.Runs.Single().Count);
+        var raisedZones = LayoutBuilder.ResolveVisualZones(manual.Model);
+        Assert.Equal(15, raisedZones.Length);
+        Assert.All(raisedZones, z => Assert.NotNull(z));
+
+        manual.SegmentCount = 8;
+        Assert.Equal(8, manual.Model.SegmentCount);
+        Assert.Equal(8, manual.Model.Runs.Single().Count);
+        var loweredZones = LayoutBuilder.ResolveVisualZones(manual.Model);
+        Assert.Equal(8, loweredZones.Length);
+        Assert.All(loweredZones, z => Assert.NotNull(z));
+
+        // ApplyModelDefaults uses the same helper to stretch a single full-coverage run.
+        manual.Sku = "H6054";
+        page.ApplyModelDefaultsCommand.Execute(null);
+        Assert.Equal(12, manual.Model.SegmentCount);
+        Assert.Equal(12, manual.Model.Runs.Single().Count);
+        var defaultZones = LayoutBuilder.ResolveVisualZones(manual.Model);
+        Assert.Equal(12, defaultZones.Length);
+        Assert.All(defaultZones, z => Assert.NotNull(z));
+
+        // A custom multi-run layout is preserved untouched when SegmentCount changes.
+        var bars = ui.Main.Devices[0];
+        Assert.Equal(2, bars.Model.Runs.Count);
+        var firstRunCount = bars.Model.Runs[0].Count;
+        var secondRunCount = bars.Model.Runs[1].Count;
+        bars.SegmentCount = 16;
+        Assert.Equal(16, bars.Model.SegmentCount);
+        Assert.Equal(2, bars.Model.Runs.Count);
+        Assert.Equal(firstRunCount, bars.Model.Runs[0].Count);
+        Assert.Equal(secondRunCount, bars.Model.Runs[1].Count);
+
+        // A single partial or offset run is also left untouched.
+        manual.Model.Runs = [new SegmentRun { Start = 2, Count = 10, Edge = EdgePreset.Top }];
+        manual.SegmentCount = 20;
+        Assert.Equal(20, manual.Model.SegmentCount);
+        Assert.Equal(2, manual.Model.Runs.Single().Start);
+        Assert.Equal(10, manual.Model.Runs.Single().Count);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Overview_segment_input_reflects_protocol_limits_and_preserves_count_across_single_colour_toggles()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var segmentInput = ui.Window.GetVisualDescendants().OfType<NumericUpDown>()
+            .Single(n => AutomationProperties.GetName(n) == "Number of segments");
+
+        // LAN Razer: multi-segment up to GoveeRazer.MaxColors (255).
+        Assert.True(bars.SupportsMultipleSegments);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(12, bars.Model.SegmentCount);
+        Assert.Equal("Sends 12 colours, one per segment.", bars.ChannelSummary);
+
+        // Switching to single-colour LAN mode disables the input without coercing Model.SegmentCount to 1.
+        var raised = new List<string?>();
+        bars.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+        bars.IsSingleColourMode = true;
+        UiHarness.Pump();
+
+        Assert.Contains(nameof(DeviceViewModel.SupportsMultipleSegments), raised);
+        Assert.Contains(nameof(DeviceViewModel.MaxSegmentCount), raised);
+        Assert.False(bars.SupportsMultipleSegments);
+        Assert.False(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(12, bars.Model.SegmentCount);
+        Assert.Contains("1 segment", bars.ChannelSummary, StringComparison.Ordinal);
+        ui.Screenshot("lights-overview-single-colour");
+
+        // Switching back to DreamView streaming re-enables editing and keeps the saved 12 segments.
+        bars.IsDreamViewMode = true;
+        UiHarness.Pump();
+        Assert.True(bars.SupportsMultipleSegments);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(12, bars.Model.SegmentCount);
+
+        // LAN PtRealSegments caps at GoveeBle.MaxMaskSegments (32) and clamps edits to that limit.
+        bars.LanMode = Choices.Find(Choices.LanModes, LanStreamMode.PtRealSegments);
+        UiHarness.Pump();
+        Assert.True(bars.SupportsMultipleSegments);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeBle.MaxMaskSegments, segmentInput.Maximum);
+        bars.SegmentCount = 50;
+        Assert.Equal(GoveeBle.MaxMaskSegments, bars.Model.SegmentCount);
+
+        // BLE Segments also caps at 32; a pre-existing higher SegmentCount reports the protocol cap in ChannelSummary.
+        raised.Clear();
+        bars.Transport = Choices.Find(Choices.Transports, TransportKind.Ble);
+        bars.BleMode = Choices.Find(Choices.BleModes, BleStreamMode.Segments);
+        UiHarness.Pump();
+        Assert.Contains(nameof(DeviceViewModel.MaxSegmentCount), raised);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeBle.MaxMaskSegments, segmentInput.Maximum);
+
+        var cappedConfig = new DeviceConfig
+        {
+            Name = "Capped strip",
+            Transport = TransportKind.Ble,
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 132,
+        };
+        var cappedVm = new DeviceViewModel(cappedConfig, _ => { });
+        Assert.Equal(GoveeBle.MaxMaskSegments, cappedVm.MaxSegmentCount);
+        Assert.Contains($"{GoveeBle.MaxMaskSegments} segments", cappedVm.ChannelSummary, StringComparison.Ordinal);
+
+        // Switching BLE to single-colour disables the input and retains the saved count across toggling back.
+        bars.SegmentCount = 15;
+        UiHarness.Pump();
+        bars.BleMode = Choices.Find(Choices.BleModes, BleStreamMode.SingleColor);
+        UiHarness.Pump();
+        Assert.False(bars.SupportsMultipleSegments);
+        Assert.False(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(15, bars.Model.SegmentCount);
+        Assert.Contains("1 segment", bars.ChannelSummary, StringComparison.Ordinal);
+
+        bars.BleMode = Choices.Find(Choices.BleModes, BleStreamMode.Segments);
+        UiHarness.Pump();
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(15, bars.Model.SegmentCount);
+
+        AssertNoBindingErrors(ui);
+    }
+
 }

@@ -278,7 +278,7 @@
                         <Grid ColumnDefinitions="180,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="Number of segments" />
-                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0"
+                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="{Binding Device.MaxSegmentCount}" IsEnabled="{Binding Device.SupportsMultipleSegments}" Increment="1" FormatString="0"
                                            AutomationProperties.Name="Number of segments" />
                           </StackPanel>
                           <TextBlock Grid.Column="1" Classes="caption" Margin="16,0,0,8" VerticalAlignment="Bottom" Text="{Binding Device.ChannelSummary}" />

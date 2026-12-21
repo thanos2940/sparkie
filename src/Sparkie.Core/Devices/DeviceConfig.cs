@@ -167,6 +167,21 @@ public sealed class DeviceConfig
         return copy;
     }
 
+    /// <summary>
+    /// Updates <see cref="SegmentCount"/> (clamped to 1..<see cref="Protocol.GoveeRazer.MaxColors"/>) and keeps a single
+    /// full-coverage run starting at segment 0 sized to match.
+    /// </summary>
+    public void SetSegmentCount(int count)
+    {
+        var previous = SegmentCount;
+        var next = Math.Clamp(count, 1, Protocol.GoveeRazer.MaxColors);
+        SegmentCount = next;
+        if (Runs is [{ Start: 0 } run] && run.Count == previous)
+        {
+            run.Count = next;
+        }
+    }
+
     /// <summary>Number of colour channels actually sent, after protocol limits.</summary>
     public int EffectiveSegmentCount => Transport switch
     {
