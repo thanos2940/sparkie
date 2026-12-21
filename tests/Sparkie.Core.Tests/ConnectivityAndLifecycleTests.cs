@@ -2263,4 +2263,179 @@ public class ConnectivityAndLifecycleTests
         Assert.Null(runner.Output);
         Assert.NotEmpty(createdLinks);
     }
+    [Fact]
+    public async Task DeviceTestRunner_ColdStartAndHotUpdate_MaintainConsistentOrder_ForAnimatedAndStaticRuns()
+    {
+        var outputs = new List<RecordingLightOutput>();
+        await using var runner = new DeviceTestRunner(device =>
+        {
+            var output = new RecordingLightOutput(device);
+            outputs.Add(output);
+            return output;
+        });
+
+        var device = new DeviceConfig
+        {
+            Id = "strip-order",
+            Name = "Strip",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:09",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 3,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        // 1. Animated cold start: populates buffer and calls Submit before Start.
+        await runner.RunAsync(device, TestPattern.Red);
+        var animatedOutput = Assert.Single(outputs);
+        var animatedColdEvents = animatedOutput.SnapshotEvents();
+        Assert.True(animatedColdEvents.Count >= 2);
+        Assert.Equal("Submit", animatedColdEvents[0].Kind);
+        Assert.Equal("Start", animatedColdEvents[1].Kind);
+        Assert.NotNull(animatedColdEvents[0].Frame);
+        Assert.Equal([new Rgb(255, 0, 0), new Rgb(255, 0, 0), new Rgb(255, 0, 0)], animatedColdEvents[0].Frame!);
+
+        // 2. Animated hot update: calls UpdateSettings before Submit without recreating output.
+        animatedOutput.ClearEvents();
+        device.SegmentCount = 4;
+        await runner.RunAsync(device, TestPattern.Blue);
+        Assert.Single(outputs);
+        var animatedHotEvents = animatedOutput.SnapshotEvents();
+        var animatedUpdateIndex = animatedHotEvents.FindIndex(e => e.Kind == "UpdateSettings");
+        var animatedSubmitIndex = animatedHotEvents.FindIndex(e => e.Kind == "Submit" && e.Frame is { Length: 4 });
+        Assert.True(animatedUpdateIndex >= 0, "Expected UpdateSettings on hot update.");
+        Assert.True(animatedSubmitIndex > animatedUpdateIndex, "Expected UpdateSettings before Submit on animated hot update.");
+        Assert.Equal(4, animatedHotEvents[animatedUpdateIndex].SegmentCount);
+        Assert.NotNull(animatedHotEvents[animatedSubmitIndex].Frame);
+        Assert.Equal([new Rgb(0, 0, 255), new Rgb(0, 0, 255), new Rgb(0, 0, 255), new Rgb(0, 0, 255)], animatedHotEvents[animatedSubmitIndex].Frame!);
+        Assert.DoesNotContain(animatedHotEvents, e => e.Kind == "Start");
+
+        await runner.StopAsync();
+
+        // 3. Static frame cold start: populates buffer and calls Submit before Start.
+        device.SegmentCount = 3;
+        Rgb[] staticInitial = [Rgb.White, Rgb.Black, Rgb.Black];
+        await runner.RunStaticFrameAsync(device, staticInitial);
+        Assert.Equal(2, outputs.Count);
+        var staticOutput = outputs[1];
+        var staticColdEvents = staticOutput.SnapshotEvents();
+        Assert.True(staticColdEvents.Count >= 2);
+        Assert.Equal("Submit", staticColdEvents[0].Kind);
+        Assert.Equal("Start", staticColdEvents[1].Kind);
+        Assert.Equal(staticInitial, staticColdEvents[0].Frame);
+
+        // 4. Static frame hot update: calls UpdateSettings before Submit without recreating output.
+        staticOutput.ClearEvents();
+        device.SegmentCount = 4;
+        Rgb[] staticUpdated = [Rgb.Black, Rgb.Black, Rgb.White, Rgb.Black];
+        await runner.RunStaticFrameAsync(device, staticUpdated);
+        Assert.Equal(2, outputs.Count);
+        var staticHotEvents = staticOutput.SnapshotEvents();
+        var staticUpdateIndex = staticHotEvents.FindIndex(e => e.Kind == "UpdateSettings");
+        var staticSubmitIndex = staticHotEvents.FindIndex(e => e.Kind == "Submit" && e.Frame is { Length: 4 });
+        Assert.True(staticUpdateIndex >= 0, "Expected UpdateSettings on static hot update.");
+        Assert.True(staticSubmitIndex > staticUpdateIndex, "Expected UpdateSettings before Submit on static hot update.");
+        Assert.Equal(4, staticHotEvents[staticUpdateIndex].SegmentCount);
+        Assert.Equal(staticUpdated, staticHotEvents[staticSubmitIndex].Frame);
+        Assert.DoesNotContain(staticHotEvents, e => e.Kind == "Start");
+
+        await runner.StopAsync();
+        Assert.Equal(1, animatedOutput.DisposeCount);
+        Assert.Equal(1, staticOutput.DisposeCount);
+    }
+
+
+    private sealed class RecordingLightOutput(DeviceConfig device) : ILightOutput
+    {
+        private readonly object _gate = new();
+        private readonly List<(string Kind, int SegmentCount, Rgb[]? Frame)> _events = [];
+        private int _disposeCount;
+
+        public DeviceConfig Device { get; private set; } = device;
+
+        public OutputState State { get; private set; } = OutputState.Stopped;
+
+        public string Status => State.ToString();
+
+        public double FramesPerSecond => 0;
+
+        public double PacketsPerSecond => 0;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+
+        public event EventHandler? StatusChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public event EventHandler<string>? AddressChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+            lock (_gate)
+            {
+                State = OutputState.Running;
+                _events.Add(("Start", Device.EffectiveSegmentCount, null));
+            }
+        }
+
+        public void Submit(ReadOnlySpan<Rgb> colors)
+        {
+            lock (_gate)
+            {
+                _events.Add(("Submit", Device.EffectiveSegmentCount, colors.ToArray()));
+            }
+        }
+
+        public void UpdateSettings(DeviceConfig updated)
+        {
+            lock (_gate)
+            {
+                Device = updated;
+                _events.Add(("UpdateSettings", updated.EffectiveSegmentCount, null));
+            }
+        }
+
+        public Task StopAsync()
+        {
+            lock (_gate)
+            {
+                State = OutputState.Stopped;
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref _disposeCount);
+            lock (_gate)
+            {
+                State = OutputState.Stopped;
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public List<(string Kind, int SegmentCount, Rgb[]? Frame)> SnapshotEvents()
+        {
+            lock (_gate)
+            {
+                return [.. _events];
+            }
+        }
+
+        public void ClearEvents()
+        {
+            lock (_gate)
+            {
+                _events.Clear();
+            }
+        }
+    }
 }

@@ -954,4 +954,82 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Lighting_activation_entry_points_share_consistent_behavior_from_idle_and_active_modes()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var vm = ui.Main.AmbientPage;
+        var syncStateEvents = 0;
+        ui.Main.SyncStateChanged += () => syncStateEvents++;
+
+        // 1. ToggleLightingCommand starts ScreenSync from idle and stops when active.
+        Assert.False(ui.Main.IsSyncing);
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(1, syncStateEvents);
+
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(2, syncStateEvents);
+
+        // 2. ToggleSyncCommand starts ScreenSync from idle.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(3, syncStateEvents);
+
+        // 3. ToggleAmbientCommand switches in-place from ScreenSync to SolidColor without stopping the engine.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Equal(3, syncStateEvents);
+
+        // 4. ToggleSyncCommand switches in-place from Ambient to ScreenSync without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(3, syncStateEvents);
+
+        // 5. EnsureAmbientRunningAsync (via SelectScene) transitions in-place to Scene mode.
+        vm.SelectScene("aurora");
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Scene, Timeout));
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Equal(3, syncStateEvents);
+
+        // 6. ToggleAmbientCommand stops when ambient is active, and EnsureAmbientRunningAsync restarts from idle.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.Equal(4, syncStateEvents);
+
+        vm.SelectSwatch(vm.ColorSwatches[0].Rgb);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Equal(5, syncStateEvents);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

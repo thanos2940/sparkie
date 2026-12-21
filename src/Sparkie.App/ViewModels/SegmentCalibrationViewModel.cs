@@ -295,27 +295,21 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task CancelAsync()
     {
-        if (_closed)
+        if (!TryAbortAndRestoreSnapshot())
         {
             return;
         }
 
-        _closed = true;
-        if (!_disposed)
-        {
-            await _lifetimeCts.CancelAsync();
-        }
-
-        CancelSweep();
-        RestoreOriginalSnapshot();
         await _onClosed(false);
     }
 
-    internal void AbortAndRestoreSnapshot()
+    internal void AbortAndRestoreSnapshot() => TryAbortAndRestoreSnapshot();
+
+    private bool TryAbortAndRestoreSnapshot()
     {
         if (_closed)
         {
-            return;
+            return false;
         }
 
         _closed = true;
@@ -326,6 +320,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
         CancelSweep();
         RestoreOriginalSnapshot();
+        return true;
     }
 
     public void Dispose()

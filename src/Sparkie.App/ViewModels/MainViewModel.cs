@@ -688,6 +688,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return startIfStopped ? StartSyncAsync() : Task.CompletedTask;
     }
 
+    public Task ActivateLightingModeAsync(LightingMode mode) =>
+        SetLightingModeAsync(mode, startIfStopped: true);
+
     [RelayCommand]
     private Task ToggleSyncAsync()
     {
@@ -696,7 +699,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        return SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+        return ActivateLightingModeAsync(LightingMode.ScreenSync);
     }
 
     /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
