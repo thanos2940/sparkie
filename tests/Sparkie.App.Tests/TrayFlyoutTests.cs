@@ -1022,4 +1022,127 @@ internal static class TrayFlyoutWindowTestExtensions
         window.Background is null
         || (window.Background is Avalonia.Media.ISolidColorBrush brush && brush.Color.A < 255)
         || window.TransparencyLevelHint.Any(l => l == WindowTransparencyLevel.Transparent);
+    [AvaloniaFact]
+    public async Task Non_default_active_scene_is_promoted_into_fourth_tray_pill_with_selected_state()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "cyberpunk";
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+            UiHarness.Pump();
+
+            var nonDefaultIds = new[] { "cyberpunk", "forest", "candlelight", "lavender", "ember", "rainbow" };
+            foreach (var sceneId in nonDefaultIds)
+            {
+                ui.Main.AmbientPage.SelectScene(sceneId);
+                Assert.True(await UiHarness.WaitUntilAsync(
+                    () => ui.Main.IsAmbientActive && string.Equals(ui.Host.Config.Lighting.SceneId, sceneId, StringComparison.OrdinalIgnoreCase),
+                    Timeout));
+                UiHarness.Pump();
+
+                Assert.Equal(4, vm.QuickScenes.Count);
+                Assert.Equal(["aurora", "sunset", "fireplace", sceneId], vm.QuickScenes.Select(s => s.Id).ToArray());
+
+                var pills = view.GetVisualDescendants().OfType<Button>()
+                    .Where(b => b.Classes.Contains("trayPill") && b.IsVisible)
+                    .ToList();
+                Assert.Equal(4, pills.Count);
+
+                var promotedScene = LightingScenes.Find(sceneId);
+                var fourthPill = pills[3];
+                Assert.Contains("selected", fourthPill.Classes);
+                Assert.Contains(promotedScene.Name, UiHarness.VisibleTexts(fourthPill));
+
+                if (sceneId == "cyberpunk")
+                {
+                    ui.Screenshot(window, "tray-flyout-scene-promoted");
+                }
+            }
+
+            // Selecting one of the default four scenes restores the default 4-pill list.
+            ui.Main.AmbientPage.SelectScene("ocean");
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "ocean", Timeout));
+            UiHarness.Pump();
+            Assert.Equal(["aurora", "sunset", "fireplace", "ocean"], vm.QuickScenes.Select(s => s.Id).ToArray());
+            var restoredPills = view.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("trayPill") && b.IsVisible)
+                .ToList();
+            Assert.Contains("selected", restoredPills[3].Classes);
+            Assert.Contains("Ocean", UiHarness.VisibleTexts(restoredPills[3]));
+            Assert.False(ui.Host.Engine.PreviewFrames);
+    [AvaloniaFact]
+    public async Task All_scenes_link_hides_flyout_and_opens_ambient_scenes_tab()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "cyberpunk";
+
+        await using var ui = UiHarness.Create(config);
+        ui.Main.CurrentPage = AppPage.Sync;
+        ui.Main.AmbientPage.IsSolidMode = true;
+        ui.Main.IsWindowVisible = false;
+
+        var events = new List<string>();
+        var vm = new TrayFlyoutViewModel(ui.Main, () => events.Add("open"), () => events.Add("quit"));
+        vm.CloseRequested += () => events.Add("close");
+
+        var view = new TrayFlyoutView { DataContext = vm };
+        var window = new Window { Content = view, Width = 380, Height = 660 };
+        window.Show();
+        UiHarness.Pump();
+        try
+        {
+            var allScenesButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("link") && UiHarness.VisibleTexts(b).Contains("All scenes"));
+            Assert.Same(vm.OpenAllScenesCommand, allScenesButton.Command);
+
+            allScenesButton.Command!.Execute(null);
+            UiHarness.Pump();
+
+            Assert.Equal(["close", "open"], events);
+            Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+            Assert.True(ui.Main.AmbientPage.IsSceneMode);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_light_toggles_use_mode_neutral_tooltips_and_accessible_names()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, _) = ShowFlyout(ui);
+        try
+        {
+            var switches = view.GetVisualDescendants().OfType<ToggleSwitch>().ToList();
+            Assert.Equal(ui.Main.Devices.Count, switches.Count);
+            for (var i = 0; i < switches.Count; i++)
+            {
+                var tip = ToolTip.GetTip(switches[i]) as string;
+                var name = AutomationProperties.GetName(switches[i]);
+                Assert.Equal("Use or skip this light", tip);
+                Assert.Equal($"Use {ui.Main.Devices[i].Title}", name);
+                Assert.DoesNotContain("syncing", tip, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("syncing", name, StringComparison.OrdinalIgnoreCase);
+            }
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
 }

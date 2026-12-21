@@ -9,7 +9,7 @@
   <Panel>
     <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
                   ToolTip.Tip="{Binding #Root.CardToolTip}"
-                  AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}">
+                  AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}">
       <StackPanel Spacing="10">
         <Grid x:Name="HeaderGrid" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
           <Ellipse Width="8" Height="8" VerticalAlignment="Center"

@@ -381,17 +381,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : IsScreenSyncActive ? "Syncing with your screen"
         : "Ambient lighting active";
 
-    /// <summary>The Live sync power button's label: reflects screen sync state only ("Sync on" / "Sync off").</summary>
-    public string PowerButtonText => IsScreenSyncActive ? "Sync on" : "Sync off";
+    /// <summary>The Live sync power button's label: "Sync on" when screen sync is active, "Switch to sync" during ambient lighting, or "Sync off" when idle.</summary>
+    public string PowerButtonText => IsScreenSyncActive ? "Sync on"
+        : IsAmbientActive ? "Switch to sync"
+        : "Sync off";
 
-    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Ambient on", or "Sync off").</summary>
-    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
-        : IsScreenSyncActive ? "Sync on"
-        : "Ambient on";
-
-    public string TrayPowerButtonToolTip => IsAmbientActive
-        ? "Turn ambient lighting off and return your lights to normal."
-        : "Turn screen sync on or off. When it is off your lights go back to normal.";
+    /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting screen sync toggle vs. switching from ambient.</summary>
+    public string PowerButtonToolTip => IsAmbientActive
+        ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
+        : "Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync or ambient lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -2635,9 +2633,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(IsAmbientActive));
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
+        OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(SyncStateText));
-        OnPropertyChanged(nameof(TrayPowerButtonText));
-        OnPropertyChanged(nameof(TrayPowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));

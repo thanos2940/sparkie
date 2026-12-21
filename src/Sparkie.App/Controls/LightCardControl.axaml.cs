@@ -18,7 +18,7 @@ public partial class LightCardControl : UserControl
     public static readonly StyledProperty<string?> CardToolTipProperty =
         AvaloniaProperty.Register<LightCardControl, string?>(
             nameof(CardToolTip),
-            "Click to use or skip this light while syncing");
+            "Click to use or skip this light");
 
     public LightCardControl()
     {
