@@ -30,8 +30,13 @@
             <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
           </Grid>
           <Border Classes="notice" IsVisible="{Binding IsTestPattern}">
-            <TextBlock Classes="caption warning"
-                       Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
+                         Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+              <Button Grid.Column="1" VerticalAlignment="Center" Content="Return to live capture"
+                      IsVisible="{Binding CanExitTestPattern}"
+                      Command="{Binding ExitTestPatternCommand}" />
+            </Grid>
           </Border>
           <Expander Header="Advanced capture and test patterns" HorizontalAlignment="Stretch"
                     IsExpanded="{Binding ShowAdvancedCapture, Mode=TwoWay}">
@@ -143,10 +148,10 @@
               </StackPanel>
 
               <StackPanel Spacing="2">
-                <ToggleSwitch IsChecked="{Binding EyeComfortDamping}"
+                <ToggleSwitch IsEnabled="{Binding IsBlendTransition}" IsChecked="{Binding EyeComfortDamping}"
                               OnContent="Eye-comfort flash damping"
                               OffContent="Eye-comfort flash damping" />
-                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing." />
+                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing. Applies when Smooth blend is on." />
               </StackPanel>
 
               <TextBlock Classes="caption" Text="If Bluetooth lights trail the screen, combine neighbouring segments on the Layout page." />

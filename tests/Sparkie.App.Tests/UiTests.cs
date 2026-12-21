@@ -758,6 +758,132 @@ public sealed class UiTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task More_colour_settings_expands_advanced_colour_and_gates_flash_damping()
+    {
+        var config = DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        await using var ui = UiHarness.Create(config, captureProvider: new LiveCaptureTestProvider());
+        var settings = ui.Main.SettingsPage;
+
+        // Direct navigation to Settings keeps both expanders collapsed.
+        ui.Main.NavigateCommand.Execute(AppPage.Settings);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Settings, ui.Main.CurrentPage);
+        Assert.False(settings.ShowAdvancedCapture);
+        Assert.False(settings.ShowAdvancedColour);
+
+        // Return to Live sync and inspect "More colour settings" tooltip and navigation behavior.
+        ui.ShowPage(AppPage.Sync);
+        var moreColourButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "More colour settings"));
+
+        var tooltip = ToolTip.GetTip(moreColourButton)?.ToString() ?? string.Empty;
+        Assert.DoesNotContain("warmth", tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("scenes", tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("gamma", tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("black level", tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("smoothing", tooltip, StringComparison.OrdinalIgnoreCase);
+
+        moreColourButton.Command!.Execute(moreColourButton.CommandParameter);
+        UiHarness.Pump();
+
+        Assert.Equal(AppPage.Settings, ui.Main.CurrentPage);
+        Assert.True(settings.ShowAdvancedColour);
+        Assert.False(settings.ShowAdvancedCapture);
+
+        // In default Responsive mode, Eye-comfort flash damping is disabled and its caption notes Smooth blend.
+        var flashDampingToggle = ui.Window.GetVisualDescendants()
+            .OfType<ToggleSwitch>()
+            .Single(t => string.Equals(t.OnContent?.ToString(), "Eye-comfort flash damping", StringComparison.Ordinal));
+        Assert.False(settings.IsBlendTransition);
+        Assert.False(flashDampingToggle.IsEnabled);
+        Assert.Contains(
+            ui.VisibleTexts(),
+            t => t.Contains("Applies when Smooth blend is on", StringComparison.Ordinal));
+
+        ui.ScrollToEnd();
+        ui.Screenshot("settings-from-live-sync-responsive");
+
+        // Enabling Smooth blend immediately enables Eye-comfort flash damping.
+        settings.IsBlendTransition = true;
+        UiHarness.Pump();
+        Assert.True(flashDampingToggle.IsEnabled);
+
+        ui.Screenshot("settings-smooth-blend-enabled");
+
+        // Switching back to Responsive mode disables it again.
+        settings.IsBlendTransition = false;
+        UiHarness.Pump();
+        Assert.False(flashDampingToggle.IsEnabled);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Test_pattern_banner_offers_inline_exit_only_when_live_capture_is_supported()
+    {
+        // Live-capture platform: button is visible when a test pattern is active and returns to Auto in one click.
+        var liveConfig = DemoConfig();
+        liveConfig.Capture.Backend = CaptureBackendKind.TestEdges;
+        await using (var ui = UiHarness.Create(liveConfig, captureProvider: new LiveCaptureTestProvider()))
+        {
+            var settings = ui.Main.SettingsPage;
+            ui.ShowPage(AppPage.Settings);
+
+            Assert.False(settings.ShowAdvancedCapture);
+            Assert.True(settings.IsTestPattern);
+            Assert.True(settings.CanExitTestPattern);
+
+            var exitButton = ui.Window.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => string.Equals(b.Content?.ToString(), "Return to live capture", StringComparison.Ordinal));
+            Assert.True(exitButton.IsEffectivelyVisible);
+
+            ui.Screenshot("settings-test-pattern-inline-exit");
+
+            exitButton.Command!.Execute(exitButton.CommandParameter);
+            UiHarness.Pump();
+
+            Assert.Equal(CaptureBackendKind.Auto, settings.Backend.Value);
+            Assert.False(settings.IsTestPattern);
+            Assert.False(settings.CanExitTestPattern);
+            Assert.False(exitButton.IsEffectivelyVisible);
+            AssertNoBindingErrors(ui);
+        }
+
+        // Test-only platform (PortableCaptureProvider): banner is shown, but inline exit button stays hidden.
+        var portableConfig = DemoConfig();
+        portableConfig.Capture.Backend = CaptureBackendKind.TestEdges;
+        await using (var ui = UiHarness.Create(portableConfig))
+        {
+            var settings = ui.Main.SettingsPage;
+            ui.ShowPage(AppPage.Settings);
+
+            Assert.True(settings.IsTestPattern);
+            Assert.False(settings.CanExitTestPattern);
+
+            var exitButton = ui.Window.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => string.Equals(b.Content?.ToString(), "Return to live capture", StringComparison.Ordinal));
+            Assert.False(exitButton.IsEffectivelyVisible);
+            AssertNoBindingErrors(ui);
+        }
+    }
+
+    private sealed class LiveCaptureTestProvider : IScreenCaptureProvider
+    {
+        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } =
+            [CaptureBackendKind.Auto, CaptureBackendKind.DesktopDuplication, CaptureBackendKind.Gdi, CaptureBackendKind.TestRainbow, CaptureBackendKind.TestEdges];
+
+        public IReadOnlyList<MonitorDescriptor> GetMonitors() =>
+            [new MonitorDescriptor("display-1", "Main Display", 1920, 1080, true)];
+
+        public IScreenCapture Create(CaptureSettings settings) =>
+            new TestPatternCapture(settings.Backend == CaptureBackendKind.TestEdges ? TestPatternKind.Edges : TestPatternKind.Rainbow);
+    }
+
     internal static AppConfig DemoConfig()
     {
         var bars = new DeviceConfig

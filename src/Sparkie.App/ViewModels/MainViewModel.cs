@@ -713,6 +713,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     [RelayCommand]
     private void Navigate(AppPage page) => CurrentPage = page;
 
+    /// <summary>Opens Settings with Advanced colour tuning expanded.</summary>
+    [RelayCommand]
+    private void OpenAdvancedColourSettings()
+    {
+        SettingsPage.ShowAdvancedColour = true;
+        CurrentPage = AppPage.Settings;
+    }
+
     /// <summary>Opens a light's settings on the Lights page.</summary>
     [RelayCommand]
     private void OpenLight(DeviceViewModel? device)
