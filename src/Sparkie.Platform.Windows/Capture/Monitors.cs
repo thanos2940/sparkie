@@ -57,7 +57,9 @@ internal static class Monitors
         return index < 0 ? monitor.DeviceName : $"Display {index + 1}";
     }
 
-    public static WindowsMonitor Resolve(string? id)
+    public static WindowsMonitor Resolve(string? id) => ResolveWithLabel(id).Monitor;
+
+    public static (WindowsMonitor Monitor, string Label) ResolveWithLabel(string? id)
     {
         var all = Enumerate();
         if (all.Count == 0)
@@ -65,9 +67,18 @@ internal static class Monitors
             throw new InvalidOperationException("No displays found.");
         }
 
-        return all.FirstOrDefault(m => string.Equals(m.DeviceName, id, StringComparison.OrdinalIgnoreCase))
-            ?? all.FirstOrDefault(m => m.IsPrimary)
-            ?? all[0];
+        var index = all.FindIndex(m => string.Equals(m.DeviceName, id, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+        {
+            index = all.FindIndex(m => m.IsPrimary);
+        }
+
+        if (index < 0)
+        {
+            index = 0;
+        }
+
+        return (all[index], $"Display {index + 1}");
     }
 }
 

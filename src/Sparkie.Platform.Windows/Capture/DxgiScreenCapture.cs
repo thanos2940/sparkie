@@ -37,15 +37,14 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private readonly int _height;
     private readonly bool _hdrOutput;
     private readonly byte[][] _buffers;
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly AsyncDisplayRefresher<float?>? _sdrWhiteRefresher;
     private Format _sourceFormat = Format.Unknown;
     private ID3D11Texture2D? _mipTexture;
     private ID3D11ShaderResourceView? _mipView;
     private ID3D11Texture2D? _staging;
     private bool _linearMips;
     private float _sdrWhite = 1f;
-    private bool _sdrWhiteKnown;
-    private TimeSpan? _sdrWhiteCheckedAt;
+    private bool _sdrWhiteRefreshStarted;
     private string _description;
     private long _sequence;
     private bool _hasFrame;
@@ -93,6 +92,13 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             _width = (int)Math.Max(1, _fullWidth >> (int)_mipLevel);
             _height = (int)Math.Max(1, _fullHeight >> (int)_mipLevel);
             _buffers = [new byte[_width * _height * 4], new byte[_width * _height * 4]];
+            _sdrWhite = _hdrOutput ? ScRgb.DefaultSdrWhite : 1f;
+            _sdrWhiteRefreshStarted = _hdrOutput;
+            _sdrWhiteRefresher = new AsyncDisplayRefresher<float?>(
+                initialValue: null,
+                WhiteLevelRefresh,
+                () => DisplayConfig.TryGetSdrWhiteLevel(_monitor.DeviceName),
+                triggerInitialRefresh: _hdrOutput);
             _description = Describe();
         }
         catch
@@ -287,28 +293,15 @@ internal sealed class DxgiScreenCapture : IScreenCapture
 
     private void RefreshSdrWhite()
     {
-        var now = _clock.Elapsed;
-        if (_sdrWhiteCheckedAt is { } checkedAt && now - checkedAt < WhiteLevelRefresh)
+        if (!_sdrWhiteRefreshStarted)
         {
-            return;
+            _sdrWhiteRefreshStarted = true;
+            _sdrWhiteRefresher?.TriggerRefresh();
         }
 
-        _sdrWhiteCheckedAt = now;
-        var level = DisplayConfig.TryGetSdrWhiteLevel(_monitor.DeviceName);
-        var previous = _sdrWhite;
-        if (level is float white)
+        if (_sdrWhiteRefresher?.GetValue() is float white && Math.Abs(_sdrWhite - white) > 0.001f)
         {
             _sdrWhite = white;
-            _sdrWhiteKnown = true;
-        }
-        else if (!_sdrWhiteKnown)
-        {
-            // HDR on but Windows won't say how bright SDR white is: assume a typical setting.
-            _sdrWhite = _hdrOutput ? ScRgb.DefaultSdrWhite : 1f;
-        }
-
-        if (Math.Abs(previous - _sdrWhite) > 0.001f)
-        {
             _description = Describe();
         }
     }
@@ -326,6 +319,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
 
     private void DisposeResources()
     {
+        _sdrWhiteRefresher?.Dispose();
         _staging?.Dispose();
         _mipView?.Dispose();
         _mipTexture?.Dispose();

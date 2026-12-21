@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
 
@@ -18,14 +17,15 @@ internal sealed class GdiScreenCapture : IScreenCapture
     private readonly int _maxWidth;
     private readonly IntPtr _memoryDc;
     private readonly IntPtr _previous;
+    private readonly AsyncDisplayRefresher<(WindowsMonitor Monitor, string Label)> _monitorRefresher;
     private WindowsMonitor _monitor;
+    private string _monitorLabel;
     private string _description;
     private int _width;
     private int _height;
     private IntPtr _bitmap;
     private IntPtr _bits;
     private byte[][] _buffers;
-    private long _lastMonitorCheck = Stopwatch.GetTimestamp();
     private long _sequence;
     private bool _disposed;
 
@@ -34,9 +34,10 @@ internal sealed class GdiScreenCapture : IScreenCapture
         _monitorId = monitorId;
         _maxWidth = maxWidth;
         _monitor = monitor;
+        _monitorLabel = Monitors.LabelOf(monitor);
         (_width, _height) = ComputeDimensions(monitor, maxWidth);
         _buffers = [new byte[_width * _height * 4], new byte[_width * _height * 4]];
-        _description = Describe(monitor, _width, _height);
+        _description = Describe(monitor, _monitorLabel, _width, _height);
 
         var screen = NativeMethods.GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero)
@@ -97,6 +98,11 @@ internal sealed class GdiScreenCapture : IScreenCapture
         {
             _ = NativeMethods.ReleaseDC(IntPtr.Zero, screen);
         }
+
+        _monitorRefresher = new AsyncDisplayRefresher<(WindowsMonitor Monitor, string Label)>(
+            (monitor, _monitorLabel),
+            MonitorRefreshInterval,
+            () => Monitors.ResolveWithLabel(_monitorId));
     }
 
     public string Description => _description;
@@ -104,6 +110,17 @@ internal sealed class GdiScreenCapture : IScreenCapture
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var (latestMonitor, latestLabel) = _monitorRefresher.GetValue();
+        var monitorChanged = latestMonitor != _monitor && latestMonitor.Width > 0 && latestMonitor.Height > 0;
+        var labelChanged = !string.Equals(latestLabel, _monitorLabel, StringComparison.Ordinal);
+        var newWidth = _width;
+        var newHeight = _height;
+        if (monitorChanged)
+        {
+            (newWidth, newHeight) = ComputeDimensions(latestMonitor, _maxWidth);
+        }
+
         var screen = NativeMethods.GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero)
         {
@@ -112,7 +129,22 @@ internal sealed class GdiScreenCapture : IScreenCapture
 
         try
         {
-            RefreshMonitor(screen);
+            if (monitorChanged)
+            {
+                if (newWidth != _width || newHeight != _height)
+                {
+                    ResizeDib(screen, newWidth, newHeight);
+                }
+
+                _monitor = latestMonitor;
+                _monitorLabel = latestLabel;
+                _description = Describe(latestMonitor, latestLabel, _width, _height);
+            }
+            else if (labelChanged)
+            {
+                _monitorLabel = latestLabel;
+                _description = Describe(_monitor, latestLabel, _width, _height);
+            }
 
             if (!NativeMethods.StretchBlt(_memoryDc, 0, 0, _width, _height, screen, _monitor.Left, _monitor.Top, _monitor.Width, _monitor.Height, NativeMethods.Srccopy))
             {
@@ -140,42 +172,10 @@ internal sealed class GdiScreenCapture : IScreenCapture
         }
 
         _disposed = true;
+        _monitorRefresher.Dispose();
         NativeMethods.SelectObject(_memoryDc, _previous);
         NativeMethods.DeleteObject(_bitmap);
         NativeMethods.DeleteDC(_memoryDc);
-    }
-
-    private void RefreshMonitor(IntPtr screen)
-    {
-        if (Stopwatch.GetElapsedTime(_lastMonitorCheck) < MonitorRefreshInterval)
-        {
-            return;
-        }
-
-        _lastMonitorCheck = Stopwatch.GetTimestamp();
-        WindowsMonitor current;
-        try
-        {
-            current = Monitors.Resolve(_monitorId);
-        }
-        catch (InvalidOperationException)
-        {
-            return;
-        }
-
-        if (current == _monitor || current.Width <= 0 || current.Height <= 0)
-        {
-            return;
-        }
-
-        var (newWidth, newHeight) = ComputeDimensions(current, _maxWidth);
-        if (newWidth != _width || newHeight != _height)
-        {
-            ResizeDib(screen, newWidth, newHeight);
-        }
-
-        _monitor = current;
-        _description = Describe(current, _width, _height);
     }
 
     private void ResizeDib(IntPtr screen, int newWidth, int newHeight)
@@ -222,6 +222,6 @@ internal sealed class GdiScreenCapture : IScreenCapture
         return (width, height);
     }
 
-    private static string Describe(WindowsMonitor monitor, int width, int height) =>
-        $"GDI · {Monitors.LabelOf(monitor)} · {monitor.Width}×{monitor.Height} → {width}×{height}";
+    private static string Describe(WindowsMonitor monitor, string label, int width, int height) =>
+        $"GDI · {label} · {monitor.Width}×{monitor.Height} → {width}×{height}";
 }
