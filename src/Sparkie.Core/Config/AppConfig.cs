@@ -211,6 +211,7 @@ public static class ConfigStore
             }
             device.Name ??= "Govee light";
             device.Sku ??= string.Empty;
+            device.Room = (device.Room ?? string.Empty).Trim();
             device.Address ??= string.Empty;
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
@@ -253,6 +254,23 @@ public static class ConfigStore
             {
                 device.Id = Guid.NewGuid().ToString("N");
             }
+        }
+
+        if (config.Devices.Count > 1)
+        {
+            var ordered = config.Devices
+                .Select((device, index) => (device, index))
+                .OrderBy(x => x.device.SortOrder)
+                .ThenBy(x => x.index)
+                .Select(x => x.device)
+                .ToList();
+            config.Devices.Clear();
+            config.Devices.AddRange(ordered);
+        }
+
+        for (var i = 0; i < config.Devices.Count; i++)
+        {
+            config.Devices[i].SortOrder = i;
         }
     }
 

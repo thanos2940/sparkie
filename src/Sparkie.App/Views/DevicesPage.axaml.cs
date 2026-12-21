@@ -23,6 +23,8 @@ public partial class DevicesPage : UserControl
         }
     }
 
+    public DevicesPageViewModel? ViewModel => DataContext as DevicesPageViewModel;
+
     private FlyoutBase? GoveeNamesFlyout => GoveeNamesButton.Flyout;
 
     protected override void OnDataContextChanged(EventArgs e)

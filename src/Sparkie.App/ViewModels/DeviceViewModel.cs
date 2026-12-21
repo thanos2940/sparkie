@@ -24,6 +24,7 @@ public sealed class DeviceViewModel : ViewModelBase
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
     private short? _signalDbm;
+    private bool _isSelected;
 
     public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed)
     {
@@ -51,6 +52,55 @@ public sealed class DeviceViewModel : ViewModelBase
     {
         get => Model.Sku;
         set => Set(Model.Sku, (value ?? string.Empty).Trim().ToUpperInvariant(), v => Model.Sku = v, [nameof(ModelDescription), nameof(Subtitle), nameof(CanApplyModelDefaults), nameof(ModelName), nameof(DetailsLine), nameof(ListMeta), nameof(DetailLine)]);
+    }
+
+    public string Room
+    {
+        get => Model.Room;
+        set => Set(Model.Room, value ?? string.Empty, v => Model.Room = v, [nameof(HasRoom)]);
+    }
+
+    public bool HasRoom => !string.IsNullOrWhiteSpace(Model.Room);
+
+    public int SortOrder
+    {
+        get => Model.SortOrder;
+        set => Set(Model.SortOrder, value, v => Model.SortOrder = v);
+    }
+
+    /// <summary>UI selection state for grouped rows on the Lights page.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        internal set => SetProperty(ref _isSelected, value);
+    }
+
+    /// <summary>Updates <see cref="Enabled"/> without invoking the per-device change callback (used for batch room toggles).</summary>
+    internal bool SetEnabledSilent(bool value)
+    {
+        if (Model.Enabled == value)
+        {
+            return false;
+        }
+
+        Model.Enabled = value;
+        OnPropertyChanged(nameof(Enabled));
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(HasProblem));
+        return true;
+    }
+
+    /// <summary>Updates <see cref="SortOrder"/> without invoking the per-device change callback (used for batch reordering).</summary>
+    internal bool SetSortOrderSilent(int value)
+    {
+        if (Model.SortOrder == value)
+        {
+            return false;
+        }
+
+        Model.SortOrder = value;
+        OnPropertyChanged(nameof(SortOrder));
+        return true;
     }
 
     public Choice<TransportKind> Transport

@@ -57,6 +57,12 @@ public sealed class DeviceConfig
     /// <summary>Govee model number, e.g. H6056.</summary>
     public string Sku { get; set; } = string.Empty;
 
+    /// <summary>Optional room or zone name used to group lights across views (empty when ungrouped).</summary>
+    public string Room { get; set; } = string.Empty;
+
+    /// <summary>Manual display order in lists and within a room (lower values appear first).</summary>
+    public int SortOrder { get; set; }
+
     public bool Enabled { get; set; } = true;
 
     public TransportKind Transport { get; set; } = TransportKind.Lan;

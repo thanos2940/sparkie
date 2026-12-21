@@ -95,6 +95,9 @@
       <StreamGeometry x:Key="IconIdentify">F0 M12,4 A8,8 0 1 1 12,20 A8,8 0 1 1 12,4 Z M12,5.6 A6.4,6.4 0 1 0 12,18.4 A6.4,6.4 0 1 0 12,5.6 Z M12,9.5 A2.5,2.5 0 1 1 12,14.5 A2.5,2.5 0 1 1 12,9.5 Z M11.2,0.5 L12.8,0.5 L12.8,3.2 L11.2,3.2 Z M11.2,20.8 L12.8,20.8 L12.8,23.5 L11.2,23.5 Z M0.5,11.2 L3.2,11.2 L3.2,12.8 L0.5,12.8 Z M20.8,11.2 L23.5,11.2 L23.5,12.8 L20.8,12.8 Z</StreamGeometry>
       <StreamGeometry x:Key="IconGear">F0 M10.3,2 L13.7,2 L14.2,4.6 C14.9,4.85 15.55,5.2 16.1,5.65 L18.6,4.75 L20.3,7.7 L18.3,9.45 C18.4,9.95 18.45,10.45 18.45,11 C18.45,11.5 18.4,12.05 18.3,12.55 L20.3,14.3 L18.6,17.25 L16.1,16.35 C15.55,16.8 14.9,17.15 14.2,17.4 L13.7,20 L10.3,20 L9.8,17.4 C9.1,17.15 8.45,16.8 7.9,16.35 L5.4,17.25 L3.7,14.3 L5.7,12.55 C5.6,12.05 5.55,11.5 5.55,11 C5.55,10.45 5.6,9.95 5.7,9.45 L3.7,7.7 L5.4,4.75 L7.9,5.65 C8.45,5.2 9.1,4.85 9.8,4.6 Z M12,7.8 A3.2,3.2 0 1 0 12,14.2 A3.2,3.2 0 1 0 12,7.8 Z</StreamGeometry>
       <StreamGeometry x:Key="IconPlus">M11,5 L13,5 L13,11 L19,11 L19,13 L13,13 L13,19 L11,19 L11,13 L5,13 L5,11 L11,11 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconChevronUp">M6.7,14.7 L12,9.4 L17.3,14.7 L18.7,13.3 L12,6.6 L5.3,13.3 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconChevronDown">M6.7,9.3 L12,14.6 L17.3,9.3 L18.7,10.7 L12,17.4 L5.3,10.7 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconClose">M6.4,5 L12,10.6 L17.6,5 L19,6.4 L13.4,12 L19,17.6 L17.6,19 L12,13.4 L6.4,19 L5,17.6 L10.6,12 L5,6.4 Z</StreamGeometry>
       <StreamGeometry x:Key="IconPalette">F0 M12,2 C6.49,2 2,6.49 2,12 C2,17.51 6.49,22 12,22 C13.38,22 14.5,20.88 14.5,19.5 C14.5,18.89 14.27,18.33 13.89,17.89 C13.52,17.47 13.31,16.92 13.31,16.33 C13.31,15.04 14.35,14 15.64,14 L18,14 C20.21,14 22,12.21 22,10 C22,5.58 17.52,2 12,2 Z M6.5,12 A1.5,1.5 0 1 1 6.5,9 A1.5,1.5 0 1 1 6.5,12 Z M9.5,8 A1.5,1.5 0 1 1 9.5,5 A1.5,1.5 0 1 1 9.5,8 Z M14.5,8 A1.5,1.5 0 1 1 14.5,5 A1.5,1.5 0 1 1 14.5,8 Z M17.5,12 A1.5,1.5 0 1 1 17.5,9 A1.5,1.5 0 1 1 17.5,12 Z</StreamGeometry>
     </ResourceDictionary>
   </Application.Resources>
@@ -607,6 +610,46 @@
     </Style>
     <Style Selector="ListBox.discoveredRows ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <!-- Grouped light rows on the Lights page: matches ListBox.lightRows ListBoxItem with amber outline when selected. -->
+    <Style Selector="Button.lightRow">
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.lightRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1A1D25" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.lightRow:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.lightRow.selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.lightRow.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.lightRow:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
     </Style>
 
     <!-- Key facts under a light's name on the Lights page (status, updates/s, mode). -->
