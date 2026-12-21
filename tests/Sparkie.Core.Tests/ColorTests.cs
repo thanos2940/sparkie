@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Text.Json;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
 using Xunit;
 
 namespace Sparkie.Core.Tests;
@@ -1516,5 +1518,338 @@ public class ColorScienceUpgradeTests
             state = target + ((offset + drive) * decay);
             velocity = (velocity - (drive * omega)) * decay;
         }
+    }
+}
+
+public class ColorPipelineDeduplicationTests
+{
+    private static readonly DeviceColorAdjust TestAdjust = new(
+        Brightness: 0.9,
+        RedGain: 1.0,
+        GreenGain: 0.92,
+        BlueGain: 0.85,
+        ColorTemperatureK: 4800,
+        Gamma: 1.15f,
+        RelativeBrightness: 0.35f);
+
+    private static ColorSettings MakeSettings(TransitionStyle transition, bool adaptive, bool eyeComfort = true) => new()
+    {
+        Saturation = 1.3,
+        Gamma = 1.2,
+        Brightness = 0.85,
+        BlackThreshold = 10,
+        MinBrightness = 0.04f,
+        RelativeBrightness = 0.25f,
+        Transition = transition,
+        SmoothingMs = 120,
+        AdaptiveSmoothing = adaptive,
+        FastChangeThreshold = 200,
+        BlendDeadband = 0.01f,
+        EyeComfortDamping = eyeComfort,
+    };
+
+    [Theory]
+    [InlineData(TransitionStyle.Responsive, true, false, false)]
+    [InlineData(TransitionStyle.Responsive, false, false, false)]
+    [InlineData(TransitionStyle.Blend, true, true, false)]
+    [InlineData(TransitionStyle.Blend, true, false, false)]
+    [InlineData(TransitionStyle.Responsive, true, false, true)]
+    [InlineData(TransitionStyle.Blend, true, true, true)]
+    [InlineData(TransitionStyle.Responsive, false, false, true)]
+    public void ProcessUniformLinear_MatchesFullSpanProcessLinearBitExact(
+        TransitionStyle transition,
+        bool adaptive,
+        bool eyeComfort,
+        bool spatialDither)
+    {
+        const int channels = 64;
+        var settings = MakeSettings(transition, adaptive, eyeComfort);
+        var uniformProc = new ColorProcessor();
+        var fullProc = new ColorProcessor();
+        var uniformOut = new Rgb[channels];
+        var fullOut = new Rgb[channels];
+        var fullInput = new Vector3[channels];
+
+        Vector3[] sequence =
+        [
+            new(0.0005f, 0.00045f, 0.0004f), // Dim fractional level that exercises spatial dithering
+            new(0.08f, 0.04f, 0.02f),
+            new(0.18f, 0.09f, 0.05f),
+            new(0.65f, 0.35f, 0.15f),
+            new(0.66f, 0.36f, 0.16f),
+            new(0.02f, 0.10f, 0.45f),
+            Vector3.Zero,
+        ];
+
+        for (var step = 0; step < sequence.Length; step++)
+        {
+            var color = sequence[step];
+            Array.Fill(fullInput, color);
+
+            for (var frame = 0; frame < 20; frame++)
+            {
+                uniformProc.ProcessUniformLinear(color, uniformOut, settings, TestAdjust, 1.0 / 60.0, spatialDither);
+                fullProc.ProcessLinear(fullInput, fullOut, settings, TestAdjust, 1.0 / 60.0, spatialDither);
+
+                Assert.Equal(fullOut, uniformOut);
+                Assert.Equal(fullProc.IsSettled, uniformProc.IsSettled);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(TransitionStyle.Responsive, true)]
+    [InlineData(TransitionStyle.Responsive, false)]
+    [InlineData(TransitionStyle.Blend, true)]
+    public void ProcessUniformLinear_ConvergesFromPartModeWithBitExactParity(TransitionStyle transition, bool adaptive)
+    {
+        const int channels = 32;
+        var settings = MakeSettings(transition, adaptive);
+        settings.BlendDeadband = 0f;
+        var uniformProc = new ColorProcessor();
+        var fullProc = new ColorProcessor();
+        var uniformOut = new Rgb[channels];
+        var fullOut = new Rgb[channels];
+        var partInput = new Vector3[channels];
+        var uniformInput = new Vector3[channels];
+
+        for (var i = 0; i < channels; i++)
+        {
+            var t = i / (float)(channels - 1);
+            partInput[i] = new Vector3(t, 0.5f * (1f - t), 0.25f + (0.5f * t));
+        }
+
+        // Prime both processors in SyncMode.Part with distinct per-segment colours.
+        for (var frame = 0; frame < 5; frame++)
+        {
+            uniformProc.ProcessLinear(partInput, uniformOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            fullProc.ProcessLinear(partInput, fullOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            Assert.Equal(fullOut, uniformOut);
+        }
+
+        // Switch to SyncMode.All (uniform target) and verify convergence frame-by-frame until settled.
+        var targetColor = new Vector3(0.25f, 0.55f, 0.15f);
+        Array.Fill(uniformInput, targetColor);
+        var sawIntermediateDifference = false;
+
+        for (var frame = 0; frame < 150; frame++)
+        {
+            uniformProc.ProcessUniformLinear(targetColor, uniformOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            fullProc.ProcessLinear(uniformInput, fullOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+
+            Assert.Equal(fullOut, uniformOut);
+            Assert.Equal(fullProc.IsSettled, uniformProc.IsSettled);
+
+            if (uniformOut[0] != uniformOut[channels - 1])
+            {
+                sawIntermediateDifference = true;
+            }
+        }
+
+        Assert.True(sawIntermediateDifference, "Expected smooth per-segment convergence before reaching uniform state.");
+        Assert.True(uniformProc.IsSettled);
+    }
+
+    [Theory]
+    [InlineData(TransitionStyle.Responsive, true)]
+    [InlineData(TransitionStyle.Responsive, false)]
+    [InlineData(TransitionStyle.Blend, true)]
+    public void ProcessLinear_AfterProcessUniformLinear_BroadcastsStateForSmoothContinuity(TransitionStyle transition, bool adaptive)
+    {
+        const int channels = 24;
+        var settings = MakeSettings(transition, adaptive);
+        var proc = new ColorProcessor();
+        var refProc = new ColorProcessor();
+        var actualOut = new Rgb[channels];
+        var refOut = new Rgb[channels];
+        var uniformInput = new Vector3[channels];
+        var partInput = new Vector3[channels];
+
+        var initial = new Vector3(0.45f, 0.20f, 0.60f);
+        Array.Fill(uniformInput, initial);
+
+        // Run several uniform frames (including mid-transition so velocity / OKLab state is active).
+        var second = new Vector3(0.50f, 0.30f, 0.40f);
+        proc.ProcessUniformLinear(initial, actualOut, settings, TestAdjust, 1.0 / 60.0);
+        refProc.ProcessLinear(uniformInput, refOut, settings, TestAdjust, 1.0 / 60.0);
+        Assert.Equal(refOut, actualOut);
+
+        Array.Fill(uniformInput, second);
+        for (var frame = 0; frame < 4; frame++)
+        {
+            proc.ProcessUniformLinear(second, actualOut, settings, TestAdjust, 1.0 / 60.0);
+            refProc.ProcessLinear(uniformInput, refOut, settings, TestAdjust, 1.0 / 60.0);
+            Assert.Equal(refOut, actualOut);
+        }
+
+        // Switch to SyncMode.Part with distinct per-segment inputs.
+        for (var i = 0; i < channels; i++)
+        {
+            var t = i / (float)(channels - 1);
+            partInput[i] = new Vector3(0.15f + (0.6f * t), 0.4f, 0.7f - (0.5f * t));
+        }
+
+        for (var frame = 0; frame < 30; frame++)
+        {
+            proc.ProcessLinear(partInput, actualOut, settings, TestAdjust, 1.0 / 60.0);
+            refProc.ProcessLinear(partInput, refOut, settings, TestAdjust, 1.0 / 60.0);
+
+            Assert.Equal(refOut, actualOut);
+            Assert.Equal(refProc.IsSettled, proc.IsSettled);
+        }
+    }
+
+    [Theory]
+    [InlineData(TransitionStyle.Responsive, true)]
+    [InlineData(TransitionStyle.Blend, true)]
+    public void ProcessLinear_WithGroupLeaders_SkipsNonLeadersAndResumesSmoothlyOnUngroup(TransitionStyle transition, bool adaptive)
+    {
+        const int channels = 12;
+        var settings = MakeSettings(transition, adaptive);
+        var groups = new List<SegmentGroup>
+        {
+            new() { Start = 0, Count = 4 },           // Range group: 0..3 (leader 0)
+            new() { Members = [4, 7, 10] },           // Non-contiguous member group (leader 4)
+        };
+        var leaders = SegmentGroups.Leaders(channels, groups)!;
+
+        var groupedProc = new ColorProcessor();
+        var refProc = new ColorProcessor();
+        var groupedOut = new Rgb[channels];
+        var refOut = new Rgb[channels];
+
+        // Build grouped linear input where every member has its leader's colour.
+        var input1 = new Vector3[channels];
+        var input2 = new Vector3[channels];
+        for (var i = 0; i < channels; i++)
+        {
+            var l = leaders[i];
+            input1[i] = new Vector3(0.1f + (0.05f * l), 0.3f, 0.8f - (0.04f * l));
+            input2[i] = new Vector3(0.2f + (0.04f * l), 0.5f, 0.4f + (0.03f * l));
+        }
+
+        // Prime and step while grouped.
+        groupedProc.ProcessLinear(input1, groupedOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: false, leaders);
+        refProc.ProcessLinear(input1, refOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: false);
+        Assert.Equal(refOut, groupedOut);
+
+        for (var frame = 0; frame < 8; frame++)
+        {
+            groupedProc.ProcessLinear(input2, groupedOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: false, leaders);
+            refProc.ProcessLinear(input2, refOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: false);
+            Assert.Equal(refOut, groupedOut);
+            Assert.Equal(refProc.IsSettled, groupedProc.IsSettled);
+        }
+
+        // Ungroup and feed distinct per-segment targets: non-leaders must resume smoothly from leader state.
+        var ungroupedInput = new Vector3[channels];
+        for (var i = 0; i < channels; i++)
+        {
+            ungroupedInput[i] = new Vector3(0.05f * i, 0.7f - (0.05f * i), 0.2f + (0.05f * i));
+        }
+
+        for (var frame = 0; frame < 25; frame++)
+        {
+            groupedProc.ProcessLinear(ungroupedInput, groupedOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: false);
+            refProc.ProcessLinear(ungroupedInput, refOut, settings, TestAdjust, 1.0 / 60.0, spatialDither: false);
+            Assert.Equal(refOut, groupedOut);
+            Assert.Equal(refProc.IsSettled, groupedProc.IsSettled);
+        }
+    }
+
+    [Fact]
+    public void ProcessLinear_GroupLeaders_HandlesForwardAndOutOfBoundsLeadersSafely()
+    {
+        var settings = MakeSettings(TransitionStyle.Responsive, adaptive: true);
+        settings.SmoothingMs = 0;
+
+        // Forward (non-monotonic) leader: segments 0 and 1 point to leader 2.
+        var input = new Vector3[]
+        {
+            new(0.1f, 0.0f, 0.0f),
+            new(0.0f, 0.1f, 0.0f),
+            new(0.2f, 0.6f, 0.8f),
+            new(0.9f, 0.2f, 0.1f),
+        };
+        int[] forwardLeaders = [2, 2, 2, 3];
+        var output = new Rgb[4];
+
+        var proc = new ColorProcessor();
+        proc.ProcessLinear(input, output, settings, DeviceColorAdjust.Neutral, 1.0 / 60.0, spatialDither: false, forwardLeaders);
+
+        Assert.Equal(output[2], output[0]);
+        Assert.Equal(output[2], output[1]);
+        Assert.NotEqual(output[2], output[3]);
+
+        // Out-of-bounds and cyclic leaders must not throw and must process safely as self-leaders.
+        int[] invalidLeaders = [-1, 99, 3, 2];
+        var fallbackOut = new Rgb[4];
+        var refOut = new Rgb[4];
+        new ColorProcessor().ProcessLinear(input, fallbackOut, settings, DeviceColorAdjust.Neutral, 1.0 / 60.0, spatialDither: false, invalidLeaders);
+        new ColorProcessor().ProcessLinear(input, refOut, settings, DeviceColorAdjust.Neutral, 1.0 / 60.0, spatialDither: false);
+        Assert.Equal(refOut, fallbackOut);
+    }
+
+    [Fact]
+    public void UniformAndGrouped255Segments_OutperformFullSpanProcessLinear()
+    {
+        const int channels = 255;
+        const int iterations = 200;
+        var settings = MakeSettings(TransitionStyle.Blend, adaptive: true);
+
+        var uniformColor = new Vector3(0.4f, 0.25f, 0.6f);
+        var fullInput = new Vector3[channels];
+        Array.Fill(fullInput, uniformColor);
+        var output = new Rgb[channels];
+
+        // 4 groups across 255 segments (leaders at 0, 64, 128, 192).
+        var leaders = new int[channels];
+        for (var i = 0; i < channels; i++)
+        {
+            leaders[i] = (i / 64) * 64;
+        }
+
+        var fullProc = new ColorProcessor();
+        var uniformProc = new ColorProcessor();
+        var groupedProc = new ColorProcessor();
+
+        // Warmup JIT and steady-state paths.
+        for (var i = 0; i < 20; i++)
+        {
+            fullProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            uniformProc.ProcessUniformLinear(uniformColor, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders);
+        }
+
+        var swFull = Stopwatch.StartNew();
+        for (var i = 0; i < iterations; i++)
+        {
+            fullProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+        }
+
+        swFull.Stop();
+
+        var swUniform = Stopwatch.StartNew();
+        for (var i = 0; i < iterations; i++)
+        {
+            uniformProc.ProcessUniformLinear(uniformColor, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+        }
+
+        swUniform.Stop();
+
+        var swGrouped = Stopwatch.StartNew();
+        for (var i = 0; i < iterations; i++)
+        {
+            groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders);
+        }
+
+        swGrouped.Stop();
+
+        Assert.True(
+            swUniform.ElapsedTicks < swFull.ElapsedTicks / 4,
+            $"Expected uniform 255-segment processing ({swUniform.Elapsed.TotalMilliseconds:F2} ms) to be >4x faster than full-span ({swFull.Elapsed.TotalMilliseconds:F2} ms).");
+        Assert.True(
+            swGrouped.ElapsedTicks < swFull.ElapsedTicks / 3,
+            $"Expected grouped 255-segment processing ({swGrouped.Elapsed.TotalMilliseconds:F2} ms) to be >3x faster than full-span ({swFull.Elapsed.TotalMilliseconds:F2} ms).");
     }
 }

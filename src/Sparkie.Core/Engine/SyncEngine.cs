@@ -1063,6 +1063,8 @@ public sealed class SyncEngine : IAsyncDisposable
 
             _wasTest = false;
 
+            _lightingColor.Brightness = brightness;
+            Interlocked.Increment(ref processLinearCount);
             if (lighting.Mode == LightingMode.SolidColor)
             {
                 var c = lighting.SolidColor;
@@ -1070,27 +1072,19 @@ public sealed class SyncEngine : IAsyncDisposable
                     (float)Srgb.ToLinear(c.R),
                     (float)Srgb.ToLinear(c.G),
                     (float)Srgb.ToLinear(c.B));
-                _visualRawLinear.AsSpan(0, channels).Fill(linear);
+                _processor.ProcessUniformLinear(linear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
+                _lastLightingMode = LightingMode.SolidColor;
+                _lastSolidColor = lighting.SolidColor;
+                _lastLightingBrightness = brightness;
+                _lastSlotConfig = config;
             }
             else
             {
                 ClearLightingCache();
                 var scene = activeScene ?? LightingScenes.Find(lighting.SceneId);
                 scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), sceneSeconds);
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
             }
-
-            _lightingColor.Brightness = brightness;
-            Interlocked.Increment(ref processLinearCount);
-            _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
-
-            if (lighting.Mode == LightingMode.SolidColor)
-            {
-                _lastLightingMode = LightingMode.SolidColor;
-                _lastSolidColor = lighting.SolidColor;
-                _lastLightingBrightness = brightness;
-                _lastSlotConfig = config;
-            }
-
             MapAndSubmit(config, channels);
             return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;
         }
@@ -1144,7 +1138,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (screenAverageLinear is Vector3 averageLinear)
             {
                 // All mode: every segment shows the screen's average colour; zones and groups do not matter.
-                _visualRawLinear.AsSpan(0, channels).Fill(averageLinear);
+                _processor.ProcessUniformLinear(averageLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
             }
             else
             {
@@ -1234,19 +1228,8 @@ public sealed class SyncEngine : IAsyncDisposable
                         }
                     }
                 }
-            }
-
-            _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
-            if (screenAverageLinear is null && config.Leaders is { } groupLeaders && channels > 1)
-            {
-                // Smoothing keeps state per segment; a newly made group must not show its old differences.
-                for (var i = 0; i < channels && i < groupLeaders.Length; i++)
-                {
-                    if (groupLeaders[i] != i)
-                    {
-                        _visualOutput[i] = _visualOutput[groupLeaders[i]];
-                    }
-                }
+                var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
             }
 
             _lastFrame = frame.Frame;

@@ -34,6 +34,7 @@ public sealed class ColorProcessor
     private Vector3[] _dxState = [];
     private bool[] _hasState = [];
     private bool _isSettled;
+    private bool _stateUniform = true;
 
     // Smooth blend: position in OKLab (velocity in _dxState), and the target a fade is heading to, which uses
     // hysteresis + soft leaky deadband around it.
@@ -60,6 +61,7 @@ public sealed class ColorProcessor
         Array.Clear(_hasLab);
         Array.Clear(_blendMoving);
         _isSettled = false;
+        _stateUniform = true;
     }
 
     public void Process(ReadOnlySpan<Rgb> input, Span<Rgb> output, ColorSettings settings, DeviceColorAdjust adjust, double dtSeconds)
@@ -77,29 +79,307 @@ public sealed class ColorProcessor
         ProcessLinear(linear, output, settings, adjust, dtSeconds, spatialDither: false);
     }
 
-    public void ProcessLinear(
-        ReadOnlySpan<Vector3> linearInput,
+    /// <summary>
+    /// Processes a single uniform linear-light colour across all channels in <paramref name="output"/>,
+    /// computing stateless colour correction once and stepping temporal smoothing only on channel 0
+    /// once per-channel smoothing state is uniform (while preserving spatial dithering at quantization).
+    /// </summary>
+    public void ProcessUniformLinear(
+        Vector3 linearColor,
         Span<Rgb> output,
         ColorSettings settings,
         DeviceColorAdjust adjust,
         double dtSeconds,
         bool spatialDither = false)
     {
-        if (_state.Length != linearInput.Length)
+        EnsureBuffers(output.Length);
+        if (output.Length == 0)
         {
-            _state = new Vector3[linearInput.Length];
-            _dxState = new Vector3[linearInput.Length];
-            _hasState = new bool[linearInput.Length];
-            _lab = new Vector3[linearInput.Length];
-            _committed = new Vector3[linearInput.Length];
-            _committedLinear = new Vector3[linearInput.Length];
-            _committedLab = new Vector3[linearInput.Length];
-            _committedIsLinear = new bool[linearInput.Length];
-            _hasLab = new bool[linearInput.Length];
-            _blendMoving = new bool[linearInput.Length];
-            _isSettled = false;
+            _isSettled = true;
+            return;
         }
 
+        var p = PrepareFrame(settings, adjust, dtSeconds);
+        var useDither = spatialDither && output.Length >= 16;
+
+        if (_stateUniform || !p.SmoothingEnabled || output.Length == 1)
+        {
+            var target = ComputeTarget(linearColor, allowLinearBlend: _hasState[0], in p, out var targetIsLinear);
+            var settleTarget = StepChannel(0, target, targetIsLinear, settings, in p, out var snapped, out var blendArrived);
+            var s = _state[0];
+            var quantized = Rgb.FromUnit(s.X, s.Y, s.Z);
+            if (useDither)
+            {
+                var errR = 0f;
+                var errG = 0f;
+                var errB = 0f;
+                for (var i = 0; i < output.Length; i++)
+                {
+                    output[i] = new Rgb(
+                        DitherChannel(s.X, ref errR),
+                        DitherChannel(s.Y, ref errG),
+                        DitherChannel(s.Z, ref errB));
+                }
+            }
+            else
+            {
+                output.Fill(quantized);
+            }
+
+            _stateUniform = true;
+            _isSettled = snapped || IsChannelSettled(0, settleTarget, quantized, p.Blend, blendArrived);
+            return;
+        }
+
+        var allHaveState = true;
+        if (p.CanUseLinearBlend)
+        {
+            for (var i = 0; i < output.Length; i++)
+            {
+                if (!_hasState[i])
+                {
+                    allHaveState = false;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            allHaveState = false;
+        }
+
+        var sharedTarget = ComputeTarget(linearColor, allowLinearBlend: allHaveState, in p, out var sharedTargetIsLinear);
+        var ditherErrR = 0f;
+        var ditherErrG = 0f;
+        var ditherErrB = 0f;
+        var allSettled = true;
+        var allMatchZero = true;
+
+        for (var i = 0; i < output.Length; i++)
+        {
+            var settleTarget = StepChannel(i, sharedTarget, sharedTargetIsLinear, settings, in p, out var snapped, out var blendArrived);
+            var s = _state[i];
+            var quantized = Rgb.FromUnit(s.X, s.Y, s.Z);
+            output[i] = useDither
+                ? new Rgb(
+                    DitherChannel(s.X, ref ditherErrR),
+                    DitherChannel(s.Y, ref ditherErrG),
+                    DitherChannel(s.Z, ref ditherErrB))
+                : quantized;
+
+            if (!snapped && allSettled && !IsChannelSettled(i, settleTarget, quantized, p.Blend, blendArrived))
+            {
+                allSettled = false;
+            }
+
+            if (i > 0 && allMatchZero && !ChannelStateMatchesZero(i, p.Blend))
+            {
+                allMatchZero = false;
+            }
+        }
+
+        if (allMatchZero)
+        {
+            _stateUniform = true;
+        }
+
+        _isSettled = allSettled;
+    }
+
+    public void ProcessLinear(
+        ReadOnlySpan<Vector3> linearInput,
+        Span<Rgb> output,
+        ColorSettings settings,
+        DeviceColorAdjust adjust,
+        double dtSeconds,
+        bool spatialDither = false,
+        ReadOnlySpan<int> groupLeaders = default)
+    {
+        EnsureBuffers(linearInput.Length);
+        if (_stateUniform && linearInput.Length > 1)
+        {
+            BroadcastUniformState();
+        }
+
+        var p = PrepareFrame(settings, adjust, dtSeconds);
+        var useDither = spatialDither && output.Length >= 16;
+        var errR = 0f;
+        var errG = 0f;
+        var errB = 0f;
+        var allSettled = true;
+        var hasGroups = groupLeaders.Length >= linearInput.Length && linearInput.Length > 1;
+        var hasForwardLeader = false;
+
+        for (var i = 0; i < linearInput.Length; i++)
+        {
+            if (hasGroups)
+            {
+                var leader = groupLeaders[i];
+                if (leader != i && (uint)leader < (uint)linearInput.Length && groupLeaders[leader] == leader)
+                {
+                    if (leader < i)
+                    {
+                        CopyChannelState(leader, i);
+                        output[i] = output[leader];
+                    }
+                    else
+                    {
+                        hasForwardLeader = true;
+                    }
+
+                    continue;
+                }
+            }
+
+            var target = ComputeTarget(linearInput[i], allowLinearBlend: _hasState[i], in p, out var targetIsLinear);
+            var settleTarget = StepChannel(i, target, targetIsLinear, settings, in p, out var snapped, out var blendArrived);
+
+            var s = _state[i];
+            var quantized = Rgb.FromUnit(s.X, s.Y, s.Z);
+            output[i] = useDither
+                ? new Rgb(
+                    DitherChannel(s.X, ref errR),
+                    DitherChannel(s.Y, ref errG),
+                    DitherChannel(s.Z, ref errB))
+                : quantized;
+
+            if (!snapped && allSettled && !IsChannelSettled(i, settleTarget, quantized, p.Blend, blendArrived))
+            {
+                allSettled = false;
+            }
+        }
+
+        if (hasForwardLeader)
+        {
+            for (var i = 0; i < linearInput.Length; i++)
+            {
+                var leader = groupLeaders[i];
+                if (leader > i && (uint)leader < (uint)linearInput.Length && groupLeaders[leader] == leader)
+                {
+                    CopyChannelState(leader, i);
+                    output[i] = output[leader];
+                }
+            }
+        }
+
+        _isSettled = allSettled;
+    }
+
+    private void EnsureBuffers(int count)
+    {
+        if (_state.Length != count)
+        {
+            _state = new Vector3[count];
+            _dxState = new Vector3[count];
+            _hasState = new bool[count];
+            _lab = new Vector3[count];
+            _committed = new Vector3[count];
+            _committedLinear = new Vector3[count];
+            _committedLab = new Vector3[count];
+            _committedIsLinear = new bool[count];
+            _hasLab = new bool[count];
+            _blendMoving = new bool[count];
+            _isSettled = false;
+            _stateUniform = true;
+        }
+    }
+
+    private void BroadcastUniformState()
+    {
+        if (_hasState.Length > 1)
+        {
+            var hasState0 = _hasState[0];
+            Array.Fill(_hasState, hasState0);
+            if (hasState0)
+            {
+                Array.Fill(_state, _state[0]);
+                Array.Fill(_dxState, _dxState[0]);
+                var hasLab0 = _hasLab[0];
+                Array.Fill(_hasLab, hasLab0);
+                if (hasLab0)
+                {
+                    Array.Fill(_lab, _lab[0]);
+                    Array.Fill(_committed, _committed[0]);
+                    Array.Fill(_committedLinear, _committedLinear[0]);
+                    Array.Fill(_committedLab, _committedLab[0]);
+                    Array.Fill(_committedIsLinear, _committedIsLinear[0]);
+                    Array.Fill(_blendMoving, _blendMoving[0]);
+                }
+                else
+                {
+                    Array.Clear(_committedIsLinear);
+                    Array.Clear(_blendMoving);
+                }
+            }
+        }
+
+        _stateUniform = false;
+    }
+
+    private void CopyChannelState(int source, int dest)
+    {
+        _state[dest] = _state[source];
+        _dxState[dest] = _dxState[source];
+        _hasState[dest] = _hasState[source];
+        _hasLab[dest] = _hasLab[source];
+        _blendMoving[dest] = _blendMoving[source];
+        if (_hasLab[source])
+        {
+            _lab[dest] = _lab[source];
+            _committed[dest] = _committed[source];
+            _committedLinear[dest] = _committedLinear[source];
+            _committedLab[dest] = _committedLab[source];
+            _committedIsLinear[dest] = _committedIsLinear[source];
+        }
+        else
+        {
+            _committedIsLinear[dest] = false;
+        }
+    }
+
+    private bool ChannelStateMatchesZero(int i, bool blend)
+    {
+        const float tolSq = 1e-10f;
+        if (Vector3.DistanceSquared(_state[i], _state[0]) > tolSq ||
+            Vector3.DistanceSquared(_dxState[i], _dxState[0]) > tolSq)
+        {
+            return false;
+        }
+
+        if (blend)
+        {
+            if (_hasLab[i] != _hasLab[0] || _blendMoving[i] != _blendMoving[0])
+            {
+                return false;
+            }
+
+            if (_hasLab[0])
+            {
+                if (Vector3.DistanceSquared(_lab[i], _lab[0]) > tolSq ||
+                    Vector3.DistanceSquared(_committedLab[i], _committedLab[0]) > tolSq)
+                {
+                    return false;
+                }
+
+                if (_committedIsLinear[i] && _committedIsLinear[0])
+                {
+                    if (Vector3.DistanceSquared(_committedLinear[i], _committedLinear[0]) > tolSq)
+                    {
+                        return false;
+                    }
+                }
+                else if (Vector3.DistanceSquared(GetCommittedSrgb(i), GetCommittedSrgb(0)) > tolSq)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private FrameParams PrepareFrame(ColorSettings settings, DeviceColorAdjust adjust, double dtSeconds)
+    {
         var globalGamma = double.IsFinite(settings.Gamma) ? Math.Clamp(settings.Gamma, 0.2, 5.0) : 1.0;
         var deviceGamma = float.IsFinite(adjust.Gamma) && adjust.Gamma > 0f ? Math.Clamp(adjust.Gamma, 0.5f, 3.0f) : 1.0f;
         var effectiveGamma = (float)Math.Clamp(globalGamma * deviceGamma, 0.2, 6.0);
@@ -173,171 +453,210 @@ public sealed class ColorProcessor
         var canUseLinearBlend = blend && smoothingEnabled && brightness == 1f && ((!hasGamma && effectiveRelativeBrightness <= 0f) || hasWhiteBalance);
         var floorLinThreshold = effectiveFloor > 0f ? (float)Srgb.ToLinearUnit(effectiveFloor) + 1e-6f : 0f;
 
-        var useDither = spatialDither && output.Length >= 16;
-        var errR = 0f;
-        var errG = 0f;
-        var errB = 0f;
-        var allSettled = true;
+        return new FrameParams(
+            effectiveGamma,
+            hasGamma,
+            saturation,
+            brightness,
+            effectiveFloor,
+            effectiveRelativeBrightness,
+            wbLinear,
+            hasWhiteBalance,
+            floorTint,
+            scaleX,
+            scaleY,
+            scaleZ,
+            smoothingEnabled,
+            emaAlpha,
+            minCutoffHz,
+            velocityScale,
+            fastThreshold,
+            blend,
+            blendOmega,
+            blendLeak,
+            deadband,
+            dt,
+            blackThreshold,
+            blackLowLin,
+            blackHighLin,
+            canUseLinearBlend,
+            floorLinThreshold);
+    }
 
-        for (var i = 0; i < linearInput.Length; i++)
+    private static Vector3 ComputeTarget(Vector3 linearColor, bool allowLinearBlend, in FrameParams p, out bool targetIsLinear)
+    {
+        var lin = Vector3.Clamp(linearColor, Vector3.Zero, Vector3.One);
+        double blackScale;
+        if (p.BlackThreshold <= 0)
         {
-            var lin = Vector3.Clamp(linearInput[i], Vector3.Zero, Vector3.One);
-            double blackScale;
-            if (blackThreshold <= 0)
+            blackScale = 1.0;
+        }
+        else
+        {
+            var maxLin = MathF.Max(lin.X, MathF.Max(lin.Y, lin.Z));
+            if (maxLin < p.BlackLowLin)
+            {
+                blackScale = 0.0;
+            }
+            else if (maxLin >= p.BlackHighLin)
             {
                 blackScale = 1.0;
             }
             else
             {
-                var maxLin = MathF.Max(lin.X, MathF.Max(lin.Y, lin.Z));
-                if (maxLin < blackLowLin)
-                {
-                    blackScale = 0.0;
-                }
-                else if (maxLin >= blackHighLin)
-                {
-                    blackScale = 1.0;
-                }
-                else
-                {
-                    var maxSrgb255 = Srgb.FromLinearUnit(maxLin) * 255.0;
-                    blackScale = SoftKneeBlackScale(maxSrgb255, blackThreshold);
-                }
-            }
-
-            var snapped = false;
-            var blendArrived = false;
-            var settleTarget = Vector3.Zero;
-
-            if (canUseLinearBlend && _hasState[i])
-            {
-                var correctedLin = blackScale > 0.0
-                    ? CorrectLinearToLinear(lin, blackScale, saturation, effectiveGamma, hasGamma, wbLinear, hasWhiteBalance, effectiveRelativeBrightness)
-                    : Vector3.Zero;
-
-                if (effectiveFloor > 0f && MathF.Max(correctedLin.X, MathF.Max(correctedLin.Y, correctedLin.Z)) < floorLinThreshold)
-                {
-                    var target = ApplyMinimumFloor(FromLinearUnit3(correctedLin), effectiveFloor, floorTint);
-                    target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
-                    settleTarget = BlendStep(i, target, targetIsLinear: false, deadband, dt, blendLeak, blendOmega, settings.EyeComfortDamping, out blendArrived);
-                }
-                else
-                {
-                    settleTarget = BlendStep(i, correctedLin, targetIsLinear: true, deadband, dt, blendLeak, blendOmega, settings.EyeComfortDamping, out blendArrived);
-                }
-            }
-            else
-            {
-                var corrected = blackScale > 0.0
-                    ? CorrectLinear(lin, blackScale, saturation, effectiveGamma, wbLinear, effectiveRelativeBrightness)
-                    : Vector3.Zero;
-                var target = corrected * brightness;
-
-                if (effectiveFloor > 0f)
-                {
-                    target = ApplyMinimumFloor(target, effectiveFloor, floorTint);
-                }
-
-                target = Vector3.Clamp(target, Vector3.Zero, Vector3.One);
-                settleTarget = target;
-
-                if (!_hasState[i] || !smoothingEnabled)
-                {
-                    _state[i] = target;
-                    _dxState[i] = Vector3.Zero;
-                    _hasState[i] = true;
-                    _committedIsLinear[i] = false;
-                    _hasLab[i] = false;
-                    _blendMoving[i] = false;
-                    snapped = true;
-                }
-                else if (blend)
-                {
-                    settleTarget = BlendStep(i, target, targetIsLinear: false, deadband, dt, blendLeak, blendOmega, settings.EyeComfortDamping, out blendArrived);
-                }
-                else
-                {
-                    var delta = target - _state[i];
-                    var normDeltaX = scaleX > 1e-4f ? MathF.Abs(delta.X) / scaleX : 0f;
-                    var normDeltaY = scaleY > 1e-4f ? MathF.Abs(delta.Y) / scaleY : 0f;
-                    var normDeltaZ = scaleZ > 1e-4f ? MathF.Abs(delta.Z) / scaleZ : 0f;
-                    var maxNormDelta = MathF.Max(normDeltaX, MathF.Max(normDeltaY, normDeltaZ));
-
-                    if (maxNormDelta >= fastThreshold)
-                    {
-                        _state[i] = target;
-                        _dxState[i] = Vector3.Zero;
-                        snapped = true;
-                    }
-                    else if (settings.AdaptiveSmoothing)
-                    {
-                        OneEuroFilter.Step(
-                            ref _state[i],
-                            ref _dxState[i],
-                            target,
-                            dt,
-                            minCutoffHz,
-                            velocityScale: velocityScale);
-                    }
-                    else
-                    {
-                        _state[i] += delta * emaAlpha;
-                        _dxState[i] = Vector3.Zero;
-                    }
-                }
-            }
-
-            var s = _state[i];
-            var quantized = Rgb.FromUnit(s.X, s.Y, s.Z);
-            output[i] = useDither
-                ? new Rgb(
-                    DitherChannel(s.X, ref errR),
-                    DitherChannel(s.Y, ref errG),
-                    DitherChannel(s.Z, ref errB))
-                : quantized;
-
-            if (!snapped && allSettled)
-            {
-                if (blend)
-                {
-                    if (!blendArrived)
-                    {
-                        var dx = _dxState[i];
-                        if ((dx.X * dx.X) >= 1e-8f || (dx.Y * dx.Y) >= 1e-8f || (dx.Z * dx.Z) >= 1e-8f)
-                        {
-                            allSettled = false;
-                        }
-                        else
-                        {
-                            settleTarget = GetCommittedSrgb(i);
-                            var rem = settleTarget - s;
-                            var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
-                                            (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
-                                            (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
-                            if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
-                            {
-                                allSettled = false;
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    var rem = settleTarget - s;
-                    var dx = _dxState[i];
-                    var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
-                                    (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
-                                    (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
-                    if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
-                    {
-                        allSettled = false;
-                    }
-                }
+                var maxSrgb255 = Srgb.FromLinearUnit(maxLin) * 255.0;
+                blackScale = SoftKneeBlackScale(maxSrgb255, p.BlackThreshold);
             }
         }
 
-        _isSettled = allSettled;
+        if (allowLinearBlend && p.CanUseLinearBlend)
+        {
+            var correctedLin = blackScale > 0.0
+                ? CorrectLinearToLinear(lin, blackScale, p.Saturation, p.EffectiveGamma, p.HasGamma, p.WbLinear, p.HasWhiteBalance, p.EffectiveRelativeBrightness)
+                : Vector3.Zero;
+
+            if (p.EffectiveFloor > 0f && MathF.Max(correctedLin.X, MathF.Max(correctedLin.Y, correctedLin.Z)) < p.FloorLinThreshold)
+            {
+                var floored = ApplyMinimumFloor(FromLinearUnit3(correctedLin), p.EffectiveFloor, p.FloorTint);
+                targetIsLinear = false;
+                return Vector3.Clamp(floored, Vector3.Zero, Vector3.One);
+            }
+
+            targetIsLinear = true;
+            return correctedLin;
+        }
+
+        var corrected = blackScale > 0.0
+            ? CorrectLinear(lin, blackScale, p.Saturation, p.EffectiveGamma, p.WbLinear, p.EffectiveRelativeBrightness)
+            : Vector3.Zero;
+        var target = corrected * p.Brightness;
+
+        if (p.EffectiveFloor > 0f)
+        {
+            target = ApplyMinimumFloor(target, p.EffectiveFloor, p.FloorTint);
+        }
+
+        targetIsLinear = false;
+        return Vector3.Clamp(target, Vector3.Zero, Vector3.One);
     }
+
+    private Vector3 StepChannel(int i, Vector3 target, bool targetIsLinear, ColorSettings settings, in FrameParams p, out bool snapped, out bool blendArrived)
+    {
+        snapped = false;
+        blendArrived = false;
+        var settleTarget = target;
+        if (!_hasState[i] || !p.SmoothingEnabled)
+        {
+            var srgbTarget = targetIsLinear ? FromLinearUnit3(target) : target;
+            _state[i] = srgbTarget;
+            _dxState[i] = Vector3.Zero;
+            _hasState[i] = true;
+            _committedIsLinear[i] = false;
+            _hasLab[i] = false;
+            _blendMoving[i] = false;
+            snapped = true;
+            return srgbTarget;
+        }
+
+        if (p.Blend)
+        {
+            return BlendStep(i, target, targetIsLinear, p.Deadband, p.Dt, p.BlendLeak, p.BlendOmega, settings.EyeComfortDamping, out blendArrived);
+        }
+
+        var delta = target - _state[i];
+        var normDeltaX = p.ScaleX > 1e-4f ? MathF.Abs(delta.X) / p.ScaleX : 0f;
+        var normDeltaY = p.ScaleY > 1e-4f ? MathF.Abs(delta.Y) / p.ScaleY : 0f;
+        var normDeltaZ = p.ScaleZ > 1e-4f ? MathF.Abs(delta.Z) / p.ScaleZ : 0f;
+        var maxNormDelta = MathF.Max(normDeltaX, MathF.Max(normDeltaY, normDeltaZ));
+
+        if (maxNormDelta >= p.FastThreshold)
+        {
+            _state[i] = target;
+            _dxState[i] = Vector3.Zero;
+            snapped = true;
+        }
+        else if (settings.AdaptiveSmoothing)
+        {
+            OneEuroFilter.Step(
+                ref _state[i],
+                ref _dxState[i],
+                target,
+                p.Dt,
+                p.MinCutoffHz,
+                velocityScale: p.VelocityScale);
+        }
+        else
+        {
+            _state[i] += delta * p.EmaAlpha;
+            _dxState[i] = Vector3.Zero;
+        }
+
+        return settleTarget;
+    }
+
+    private bool IsChannelSettled(int i, Vector3 settleTarget, Rgb quantized, bool blend, bool blendArrived)
+    {
+        if (blend)
+        {
+            if (blendArrived)
+            {
+                return true;
+            }
+
+            var dx = _dxState[i];
+            if ((dx.X * dx.X) >= 1e-8f || (dx.Y * dx.Y) >= 1e-8f || (dx.Z * dx.Z) >= 1e-8f)
+            {
+                return false;
+            }
+
+            settleTarget = GetCommittedSrgb(i);
+            var s = _state[i];
+            var rem = settleTarget - s;
+            var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
+                            (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
+                            (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
+            return converged && quantized == Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z);
+        }
+        else
+        {
+            var s = _state[i];
+            var rem = settleTarget - s;
+            var dx = _dxState[i];
+            var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
+                            (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
+                            (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
+            return converged && quantized == Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z);
+        }
+    }
+
+    private readonly record struct FrameParams(
+        float EffectiveGamma,
+        bool HasGamma,
+        float Saturation,
+        float Brightness,
+        float EffectiveFloor,
+        float EffectiveRelativeBrightness,
+        Vector3 WbLinear,
+        bool HasWhiteBalance,
+        Vector3 FloorTint,
+        float ScaleX,
+        float ScaleY,
+        float ScaleZ,
+        bool SmoothingEnabled,
+        float EmaAlpha,
+        float MinCutoffHz,
+        float VelocityScale,
+        float FastThreshold,
+        bool Blend,
+        float BlendOmega,
+        float BlendLeak,
+        float Deadband,
+        float Dt,
+        int BlackThreshold,
+        float BlackLowLin,
+        float BlackHighLin,
+        bool CanUseLinearBlend,
+        float FloorLinThreshold);
 
     private static byte DitherChannel(float v, ref float err)
     {
