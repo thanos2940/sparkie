@@ -56,8 +56,6 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
     public bool IsComplete => _currentStep >= SegmentCount;
 
-    public int AssignedCount => _clicks.Count;
-
     public IReadOnlyList<int?> AssignedVisualToHardware => [.. _assigned];
 
     public string PromptText => IsComplete
@@ -390,7 +388,6 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     {
         OnPropertyChanged(nameof(CurrentHardwareStep));
         OnPropertyChanged(nameof(IsComplete));
-        OnPropertyChanged(nameof(AssignedCount));
         OnPropertyChanged(nameof(AssignedVisualToHardware));
         OnPropertyChanged(nameof(PromptText));
         OnPropertyChanged(nameof(ProgressText));

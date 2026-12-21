@@ -204,20 +204,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         set => SetColor(Color.MinBrightness, (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.25), v => Color.MinBrightness = v);
     }
 
-    public double SmoothingMs
-    {
-        get => Color.SmoothingMs;
-        set => SetColor(Color.SmoothingMs, Math.Round(value / 10) * 10, v => Color.SmoothingMs = v, [nameof(ReactionSpeed), nameof(ReactionSpeedText)]);
-    }
-
     /// <summary>
-    /// Reaction speed, 0 (smooth) .. 100 (instant), mapped onto <see cref="SmoothingMs"/>. It writes the smoothing time
-    /// directly (to 0.1 ms) so the slider does not jump the way the 10 ms steps of <see cref="SmoothingMs"/> would.
+    /// Reaction speed, 0 (smooth) .. 100 (instant), mapped onto <see cref="ColorConfig.SmoothingMs"/>. It writes the
+    /// smoothing time directly (to 0.1 ms) so the slider moves smoothly without coarse step jumps.
     /// </summary>
     public double ReactionSpeed
     {
         get => ReactionSpeedScale.FromSmoothingMs(Color.SmoothingMs);
-        set => SetColor(Color.SmoothingMs, ReactionSpeedScale.ToSmoothingMs(value), v => Color.SmoothingMs = v, [nameof(SmoothingMs), nameof(ReactionSpeedText)]);
+        set => SetColor(Color.SmoothingMs, ReactionSpeedScale.ToSmoothingMs(value), v => Color.SmoothingMs = v, [nameof(ReactionSpeedText)]);
     }
 
     /// <summary>Calm, Balanced, Fast or Instant.</summary>

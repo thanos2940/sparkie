@@ -409,27 +409,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ? "Your lights are playing an ambient scene. Switch to live sync to follow your screen."
         : "Your lights are showing a solid colour. Switch to live sync to follow your screen.";
 
-    /// <summary>Software brightness for the active mode: ambient brightness during ambient lighting, screen sync brightness otherwise.</summary>
-    public double ActiveBrightnessPercent
-    {
-        get => IsAmbientActive ? AmbientPage.BrightnessPercent : SettingsPage.BrightnessPercent;
-        set
-        {
-            if (IsAmbientActive)
-            {
-                AmbientPage.BrightnessPercent = value;
-            }
-            else
-            {
-                SettingsPage.BrightnessPercent = value;
-            }
-        }
-    }
-
-    public string ActiveBrightnessToolTip => IsAmbientActive
-        ? "How bright the ambient lighting is"
-        : "How bright the synced colours are";
-
     /// <summary>The active lighting mode (Live sync, Solid colour, or Scenes).</summary>
     public LightingMode LightingMode => Host.Config.Lighting.Mode;
 
@@ -2639,8 +2618,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
-        OnPropertyChanged(nameof(ActiveBrightnessPercent));
-        OnPropertyChanged(nameof(ActiveBrightnessToolTip));
     }
 
     private void UpdateSyncSummary()

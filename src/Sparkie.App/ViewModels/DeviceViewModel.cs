@@ -15,12 +15,10 @@ public sealed class DeviceViewModel : ViewModelBase
     private readonly Action<DeviceViewModel> _changed;
     private OutputState? _state;
     private string _statusText = "Not syncing";
-    private string _rateText = string.Empty;
     private IReadOnlyList<Rgb> _colors = [];
     private IReadOnlyList<Rgb> _visualColors = [];
     private double _framesPerSecond;
     private bool _wasRunning;
-    private long _runningSince;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
     private short? _signalDbm;
@@ -287,9 +285,6 @@ public sealed class DeviceViewModel : ViewModelBase
     }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
-    public IReadOnlyList<Choice<TransportKind>> TransportChoices => Choices.Transports;
-
-    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<LanStreamMode>> LanModeChoices => Choices.LanModes;
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
@@ -493,18 +488,6 @@ public sealed class DeviceViewModel : ViewModelBase
         }
     }
 
-    public string RateText
-    {
-        get => _rateText;
-        private set
-        {
-            if (SetProperty(ref _rateText, value))
-            {
-                RaiseRuntimeDerived();
-            }
-        }
-    }
-
     /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
     public double FramesPerSecond
     {
@@ -594,22 +577,9 @@ public sealed class DeviceViewModel : ViewModelBase
 
     public void ApplyRuntime(DeviceSnapshot snapshot, bool updateColors = true)
     {
-        var now = Environment.TickCount64;
-        if (snapshot.State == OutputState.Running && State != OutputState.Running)
-        {
-            _runningSince = now;
-        }
-
         State = snapshot.State;
         StatusText = snapshot.Status;
         FramesPerSecond = snapshot.State == OutputState.Running ? snapshot.FramesPerSecond : 0;
-        RateText = snapshot.State != OutputState.Running ? string.Empty
-            : snapshot.FramesPerSecond >= 1 ? $"{snapshot.FramesPerSecond:0} fps · {snapshot.PacketsPerSecond:0} packets/s"
-
-            // Colours that don't change aren't sent again (only kept alive), so a still screen is quiet, not stuck.
-            // Rates need a second to settle after connecting, so say nothing until then.
-            : now - _runningSince >= 2000 ? "Up to date: nothing new to send"
-            : string.Empty;
         if (updateColors)
         {
             Colors = snapshot.Colors;
@@ -626,7 +596,6 @@ public sealed class DeviceViewModel : ViewModelBase
     {
         State = state;
         StatusText = status;
-        RateText = string.Empty;
         FramesPerSecond = 0;
     }
 
@@ -635,7 +604,6 @@ public sealed class DeviceViewModel : ViewModelBase
         _wasRunning = false;
         State = null;
         StatusText = status;
-        RateText = string.Empty;
         FramesPerSecond = 0;
         Colors = [];
         VisualColors = [];

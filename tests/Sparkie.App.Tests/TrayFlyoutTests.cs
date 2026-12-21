@@ -139,7 +139,7 @@ public sealed class TrayFlyoutTests
     public async Task Flyout_and_tray_metadata_adapt_between_ambient_and_screen_sync_modes()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
-        var (window, view, _) = ShowFlyout(ui);
+        var (window, view, vm) = ShowFlyout(ui);
         try
         {
             ui.Main.IsWindowVisible = false;
