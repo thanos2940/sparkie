@@ -39,12 +39,15 @@ public sealed class SyncEngine : IAsyncDisposable
     // Preview copies handed out with snapshots come back through ReturnPreviewFrame once shown, so a visible preview
     // reuses a few screen-sized buffers instead of allocating one for every snapshot.
     private readonly Stack<byte[]> _previewPool = new();
+    private readonly ManualResetEventSlim _wakeSignal = new(false);
     private volatile Pipeline? _pipeline;
     private volatile bool _stopRequested;
     private volatile bool _previewFrames = true;
     private Thread? _thread;
     private Task? _stopTask;
     private IDisposable? _timingPeriod;
+    private long _loopIterationCount;
+    private long _lightingProcessLinearCount;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
@@ -78,6 +81,10 @@ public sealed class SyncEngine : IAsyncDisposable
     }
 
     public bool IsRunning => Volatile.Read(ref _thread) is not null;
+
+    internal long LoopIterationCount => Volatile.Read(ref _loopIterationCount);
+
+    internal long LightingProcessLinearCount => Volatile.Read(ref _lightingProcessLinearCount);
 
     /// <summary>Most preview buffers kept for reuse.</summary>
     public const int MaxPooledPreviewFrames = 4;
@@ -123,10 +130,11 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _stopRequested = false;
+            _wakeSignal.Reset();
             ApplyLocked(config);
+            _timingPeriod = BeginPreciseTiming();
             _thread = new Thread(Loop) { IsBackground = true, Name = "Sparkie sync", Priority = ThreadPriority.AboveNormal };
             _thread.Start();
-            _timingPeriod = BeginPreciseTiming();
         }
 
         _log.Info(Source, $"Sync started with {config.Devices.Count(d => d.Enabled)} light(s).");
@@ -140,6 +148,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (_thread is not null && !_stopRequested)
             {
                 ApplyLocked(config);
+                _wakeSignal.Set();
             }
         }
     }
@@ -155,6 +164,8 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             _tests.TryRemove(deviceId, out _);
         }
+
+        _wakeSignal.Set();
     }
 
     /// <summary>
@@ -165,10 +176,15 @@ public sealed class SyncEngine : IAsyncDisposable
     public void SetStaticFrame(string deviceId, ReadOnlySpan<Rgb> hardwareColors)
     {
         _staticFrames[deviceId] = hardwareColors.ToArray();
+        _wakeSignal.Set();
     }
 
     /// <summary>Gives a light overridden with <see cref="SetStaticFrame"/> back to the screen.</summary>
-    public void ClearStaticFrame(string deviceId) => _staticFrames.TryRemove(deviceId, out _);
+    public void ClearStaticFrame(string deviceId)
+    {
+        _staticFrames.TryRemove(deviceId, out _);
+        _wakeSignal.Set();
+    }
 
     public bool HasOutputFor(string deviceId)
     {
@@ -198,6 +214,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             thread = _thread;
             _stopRequested = true;
+            _wakeSignal.Set();
             slots = [.. _slots.Values];
             _slots.Clear();
             pending = [.. _pendingStops.Select(s => s.Task)];
@@ -371,6 +388,28 @@ public sealed class SyncEngine : IAsyncDisposable
         _log.Info(Source, $"{slot.Name} is now at {address}.");
     }
 
+    private void EnsurePreciseTiming()
+    {
+        lock (_gate)
+        {
+            if (_stopRequested || _timingPeriod is not null)
+            {
+                return;
+            }
+
+            _timingPeriod = BeginPreciseTiming();
+        }
+    }
+
+    private void ReleasePreciseTiming()
+    {
+        lock (_gate)
+        {
+            _timingPeriod?.Dispose();
+            _timingPeriod = null;
+        }
+    }
+
     private IDisposable? BeginPreciseTiming()
     {
         try
@@ -400,17 +439,26 @@ public sealed class SyncEngine : IAsyncDisposable
         var sceneTime = 0.0;
         TimeSpan? nextTick = null;
         bool? lastScreenSync = null;
+        var solidColorParked = false;
         var failures = 0;
         string? loggedCaptureDescription = null;
         var hadCaptureFailure = false;
 
         while (!_stopRequested)
         {
+            _wakeSignal.Reset();
+            if (_stopRequested)
+            {
+                break;
+            }
+
+            Interlocked.Increment(ref _loopIterationCount);
+
             var pipeline = _pipeline;
             if (pipeline is null)
             {
                 nextTick = null;
-                Thread.Sleep(50);
+                _wakeSignal.Wait(50);
                 continue;
             }
 
@@ -451,11 +499,53 @@ public sealed class SyncEngine : IAsyncDisposable
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
+                var isSolidColor = pipeline.Lighting.Mode == LightingMode.SolidColor;
+                var hasOverrides = !_tests.IsEmpty || !_staticFrames.IsEmpty;
+
+                if (solidColorParked)
+                {
+                    var stillIdle = isSolidColor && !hasOverrides;
+                    if (stillIdle)
+                    {
+                        foreach (var slot in pipeline.Slots)
+                        {
+                            TestPattern? test = _tests.TryGetValue(slot.DeviceId, out var p) ? p : null;
+                            var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
+                            if (!slot.IsSolidColorIdle(pipeline.Lighting, test, staticFrame))
+                            {
+                                stillIdle = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (stillIdle)
+                    {
+                        _processMs *= 0.9;
+                        _loopRate.Add();
+
+                        if (nowLighting - lastSnapshot >= HiddenSnapshotInterval)
+                        {
+                            lastSnapshot = nowLighting;
+                            PublishSnapshot(pipeline, null, RectN.Full, null);
+                        }
+
+                        _wakeSignal.Wait(HiddenSnapshotInterval);
+                        nextTick = null;
+                        lastLoop = clock.Elapsed - interval;
+                        continue;
+                    }
+
+                    EnsurePreciseTiming();
+                    solidColorParked = false;
+                }
+
                 if (pipeline.Lighting.Mode == LightingMode.Scene)
                 {
                     sceneTime = AdvanceSceneTime(sceneTime, dtLighting, pipeline.Lighting.SceneSpeed);
                 }
 
+                var allSlotsIdle = isSolidColor && !hasOverrides;
                 var lightingWorkStart = Stopwatch.GetTimestamp();
                 foreach (var slot in pipeline.Slots)
                 {
@@ -463,10 +553,14 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
                     try
                     {
-                        slot.ProcessLighting(pipeline.Lighting, pipeline.ActiveScene, dtLighting, nowLighting.TotalSeconds, sceneTime, test, staticFrame);
+                        if (!slot.ProcessLighting(pipeline.Lighting, pipeline.ActiveScene, dtLighting, nowLighting.TotalSeconds, sceneTime, test, staticFrame, ref _lightingProcessLinearCount))
+                        {
+                            allSlotsIdle = false;
+                        }
                     }
                     catch (Exception ex)
                     {
+                        allSlotsIdle = false;
                         if (_throttle.ShouldLog("process" + slot.DeviceId))
                         {
                             _log.Error(Source, $"Processing failed for {slot.Name}", ex);
@@ -483,6 +577,16 @@ public sealed class SyncEngine : IAsyncDisposable
                     PublishSnapshot(pipeline, null, RectN.Full, null);
                 }
 
+                if (allSlotsIdle)
+                {
+                    ReleasePreciseTiming();
+                    solidColorParked = true;
+                    _wakeSignal.Wait(HiddenSnapshotInterval);
+                    nextTick = null;
+                    lastLoop = clock.Elapsed - interval;
+                    continue;
+                }
+
                 var lightingRemaining = deadline - clock.Elapsed;
                 if (lightingRemaining > TimeSpan.FromMilliseconds(1))
                 {
@@ -490,6 +594,12 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
 
                 continue;
+            }
+
+            if (solidColorParked)
+            {
+                EnsurePreciseTiming();
+                solidColorParked = false;
             }
 
             try
@@ -833,6 +943,9 @@ public sealed class SyncEngine : IAsyncDisposable
         private RectN _lastContent;
         private ColorSettings? _lastColorSettings;
         private SlotConfig? _lastSlotConfig;
+        private LightingMode? _lastLightingMode;
+        private Rgb _lastSolidColor;
+        private double _lastLightingBrightness;
         private bool _wasTest;
 
         private readonly HashSet<string> _endpointKeys;
@@ -897,7 +1010,29 @@ public sealed class SyncEngine : IAsyncDisposable
             _config = SlotConfig.For(device, color);
         }
 
-        public void ProcessLighting(LightingSettings lighting, LightingScene? activeScene, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame = null)
+        public bool IsSolidColorIdle(LightingSettings lighting, TestPattern? test, Rgb[]? staticFrame)
+        {
+            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode != LightingMode.SolidColor)
+            {
+                return false;
+            }
+
+            var config = _config;
+            if (_visualOutput.Length != config.Device.EffectiveSegmentCount)
+            {
+                return false;
+            }
+
+            var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            return _lastLightingMode == LightingMode.SolidColor &&
+                lighting.SolidColor == _lastSolidColor &&
+                brightness == _lastLightingBrightness &&
+                ReferenceEquals(config, _lastSlotConfig) &&
+                _processor.IsSettled &&
+                _repeats >= UnchangedRepeats;
+        }
+
+        public bool ProcessLighting(LightingSettings lighting, LightingScene? activeScene, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount)
         {
             var config = _config;
             var device = config.Device;
@@ -906,12 +1041,27 @@ public sealed class SyncEngine : IAsyncDisposable
 
             if (TryHandleOverrides(config, channels, seconds, test, staticFrame))
             {
-                return;
+                return false;
+            }
+
+            _lastFrame = null;
+            _lastFrameSequence = -1;
+
+            var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            if (!_wasTest &&
+                lighting.Mode == LightingMode.SolidColor &&
+                _lastLightingMode == LightingMode.SolidColor &&
+                lighting.SolidColor == _lastSolidColor &&
+                brightness == _lastLightingBrightness &&
+                ReferenceEquals(config, _lastSlotConfig) &&
+                _processor.IsSettled)
+            {
+                var cachedHardware = config.IsIdentityMapping || config.VisualToHardware.Length != channels ? _visualOutput : _hardwareOutput;
+                Submit(_visualOutput, cachedHardware, config.IsIdentityMapping);
+                return _repeats >= UnchangedRepeats;
             }
 
             _wasTest = false;
-            _lastFrame = null;
-            _lastFrameSequence = -1;
 
             if (lighting.Mode == LightingMode.SolidColor)
             {
@@ -924,14 +1074,25 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             else
             {
+                ClearLightingCache();
                 var scene = activeScene ?? LightingScenes.Find(lighting.SceneId);
                 scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), sceneSeconds);
             }
 
-            _lightingColor.Brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            _lightingColor.Brightness = brightness;
+            Interlocked.Increment(ref processLinearCount);
             _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
 
+            if (lighting.Mode == LightingMode.SolidColor)
+            {
+                _lastLightingMode = LightingMode.SolidColor;
+                _lastSolidColor = lighting.SolidColor;
+                _lastLightingBrightness = brightness;
+                _lastSlotConfig = config;
+            }
+
             MapAndSubmit(config, channels);
+            return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;
         }
 
         /// <param name="screenAverageLinear">
@@ -956,6 +1117,8 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 return;
             }
+
+            ClearLightingCache();
 
             if (frame is null)
             {
@@ -1095,6 +1258,11 @@ public sealed class SyncEngine : IAsyncDisposable
             MapAndSubmit(config, channels);
         }
 
+        private void ClearLightingCache()
+        {
+            _lastLightingMode = null;
+        }
+
         private void EnsureChannelBuffers(int channels)
         {
             if (_visualOutput.Length == channels)
@@ -1108,6 +1276,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _processor.Reset();
             _lastFrame = null;
             _lastFrameSequence = -1;
+            ClearLightingCache();
         }
 
         private bool TryHandleOverrides(SlotConfig config, int channels, double seconds, TestPattern? test, Rgb[]? staticFrame)
@@ -1117,6 +1286,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _wasTest = true;
                 _lastFrame = null;
                 _lastFrameSequence = -1;
+                ClearLightingCache();
                 _hardwareOutput.AsSpan().Clear();
                 staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
 
@@ -1137,6 +1307,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _wasTest = true;
                 _lastFrame = null;
                 _lastFrameSequence = -1;
+                ClearLightingCache();
                 TestPatterns.Fill(pattern, _visualOutput, seconds);
                 MapAndSubmit(config, channels);
                 return true;
