@@ -1,4 +1,5 @@
 using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Services;
 using Sparkie.Core.Logging;
@@ -18,16 +19,6 @@ public sealed partial class MainViewModel
     /// <summary>Then twice a day, for a Sparkie that stays open in the tray.</summary>
     public static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(12);
 
-    private UpdateRelease? _availableUpdate;
-    private bool _updateBannerDismissed;
-    private bool _isCheckingForUpdates;
-    private bool _isDownloadingUpdate;
-    private bool _isWaitingToInstall;
-    private bool _downloadFailed;
-    private double _downloadProgressPercent;
-    private string? _updateStatusText;
-    private string? _updateError;
-    private string? _stagedUpdatePath;
     private bool _updateNeedsPermission;
     private CancellationTokenSource? _updateCts;
     private DispatcherTimer? _updateCheckTimer;
@@ -38,20 +29,11 @@ public sealed partial class MainViewModel
 
     public static Version CurrentVersion { get; } = GitHubReleaseClient.CurrentAppVersion(typeof(MainViewModel).Assembly);
 
-    public UpdateRelease? AvailableUpdate
-    {
-        get => _availableUpdate;
-        private set
-        {
-            if (SetProperty(ref _availableUpdate, value))
-            {
-                OnPropertyChanged(nameof(HasAvailableUpdate));
-                OnPropertyChanged(nameof(HasReleaseNotes));
-                OnPropertyChanged(nameof(ShowInstallUpdateButton));
-                OnUpdateStateChanged();
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAvailableUpdate), nameof(HasReleaseNotes), nameof(ShowInstallUpdateButton))]
+    public partial UpdateRelease? AvailableUpdate { get; private set; }
+
+    partial void OnAvailableUpdateChanged(UpdateRelease? value) => OnUpdateStateChanged();
 
     public bool HasAvailableUpdate => AvailableUpdate is not null;
 
@@ -62,18 +44,11 @@ public sealed partial class MainViewModel
 
     public bool ShowInstallUpdateButton => HasAvailableUpdate && CanInstallUpdates;
 
-    public bool UpdateBannerDismissed
-    {
-        get => _updateBannerDismissed;
-        private set
-        {
-            if (SetProperty(ref _updateBannerDismissed, value))
-            {
-                OnPropertyChanged(nameof(ShowUpdateBanner));
-                RefreshNotice();
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowUpdateBanner))]
+    public partial bool UpdateBannerDismissed { get; private set; }
+
+    partial void OnUpdateBannerDismissedChanged(bool value) => RefreshNotice();
 
     /// <summary>
     /// Shown once there's something to do: the update is downloaded, it's downloading because Restart &amp; update was
@@ -105,91 +80,46 @@ public sealed partial class MainViewModel
     /// <summary>The tray menu's entry, shown once the update is downloaded.</summary>
     public string TrayUpdateText => AvailableUpdate is { } update ? $"Restart and update to {VersionText(update.Version)}" : string.Empty;
 
-    public bool IsCheckingForUpdates
-    {
-        get => _isCheckingForUpdates;
-        private set => SetProperty(ref _isCheckingForUpdates, value);
-    }
+    [ObservableProperty]
+    public partial bool IsCheckingForUpdates { get; private set; }
 
-    public bool IsDownloadingUpdate
-    {
-        get => _isDownloadingUpdate;
-        private set => SetProperty(ref _isDownloadingUpdate, value);
-    }
+    [ObservableProperty]
+    public partial bool IsDownloadingUpdate { get; private set; }
 
     /// <summary>Restart &amp; update was chosen before the download finished: the banner shows it coming.</summary>
-    public bool IsWaitingToInstall
-    {
-        get => _isWaitingToInstall;
-        private set
-        {
-            if (SetProperty(ref _isWaitingToInstall, value))
-            {
-                OnUpdateStateChanged();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool IsWaitingToInstall { get; private set; }
 
-    public bool DownloadFailed
-    {
-        get => _downloadFailed;
-        private set
-        {
-            if (SetProperty(ref _downloadFailed, value))
-            {
-                OnUpdateStateChanged();
-            }
-        }
-    }
+    partial void OnIsWaitingToInstallChanged(bool value) => OnUpdateStateChanged();
 
-    public double DownloadProgressPercent
-    {
-        get => _downloadProgressPercent;
-        private set => SetProperty(ref _downloadProgressPercent, value);
-    }
+    [ObservableProperty]
+    public partial bool DownloadFailed { get; private set; }
 
-    public string? UpdateStatusText
-    {
-        get => _updateStatusText;
-        private set
-        {
-            if (SetProperty(ref _updateStatusText, value))
-            {
-                OnPropertyChanged(nameof(HasUpdateStatus));
-            }
-        }
-    }
+    partial void OnDownloadFailedChanged(bool value) => OnUpdateStateChanged();
+
+    [ObservableProperty]
+    public partial double DownloadProgressPercent { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUpdateStatus))]
+    public partial string? UpdateStatusText { get; private set; }
 
     public bool HasUpdateStatus => !string.IsNullOrWhiteSpace(UpdateStatusText);
 
-    public string? UpdateError
-    {
-        get => _updateError;
-        private set
-        {
-            if (SetProperty(ref _updateError, value))
-            {
-                OnPropertyChanged(nameof(HasUpdateError));
-                RefreshNotice();
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUpdateError))]
+    public partial string? UpdateError { get; private set; }
+
+    partial void OnUpdateErrorChanged(string? value) => RefreshNotice();
 
     public bool HasUpdateError => !string.IsNullOrWhiteSpace(UpdateError);
 
     /// <summary>The downloaded, verified new Sparkie.exe, waiting to be installed.</summary>
-    public string? StagedUpdatePath
-    {
-        get => _stagedUpdatePath;
-        private set
-        {
-            if (SetProperty(ref _stagedUpdatePath, value))
-            {
-                OnPropertyChanged(nameof(IsUpdateReadyToInstall));
-                OnUpdateStateChanged();
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsUpdateReadyToInstall))]
+    public partial string? StagedUpdatePath { get; private set; }
+
+    partial void OnStagedUpdatePathChanged(string? value) => OnUpdateStateChanged();
 
     public bool IsUpdateReadyToInstall => !string.IsNullOrEmpty(StagedUpdatePath);
 

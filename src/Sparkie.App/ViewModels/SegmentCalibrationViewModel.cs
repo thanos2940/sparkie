@@ -21,10 +21,6 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     private readonly int?[] _assigned;
     private readonly List<(int VisualIndex, int HardwareIndex)> _clicks = [];
     private int _currentStep;
-    private string _statusHint = string.Empty;
-    private bool _isHintError;
-    private bool _isSweeping;
-    private int? _highlightedVisualIndex;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private CancellationTokenSource? _sweepCts;
     private bool _closed;
@@ -44,6 +40,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         Layout = DeviceGeometryBuilder.Build(device.Model);
         SegmentCount = Layout.Nodes.Count;
         _assigned = new int?[SegmentCount];
+        StatusHint = string.Empty;
     }
 
     public DeviceViewModel Device { get; }
@@ -64,43 +61,22 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
     public string ProgressText => $"{_clicks.Count} of {SegmentCount} mapped";
 
-    public string StatusHint
-    {
-        get => _statusHint;
-        private set
-        {
-            if (SetProperty(ref _statusHint, value))
-            {
-                OnPropertyChanged(nameof(HasStatusHint));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatusHint))]
+    public partial string StatusHint { get; private set; }
 
     public bool HasStatusHint => StatusHint.Length > 0;
 
-    public bool IsHintError
-    {
-        get => _isHintError;
-        private set => SetProperty(ref _isHintError, value);
-    }
+    [ObservableProperty]
+    public partial bool IsHintError { get; private set; }
 
-    public bool IsSweeping
-    {
-        get => _isSweeping;
-        private set
-        {
-            if (SetProperty(ref _isSweeping, value))
-            {
-                NotifyStepStateChanged();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool IsSweeping { get; private set; }
 
-    public int? HighlightedVisualIndex
-    {
-        get => _highlightedVisualIndex;
-        private set => SetProperty(ref _highlightedVisualIndex, value);
-    }
+    partial void OnIsSweepingChanged(bool value) => NotifyStepStateChanged();
+
+    [ObservableProperty]
+    public partial int? HighlightedVisualIndex { get; private set; }
 
     public bool CanStepBack => _clicks.Count > 0 && !IsSweeping;
 

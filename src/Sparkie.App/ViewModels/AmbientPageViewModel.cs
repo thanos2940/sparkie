@@ -9,15 +9,15 @@ using Sparkie.Core.Lighting;
 
 namespace Sparkie.App.ViewModels;
 
-public sealed class LightingSwatchItemViewModel : ObservableObject
+public sealed partial class LightingSwatchItemViewModel : ObservableObject
 {
-    private bool _isSelected;
+    private readonly Action<Rgb> _select;
 
     public LightingSwatchItemViewModel(LightingSwatch model, Action<Rgb> select)
     {
         Model = model;
+        _select = select;
         Brush = new ImmutableSolidColorBrush(Color.FromRgb(model.Color.R, model.Color.G, model.Color.B));
-        SelectCommand = new RelayCommand(() => select(model.Color));
     }
 
     public LightingSwatch Model { get; }
@@ -32,23 +32,21 @@ public sealed class LightingSwatchItemViewModel : ObservableObject
 
     public IBrush Brush { get; }
 
-    public IRelayCommand SelectCommand { get; }
+    [RelayCommand]
+    private void Select() => _select(Model.Color);
 
-    public bool IsSelected
-    {
-        get => _isSelected;
-        set => SetProperty(ref _isSelected, value);
-    }
+    [ObservableProperty]
+    public partial bool IsSelected { get; set; }
 }
 
-public sealed class LightingSceneItemViewModel : ObservableObject
+public sealed partial class LightingSceneItemViewModel : ObservableObject
 {
-    private bool _isSelected;
+    private readonly Action<string> _select;
 
     public LightingSceneItemViewModel(LightingScene model, Action<string> select)
     {
         Model = model;
-        SelectCommand = new RelayCommand(() => select(model.Id));
+        _select = select;
     }
 
     public LightingScene Model { get; }
@@ -63,13 +61,11 @@ public sealed class LightingSceneItemViewModel : ObservableObject
 
     public IReadOnlyList<Rgb> PreviewColors => Model.PreviewColors;
 
-    public IRelayCommand SelectCommand { get; }
+    [RelayCommand]
+    private void Select() => _select(Model.Id);
 
-    public bool IsSelected
-    {
-        get => _isSelected;
-        set => SetProperty(ref _isSelected, value);
-    }
+    [ObservableProperty]
+    public partial bool IsSelected { get; set; }
 }
 
 public sealed class AmbientTargetOption(DeviceViewModel? device, string label)
@@ -93,10 +89,6 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private double _hue;
     private double _saturation = 100;
     private string _hexColor = string.Empty;
-    private bool _isHexColorInvalid;
-    private IBrush _previewBrush = Brushes.Transparent;
-    private IBrush _hueBrush = Brushes.Red;
-    private IBrush _saturationTrackBrush = Brushes.Transparent;
     private Color? _lastHueColor;
     private bool _updatingColor;
 
@@ -104,6 +96,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         _main = main;
         _selectedTarget = _allLightsTarget;
+        PreviewBrush = Brushes.Transparent;
+        HueBrush = Brushes.Red;
+        SaturationTrackBrush = Brushes.Transparent;
         RefreshTargets();
 
         if (TargetLighting.Mode == LightingMode.Scene)
@@ -425,39 +420,22 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
-    public bool IsHexColorInvalid
-    {
-        get => _isHexColorInvalid;
-        private set
-        {
-            if (SetProperty(ref _isHexColorInvalid, value))
-            {
-                OnPropertyChanged(nameof(HexColorHint));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HexColorHint))]
+    public partial bool IsHexColorInvalid { get; private set; }
 
-    public string HexColorHint => _isHexColorInvalid
+    public string HexColorHint => IsHexColorInvalid
         ? "Invalid hex — use #RRGGBB"
         : "Use 6-digit hex, e.g. #FFA85C";
 
-    public IBrush PreviewBrush
-    {
-        get => _previewBrush;
-        private set => SetProperty(ref _previewBrush, value);
-    }
+    [ObservableProperty]
+    public partial IBrush PreviewBrush { get; private set; }
 
-    public IBrush HueBrush
-    {
-        get => _hueBrush;
-        private set => SetProperty(ref _hueBrush, value);
-    }
+    [ObservableProperty]
+    public partial IBrush HueBrush { get; private set; }
 
-    public IBrush SaturationTrackBrush
-    {
-        get => _saturationTrackBrush;
-        private set => SetProperty(ref _saturationTrackBrush, value);
-    }
+    [ObservableProperty]
+    public partial IBrush SaturationTrackBrush { get; private set; }
 
     public void CommitOrRevertHexColor()
     {
