@@ -413,14 +413,14 @@ public class LightingTests
         Assert.NotNull(latest);
         Assert.InRange(latest![0].DistanceTo(new Rgb(255, 100, 20)), 0, 4);
 
-        // Switch live to Scene mode â€” still zero screen capture.
+        // Switch live to Scene mode — still zero screen capture.
         config.Lighting.Mode = LightingMode.Scene;
         config.Lighting.SceneId = "ocean";
         engine.UpdateConfig(config);
         await Task.Delay(150, ct);
         Assert.Equal(0, capture.CreateCount);
 
-        // Switch live to ScreenSync â€” now screen capture starts.
+        // Switch live to ScreenSync — now screen capture starts.
         config.Lighting.Mode = LightingMode.ScreenSync;
         engine.UpdateConfig(config);
         deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);

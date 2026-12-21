@@ -38,12 +38,12 @@ public sealed class LayoutStepsTests
         Assert.True(layout.IsPresetSideBars);
         Assert.False(layout.IsCustomShape);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Layout", "Shape", "Orientation", "Screen areas", "3 Ã‚Â· Screen areas", "All 12 segments are placed.", "Save layout" })
+        foreach (var expected in new[] { "Layout", "Shape", "Orientation", "Screen areas", "3 · Screen areas", "All 12 segments are placed.", "Save layout" })
         {
             Assert.Contains(expected, texts);
         }
 
-        Assert.DoesNotContain("1 Ã‚Â· Shape", texts);
+        Assert.DoesNotContain("1 · Shape", texts);
 
         // Selected segments are outlined in amber with a dashed box around the area they sample.
         layout.SelectPartCommand.Execute("Left Bar");
@@ -80,7 +80,7 @@ public sealed class LayoutStepsTests
         Assert.False(layout.IsAreasStepDone);
         Assert.False(layout.IsCustomShape);
         texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "1 Ã‚Â· Shape", "Strip around screen", "Bars on both sides", "One edge", "Whole screen", "Segment 1 starts at" })
+        foreach (var expected in new[] { "1 · Shape", "Strip around screen", "Bars on both sides", "One edge", "Whole screen", "Segment 1 starts at" })
         {
             Assert.Contains(expected, texts);
         }
@@ -238,7 +238,7 @@ public sealed class LayoutStepsTests
         UiHarness.Pump();
         Assert.Equal("Play walk", layout.WalkButtonText);
         Assert.Contains("Play walk", ui.VisibleTexts());
-        Assert.Contains("Yes, it matches Ã¢â€ â€™", ui.VisibleTexts());
+        Assert.Contains("Yes, it matches →", ui.VisibleTexts());
         Assert.Contains("Doesn't match? Identify each segment", ui.VisibleTexts());
 
         var oldV2h = layout.VisualToHardware.ToArray();
@@ -416,7 +416,7 @@ public sealed class LayoutStepsTests
         layout.RegionDepthPercent = 40;
         Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), Assert.Single(bars.Model.SegmentRegions).Area);
 
-        // Depth is clamped to 5Ã¢â‚¬â€œ50 %.
+        // Depth is clamped to 5–50 %.
         layout.RegionDepthPercent = 80;
         Assert.Equal(50, layout.RegionDepthPercent);
         layout.RegionDepthPercent = 1;
@@ -442,7 +442,7 @@ public sealed class LayoutStepsTests
         layout.IsSpreadAlongArea = true;
         Assert.Equal(RegionSpreadAxis.Vertical, layout.SpreadMode);
 
-        // The 3Ãƒâ€”3 presets, Full screen, spread choices and depth are on the page.
+        // The 3×3 presets, Full screen, spread choices and depth are on the page.
         UiHarness.Pump();
         var texts = ui.VisibleTexts().ToList();
         foreach (var expected in new[] { "Full screen", "Spread along area", "Same area", "Depth", "Drag on the screen to draw a custom area for the selected segments." })
@@ -506,7 +506,7 @@ public sealed class LayoutStepsTests
         Assert.False(layout.IsShapeStepDone);
         Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
         UiHarness.Pump();
-        Assert.Contains("1 Ã‚Â· Shape", ui.VisibleTexts());
+        Assert.Contains("1 · Shape", ui.VisibleTexts());
 
         // ...and "Identify & calibrate" opens the identify wizard on the Orientation step.
         ui.ShowPage(AppPage.Lights);
@@ -683,7 +683,7 @@ public sealed class LayoutStepsTests
         Assert.Equal("Saved automatically", layout.FooterSaveStatus);
         layout.ApplyRegionPresetCommand.Execute("LeftEdge");
         Assert.True(ui.Main.IsSavePending);
-        Assert.Equal("Saving changesÃ¢â‚¬Â¦", layout.FooterSaveStatus);
+        Assert.Equal("Saving changes…", layout.FooterSaveStatus);
         layout.SaveLayoutCommand.Execute(null);
         Assert.False(ui.Main.IsSavePending);
         Assert.Equal("Layout saved.", layout.FooterSaveStatus);
@@ -729,7 +729,7 @@ public sealed class LayoutStepsTests
 
         ui.Main.ConfigChanged();
         Assert.True(ui.Main.IsSavePending);
-        Assert.Equal("Saving changesÃ¢â‚¬Â¦", layout.FooterSaveStatus);
+        Assert.Equal("Saving changes…", layout.FooterSaveStatus);
 
         Assert.True(
             await UiHarness.WaitUntilAsync(() => !ui.Main.IsSavePending && layout.FooterSaveStatus == "Saved automatically", TimeSpan.FromSeconds(4)),
