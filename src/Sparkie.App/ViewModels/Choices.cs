@@ -28,8 +28,8 @@ public static class Choices
     public static readonly IReadOnlyList<Choice<BleStreamMode>> BleModes =
     [
         new(BleStreamMode.Segments, "Segments (RGBIC strips, bars, TV backlights)"),
-        new(BleStreamMode.SingleColorAlt, "Single colour, newer bulbs and strips (command 0D)"),
-        new(BleStreamMode.SingleColor, "Single colour, older lights (command 02)"),
+        new(BleStreamMode.SingleColorAlt, "Single colour (newer bulbs and strips)"),
+        new(BleStreamMode.SingleColor, "Single colour (older lights)"),
         new(BleStreamMode.RazerExperimental, "DreamView streaming over Bluetooth (experimental)"),
     ];
 

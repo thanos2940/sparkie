@@ -1373,4 +1373,275 @@ using Sparkie.Core.Protocol;
         AssertNoBindingErrors(ui);
     }
 
+            await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+    [AvaloniaFact]
+    public async Task Remove_light_requires_inline_confirmation_and_cancels_on_cancel_device_or_tab_switch()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        UiHarness.Pump();
+
+        Assert.False(page.IsConfirmingRemove);
+        Assert.False(ui.Main.IsSavePending);
+        var initialCount = ui.Main.Devices.Count;
+
+        // First click opens inline confirmation without deleting or triggering ConfigChanged.
+        var removeButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.RequestRemoveSelectedCommand);
+        removeButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.True(page.IsConfirmingRemove);
+        Assert.Equal(initialCount, ui.Main.Devices.Count);
+        Assert.False(ui.Main.IsSavePending);
+        Assert.False(removeButton.IsEffectivelyVisible);
+
+        var confirmButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.ConfirmRemoveSelectedCommand);
+        var cancelButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.CancelRemoveSelectedCommand);
+        Assert.Contains("danger", confirmButton.Classes);
+        Assert.Contains(bars.Title, page.RemoveConfirmMessage);
+        Assert.Contains(page.RemoveConfirmMessage, ui.VisibleTexts());
+        ScrollDetailToEnd(ui);
+        ui.Screenshot("lights-remove-confirm");
+
+        // Cancel closes the inline confirmation with no changes.
+        cancelButton.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.IsConfirmingRemove);
+        Assert.Equal(initialCount, ui.Main.Devices.Count);
+        Assert.False(ui.Main.IsSavePending);
+        Assert.True(removeButton.IsEffectivelyVisible);
+
+        // Switching to another light cancels an open confirmation.
+        page.RequestRemoveSelectedCommand.Execute(null);
+        Assert.True(page.IsConfirmingRemove);
+        page.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        Assert.False(page.IsConfirmingRemove);
+
+        // Switching to another detail tab cancels an open confirmation.
+        page.RequestRemoveSelectedCommand.Execute(null);
+        Assert.True(page.IsConfirmingRemove);
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        UiHarness.Pump();
+        Assert.False(page.IsConfirmingRemove);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Confirmed_remove_shows_undo_banner_and_restores_index_layout_and_colour_calibration()
+    {
+        var config = UiTests.DemoConfig();
+        var tvConfig = config.Devices[1];
+        tvConfig.SegmentCount = 6;
+        tvConfig.Runs =
+        [
+            new Core.Layout.SegmentRun { Edge = Core.Layout.EdgePreset.Left, Count = 2, Depth = 0.2 },
+            new Core.Layout.SegmentRun { Edge = Core.Layout.EdgePreset.Top, Count = 4, Depth = 0.25, Reverse = true },
+        ];
+        tvConfig.Groups = [new Core.Layout.SegmentGroup { Start = 0, Count = 2, Members = [0, 3] }];
+        tvConfig.Calibration = new Core.Layout.SegmentCalibration
+        {
+            Orientation = Core.Layout.DeviceOrientation.Rotated90,
+            FlipHorizontal = true,
+            Reversed = true,
+        };
+        tvConfig.SegmentRegions =
+        [
+            new Core.Layout.SegmentRegionMapping
+            {
+                SegmentIndex = 0,
+                Area = new Core.Layout.RectN(0.1, 0.2, 0.3, 0.4),
+            },
+        ];
+        tvConfig.Brightness = 0.72;
+        tvConfig.RedGain = 0.91;
+        tvConfig.GreenGain = 0.85;
+        tvConfig.BlueGain = 0.79;
+        tvConfig.ColorTemperatureK = 5200;
+        tvConfig.Gamma = 1.35f;
+        tvConfig.RelativeBrightness = 0.45f;
+        var expectedColorAdjust = tvConfig.ColorAdjust;
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.SelectedDevice = ui.Main.Devices[1];
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        UiHarness.Pump();
+
+        // Confirm removal of the middle device (index 1).
+        page.RequestRemoveSelectedCommand.Execute(null);
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Equal(2, ui.Main.Devices.Count);
+        Assert.True(page.HasRemovedDeviceUndo);
+        Assert.Contains(tvConfig.Name, page.RemovedDeviceBannerText);
+        Assert.Contains(page.RemovedDeviceBannerText, ui.VisibleTexts());
+        var undoButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.UndoRemoveCommand);
+        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.DismissUndoCommand);
+        Assert.True(undoButton.IsEffectivelyVisible);
+        Assert.True(dismissButton.IsEffectivelyVisible);
+        ui.Screenshot("lights-remove-undo");
+
+        // Click Undo: restores light at index 1 with identical Runs, calibration, and ColorAdjust, and queues save.
+        undoButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(page.HasRemovedDeviceUndo);
+        Assert.Equal(3, ui.Main.Devices.Count);
+        Assert.Equal(3, ui.Host.Config.Devices.Count);
+        Assert.Same(ui.Main.Devices[1], page.SelectedDevice);
+        var restored = ui.Host.Config.Devices[1];
+        Assert.Equal(tvConfig.Id, restored.Id);
+        Assert.Equal(tvConfig.Name, restored.Name);
+        Assert.Equal(tvConfig.SegmentCount, restored.SegmentCount);
+        Assert.Equal(2, restored.Runs.Count);
+        Assert.Equal(Core.Layout.EdgePreset.Left, restored.Runs[0].Edge);
+        Assert.Equal(2, restored.Runs[0].Count);
+        Assert.Equal(Core.Layout.EdgePreset.Top, restored.Runs[1].Edge);
+        Assert.True(restored.Runs[1].Reverse);
+        Assert.Single(restored.Groups);
+        Assert.Equal([0, 3], restored.Groups[0].Members);
+        Assert.Equal(Core.Layout.DeviceOrientation.Rotated90, restored.Calibration.Orientation);
+        Assert.True(restored.Calibration.FlipHorizontal);
+        Assert.True(restored.Calibration.Reversed);
+        Assert.Single(restored.SegmentRegions);
+        Assert.Equal(0.1, restored.SegmentRegions[0].Area.X);
+        Assert.Equal(expectedColorAdjust, restored.ColorAdjust);
+        Assert.True(ui.Main.IsSavePending);
+
+        // Removing the last remaining light keeps the undo banner visible in HasNoDevices state, and Undo restores it.
+        while (ui.Main.Devices.Count > 1)
+        {
+            page.SelectedDevice = ui.Main.Devices[0];
+            await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        }
+
+        var lastTitle = ui.Main.Devices[0].Title;
+        page.SelectedDevice = ui.Main.Devices[0];
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(page.HasNoDevices);
+        Assert.True(page.HasRemovedDeviceUndo);
+        Assert.Contains(lastTitle, page.RemovedDeviceBannerText);
+        Assert.Contains(page.RemovedDeviceBannerText, ui.VisibleTexts());
+        ui.Screenshot("lights-remove-undo-empty");
+
+        page.UndoRemoveCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.HasNoDevices);
+        Assert.Single(ui.Main.Devices);
+        Assert.Equal(lastTitle, ui.Main.Devices[0].Title);
+
+        // Manual Dismiss hides the banner immediately.
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(page.HasRemovedDeviceUndo);
+        page.DismissUndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.HasRemovedDeviceUndo);
+
+        // Auto-dismiss timer hides the banner automatically.
+        page.AddManuallyCommand.Execute(null);
+        page.SetUndoTimeoutForTesting(TimeSpan.FromMilliseconds(80));
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        Assert.True(page.HasRemovedDeviceUndo);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !page.HasRemovedDeviceUndo, Timeout),
+            "Undo banner should auto-dismiss when its timer expires.");
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Connection_tab_collapses_bluetooth_options_and_uses_plain_language_copy()
+    {
+        // Choices.BleModes has no raw protocol opcodes and preserves all enum values.
+        Assert.All(Choices.BleModes, c =>
+        {
+            Assert.DoesNotContain("command 0D", c.Label, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("command 02", c.Label, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Equal(
+            Enum.GetValues<BleStreamMode>().OrderBy(v => v),
+            Choices.BleModes.Select(c => c.Value).OrderBy(v => v));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+
+        // Wi-Fi light: no packet/firmware/interpolate jargon; Start delay (ms) has helper text.
+        page.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        var wifiTexts = ui.VisibleTexts().ToList();
+        Assert.DoesNotContain(wifiTexts, t => t.Contains("packet", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(wifiTexts, t => t.Contains("firmware", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(wifiTexts, t => t.Contains("interpolate", StringComparison.OrdinalIgnoreCase));
+
+        var blendCheck = ui.Window.GetVisualDescendants().OfType<CheckBox>()
+            .Single(c => c.IsEffectivelyVisible && Equals(c.Content, "Blend smoothly between segments"));
+        var blendTip = Assert.IsType<string>(ToolTip.GetTip(blendCheck));
+        Assert.DoesNotContain("firmware", blendTip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("interpolate", blendTip, StringComparison.OrdinalIgnoreCase);
+
+        var moreWifi = ui.Window.GetVisualDescendants().OfType<Expander>()
+            .Single(e => Equals(e.Header, "More Wi-Fi options"));
+        Assert.False(moreWifi.IsExpanded);
+        moreWifi.IsExpanded = true;
+        UiHarness.Pump();
+        var expandedWifiTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Start delay (ms)", expandedWifiTexts);
+        Assert.Contains(expandedWifiTexts, t => t.Contains("Wait time after starting streaming", StringComparison.Ordinal));
+        Assert.Contains(expandedWifiTexts, t => t.Contains("Maximum colour frames per second", StringComparison.Ordinal));
+        ScrollDetailToEnd(ui);
+        ui.Screenshot("lights-connection-wifi-expanded");
+
+        // Bluetooth light: Encryption and Bluetooth messages per second are collapsed inside More Bluetooth options.
+        page.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        var moreBle = ui.Window.GetVisualDescendants().OfType<Expander>()
+            .Single(e => Equals(e.Header, "More Bluetooth options"));
+        Assert.False(moreBle.IsExpanded);
+
+        var collapsedBleTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Bluetooth mode", collapsedBleTexts);
+        Assert.Contains("More Bluetooth options", collapsedBleTexts);
+        Assert.DoesNotContain("Encryption", collapsedBleTexts);
+        Assert.DoesNotContain("Bluetooth messages per second", collapsedBleTexts);
+        ui.Screenshot("lights-connection-ble-collapsed");
+
+        moreBle.IsExpanded = true;
+        UiHarness.Pump();
+        var expandedBleTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Encryption", expandedBleTexts);
+        Assert.Contains("Bluetooth messages per second", expandedBleTexts);
+        Assert.Contains(expandedBleTexts, t => t.Contains("individual Bluetooth messages", StringComparison.Ordinal));
+        Assert.Contains(expandedBleTexts, t => t.Contains("Maximum colour frames per second", StringComparison.Ordinal));
+        ScrollDetailToEnd(ui);
+        ui.Screenshot("lights-connection-ble-expanded");
+        AssertNoBindingErrors(ui);
+    }
+
+    private static void ScrollDetailToEnd(UiHarness ui)
+    {
+        var scroller = ui.Window.GetVisualDescendants().OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.IsEffectivelyVisible && s.Extent.Height > s.Viewport.Height);
+        if (scroller is not null)
+        {
+            scroller.ScrollToEnd();
+            UiHarness.Pump();
+        }
+    }
+
 }

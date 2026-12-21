@@ -290,4 +290,25 @@ public sealed class LifecycleDisposalTests
             await onDisposeAsync().ConfigureAwait(false);
         }
     }
+    [AvaloniaFact]
+    public async Task DevicesPageViewModel_Dispose_StopsUndoTimerCleanly()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Lights);
+        var lightsPage = ui.Main.LightsPage;
+        lightsPage.SelectedDevice = ui.Main.Devices[0];
+        lightsPage.SetUndoTimeoutForTesting(TimeSpan.FromMilliseconds(50));
+
+        await lightsPage.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        Assert.True(lightsPage.HasRemovedDeviceUndo);
+
+        lightsPage.Dispose();
+        Assert.False(lightsPage.HasRemovedDeviceUndo);
+
+        // Wait past the short timer interval to confirm no callback fires or throws after Dispose.
+        await Task.Delay(120);
+        UiHarness.Pump();
+        Assert.False(lightsPage.HasRemovedDeviceUndo);
+    }
+
 }

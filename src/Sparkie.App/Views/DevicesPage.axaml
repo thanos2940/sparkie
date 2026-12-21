@@ -93,6 +93,15 @@
       </StackPanel>
     </Border>
 
+    <!-- Recently removed light undo banner -->
+    <Border DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasRemovedDeviceUndo}">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding RemovedDeviceBannerText}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,4,0" />
+        <Button Grid.Column="1" Classes="accent" Content="Undo" VerticalAlignment="Center" Command="{Binding UndoRemoveCommand}" />
+        <Button Grid.Column="2" Content="Dismiss" VerticalAlignment="Center" Command="{Binding DismissUndoCommand}" />
+      </Grid>
+    </Border>
+
     <!-- Inline discovery -->
     <Border DockPanel.Dock="Top" Classes="card" Padding="18,16" Margin="0,0,0,16" IsVisible="{Binding ShowDiscovery}">
       <StackPanel Spacing="8">
@@ -430,11 +439,11 @@
                             </RadioButton>
                           </Grid>
                         </StackPanel>
-                        <TextBlock Classes="caption" Text="DreamView streaming sends every segment's colour in one packet, many times a second. If the light ignores it, try the single-colour mode, or switch to Bluetooth." />
+                        <TextBlock Classes="caption" Text="DreamView streaming updates every segment together, many times a second. If this light ignores it, try Single colour or switch to Bluetooth." />
                         <CheckBox IsVisible="{Binding Device.IsRazer}"
                                   IsChecked="{Binding Device.RazerGradient}"
                                   Content="Blend smoothly between segments"
-                                  ToolTip.Tip="Ask Govee DreamView firmware to interpolate between adjacent segments" />
+                                  ToolTip.Tip="Soften the colour transition between neighbouring segments on the light" />
                         <Expander Header="More Wi-Fi options" HorizontalAlignment="Stretch">
                           <StackPanel Spacing="12">
                             <StackPanel>
@@ -442,10 +451,11 @@
                               <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.LanModeChoices}" SelectedItem="{Binding Device.LanMode}"
                                         AutomationProperties.Name="Wi-Fi mode (all options)" />
                             </StackPanel>
-                            <StackPanel IsVisible="{Binding Device.IsRazer}">
+                            <StackPanel Spacing="4" IsVisible="{Binding Device.IsRazer}">
                               <TextBlock Classes="label" Text="Start delay (ms)" />
                               <NumericUpDown Value="{Binding Device.RazerStartDelayMs}" Minimum="0" Maximum="5000" Increment="50" FormatString="0"
                                              AutomationProperties.Name="Start delay (ms)" />
+                              <TextBlock Classes="caption" Text="Wait time after starting streaming before sending the first colours. Raise to around 700 ms if this light misses the start of sync." />
                             </StackPanel>
                           </StackPanel>
                         </Expander>
@@ -457,32 +467,48 @@
                           <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.BleModeChoices}" SelectedItem="{Binding Device.BleMode}"
                                     AutomationProperties.Name="Bluetooth mode" />
                         </StackPanel>
-                        <Grid ColumnDefinitions="*,16,*">
-                          <StackPanel>
-                            <TextBlock Classes="label" Text="Encryption" />
-                            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}"
-                                      AutomationProperties.Name="Encryption" />
-                          </StackPanel>
-                          <StackPanel Grid.Column="2">
-                            <TextBlock Classes="label" Text="Bluetooth messages per second" />
-                            <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0"
-                                           AutomationProperties.Name="Bluetooth messages per second" />
-                          </StackPanel>
-                        </Grid>
                         <TextBlock Classes="caption" Text="Bluetooth carries a few dozen updates per second, so segments that change most are sent first. Close the Govee Home app on your phone: a light accepts only one Bluetooth connection." />
+                        <Expander Header="More Bluetooth options" HorizontalAlignment="Stretch">
+                          <StackPanel Spacing="12">
+                            <StackPanel Spacing="4">
+                              <TextBlock Classes="label" Text="Encryption" />
+                              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}"
+                                        AutomationProperties.Name="Encryption" />
+                              <TextBlock Classes="caption" Text="Leave on Automatic unless this light connects but ignores colour changes." />
+                            </StackPanel>
+                            <StackPanel Spacing="4">
+                              <TextBlock Classes="label" Text="Bluetooth messages per second" />
+                              <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0"
+                                             AutomationProperties.Name="Bluetooth messages per second" />
+                              <TextBlock Classes="caption" Text="Caps how many individual Bluetooth messages are sent each second across segments. Lower it if this light stutters or disconnects." />
+                            </StackPanel>
+                          </StackPanel>
+                        </Expander>
                       </StackPanel>
 
                       <Grid ColumnDefinitions="*,16,*">
-                        <StackPanel>
+                        <StackPanel Spacing="4">
                           <TextBlock Classes="label" Text="Max updates per second" />
                           <NumericUpDown Value="{Binding Device.MaxFps}" Minimum="1" Maximum="60" Increment="1" FormatString="0"
                                          AutomationProperties.Name="Max updates per second" />
+                          <TextBlock Classes="caption" Text="Maximum colour frames per second sent to this light during sync." />
                         </StackPanel>
-                        <CheckBox Grid.Column="2" VerticalAlignment="Bottom" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
+                        <CheckBox Grid.Column="2" VerticalAlignment="Top" Margin="0,24,0,0" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
                       </Grid>
 
                       <Border Height="1" Background="{StaticResource LineBrush}" />
-                      <Button Classes="danger" HorizontalAlignment="Left" Content="Remove this light" Command="{Binding Page.RemoveSelectedCommand}" />
+                      <Button Classes="danger" HorizontalAlignment="Left" Content="Remove this light"
+                              IsVisible="{Binding !Page.IsConfirmingRemove}"
+                              Command="{Binding Page.RequestRemoveSelectedCommand}" />
+                      <Border Classes="notice" IsVisible="{Binding Page.IsConfirmingRemove}">
+                        <StackPanel Spacing="8">
+                          <TextBlock TextWrapping="Wrap" Text="{Binding Page.RemoveConfirmMessage}" />
+                          <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Classes="danger" Content="Remove light" Command="{Binding Page.ConfirmRemoveSelectedCommand}" />
+                            <Button Content="Cancel" Command="{Binding Page.CancelRemoveSelectedCommand}" />
+                          </StackPanel>
+                        </StackPanel>
+                      </Border>
                     </StackPanel>
 
                     <!-- COLOUR -->
