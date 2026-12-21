@@ -315,6 +315,375 @@ public class ConnectivityAndLifecycleTests
         Assert.Equal(1, output.SessionsStarted);
         Assert.Equal(OutputState.Stopped, output.State);
     }
+    [Fact]
+    public void LightOutputFactory_EndpointKeys_NormalizesBleMacsLanIpsAndLanDeviceIds()
+    {
+        var bleColon = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:01" };
+        var bleHyphenLower = new DeviceConfig { Transport = TransportKind.Ble, Address = " a4-c1-38-00-00-01 " };
+        var bleBlank = new DeviceConfig { Transport = TransportKind.Ble, Address = "   " };
+
+        Assert.Equal(["ble:A4:C1:38:00:00:01"], LightOutputFactory.EndpointKeys(bleColon));
+        Assert.Equal(LightOutputFactory.EndpointKeys(bleColon), LightOutputFactory.EndpointKeys(bleHyphenLower));
+        Assert.Empty(LightOutputFactory.EndpointKeys(bleBlank));
+
+        var lanWithId = new DeviceConfig
+        {
+            Transport = TransportKind.Lan,
+            Address = " 192.168.1.10 ",
+            LanDeviceId = " aa:bb:cc:dd:ee:ff:00:11 ",
+        };
+        Assert.Equal(["lan-ip:192.168.1.10", "lan-id:AA:BB:CC:DD:EE:FF:00:11"], LightOutputFactory.EndpointKeys(lanWithId));
+
+        var lanIpv6 = new DeviceConfig
+        {
+            Transport = TransportKind.Lan,
+            Address = "FE80:0:0:0:0:0:0:1",
+        };
+        Assert.Equal(["lan-ip:fe80::1"], LightOutputFactory.EndpointKeys(lanIpv6));
+
+        var lanFallback = new DeviceConfig
+        {
+            Transport = TransportKind.Lan,
+            Address = " my-light.local ",
+        };
+        Assert.Equal(["lan-ip:MY-LIGHT.LOCAL"], LightOutputFactory.EndpointKeys(lanFallback));
+    }
+
+    [Fact]
+    public async Task SyncEngine_UnrelatedBleAndLanLights_StartImmediatelyWhileSlowBleLightStops()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var slowDisposeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowDisposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowLink = new SlowDisposeBleLink(slowDisposing, slowDisposeGate.Task);
+        var unrelatedBleLink = new FakeBleLink();
+
+        var platform = new DelegateBluetoothPlatform((address, _) =>
+            BleAddress.Normalize(address) == "A4:C1:38:00:00:01" ? slowLink : unrelatedBleLink);
+
+        var listenPort = LanTransportTests.FreeUdpPort();
+        using var fakeLan = new FakeGoveeLanDevice(listenPort);
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = listenPort,
+            CommandPort = fakeLan.CommandPort,
+            ScanPort = fakeLan.ScanPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+        await using var engine = new SyncEngine(new PortableCaptureProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "ble-slow",
+            Name = "Slow BLE",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:01",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 2,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => slowLink.Connected, 3000));
+
+        // Disable the slow BLE light so its DisposeAsync blocks indefinitely on slowDisposeGate.
+        config.Devices[0].Enabled = false;
+        engine.UpdateConfig(config);
+        await slowDisposing.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Add both an unrelated BLE light and an unrelated LAN light while slowLink is still blocked in DisposeAsync.
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "ble-fast",
+            Name = "Fast BLE",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:02",
+            BleMode = BleStreamMode.SingleColor,
+            SegmentCount = 1,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        });
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "lan-fast",
+            Name = "Fast LAN",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            LanMode = LanStreamMode.Razer,
+            SegmentCount = 2,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        var sw = Stopwatch.StartNew();
+        engine.UpdateConfig(config);
+
+        // Both unrelated lights must start and connect without waiting for slowDisposeGate.
+        Assert.True(SpinWait.SpinUntil(() => unrelatedBleLink.Connects == 1, 2000), "unrelated BLE light was blocked by slow stop");
+        var bleElapsed = sw.Elapsed;
+        Assert.True(
+            SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan-fast" && o.State == OutputState.Running), 2000),
+            "unrelated LAN light was blocked by slow stop");
+        var lanElapsed = sw.Elapsed;
+
+        Assert.False(slowDisposeGate.Task.IsCompleted);
+        Assert.True(bleElapsed < TimeSpan.FromMilliseconds(500), $"unrelated BLE startup took {bleElapsed.TotalMilliseconds:0.0} ms");
+        Assert.True(lanElapsed < TimeSpan.FromMilliseconds(1500), $"unrelated LAN startup took {lanElapsed.TotalMilliseconds:0.0} ms");
+
+        var stopTask = engine.StopAsync();
+        slowDisposeGate.TrySetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
+    [Fact]
+    public async Task SyncEngine_SamePhysicalBleDevice_WaitsForPriorDisposeAcrossDifferentIdAndMacFormatting()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var firstDisposeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstDisposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstLink = new SlowDisposeBleLink(firstDisposing, firstDisposeGate.Task);
+        var finalLink = new FakeBleLink();
+        var call = 0;
+
+        var platform = new DelegateBluetoothPlatform((_, _) => Interlocked.Increment(ref call) switch
+        {
+            1 => firstLink,
+            _ => finalLink,
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(new PortableCaptureProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "ble-original",
+            Name = "Strip",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:01",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 2,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => firstLink.Connected, 3000));
+
+        // Replace with a different DeviceConfig.Id and lowercase hyphenated MAC for the same physical device.
+        config.Devices.Clear();
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "ble-readded",
+            Name = "Strip Re-added",
+            Transport = TransportKind.Ble,
+            Address = "a4-c1-38-00-00-01",
+            BleMode = BleStreamMode.SingleColor,
+            SegmentCount = 1,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        });
+        engine.UpdateConfig(config);
+        await firstDisposing.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        await Task.Delay(150, ct);
+        Assert.Equal(1, Volatile.Read(ref call));
+        Assert.Equal(0, finalLink.Connects);
+
+        // Rapidly reconfigure again before the first stop completes; superseded slot must never start, newest slot must wait.
+        config.Devices[0].BleMode = BleStreamMode.SingleColorAlt;
+        engine.UpdateConfig(config);
+
+        await Task.Delay(100, ct);
+        Assert.Equal(1, Volatile.Read(ref call));
+        Assert.Equal(0, finalLink.Connects);
+
+        firstDisposeGate.TrySetResult();
+        Assert.True(SpinWait.SpinUntil(() => finalLink.Connects == 1, 3000));
+        await Task.Delay(100, ct);
+        Assert.Equal(2, Volatile.Read(ref call));
+        Assert.Equal(1, finalLink.Connects);
+
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
+    [Fact]
+    public async Task SyncEngine_LanEndpointGating_WaitsOnSameIpOrLanDeviceId_StartsImmediatelyOnCorrectedDeadIp()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var listenPort = LanTransportTests.FreeUdpPort();
+        using var fakeLan = new FakeGoveeLanDevice(listenPort);
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = listenPort,
+            CommandPort = fakeLan.CommandPort,
+            ScanPort = fakeLan.ScanPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+        await using var engine = new SyncEngine(new PortableCaptureProvider(), new LightOutputFactory(lan, bluetooth: null, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "lan1",
+            Name = "Desk LAN",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            LanMode = LanStreamMode.Razer,
+            SegmentCount = 2,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan1" && o.State == OutputState.Running), 3000));
+
+        // 1. Reconfigure same IP from Razer -> ColorWc: replacement must wait for Razer teardown (3 disable packets) before sending colorwc.
+        var disablesBefore = Volatile.Read(ref fakeLan.RazerDisables);
+        config.Devices[0].LanMode = LanStreamMode.ColorWc;
+        engine.UpdateConfig(config);
+
+        var colorWcOutput = Assert.Single(engine.Outputs);
+        Assert.Equal(OutputState.Stopped, colorWcOutput.State);
+
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref fakeLan.RazerDisables) >= disablesBefore + 3, 3000));
+        Assert.True(SpinWait.SpinUntil(() => fakeLan.Commands.Contains("colorwc"), 3000));
+
+        var commands = fakeLan.Commands.ToArray();
+        var lastRazerIdx = Array.FindLastIndex(commands, c => c == "razer");
+        var firstColorWcIdx = Array.FindIndex(commands, c => c == "colorwc");
+        Assert.True(lastRazerIdx >= 0 && firstColorWcIdx > lastRazerIdx, "expected Razer disable teardown to complete before ColorWc started");
+
+        // 2. Reconfigure LAN light sharing the same LanDeviceId to a different IP: replacement must wait for prior Razer teardown.
+        config.Devices[0].LanMode = LanStreamMode.Razer;
+        config.Devices[0].LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId;
+        engine.UpdateConfig(config);
+        Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan1" && o.State == OutputState.Running), 3000));
+
+        disablesBefore = Volatile.Read(ref fakeLan.RazerDisables);
+        config.Devices[0].Address = "127.0.0.2";
+        config.Devices[0].LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId.ToLowerInvariant();
+        engine.UpdateConfig(config);
+
+        var sameIdReplacement = Assert.Single(engine.Outputs);
+        Assert.Equal(OutputState.Stopped, sameIdReplacement.State);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref fakeLan.RazerDisables) >= disablesBefore + 3, 3000));
+        Assert.True(SpinWait.SpinUntil(() => sameIdReplacement.State != OutputState.Stopped, 3000));
+
+        // 3. Correct a dead IP address (no LanDeviceId) to a live IP: starts immediately without waiting for any unrelated stop.
+        config.Devices.Clear();
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "lan-dead",
+            Name = "Dead IP Light",
+            Transport = TransportKind.Lan,
+            Address = "192.0.2.1",
+            LanDeviceId = string.Empty,
+            LanMode = LanStreamMode.Razer,
+            SegmentCount = 2,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+        engine.UpdateConfig(config);
+        Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan-dead" && o.State != OutputState.Stopped), 3000));
+
+        config.Devices[0].Address = "127.0.0.1";
+        var sw = Stopwatch.StartNew();
+        engine.UpdateConfig(config);
+        Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan-dead" && o.State == OutputState.Running), 2000));
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1000), $"corrected LAN IP startup took {sw.Elapsed.TotalMilliseconds:0.0} ms");
+
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
+    [Fact]
+    public async Task SyncEngine_StopAsync_AwaitsAllPendingStopsAcrossMultipleEndpointsAndCancelsQueuedReplacements()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var disposeGateA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposingA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeGateB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposingB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var linkA = new SlowDisposeBleLink(disposingA, disposeGateA.Task);
+        var linkB = new SlowDisposeBleLink(disposingB, disposeGateB.Task);
+        var replacementA = new FakeBleLink();
+        var callsA = 0;
+
+        var platform = new DelegateBluetoothPlatform((address, _) =>
+        {
+            var normalized = BleAddress.Normalize(address);
+            if (normalized == "A4:C1:38:00:00:11")
+            {
+                return Interlocked.Increment(ref callsA) == 1 ? linkA : replacementA;
+            }
+
+            return linkB;
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(new PortableCaptureProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "devA",
+            Name = "Strip A",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:11",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 2,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "devB",
+            Name = "Strip B",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:12",
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 2,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => linkA.Connected && linkB.Connected, 3000));
+
+        // Trigger slow stops on two independent endpoints, plus a queued replacement on devA.
+        config.Devices[0].BleMode = BleStreamMode.SingleColor;
+        config.Devices[1].Enabled = false;
+        engine.UpdateConfig(config);
+        await Task.WhenAll(disposingA.Task, disposingB.Task).WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        var stopTask = engine.StopAsync();
+        await Task.Delay(100, ct);
+        Assert.False(stopTask.IsCompleted);
+
+        // Releasing only endpoint A must not allow StopAsync to return while endpoint B is still stopping.
+        disposeGateA.TrySetResult();
+        await Task.Delay(100, ct);
+        Assert.False(stopTask.IsCompleted);
+
+        disposeGateB.TrySetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        await Task.Delay(150, ct);
+        Assert.Equal(0, replacementA.Connects);
+        Assert.Empty(engine.Outputs);
+    }
+
 
     [Fact]
     public async Task DeviceTestRunner_SegmentCountChange_UpdatesBufferAndSettingsWithoutReconnecting()

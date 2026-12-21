@@ -34,7 +34,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly LogThrottle _throttle = new(TimeSpan.FromSeconds(30));
     private readonly RateCounter _captureRate = new();
     private readonly RateCounter _loopRate = new();
-    private readonly List<Task> _pendingStops = [];
+    private readonly List<PendingStop> _pendingStops = [];
 
     // Preview copies handed out with snapshots come back through ReturnPreviewFrame once shown, so a visible preview
     // reuses a few screen-sized buffers instead of allocating one for every snapshot.
@@ -200,7 +200,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _stopRequested = true;
             slots = [.. _slots.Values];
             _slots.Clear();
-            pending = [.. _pendingStops];
+            pending = [.. _pendingStops.Select(s => s.Task)];
             _pendingStops.Clear();
             completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _stopTask = completion.Task;
@@ -289,6 +289,8 @@ public sealed class SyncEngine : IAsyncDisposable
             .GroupBy(d => d.Id)
             .ToDictionary(g => g.Key, g => g.First().Clone());
 
+        _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+
         foreach (var (id, slot) in _slots.ToArray())
         {
             if (wanted.TryGetValue(id, out var device) && slot.AcceptsKey(LightOutputFactory.ConnectionKey(device)))
@@ -297,8 +299,8 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _slots.Remove(id);
-            _pendingStops.RemoveAll(t => t.IsCompleted);
-            _pendingStops.Add(slot.Output.DisposeAsync().AsTask());
+            _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+            _pendingStops.Add(new PendingStop(slot.Output.DisposeAsync().AsTask(), slot.SnapshotEndpointKeys()));
         }
 
         foreach (var device in wanted.Values)
@@ -310,15 +312,20 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
+            var endpointKeys = LightOutputFactory.EndpointKeys(device);
             var output = _createOutput(device.Clone());
-            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), config.Color);
+            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), endpointKeys, config.Color);
             _slots[device.Id] = slot;
             var moving = slot;
             var deviceId = device.Id;
             output.AddressChanged += (_, address) => OnAddressChanged(moving, address);
 
-            // Let a previous connection to the same light close first (Bluetooth allows one at a time).
-            var previousStops = _pendingStops.Where(t => !t.IsCompleted).ToArray();
+            // Let a previous connection to the same physical light close first (Bluetooth allows one at a time,
+            // and LAN Razer teardown sends disable packets before a replacement session starts).
+            var previousStops = _pendingStops
+                .Where(s => !s.Task.IsCompleted && s.Overlaps(endpointKeys))
+                .Select(s => s.Task)
+                .ToArray();
             if (previousStops.Length == 0)
             {
                 output.Start();
@@ -764,6 +771,22 @@ public sealed class SyncEngine : IAsyncDisposable
         return Math.Clamp(maxFps, 5, 120);
     }
 
+    private sealed record PendingStop(Task Task, HashSet<string> EndpointKeys)
+    {
+        public bool Overlaps(string[] keys)
+        {
+            for (var i = 0; i < keys.Length; i++)
+            {
+                if (EndpointKeys.Contains(keys[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     private sealed record Pipeline(
         CaptureSettings Capture,
         ColorSettings Color,
@@ -812,18 +835,22 @@ public sealed class SyncEngine : IAsyncDisposable
         private SlotConfig? _lastSlotConfig;
         private bool _wasTest;
 
+        private readonly HashSet<string> _endpointKeys;
         private string? _movedKey;
 
-        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey, ColorSettings? color = null)
+        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey, string[] endpointKeys, ColorSettings? color = null)
         {
             Output = output;
             ConnectionKey = connectionKey;
+            _endpointKeys = new HashSet<string>(endpointKeys, StringComparer.Ordinal);
             _config = SlotConfig.For(device, color);
         }
 
         public ILightOutput Output { get; }
 
         public string ConnectionKey { get; private set; }
+
+        public HashSet<string> SnapshotEndpointKeys() => new(_endpointKeys, StringComparer.Ordinal);
 
         /// <summary>True when <paramref name="key"/> needs no new connection: the current key, or the address the light moved to.</summary>
         public bool AcceptsKey(string key)
@@ -848,6 +875,10 @@ public sealed class SyncEngine : IAsyncDisposable
             var moved = _config.Device.Clone();
             moved.Address = address;
             _movedKey = LightOutputFactory.ConnectionKey(moved);
+            foreach (var key in LightOutputFactory.EndpointKeys(moved))
+            {
+                _endpointKeys.Add(key);
+            }
         }
 
         public string DeviceId => _config.Device.Id;
@@ -856,7 +887,15 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public int EffectiveMaxFps => SyncEngine.EffectiveMaxFps(_config.Device);
 
-        public void Update(DeviceConfig device, ColorSettings? color = null) => _config = SlotConfig.For(device, color);
+        public void Update(DeviceConfig device, ColorSettings? color = null)
+        {
+            foreach (var key in LightOutputFactory.EndpointKeys(device))
+            {
+                _endpointKeys.Add(key);
+            }
+
+            _config = SlotConfig.For(device, color);
+        }
 
         public void ProcessLighting(LightingSettings lighting, LightingScene? activeScene, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame = null)
         {

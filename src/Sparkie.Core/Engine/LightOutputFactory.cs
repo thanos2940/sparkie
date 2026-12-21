@@ -1,3 +1,4 @@
+using System.Net;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Lan;
@@ -35,4 +36,35 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
         d.LanMode,
         d.BleMode,
         d.BleEncryption);
+
+    /// <summary>
+    /// Normalized physical endpoint identifiers for a device, used to gate replacement startups only against
+    /// pending stops targeting the same physical light.
+    /// </summary>
+    public static string[] EndpointKeys(DeviceConfig d)
+    {
+        if (d.Transport == TransportKind.Ble)
+        {
+            var normalized = BleAddress.Normalize(d.Address).ToUpperInvariant();
+            return normalized.Length > 0 ? [$"ble:{normalized}"] : [];
+        }
+
+        var keys = new List<string>(2);
+        var address = (d.Address ?? string.Empty).Trim();
+        if (address.Length > 0)
+        {
+            var normalizedIp = IPAddress.TryParse(address, out var ip)
+                ? ip.ToString()
+                : address.ToUpperInvariant();
+            keys.Add($"lan-ip:{normalizedIp}");
+        }
+
+        var lanDeviceId = (d.LanDeviceId ?? string.Empty).Trim();
+        if (lanDeviceId.Length > 0)
+        {
+            keys.Add($"lan-id:{lanDeviceId.ToUpperInvariant()}");
+        }
+
+        return [.. keys];
+    }
 }
