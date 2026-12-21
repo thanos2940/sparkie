@@ -102,6 +102,7 @@
                              ShowZones="True"
                              ShowLabels="{Binding IsScreenAreasStep}"
                              AllowRegionSelection="{Binding IsScreenAreasStep}"
+                             SelectGroupsTogether="True"
                              ShowSelectionBounds="{Binding IsScreenAreasStep}"
                              HighlightSegment="{Binding WalkVisualIndex}"
                              Frame="{Binding Main.Preview.Frame}"
@@ -477,7 +478,7 @@
                 </StackPanel>
               </Expander>
 
-              <TextBlock Classes="caption" TextWrapping="Wrap" Text="Drag on the screen to draw a custom area for the selected segments." />
+              <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding ScreenDrawHint}" />
               <TextBlock Classes="caption" TextWrapping="Wrap"
                          Text="On the screen: click a segment to select it, drag the round grip to move its area or a corner square to resize it, and double-click for its exact position. Click another light around the screen to switch to it." />
             </StackPanel>

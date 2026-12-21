@@ -739,6 +739,91 @@ public sealed class ArrangeAndSegmentToolsTests
     }
 
     [AvaloniaFact]
+    public async Task Stage_merged_group_clicks_match_ShapeView_and_expand_when_switching_lights()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        var preview = Preview(ui);
+        var shape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+        Assert.True(preview.SelectGroupsTogether);
+        Assert.True(preview.TryGetScreenRect(out _, out var content));
+        Point At(RectN zone) => new(content.X + ((zone.X + (zone.W / 2)) * content.Width), content.Y + ((zone.Y + (zone.H / 2)) * content.Height));
+
+        // Merge a range group (3-5) and a non-contiguous group (0, 10) on Flow Pro.
+        layout.SelectedSegments = [3, 4, 5];
+        layout.MergeSelectionCommand.Execute(null);
+        layout.SelectedSegments = [0, 10];
+        layout.MergeSelectionCommand.Execute(null);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        var zones = LayoutBuilder.ResolveVisualZones(bars.Model);
+
+        // Plain-clicking a range merged zone on ScreenPreview selects the entire group, matching ShapeView.
+        Click(ui.Window, preview, At(zones[4]!.Value));
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        Click(ui.Window, shape, shape.GetNodeRenderRect(4)!.Value.Center);
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+        ui.Screenshot("step3-merged-group-selection");
+
+        // Plain-clicking an outer light block of the range merged group also selects the whole group.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        var rangeBlock = preview.GetLightBlockRect(bars.Id, 5);
+        Assert.NotNull(rangeBlock);
+        Click(ui.Window, preview, rangeBlock!.Value.Center);
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+
+        // Ctrl+click toggles only that single segment; Shift+click selects the index range from the anchor.
+        Click(ui.Window, preview, At(zones[4]!.Value), RawInputModifiers.Control);
+        Assert.Equal([3, 5], layout.SelectedSegments);
+        Click(ui.Window, preview, At(zones[4]!.Value), RawInputModifiers.Control);
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+        Click(ui.Window, preview, At(zones[7]!.Value), RawInputModifiers.Shift);
+        Assert.Equal([4, 5, 6, 7], layout.SelectedSegments);
+
+        // Plain-clicking a non-contiguous merged zone or block selects all members of that group, matching ShapeView.
+        Click(ui.Window, preview, At(zones[10]!.Value));
+        Assert.Equal([0, 10], layout.SelectedSegments);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        var memberBlock = preview.GetLightBlockRect(bars.Id, 0);
+        Assert.NotNull(memberBlock);
+        Click(ui.Window, preview, memberBlock!.Value.Center);
+        Assert.Equal([0, 10], layout.SelectedSegments);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        Click(ui.Window, shape, shape.GetNodeRenderRect(10)!.Value.Center);
+        Assert.Equal([0, 10], layout.SelectedSegments);
+
+        // Merge a group on TV backlight, switch back to Flow Pro, then click TV's merged block around the screen.
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectedSegments = [5, 6, 7];
+        layout.MergeSelectionCommand.Execute(null);
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        UiHarness.Pump();
+
+        var tvBlock = preview.GetLightBlockRect(tv.Id, 6);
+        Assert.NotNull(tvBlock);
+        Click(ui.Window, preview, tvBlock!.Value.Center);
+        Assert.Same(tv, layout.SelectedDevice);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.Equal([5, 6, 7], layout.SelectedSegments);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task Spreading_follows_where_segments_sit_on_the_light()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

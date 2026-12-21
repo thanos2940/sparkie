@@ -75,6 +75,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     public static readonly StyledProperty<bool> AllowRegionSelectionProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(AllowRegionSelection));
 
+    public static readonly StyledProperty<bool> SelectGroupsTogetherProperty =
+        AvaloniaProperty.Register<ScreenPreview, bool>(nameof(SelectGroupsTogether));
+
     public static readonly StyledProperty<IReadOnlyList<int>?> SelectedSegmentsProperty =
         AvaloniaProperty.Register<ScreenPreview, IReadOnlyList<int>?>(nameof(SelectedSegments), defaultBindingMode: BindingMode.TwoWay);
 
@@ -207,6 +210,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private readonly List<(string LayerId, int Segment, Rect Block)> _blockHits = [];
     private Cursor? _moveCursor;
     private Cursor? _handCursor;
+    private Cursor? _crossCursor;
     private Cursor? _resizeNwseCursor;
     private Cursor? _resizeNeswCursor;
     private Point _dragStartPoint;
@@ -237,6 +241,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     }
 
     private bool IsDrawingRegion => _mode == DragMode.Draw;
+
+    private bool HasSelectedSegments => SelectedSegments is { Count: > 0 };
 
     /// <summary>The lane each edge of a light is drawn in around the monitor (-1 when the light doesn't use that edge).</summary>
     private readonly record struct LayerLanes(int Left, int Right, int Top, int Bottom, int Detached, int DetachedCount)
@@ -361,6 +367,13 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     {
         get => GetValue(AllowRegionSelectionProperty);
         set => SetValue(AllowRegionSelectionProperty, value);
+    }
+
+    /// <summary>When true, a plain click on a merged segment selects its whole group.</summary>
+    public bool SelectGroupsTogether
+    {
+        get => GetValue(SelectGroupsTogetherProperty);
+        set => SetValue(SelectGroupsTogetherProperty, value);
     }
 
     /// <summary>Visual segment indices highlighted on the currently highlighted layer.</summary>
@@ -524,7 +537,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!AllowRegionSelection || !TryGetScreenRect(out _, out var content))
+        if (!AllowRegionSelection || !TryGetScreenRect(out var screen, out var content))
         {
             return;
         }
@@ -532,7 +545,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var pos = e.GetPosition(this);
         if (_mode == DragMode.None)
         {
-            UpdateHoverCursor(pos, content);
+            UpdateHoverCursor(pos, screen, content);
             return;
         }
 
@@ -541,7 +554,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         switch (_mode)
         {
             case DragMode.Pending:
-                if (Distance(_dragStartPoint, pos) >= MinDragPixels && _pressOnScreen)
+                if (Distance(_dragStartPoint, pos) >= MinDragPixels && _pressOnScreen && HasSelectedSegments)
                 {
                     _mode = DragMode.Draw;
                 }
@@ -655,6 +668,11 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
     private void CommitDrawnRegion(Point pos, Rect content)
     {
+        if (!AllowRegionSelection || !HasSelectedSegments)
+        {
+            return;
+        }
+
         var endNorm = NormalizePoint(pos, content);
         var pxDist = Distance(_dragStartPoint, pos);
         var normX = Math.Min(_dragStartNorm.X, endNorm.X);
@@ -715,7 +733,23 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         }
         else
         {
-            next.Add(segment);
+            if (SelectGroupsTogether && HighlightId is { } id && Layers is { } layers &&
+                FindLayer(layers, id) is { Leaders: { } leaders } && (uint)segment < (uint)leaders.Count)
+            {
+                var leader = leaders[segment];
+                for (var i = 0; i < leaders.Count; i++)
+                {
+                    if (leaders[i] == leader)
+                    {
+                        next.Add(i);
+                    }
+                }
+            }
+            else
+            {
+                next.Add(segment);
+            }
+
             _anchorSegment = segment;
         }
 
@@ -870,7 +904,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return new RectN(x0, y0, Math.Max(MinDragNormalized, x1 - x0), Math.Max(MinDragNormalized, y1 - y0));
     }
 
-    private void UpdateHoverCursor(Point pos, Rect content)
+    private void UpdateHoverCursor(Point pos, Rect screen, Rect content)
     {
         Cursor? cursor = null;
         if (ShowSelectionBounds && TrySelectionUnion(content, out _, out var unionPx))
@@ -891,6 +925,21 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         if (cursor is null && HitBlock(pos) is not null)
         {
             cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
+        }
+
+        if (cursor is null)
+        {
+            if (!HasSelectedSegments)
+            {
+                if (HitZone(pos, content) is not null)
+                {
+                    cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
+                }
+            }
+            else if (screen.Contains(pos) || content.Contains(pos))
+            {
+                cursor = _crossCursor ??= new Cursor(StandardCursorType.Cross);
+            }
         }
 
         if (!ReferenceEquals(Cursor, cursor))
@@ -1087,7 +1136,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 DrawEditPreview(context, contentRect);
             }
 
-            if (IsDrawingRegion && AllowRegionSelection)
+            if (IsDrawingRegion && AllowRegionSelection && HasSelectedSegments)
             {
                 var dx = _dragCurrentPoint.X - _dragStartPoint.X;
                 var dy = _dragCurrentPoint.Y - _dragStartPoint.Y;

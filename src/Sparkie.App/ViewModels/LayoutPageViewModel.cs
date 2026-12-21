@@ -581,8 +581,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         LayoutStep.Shape => "Every light is drawn around the screen. Segment 1 has a white outline and a ‘1’.",
         LayoutStep.Orientation => "While the walk plays, the highlighted block is the segment that should be lit on your light.",
-        _ => "Selected segments are outlined in amber; the dashed box is the area they sample.",
+        _ => HasSelectedSegments
+            ? "Selected segments are outlined in amber; the dashed box is the area they sample. Drag on the screen to draw a custom area."
+            : "Select one or more segments on the screen or shape first, then drag on the screen to draw a custom area.",
     };
+
+    /// <summary>Helper text in the Step 3 card reflecting whether dragging on the screen can draw a custom area.</summary>
+    public string ScreenDrawHint => HasSelectedSegments
+        ? "Drag on the screen to draw a custom area for the selected segments."
+        : "Pick one or more segments first, then drag on the screen to draw a custom area.";
 
     [RelayCommand]
     private void GoToStep(string? step)
@@ -1249,9 +1256,14 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(HasSelectedSegments))]
     private void ApplyDrawnRegion(RectN region)
     {
+        if (!HasSelectedSegments)
+        {
+            return;
+        }
+
         _lastEdgePreset = null;
         AssignRegionToSelection(region);
     }
