@@ -239,6 +239,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 CurrentStep = Runs.Count > 0 ? LayoutStep.ScreenAreas : LayoutStep.Shape;
                 NotifySelectionTools();
                 RequestIdleSnapshot();
+                NotifyRoomPlacement();
             }
         }
     }
@@ -568,6 +569,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 OnPropertyChanged(nameof(IsOrientationStep));
                 OnPropertyChanged(nameof(IsScreenAreasStep));
                 OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
+                OnPropertyChanged(nameof(AllowStageRegionSelection));
                 OnPropertyChanged(nameof(StepCaption));
 
                 // The walk and the identify wizard light the real light and pause sync: they only run on step 2.
@@ -613,7 +615,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     /// <summary>What the stage on the left shows in the current step.</summary>
     public string StepCaption => IsArrangeMode
         ? "Drag each tile to where that segment really is. Selected tiles light up white on your light."
-        : CurrentStep switch
+        : IsRoomPlacementMode
+            ? "Drag any light around the monitor to place it, drag corner squares to scale, or use the top handle to rotate. Click a light to select it."
+            : CurrentStep switch
     {
         LayoutStep.Shape => "Every light is drawn around the screen. Segment 1 has a white outline and a ‘1’.",
         LayoutStep.Orientation => "While the walk plays, the highlighted block is the segment that should be lit on your light.",
@@ -1786,6 +1790,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             UpdateSummary();
             SyncRegionSlidersFromSelection();
             OnPropertyChanged(nameof(HasCustomRegions));
+            NotifyRoomPlacement();
         }
     }
 

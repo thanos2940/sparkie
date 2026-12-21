@@ -103,16 +103,50 @@
       <ScrollViewer Grid.Column="0">
         <Border Classes="card" VerticalAlignment="Top">
           <StackPanel Spacing="12">
+            <StackPanel Spacing="8" IsVisible="{Binding IsStageScreen}">
+              <Grid ColumnDefinitions="Auto,*">
+                <ToggleButton Grid.Column="0" Classes="chip" IsChecked="{Binding IsRoomPlacementMode, Mode=TwoWay}"
+                              AutomationProperties.Name="Room placement"
+                              ToolTip.Tip="Drag, scale, and rotate all connected lights together around the monitor">
+                  <TextBlock Text="Room placement" VerticalAlignment="Center" />
+                </ToggleButton>
+                <TextBlock Grid.Column="1" Classes="caption" Margin="12,0,0,0" VerticalAlignment="Center"
+                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                           IsVisible="{Binding IsRoomPlacementMode}"
+                           Text="{Binding RoomTransformSummary}" />
+              </Grid>
+              <WrapPanel IsVisible="{Binding IsRoomPlacementMode}">
+                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Sync zones from position"
+                        IsEnabled="{Binding CanSyncZonesFromPosition}"
+                        Command="{Binding SyncZonesFromPositionCommand}"
+                        ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Reset position"
+                        IsEnabled="{Binding HasRoomTransform}"
+                        Command="{Binding ResetRoomTransformCommand}"
+                        ToolTip.Tip="Return this light to automatic edge placement" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Undo"
+                        IsEnabled="{Binding CanUndo}"
+                        Command="{Binding UndoCommand}"
+                        ToolTip.Tip="Undo the last change (Ctrl+Z)" />
+                <Button Margin="0,0,0,4" Padding="9,4" Content="Redo"
+                        IsEnabled="{Binding CanRedo}"
+                        Command="{Binding RedoCommand}"
+                        ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
+              </WrapPanel>
+            </StackPanel>
+
             <c:ScreenPreview x:Name="PreviewControl"
-                             MaxHeight="360"
+                             MaxHeight="380"
+                             Focusable="True"
                              IsVisible="{Binding IsStageScreen}"
                              ShowLightsAround="True"
                              ShowGlow="False"
                              ShowZones="True"
-                             ShowLabels="{Binding IsScreenAreasStep}"
-                             AllowRegionSelection="{Binding IsScreenAreasStep}"
+                             ShowLabels="{Binding AllowStageRegionSelection}"
+                             AllowRegionSelection="{Binding AllowStageRegionSelection}"
                              SelectGroupsTogether="True"
-                             ShowSelectionBounds="{Binding IsScreenAreasStep}"
+                             ShowSelectionBounds="{Binding AllowStageRegionSelection}"
+                             IsRoomPlacementMode="{Binding IsRoomPlacementMode}"
                              HighlightSegment="{Binding WalkVisualIndex}"
                              Frame="{Binding StageFrame}"
                              ContentArea="{Binding Main.Preview.Content}"
@@ -123,6 +157,7 @@
                              RegionCommittedCommand="{Binding ApplyDrawnRegionCommand}"
                              ZonesEditedCommand="{Binding EditZonesCommand}"
                              LightPickedCommand="{Binding PickLightCommand}"
+                             RoomTransformCommittedCommand="{Binding CommitRoomTransformCommand}"
                              SegmentSettingsRequestedCommand="{Binding OpenSegmentSettingsCommand}" />
 
             <Grid ColumnDefinitions="*,Auto">

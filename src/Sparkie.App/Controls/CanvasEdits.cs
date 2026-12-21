@@ -51,3 +51,6 @@ public sealed record ZoneEdit(IReadOnlyList<int> Segments, RectN From, RectN To)
 
 /// <summary>A segment of another light clicked on a <see cref="ScreenPreview"/> (to switch to that light).</summary>
 public sealed record PreviewPick(string LayerId, int Segment);
+
+/// <summary>A light's updated 2D room-space placement committed from <see cref="ScreenPreview"/> in Room Placement mode.</summary>
+public sealed record RoomTransformEdit(string LayerId, RoomTransform Transform);

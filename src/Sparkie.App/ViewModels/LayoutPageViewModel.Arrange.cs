@@ -80,6 +80,7 @@ public sealed partial class LayoutPageViewModel
         DetectShapePreset();
         OnPropertyChanged(nameof(CalibrationSummary));
         OnPropertyChanged(nameof(HasCustomArrangement));
+        NotifyRoomPlacement();
         ArrangeStatus = undo ? "Undid the last change." : "Made the change again.";
         _main.NotifyDeviceChanged(device);
         NotifyHistory();

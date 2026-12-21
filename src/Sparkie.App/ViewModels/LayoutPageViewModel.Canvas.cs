@@ -108,9 +108,21 @@ public sealed partial class LayoutPageViewModel
     private (DeviceViewModel Device, Rgb[] Frame)? DesiredSelectionLight()
     {
         if (_lightCancelled || !ShowSelectionOnLight || _main.CurrentPage != AppPage.Layout || !_main.IsWindowVisible ||
-            _main.IsBusy || SelectedDevice is not { } device || !(IsScreenAreasStep || IsArrangeMode) ||
-            SelectedSegments.Count == 0 || IsWalkPlaying || IsSegmentCalibrationActive ||
+            _main.IsBusy || SelectedDevice is not { } device || IsWalkPlaying || IsSegmentCalibrationActive ||
             string.IsNullOrWhiteSpace(device.Address) || (_main.IsSyncing && !_main.CanOverrideWhileSyncing(device)))
+        {
+            return null;
+        }
+
+        if (IsRoomPlacementMode)
+        {
+            var allChannels = Math.Max(1, device.Model.EffectiveSegmentCount);
+            var fullFrame = new Rgb[allChannels];
+            Array.Fill(fullFrame, Rgb.White);
+            return (device, fullFrame);
+        }
+
+        if (!(IsScreenAreasStep || IsArrangeMode) || SelectedSegments.Count == 0)
         {
             return null;
         }
@@ -222,7 +234,11 @@ public sealed partial class LayoutPageViewModel
         {
             if (SetProperty(ref _isArrangeMode, value))
             {
-                if (!value)
+                if (value)
+                {
+                    IsRoomPlacementMode = false;
+                }
+                else
                 {
                     _arrangeOriginStep = null;
                     StopPlacing();
@@ -613,6 +629,12 @@ public sealed partial class LayoutPageViewModel
 
         var step = CurrentStep;
         SelectedDevice = device;
+        if (IsRoomPlacementMode)
+        {
+            RequestSelectionLight();
+            return;
+        }
+
         if (step == LayoutStep.ScreenAreas && IsShapeStepDone)
         {
             CurrentStep = LayoutStep.ScreenAreas;

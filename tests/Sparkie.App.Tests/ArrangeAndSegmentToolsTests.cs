@@ -685,12 +685,17 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal([2, 3, 4, 5], layout.SelectedSegments);
         Assert.Empty(bars.Model.SegmentRegions);
 
-        // The grip in the middle of the selection moves every selected area together.
+        // The grip on the inward-facing border of the selection moves every selected area together.
         layout.SelectedSegments = [2, 3];
         UiHarness.Pump();
         ui.Screenshot("layout-step3-handles");
         var union = Union(zones[2]!.Value, zones[3]!.Value);
-        var grip = At(union);
+        var unionPx = new Rect(
+            content.X + (union.X * content.Width),
+            content.Y + (union.Y * content.Height),
+            union.W * content.Width,
+            union.H * content.Height);
+        var grip = ScreenPreview.MoveGripCentre(unionPx, content);
         DragAcross(ui.Window, preview, grip, grip + new Point(content.Width * 0.30, 0));
         Assert.Equal(2, bars.Model.SegmentRegions.Count);
         var moved2 = bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 2).Area;
@@ -700,10 +705,15 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal(zones[2]!.Value.W, moved2.W, 4);
         Assert.Equal(zones[3]!.Value.H, moved3.H, 4);
 
-        // A corner handle (just outside the box) resizes them, scaling each area within the box.
+        // A corner handle (anchored on the box corner, clamped inside contentRect) resizes them, scaling each area within the box.
         UiHarness.Pump();
         var box = Union(moved2, moved3);
-        var bottomRight = new Point(content.X + (box.Right * content.Width) + 9, content.Y + (box.Bottom * content.Height) + 9);
+        var boxPx = new Rect(
+            content.X + (box.X * content.Width),
+            content.Y + (box.Y * content.Height),
+            box.W * content.Width,
+            box.H * content.Height);
+        var bottomRight = ScreenPreview.HandleCentres(boxPx, content)[2];
         DragAcross(ui.Window, preview, bottomRight, bottomRight + new Point(content.Width * box.W, 0));
         var resized2 = bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 2).Area;
         Assert.Equal(moved2.X, resized2.X, 2);
@@ -1811,20 +1821,6 @@ public sealed class ArrangeAndSegmentToolsTests
         }
     }
 
-        // The grip on the inward-facing border of the selection moves every selected area together.
-        var unionPx = new Rect(
-            content.X + (union.X * content.Width),
-            content.Y + (union.Y * content.Height),
-            union.W * content.Width,
-            union.H * content.Height);
-        var grip = ScreenPreview.MoveGripCentre(unionPx, content);
-        // A corner handle (anchored on the box corner, clamped inside contentRect) resizes them, scaling each area within the box.
-        var boxPx = new Rect(
-            content.X + (box.X * content.Width),
-            content.Y + (box.Y * content.Height),
-            box.W * content.Width,
-            box.H * content.Height);
-        var bottomRight = ScreenPreview.HandleCentres(boxPx, content)[2];
     [AvaloniaFact]
     public async Task Perimeter_preset_matches_inset_and_legacy_configs_and_preview_handles_stay_clamped()
     {
