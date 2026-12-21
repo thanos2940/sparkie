@@ -25,6 +25,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
 
     private readonly WindowsMonitor _monitor;
     private readonly string _monitorLabel;
+    private readonly TargetMonitorWatcher _targetMonitorWatcher;
     private readonly IDXGIAdapter1 _adapter;
     private readonly IDXGIOutput _output;
     private readonly ID3D11Device _device;
@@ -52,10 +53,14 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private bool _hasFrame;
     private bool _disposed;
 
-    public DxgiScreenCapture(WindowsMonitor monitor, int maxWidth)
+    public DxgiScreenCapture(WindowsMonitor monitor, int maxWidth, string? monitorId = null)
     {
         _monitor = monitor;
         _monitorLabel = Monitors.LabelOf(monitor);
+        _targetMonitorWatcher = new TargetMonitorWatcher(
+            monitorId,
+            monitor.DeviceName,
+            static id => Monitors.Resolve(id).DeviceName);
         (_adapter, _output) = FindOutput(monitor.DeviceName);
         try
         {
@@ -110,6 +115,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        _targetMonitorWatcher.ThrowIfTargetChanged();
 
         if (_stagingRing.HasFreeSlot)
         {
