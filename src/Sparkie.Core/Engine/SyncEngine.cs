@@ -370,12 +370,21 @@ public sealed class SyncEngine : IAsyncDisposable
             }
         }
 
+        var orderedSlots = new DeviceSlot[wanted.Count];
+        var slotIdx = 0;
+        foreach (var id in wanted.Keys)
+        {
+            orderedSlots[slotIdx++] = _slots[id];
+        }
+
+        AssignSpatialCoordinates(orderedSlots);
+
         var lightingCopy = config.Lighting.Clone();
         var activeScene = lightingCopy.Mode == LightingMode.Scene ? LightingScenes.Find(lightingCopy.SceneId) : null;
         var ambientDescription = lightingCopy.Mode == LightingMode.SolidColor
             ? "Solid colour"
             : $"Scene · {(activeScene ?? LightingScenes.Find(lightingCopy.SceneId)).Name}";
-        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), lightingCopy, activeScene, ambientDescription, [.. _slots.Values]);
+        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), lightingCopy, activeScene, ambientDescription, orderedSlots);
     }
 
     /// <summary>
@@ -901,6 +910,175 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
+    private static void AssignSpatialCoordinates(DeviceSlot[] slots)
+    {
+        if (slots.Length == 0)
+        {
+            return;
+        }
+
+        var specs = new (RectN?[] Zones, int[]? Leaders, int Channels)[slots.Length];
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var cfg = slots[i].Config;
+            specs[i] = (cfg.Zones, cfg.Leaders, Math.Max(1, cfg.Device.EffectiveSegmentCount));
+        }
+
+        var resolved = ResolveSpatialCoordinates(specs);
+        for (var i = 0; i < slots.Length; i++)
+        {
+            slots[i].SetSpatialCoords(resolved[i]);
+        }
+    }
+
+    internal static Vector2[][] ResolveSpatialCoordinates(IReadOnlyList<(RectN?[] Zones, int[]? Leaders, int Channels)> slots)
+    {
+        var result = new Vector2[slots.Count][];
+        var singlePointBuckets = new Dictionary<(int X, int Y), List<(int SlotIndex, float CenterY)>>();
+
+        for (var s = 0; s < slots.Count; s++)
+        {
+            var (zones, leaders, rawChannels) = slots[s];
+            var channels = Math.Max(1, rawChannels);
+            var coords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
+            result[s] = coords;
+
+            if (TryGetSinglePointCenter(coords, out var center))
+            {
+                var key = ((int)Math.Round(center.X * 10000f), (int)Math.Round(center.Y * 10000f));
+                if (!singlePointBuckets.TryGetValue(key, out var bucket))
+                {
+                    bucket = [];
+                    singlePointBuckets[key] = bucket;
+                }
+
+                bucket.Add((s, center.Y));
+            }
+        }
+
+        foreach (var bucket in singlePointBuckets.Values)
+        {
+            if (bucket.Count < 2)
+            {
+                continue;
+            }
+
+            for (var k = 0; k < bucket.Count; k++)
+            {
+                var (slotIndex, centerY) = bucket[k];
+                var fallbackX = (k + 0.5f) / bucket.Count;
+                result[slotIndex].AsSpan().Fill(new Vector2(fallbackX, centerY));
+            }
+        }
+
+        return result;
+    }
+
+    private static Vector2[] BuildDeviceSpatialCoordinates(RectN?[] zones, int[]? leaders, int channels)
+    {
+        var coords = new Vector2[channels];
+        var hasZone = new bool[channels];
+
+        if (channels == 1)
+        {
+            var sum = Vector2.Zero;
+            var count = 0;
+            for (var i = 0; i < zones.Length; i++)
+            {
+                if (zones[i] is RectN z)
+                {
+                    sum += ZoneCenter(z);
+                    count++;
+                }
+            }
+
+            if (count > 0)
+            {
+                coords[0] = sum / count;
+                hasZone[0] = true;
+            }
+            else
+            {
+                coords[0] = new Vector2(0.5f, 0.5f);
+            }
+
+            return coords;
+        }
+
+        for (var i = 0; i < channels; i++)
+        {
+            if (i < zones.Length && zones[i] is RectN z)
+            {
+                coords[i] = ZoneCenter(z);
+                hasZone[i] = true;
+            }
+            else
+            {
+                coords[i] = new Vector2((i + 0.5f) / channels, 0.5f);
+            }
+        }
+
+        if (leaders is not null)
+        {
+            var limit = Math.Min(leaders.Length, channels);
+            var sumValid = new Vector2[limit];
+            var countValid = new int[limit];
+            var sumAll = new Vector2[limit];
+            var countAll = new int[limit];
+
+            for (var i = 0; i < limit; i++)
+            {
+                var leader = leaders[i];
+                if ((uint)leader < (uint)limit)
+                {
+                    sumAll[leader] += coords[i];
+                    countAll[leader]++;
+                    if (hasZone[i])
+                    {
+                        sumValid[leader] += coords[i];
+                        countValid[leader]++;
+                    }
+                }
+            }
+
+            for (var i = 0; i < limit; i++)
+            {
+                var leader = leaders[i];
+                if ((uint)leader < (uint)limit && countAll[leader] > 1)
+                {
+                    coords[i] = countValid[leader] > 0
+                        ? sumValid[leader] / countValid[leader]
+                        : sumAll[leader] / countAll[leader];
+                }
+            }
+        }
+
+        return coords;
+    }
+
+    private static Vector2 ZoneCenter(RectN zone) =>
+        new((float)(zone.X + (zone.W * 0.5)), (float)(zone.Y + (zone.H * 0.5)));
+
+    private static bool TryGetSinglePointCenter(Vector2[] coords, out Vector2 center)
+    {
+        if (coords.Length == 0)
+        {
+            center = new Vector2(0.5f, 0.5f);
+            return true;
+        }
+
+        center = coords[0];
+        for (var i = 1; i < coords.Length; i++)
+        {
+            if (MathF.Abs(coords[i].X - center.X) > 1e-4f || MathF.Abs(coords[i].Y - center.Y) > 1e-4f)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private sealed record Pipeline(
         CaptureSettings Capture,
         ColorSettings Color,
@@ -1004,6 +1182,8 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public int EffectiveMaxFps => SyncEngine.EffectiveMaxFps(_config.Device);
 
+        public SlotConfig Config => _config;
+
         public void Update(DeviceConfig device, ColorSettings? color = null)
         {
             foreach (var key in LightOutputFactory.EndpointKeys(device))
@@ -1013,6 +1193,8 @@ public sealed class SyncEngine : IAsyncDisposable
 
             _config = SlotConfig.For(device, color);
         }
+
+        public void SetSpatialCoords(Vector2[] spatialCoords) => _config = _config with { SpatialCoords = spatialCoords };
 
         public bool IsSolidColorIdle(LightingSettings lighting, TestPattern? test, Rgb[]? staticFrame)
         {
@@ -1087,8 +1269,19 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 ClearLightingCache();
                 var scene = activeScene ?? LightingScenes.Find(lighting.SceneId);
-                scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), sceneSeconds);
-                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels));
+                var dst = _visualRawLinear.AsSpan(0, channels);
+                if (lighting.SpatialScenes && config.SpatialCoords.Length >= channels)
+                {
+                    var angleRadians = (float)(lighting.SceneDirectionDegrees * (Math.PI / 180.0));
+                    scene.RenderSpatial(dst, config.SpatialCoords.AsSpan(0, channels), sceneSeconds, angleRadians);
+                }
+                else
+                {
+                    scene.RenderLinear(dst, sceneSeconds);
+                }
+
+                var groupLeaders = lighting.SpatialScenes && channels > 1 ? config.Leaders.AsSpan() : default;
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
             }
             MapAndSubmit(config, channels);
             return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;
@@ -1104,7 +1297,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var config = _config;
             if (config.EdgeInset != color.EdgeInset || config.SpatialBlend != color.SpatialBlend)
             {
-                config = SlotConfig.For(config.Device, color);
+                config = SlotConfig.For(config.Device, color) with { SpatialCoords = config.SpatialCoords };
                 _config = config;
             }
 
@@ -1390,14 +1583,15 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
-        private sealed record SlotConfig(
+        internal sealed record SlotConfig(
             DeviceConfig Device,
             RectN?[] Zones,
             int[]? Leaders,
             int[] VisualToHardware,
             bool IsIdentityMapping,
             float EdgeInset,
-            float SpatialBlend)
+            float SpatialBlend,
+            Vector2[] SpatialCoords)
         {
             public static SlotConfig For(DeviceConfig device, ColorSettings? color = null)
             {
@@ -1418,7 +1612,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
-                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend);
+                var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, Math.Max(1, device.EffectiveSegmentCount));
+                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords);
             }
         }
     }

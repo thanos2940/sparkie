@@ -66,6 +66,8 @@ public class LightingTests
         Assert.NotNull(legacy.Lighting);
         Assert.Equal(LightingMode.ScreenSync, legacy.Lighting.Mode);
         Assert.Equal("aurora", legacy.Lighting.SceneId);
+        Assert.True(legacy.Lighting.SpatialScenes);
+        Assert.Equal(0.0, legacy.Lighting.SceneDirectionDegrees, 6);
 
         var cfg = new AppConfig
         {
@@ -76,6 +78,8 @@ public class LightingTests
                 Brightness = 9.0,
                 SceneId = "nonexistent",
                 SceneSpeed = -5.0,
+                SpatialScenes = false,
+                SceneDirectionDegrees = -90.0,
             },
         };
 
@@ -84,10 +88,265 @@ public class LightingTests
         Assert.Equal(LightingSettings.MaxBrightness, cfg.Lighting.Brightness, 4);
         Assert.Equal(LightingSettings.MinSceneSpeed, cfg.Lighting.SceneSpeed, 4);
         Assert.Equal("aurora", cfg.Lighting.SceneId);
+        Assert.False(cfg.Lighting.SpatialScenes);
+        Assert.Equal(270.0, cfg.Lighting.SceneDirectionDegrees, 6);
 
+        cfg.Lighting.SceneDirectionDegrees = 450.0;
+        ConfigStore.Normalize(cfg);
+        Assert.Equal(90.0, cfg.Lighting.SceneDirectionDegrees, 6);
+
+        cfg.Lighting.SceneDirectionDegrees = double.NaN;
+        ConfigStore.Normalize(cfg);
+        Assert.Equal(0.0, cfg.Lighting.SceneDirectionDegrees, 6);
+
+        cfg.Lighting.SceneDirectionDegrees = 180.0;
         var roundTripped = ConfigStore.Deserialize(ConfigStore.Serialize(cfg));
         Assert.Equal(LightingMode.Scene, roundTripped.Lighting.Mode);
         Assert.Equal(new Rgb(10, 200, 150), roundTripped.Lighting.SolidColor);
+        Assert.False(roundTripped.Lighting.SpatialScenes);
+        Assert.Equal(180.0, roundTripped.Lighting.SceneDirectionDegrees, 6);
+    }
+
+    [Fact]
+    public void AllScenes_RenderSpatial_ProducesDistinctPhaseOffsetOutputs_ForLeftAndRightBulbs()
+    {
+        var leftZone = new RectN(0.0, 0.0, 0.2, 1.0);
+        var rightZone = new RectN(0.8, 0.0, 0.2, 1.0);
+        var coords = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([leftZone], null, 1),
+            ([rightZone], null, 1),
+        ]);
+
+        Assert.Equal(new Vector2(0.1f, 0.5f), coords[0][0]);
+        Assert.Equal(new Vector2(0.9f, 0.5f), coords[1][0]);
+
+        Span<Vector3> leftOut = stackalloc Vector3[1];
+        Span<Vector3> rightOut = stackalloc Vector3[1];
+        Span<Vector3> linearOut = stackalloc Vector3[1];
+
+        foreach (var scene in LightingScenes.All)
+        {
+            scene.RenderSpatial(leftOut, coords[0], 1.25, 0f);
+            scene.RenderSpatial(rightOut, coords[1], 1.25, 0f);
+
+            AssertValidLinear(leftOut[0], scene.Id);
+            AssertValidLinear(rightOut[0], scene.Id);
+            Assert.True(
+                Vector3.Distance(leftOut[0], rightOut[0]) > 1e-3f,
+                $"Scene {scene.Id} did not produce distinct left/right bulb colours in 2D spatial mode.");
+
+            // 1D RenderLinear remains compatible and produces valid output.
+            scene.RenderLinear(linearOut, 1.25);
+            AssertValidLinear(linearOut[0], scene.Id);
+        }
+    }
+
+    [Fact]
+    public void AllScenes_RenderSpatial_RotatesWaveTravelAcrossDirections_WithValidLinearRgb()
+    {
+        Vector2[] horiz = [new(0.1f, 0.5f), new(0.9f, 0.5f)];
+        Vector2[] vert = [new(0.5f, 0.1f), new(0.5f, 0.9f)];
+        var angles = new[] { 0.0, 90.0, 180.0, 270.0 };
+
+        Span<Vector3> hOut = stackalloc Vector3[2];
+        Span<Vector3> vOut = stackalloc Vector3[2];
+
+        foreach (var scene in LightingScenes.All)
+        {
+            foreach (var deg in angles)
+            {
+                var rad = (float)(deg * (Math.PI / 180.0));
+                scene.RenderSpatial(hOut, horiz, 1.5, rad);
+                scene.RenderSpatial(vOut, vert, 1.5, rad);
+
+                AssertValidLinear(hOut[0], $"{scene.Id}@{deg}h0");
+                AssertValidLinear(hOut[1], $"{scene.Id}@{deg}h1");
+                AssertValidLinear(vOut[0], $"{scene.Id}@{deg}v0");
+                AssertValidLinear(vOut[1], $"{scene.Id}@{deg}v1");
+            }
+
+            // Non-finite angle and coordinates must still produce valid finite RGB.
+            Vector2[] badCoords = [new(float.NaN, float.PositiveInfinity), new(float.NegativeInfinity, float.NaN)];
+            scene.RenderSpatial(hOut, badCoords, 1.5, float.NaN);
+            AssertValidLinear(hOut[0], $"{scene.Id}@NaN0");
+            AssertValidLinear(hOut[1], $"{scene.Id}@NaN1");
+        }
+
+        // For directional wave scenes (e.g. rainbow), 0 deg differentiates horizontal segments while keeping vertical segments in phase,
+        // and 90 deg differentiates vertical segments while keeping horizontal segments in phase.
+        var rainbow = LightingScenes.Find("rainbow");
+        rainbow.RenderSpatial(hOut, horiz, 0.75, 0f);
+        rainbow.RenderSpatial(vOut, vert, 0.75, 0f);
+        Assert.True(Vector3.Distance(hOut[0], hOut[1]) > 0.05f);
+        Assert.True(Vector3.Distance(vOut[0], vOut[1]) < 1e-4f);
+
+        var deg90 = (float)(90.0 * (Math.PI / 180.0));
+        rainbow.RenderSpatial(hOut, horiz, 0.75, deg90);
+        rainbow.RenderSpatial(vOut, vert, 0.75, deg90);
+        Assert.True(Vector3.Distance(hOut[0], hOut[1]) < 1e-4f);
+        Assert.True(Vector3.Distance(vOut[0], vOut[1]) > 0.05f);
+
+        // 180 deg reverses horizontal phase relative to 0 deg.
+        Span<Vector3> h0 = stackalloc Vector3[2];
+        Span<Vector3> h180 = stackalloc Vector3[2];
+        rainbow.RenderSpatial(h0, horiz, 0.75, 0f);
+        rainbow.RenderSpatial(h180, horiz, 0.75, (float)Math.PI);
+        Assert.True(Vector3.Distance(h0[0], h180[0]) > 0.05f);
+    }
+
+    [Fact]
+    public void ResolveSpatialCoordinates_AppliesFallbackForIdenticalFullScreenBulbs_NullZones_AndGroupCentroids()
+    {
+        // Three bulbs sharing identical FullScreen regions get deterministic staggered horizontal coordinates.
+        var threeBulbs = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1),
+            ([RectN.Full], null, 1),
+            ([RectN.Full], null, 1),
+        ]);
+
+        Assert.Equal(3, threeBulbs.Length);
+        Assert.Equal(1f / 6f, threeBulbs[0][0].X, 4);
+        Assert.Equal(3f / 6f, threeBulbs[1][0].X, 4);
+        Assert.Equal(5f / 6f, threeBulbs[2][0].X, 4);
+        Assert.All(threeBulbs, c => Assert.Equal(0.5f, c[0].Y, 4));
+
+        // Null zones fall back deterministically along horizontal axis.
+        var nullStrip = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([null, null, null, null], null, 4),
+        ]);
+        Assert.Equal(0.125f, nullStrip[0][0].X, 4);
+        Assert.Equal(0.375f, nullStrip[0][1].X, 4);
+        Assert.Equal(0.625f, nullStrip[0][2].X, 4);
+        Assert.Equal(0.875f, nullStrip[0][3].X, 4);
+
+        // SegmentGroups leaders unify grouped segments to their group centroid.
+        RectN?[] stripZones =
+        [
+            new RectN(0.0, 0.0, 0.2, 0.2), // center (0.1, 0.1)
+            new RectN(0.2, 0.2, 0.2, 0.2), // center (0.3, 0.3)
+            new RectN(0.8, 0.8, 0.2, 0.2), // center (0.9, 0.9)
+        ];
+        int[] leaders = [0, 0, 2];
+        var grouped = SyncEngine.ResolveSpatialCoordinates([(stripZones, leaders, 3)]);
+        Assert.Equal(new Vector2(0.2f, 0.2f), grouped[0][0]);
+        Assert.Equal(new Vector2(0.2f, 0.2f), grouped[0][1]);
+        Assert.Equal(new Vector2(0.9f, 0.9f), grouped[0][2]);
+    }
+
+    [Fact]
+    public async Task SyncEngine_SpatialScenes_DifferentiatesLeftRightBulbs_TogglesLiveToPerDevice_WithZeroCapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var leftDevice = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var rightDevice = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = leftDevice.CommandPort,
+            ScanPort = leftDevice.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot[]? latestSnapshots = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count == 2)
+            {
+                Volatile.Write(ref latestSnapshots, [.. snap.Devices]);
+            }
+        };
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "left-bulb",
+                    Name = "Left Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.0, 0.0, 0.2, 1.0) }],
+                },
+                new DeviceConfig
+                {
+                    Id = "right-bulb",
+                    Name = "Right Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.8, 0.0, 0.2, 1.0) }],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // SpatialScenes = true: left and right bulbs render distinct phase-offset colours.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? spatialSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[1].VisualColors[0]) > 15)
+            {
+                spatialSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(spatialSnap);
+        Assert.Equal(0, capture.CreateCount);
+
+        // Disable SpatialScenes live -> both single-segment bulbs converge to identical 1D colours.
+        config.Lighting.SpatialScenes = false;
+        engine.UpdateConfig(config);
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? perDeviceSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[1].VisualColors[0]) <= 2)
+            {
+                perDeviceSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(perDeviceSnap);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
     }
 
     [Fact]
