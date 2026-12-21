@@ -406,7 +406,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _showNameImport, value))
             {
+                if (!value)
+                {
+                    ApiKey = string.Empty;
+                }
+
                 OnPropertyChanged(nameof(NamesButtonText));
+                OnPropertyChanged(nameof(HasNamesBanner));
             }
         }
     }
@@ -414,13 +420,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool IsFetchingNames
     {
         get => _isFetchingNames;
-        private set
-        {
-            if (SetProperty(ref _isFetchingNames, value))
-            {
-                OnPropertyChanged(nameof(HasNamesBanner));
-            }
-        }
+        private set => SetProperty(ref _isFetchingNames, value);
     }
 
     public string NamesStatus
@@ -445,7 +445,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _isNamesError, value))
             {
                 OnPropertyChanged(nameof(HasNamesError));
-                OnPropertyChanged(nameof(HasNamesBanner));
             }
         }
     }
@@ -454,7 +453,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasNamesError => HasNamesStatus && IsNamesError;
 
-    public bool HasNamesBanner => HasNamesStatus && !IsNamesError && !IsFetchingNames;
+    public bool HasNamesBanner => HasNamesStatus && !ShowNameImport;
 
     public string NamesSummary => _main.Host.Config.GoveeNames.Count switch
     {
@@ -571,13 +570,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var apiKey = ApiKey;
+        ApiKey = string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
         try
         {
-            var names = await _main.Host.Cloud.GetNamesAsync(ApiKey);
-            ApiKey = string.Empty;
+            var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
             var result = _main.ApplyGoveeNames(names);
             RebuildDiscovered(preferReset: true);
             IsNamesError = false;
