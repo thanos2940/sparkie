@@ -150,14 +150,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         SettingsPage.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
             {
                 OnPropertyChanged(nameof(ActiveBrightnessPercent));
             }
         };
         AmbientPage.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
             {
                 OnPropertyChanged(nameof(ActiveBrightnessPercent));
             }
@@ -597,6 +597,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public IReadOnlyList<Rgb>? GetVisualColors(string? deviceId) =>
         deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
 
+    /// <summary>Updates the active lighting mode, applies it to the running engine if active, and refreshes all views.</summary>
+    public Task SetLightingModeAsync(LightingMode mode, bool startIfStopped = false)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        var modeChanged = Host.Config.Lighting.Mode != mode;
+        if (!modeChanged && !startIfStopped)
+        {
+            return Task.CompletedTask;
+        }
+
+        Host.Config.Lighting.Mode = mode;
+        ConfigChanged();
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+            RefreshLightingStatus();
+            if (modeChanged)
+            {
+                SyncStateChanged?.Invoke();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        RefreshLightingStatus();
+        return startIfStopped ? StartSyncAsync() : Task.CompletedTask;
+    }
+
     [RelayCommand]
     private Task ToggleSyncAsync()
     {
@@ -605,16 +637,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
-        ConfigChanged();
-        if (IsSyncing)
-        {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
-            RefreshLightingStatus();
-            return Task.CompletedTask;
-        }
-
-        return StartSyncAsync();
+        return SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
     }
 
     /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
@@ -630,17 +653,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
-        ConfigChanged();
-        if (IsSyncing)
-        {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
-            RefreshLightingStatus();
-            SyncStateChanged?.Invoke();
-            return Task.CompletedTask;
-        }
-
-        return StartSyncAsync();
+        return SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
     }
 
     [RelayCommand]

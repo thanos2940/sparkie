@@ -179,8 +179,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 OnPropertyChanged(nameof(AmbientHeadline));
                 if (!IsAmbientActive && !_main.IsScreenSyncActive)
                 {
-                    Lighting.Mode = _activeAmbientTab;
-                    _ = EnsureAmbientRunningAsync();
+                    var mode = Lighting.Mode is LightingMode.SolidColor or LightingMode.Scene
+                        ? Lighting.Mode
+                        : _activeAmbientTab;
+                    _ = _main.SetLightingModeAsync(mode, startIfStopped: true);
                 }
                 else
                 {
@@ -325,7 +327,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 if (Rgb.TryParseHex(next, out var parsed))
                 {
                     IsHexColorInvalid = false;
-                    SetSolidColor(parsed, activate: true);
+                    SetSolidColor(parsed);
                 }
                 else
                 {
@@ -415,45 +417,23 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             return;
         }
 
-        Lighting.Mode = _activeAmbientTab;
-        _main.ConfigChanged();
-        if (!_main.IsSyncing)
-        {
-            await _main.StartSyncAsync();
-        }
-        else
-        {
-            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-            _main.RefreshLightingStatus();
-        }
-
+        await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true);
         NotifyState();
     }
 
-    public void SelectSwatch(Rgb color)
-    {
-        _activeAmbientTab = LightingMode.SolidColor;
-        Lighting.Mode = LightingMode.SolidColor;
-        SetSolidColor(color, activate: false);
-        OnPropertyChanged(nameof(IsSolidMode));
-        OnPropertyChanged(nameof(IsSceneMode));
-        _ = EnsureAmbientRunningAsync();
-    }
+    public void SelectSwatch(Rgb color) => SetSolidColor(color);
 
     public void SelectScene(string sceneId)
     {
         _activeAmbientTab = LightingMode.Scene;
-        Lighting.Mode = LightingMode.Scene;
         Lighting.SceneId = LightingScenes.Find(sceneId).Id;
-        OnPropertyChanged(nameof(IsSolidMode));
-        OnPropertyChanged(nameof(IsSceneMode));
         RefreshSceneSelections();
-        _ = EnsureAmbientRunningAsync();
+        _ = _main.SetLightingModeAsync(LightingMode.Scene, startIfStopped: true);
     }
 
     public void NotifyState()
     {
-        if (IsAmbientActive && Lighting.Mode is LightingMode.SolidColor or LightingMode.Scene)
+        if (Lighting.Mode is LightingMode.SolidColor or LightingMode.Scene)
         {
             _activeAmbientTab = Lighting.Mode;
         }
@@ -470,21 +450,6 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         RefreshSelections();
     }
 
-    private async Task EnsureAmbientRunningAsync()
-    {
-        _main.ConfigChanged();
-        if (!_main.IsSyncing)
-        {
-            await _main.StartSyncAsync();
-            NotifyState();
-        }
-        else
-        {
-            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-            _main.RefreshLightingStatus();
-        }
-    }
-
     private void SetTab(LightingMode mode)
     {
         if (_activeAmbientTab == mode)
@@ -496,12 +461,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
 
-        if (IsAmbientActive)
+        if (IsAmbientActive || (!_main.IsSyncing && Lighting.Mode is LightingMode.SolidColor or LightingMode.Scene))
         {
-            Lighting.Mode = mode;
-            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-            _main.RefreshLightingStatus();
-            _main.ConfigChanged();
+            _ = _main.SetLightingModeAsync(mode, startIfStopped: false);
+            return;
         }
 
         NotifyState();
@@ -510,27 +473,19 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void ApplyHsb()
     {
         var color = Rgb.FromHsv(_hue / 360.0, _saturation / 100.0, 1.0);
-        SetSolidColor(color, activate: true, updateHsb: false);
+        SetSolidColor(color, updateHsb: false);
     }
 
-    private void SetSolidColor(Rgb color, bool activate, bool updateHsb = true)
+    private void SetSolidColor(Rgb color, bool updateHsb = true)
     {
         Lighting.SolidColor = color;
         SyncFromSolidColor(color, updateHsb);
         RefreshSwatchSelections();
         OnPropertyChanged(nameof(AmbientHeadline));
-        if (activate && !_main.IsScreenSyncActive && (!IsAmbientActive || Lighting.Mode != LightingMode.SolidColor))
+        if (!IsAmbientActive || Lighting.Mode != LightingMode.SolidColor)
         {
-            var tabChanged = _activeAmbientTab != LightingMode.SolidColor;
             _activeAmbientTab = LightingMode.SolidColor;
-            Lighting.Mode = LightingMode.SolidColor;
-            if (tabChanged)
-            {
-                OnPropertyChanged(nameof(IsSolidMode));
-                OnPropertyChanged(nameof(IsSceneMode));
-            }
-
-            _ = EnsureAmbientRunningAsync();
+            _ = _main.SetLightingModeAsync(LightingMode.SolidColor, startIfStopped: true);
         }
         else
         {

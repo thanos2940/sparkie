@@ -430,6 +430,98 @@ public sealed class TrayFlyoutTests
     }
 
     [AvaloniaFact]
+    public async Task Selecting_scenes_in_tray_while_idle_syncs_ambient_tab_and_starts_scene_on_brightness_drag()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.True(ui.Main.AmbientPage.IsSolidMode);
+            Assert.False(ui.Main.AmbientPage.IsSceneMode);
+
+            // Select Scenes in tray while lights are off: AmbientPage tracks Scene tab while staying idle.
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.True(vm.IsSceneMode);
+            Assert.True(ui.Main.AmbientPage.IsSceneMode);
+            Assert.False(ui.Main.AmbientPage.IsSolidMode);
+
+            // Dragging tray brightness slider starts LightingMode.Scene (not SolidColor) at the chosen brightness.
+            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            slider.Value = 64;
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout),
+                $"Headline: {ui.Main.TrayHeadline}");
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal(0.64, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.True(vm.IsSceneMode);
+            Assert.True(ui.Main.AmbientPage.IsSceneMode);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ResetColor_and_ApplyPreset_refresh_header_and_tray_brightness_in_same_pass()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+
+            // Lower screen sync brightness to 42%.
+            ui.Main.SettingsPage.BrightnessPercent = 42;
+            UiHarness.Pump();
+            Assert.Equal(42, ui.Main.ActiveBrightnessPercent);
+            Assert.Equal(42, vm.BrightnessPercent);
+            Assert.Equal(42, slider.Value);
+
+            var mainNotifications = new List<string?>();
+            var trayNotifications = new List<string?>();
+            ui.Main.PropertyChanged += (_, e) => mainNotifications.Add(e.PropertyName);
+            vm.PropertyChanged += (_, e) => trayNotifications.Add(e.PropertyName);
+
+            // ApplyPreset raises OnPropertyChanged(string.Empty) -> both MainViewModel and TrayFlyoutViewModel refresh brightness.
+            ui.Main.SettingsPage.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
+            Assert.Contains(nameof(MainViewModel.ActiveBrightnessPercent), mainNotifications);
+            Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), trayNotifications);
+
+            mainNotifications.Clear();
+            trayNotifications.Clear();
+
+            // ResetColor restores default brightness (100%) and updates header & tray sliders in the same UI pass.
+            ui.Main.SettingsPage.ResetColorCommand.Execute(null);
+            Assert.Contains(nameof(MainViewModel.ActiveBrightnessPercent), mainNotifications);
+            Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), trayNotifications);
+            Assert.Equal(100, ui.Main.ActiveBrightnessPercent);
+            Assert.Equal(100, vm.BrightnessPercent);
+            UiHarness.Pump();
+            Assert.Equal(100, slider.Value);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task Open_and_quit_hand_off_to_the_app_after_asking_the_flyout_to_close()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
