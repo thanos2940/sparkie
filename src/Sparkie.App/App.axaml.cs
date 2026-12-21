@@ -156,21 +156,60 @@ public partial class App : Application
             return;
         }
 
-        _syncItem.Header = _main.SyncButtonText;
-        _tray.ToolTipText = TrayToolTip();
-        if (_updateItem is not null)
-        {
-            _updateItem.Header = _main.TrayUpdateText;
-            _updateItem.IsVisible = _main.IsUpdateReadyToInstall;
-        }
+        ApplyTrayUpdates(_main, _tray, _syncItem, _updateItem);
     }
+
+    internal static int ApplyTrayUpdates(
+        MainViewModel main,
+        TrayIcon tray,
+        NativeMenuItem syncItem,
+        NativeMenuItem? updateItem)
+    {
+        var writes = 0;
+
+        var syncHeader = main.SyncButtonText;
+        if (!string.Equals(syncItem.Header, syncHeader, StringComparison.Ordinal))
+        {
+            syncItem.Header = syncHeader;
+            writes++;
+        }
+
+        var toolTip = main.TrayToolTipText;
+        if (!string.Equals(tray.ToolTipText, toolTip, StringComparison.Ordinal))
+        {
+            tray.ToolTipText = toolTip;
+            writes++;
+        }
+
+        if (updateItem is not null)
+        {
+            var updateHeader = main.TrayUpdateText;
+            if (!string.Equals(updateItem.Header, updateHeader, StringComparison.Ordinal))
+            {
+                updateItem.Header = updateHeader;
+                writes++;
+            }
+
+            var updateVisible = main.IsUpdateReadyToInstall;
+            if (updateItem.IsVisible != updateVisible)
+            {
+                updateItem.IsVisible = updateVisible;
+                writes++;
+            }
+        }
+
+        return writes;
+    }
+
+    internal static bool IsTrayProperty(string? propertyName) =>
+        propertyName is nameof(MainViewModel.IsUpdateReadyToInstall)
+            or nameof(MainViewModel.TrayUpdateText)
+            or nameof(MainViewModel.SyncButtonText)
+            or nameof(MainViewModel.TrayToolTipText);
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsUpdateReadyToInstall)
-            or nameof(MainViewModel.TrayUpdateText)
-            or nameof(MainViewModel.SyncButtonText)
-            or nameof(MainViewModel.TrayToolTipText))
+        if (IsTrayProperty(e.PropertyName))
         {
             UpdateTray();
         }

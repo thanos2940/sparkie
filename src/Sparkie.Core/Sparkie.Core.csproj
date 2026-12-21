@@ -7,5 +7,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Sparkie.Core.Tests" />
     <InternalsVisibleTo Include="Sparkie.Platform.Windows" />
+    <InternalsVisibleTo Include="Sparkie.App.Tests" />
   </ItemGroup>
 </Project>

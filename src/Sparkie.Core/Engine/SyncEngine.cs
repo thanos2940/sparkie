@@ -48,6 +48,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private IDisposable? _timingPeriod;
     private long _loopIterationCount;
     private long _lightingProcessLinearCount;
+    private long _configUpdateCount;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
@@ -85,6 +86,8 @@ public sealed class SyncEngine : IAsyncDisposable
     internal long LoopIterationCount => Volatile.Read(ref _loopIterationCount);
 
     internal long LightingProcessLinearCount => Volatile.Read(ref _lightingProcessLinearCount);
+
+    internal long ConfigUpdateCount => Interlocked.Read(ref _configUpdateCount);
 
     /// <summary>Most preview buffers kept for reuse.</summary>
     public const int MaxPooledPreviewFrames = 4;
@@ -147,6 +150,7 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             if (_thread is not null && !_stopRequested)
             {
+                Interlocked.Increment(ref _configUpdateCount);
                 ApplyLocked(config);
                 _wakeSignal.Set();
             }
