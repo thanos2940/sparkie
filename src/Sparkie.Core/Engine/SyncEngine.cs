@@ -891,42 +891,6 @@ public sealed class SyncEngine : IAsyncDisposable
                         : Vector3.Zero;
                 }
 
-                if (config.Leaders is { } leaders && channels > 1)
-                {
-                    // Grouped segments act as one: each takes the average light of all of its group's areas together.
-                    var limit = Math.Min(leaders.Length, _zoneLinear.Length);
-                    Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
-                    for (var i = 0; i < limit; i++)
-                    {
-                        var leader = leaders[i];
-                        if ((uint)leader < (uint)limit)
-                        {
-                            counts[leader]++;
-                            if (leader != i)
-                            {
-                                _zoneLinear[leader] += _zoneLinear[i];
-                            }
-                        }
-                    }
-
-                    for (var i = 0; i < limit; i++)
-                    {
-                        if (leaders[i] == i && counts[i] > 1)
-                        {
-                            _zoneLinear[i] /= counts[i];
-                        }
-                    }
-
-                    for (var i = 0; i < limit; i++)
-                    {
-                        var leader = leaders[i];
-                        if (leader != i && (uint)leader < (uint)limit)
-                        {
-                            _zoneLinear[i] = _zoneLinear[leader];
-                        }
-                    }
-                }
-
                 if (channels == 1 && zones.Length > 1)
                 {
                     // Single-colour light: all of its screen area mixed together, as one big zone would be.
@@ -960,6 +924,42 @@ public sealed class SyncEngine : IAsyncDisposable
                             if (count > 1)
                             {
                                 ColorProcessor.SpatialBlend(_visualRawLinear, start, count, color.SpatialBlend);
+                            }
+                        }
+                    }
+
+                    if (config.Leaders is { } leaders && channels > 1)
+                    {
+                        // Grouped segments act as one: each takes the average light of all of its group's areas together.
+                        var limit = Math.Min(leaders.Length, channels);
+                        Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
+                        for (var i = 0; i < limit; i++)
+                        {
+                            var leader = leaders[i];
+                            if ((uint)leader < (uint)limit)
+                            {
+                                counts[leader]++;
+                                if (leader != i)
+                                {
+                                    _visualRawLinear[leader] += _visualRawLinear[i];
+                                }
+                            }
+                        }
+
+                        for (var i = 0; i < limit; i++)
+                        {
+                            if (leaders[i] == i && counts[i] > 1)
+                            {
+                                _visualRawLinear[i] /= counts[i];
+                            }
+                        }
+
+                        for (var i = 0; i < limit; i++)
+                        {
+                            var leader = leaders[i];
+                            if (leader != i && (uint)leader < (uint)limit)
+                            {
+                                _visualRawLinear[i] = _visualRawLinear[leader];
                             }
                         }
                     }
