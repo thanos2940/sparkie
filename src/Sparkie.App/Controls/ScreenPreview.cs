@@ -181,6 +181,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private float[]? _glowBlurA;
     private float[]? _glowBlurB;
     private byte[]? _glowPixels;
+    private ScreenFrame? _bitmapFrame;
+    private long _bitmapUploadCount;
     private readonly List<Rect> _groupBuffer = [];
     private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
@@ -938,12 +940,33 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return new Size(width, height);
     }
 
+    internal bool HasBitmap => _bitmap is not null;
+
+    internal long BitmapUploadCount => _bitmapUploadCount;
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == FrameProperty)
         {
-            UpdateBitmap(change.GetNewValue<ScreenFrame?>());
+            var next = change.GetNewValue<ScreenFrame?>();
+            if (next is null)
+            {
+                _bitmapFrame = null;
+            }
+            else
+            {
+                UpdateBitmap(next);
+            }
+        }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (_bitmap is null && Frame is { } frame)
+        {
+            UpdateBitmap(frame);
         }
     }
 
@@ -954,6 +977,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         _bitmap = null;
         _glowBitmap?.Dispose();
         _glowBitmap = null;
+        _bitmapFrame = null;
     }
 
     public override void Render(DrawingContext context)
@@ -1906,6 +1930,11 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             return;
         }
 
+        if (_bitmap is not null && ReferenceEquals(_bitmapFrame, frame))
+        {
+            return;
+        }
+
         if (_bitmap is null || _bitmap.PixelSize.Width != frame.Width || _bitmap.PixelSize.Height != frame.Height)
         {
             _bitmap?.Dispose();
@@ -1918,5 +1947,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         {
             Marshal.Copy(frame.Bgra, y * frame.Stride, buffer.Address + (y * buffer.RowBytes), rowBytes);
         }
+
+        _bitmapFrame = frame;
+        _bitmapUploadCount++;
     }
 }
