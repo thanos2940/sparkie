@@ -195,6 +195,10 @@
                     IsVisible="{Binding Main.ShowInstallUpdateButton}" IsEnabled="{Binding !Main.IsWaitingToInstall}"
                     Command="{Binding Main.InstallUpdateCommand}"
                     ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+            <Button Margin="0,0,8,6" Content="What's new"
+                    IsVisible="{Binding Main.HasReleaseNotes}"
+                    Command="{Binding Main.OpenReleaseNotesCommand}"
+                    ToolTip.Tip="Read about this version on its release page" />
             <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
           </WrapPanel>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />

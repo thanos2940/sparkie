@@ -1,5 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Avalonia.Threading;
@@ -13,6 +16,7 @@ using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
+using Sparkie.Core.Updates;
 
 namespace Sparkie.App.ViewModels;
 
@@ -24,6 +28,14 @@ public enum AppPage
     Layout,
     Settings,
     Log,
+}
+
+public enum BannerSeverity
+{
+    Info,
+    Success,
+    Warning,
+    Error,
 }
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
@@ -50,8 +62,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         None,
         ConfigSave,
         UiException,
+        UpdateInProgress,
+        UpdateOutcomeFailed,
         LanListen,
         ConfigLoad,
+        UpdateOutcomeRetryable,
+        UpdateAvailable,
+        UpdateOutcomeInstalled,
         General,
     }
 
@@ -81,6 +98,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private volatile bool _disposed;
     private string? _notice;
     private NoticeKind _activeNoticeKind;
+    private BannerSeverity _bannerSeverity = BannerSeverity.Info;
+    private int _queuedBannerCount;
     private string? _configLoadWarning;
     private bool _configLoadDismissed;
     private string? _configSaveWarning;
@@ -89,6 +108,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool _lanWarningDismissed;
     private string? _uiExceptionWarning;
     private bool _uiExceptionDismissed;
+    private UpdateOutcome? _updateOutcome;
+    private bool _updateOutcomeDismissed;
     private string? _generalNotice;
     private bool _isRetryingNotice;
     private IReadOnlyList<string> _detailFacts = [];
@@ -404,16 +425,49 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool HasNotice => !string.IsNullOrEmpty(Notice);
 
-    /// <summary>True when the active warning supports a direct Retry action (config save failure or contested UDP 4002).</summary>
+    /// <summary>True when any global banner (update or runtime notice) is active at the top of the window.</summary>
+    public bool HasBanner => _activeNoticeKind != NoticeKind.None;
+
+    /// <summary>True when the active top banner is the update availability/progress banner.</summary>
+    public bool IsUpdateBannerActive => _activeNoticeKind is NoticeKind.UpdateInProgress or NoticeKind.UpdateAvailable;
+
+    /// <summary>True when the active top banner is a runtime notice or update outcome banner.</summary>
+    public bool IsNoticeBannerActive => HasBanner && !IsUpdateBannerActive;
+
+    /// <summary>Semantic severity of the active global banner.</summary>
+    public BannerSeverity BannerSeverity => _bannerSeverity;
+
+    public bool IsBannerInfo => _bannerSeverity == BannerSeverity.Info;
+
+    public bool IsBannerSuccess => _bannerSeverity == BannerSeverity.Success;
+
+    public bool IsBannerWarning => _bannerSeverity == BannerSeverity.Warning;
+
+    public bool IsBannerError => _bannerSeverity == BannerSeverity.Error;
+
+    /// <summary>Number of additional undismissed banners waiting behind the active banner.</summary>
+    public int QueuedBannerCount => _queuedBannerCount;
+
+    public bool HasQueuedBanners => _queuedBannerCount > 0;
+
+    public string QueuedBannersText => _queuedBannerCount > 0 ? $"+{_queuedBannerCount} more" : string.Empty;
+
+    /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or retryable update failure).</summary>
     public bool CanRetryNotice => _activeNoticeKind switch
     {
         NoticeKind.ConfigSave => true,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
+        NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
         _ => false,
     };
 
     /// <summary>Label for the banner's retry button.</summary>
-    public string NoticeRetryText => _activeNoticeKind == NoticeKind.LanListen ? "Retry now" : "Retry";
+    public string NoticeRetryText => _activeNoticeKind switch
+    {
+        NoticeKind.LanListen => "Retry now",
+        NoticeKind.UpdateOutcomeRetryable => "Retry update",
+        _ => "Retry",
+    };
 
     /// <summary>True while a banner retry action is running in the background.</summary>
     public bool IsRetryingNotice
@@ -422,8 +476,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         private set => SetProperty(ref _isRetryingNotice, value);
     }
 
-    /// <summary>True when the active notice is an operational warning that has details in the Log page.</summary>
-    public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave or NoticeKind.UiException or NoticeKind.LanListen or NoticeKind.ConfigLoad;
+    /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
+    public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave
+        or NoticeKind.UiException
+        or NoticeKind.UpdateOutcomeFailed
+        or NoticeKind.LanListen
+        or NoticeKind.ConfigLoad
+        or NoticeKind.UpdateOutcomeRetryable;
 
     /// <summary>Clock source for UI exception rate limiting (overridable in tests).</summary>
     internal Func<DateTimeOffset> UtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
@@ -667,6 +726,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.UiException:
                 _uiExceptionDismissed = true;
                 break;
+            case NoticeKind.UpdateInProgress:
+            case NoticeKind.UpdateAvailable:
+                DismissUpdateBanner();
+                return;
+            case NoticeKind.UpdateOutcomeFailed:
+            case NoticeKind.UpdateOutcomeRetryable:
+            case NoticeKind.UpdateOutcomeInstalled:
+                _updateOutcomeDismissed = true;
+                break;
             case NoticeKind.LanListen:
                 _lanWarningDismissed = true;
                 break;
@@ -715,6 +783,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 {
                     OnLanListenStateChanged();
                 }
+            }
+            finally
+            {
+                IsRetryingNotice = false;
+            }
+        }
+        else if (kind == NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
+        {
+            IsRetryingNotice = true;
+            try
+            {
+                await RetryUpdateOutcomeAsync();
             }
             finally
             {
@@ -1759,44 +1839,151 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RefreshNotice();
     }
 
-    private static string FormatUiExceptionMessage(Exception exception)
+    internal static string FormatUiExceptionMessage(Exception exception)
     {
-        var detail = exception.Message?.Trim();
-        if (string.IsNullOrEmpty(detail))
+        ArgumentNullException.ThrowIfNull(exception);
+        var unwrapped = UnwrapException(exception);
+        return unwrapped switch
         {
-            return "Something went wrong. Open the log for details.";
-        }
+            UnauthorizedAccessException => "Sparkie doesn't have permission to complete that action. Open the log for details.",
+            IOException => "Sparkie couldn't read or write a required file. Open the log for details.",
+            TimeoutException => "That operation timed out before it could finish. Open the log for details.",
+            HttpRequestException or SocketException => "Sparkie couldn't complete a network request. Open the log for details.",
+            OperationCanceledException => "That operation was cancelled before it finished. Open the log for details.",
+            FormatException or JsonException => "Sparkie received unexpected data and couldn't process it. Open the log for details.",
+            InvalidOperationException or NotSupportedException => "Sparkie couldn't complete that action right now. Open the log for details.",
+            _ => "Something unexpected happened, but Sparkie is still running. Open the log for details.",
+        };
+    }
 
-        var lineEnd = detail.IndexOfAny(['\r', '\n']);
-        if (lineEnd >= 0)
+    private static Exception UnwrapException(Exception exception)
+    {
+        while (true)
         {
-            detail = detail[..lineEnd].Trim();
-        }
+            if (exception is AggregateException aggregate)
+            {
+                var flattened = aggregate.Flatten();
+                if (flattened.InnerExceptions.Count > 0)
+                {
+                    exception = flattened.InnerExceptions[0];
+                    continue;
+                }
+            }
+            else if (exception is TargetInvocationException { InnerException: { } inner })
+            {
+                exception = inner;
+                continue;
+            }
 
-        if (detail.Length > 140)
-        {
-            detail = detail[..137] + "...";
+            return exception;
         }
-
-        return $"Something went wrong ({detail}). Open the log for details.";
     }
 
     private void RefreshNotice()
     {
-        (NoticeKind kind, string? text) =
-            (!_configSaveDismissed && !string.IsNullOrEmpty(_configSaveWarning)) ? (NoticeKind.ConfigSave, _configSaveWarning) :
-            (!_uiExceptionDismissed && !string.IsNullOrEmpty(_uiExceptionWarning)) ? (NoticeKind.UiException, _uiExceptionWarning) :
-            (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning)) ? (NoticeKind.LanListen, _lanWarning) :
-            (!_configLoadDismissed && !string.IsNullOrEmpty(_configLoadWarning)) ? (NoticeKind.ConfigLoad, _configLoadWarning) :
-            !string.IsNullOrEmpty(_generalNotice) ? (NoticeKind.General, _generalNotice) :
-            (NoticeKind.None, null);
+        var activeKind = NoticeKind.None;
+        var activeSeverity = BannerSeverity.Info;
+        string? activeText = null;
+        var activeCount = 0;
 
-        var kindChanged = _activeNoticeKind != kind;
-        _activeNoticeKind = kind;
-        var textChanged = SetProperty(ref _notice, text, nameof(Notice));
+        void Consider(NoticeKind candidateKind, BannerSeverity candidateSeverity, string? candidateText)
+        {
+            activeCount++;
+            if (activeKind == NoticeKind.None)
+            {
+                activeKind = candidateKind;
+                activeSeverity = candidateSeverity;
+                activeText = candidateText;
+            }
+        }
+
+        if (!_configSaveDismissed && !string.IsNullOrEmpty(_configSaveWarning))
+        {
+            Consider(NoticeKind.ConfigSave, BannerSeverity.Error, _configSaveWarning);
+        }
+
+        if (!_uiExceptionDismissed && !string.IsNullOrEmpty(_uiExceptionWarning))
+        {
+            Consider(NoticeKind.UiException, BannerSeverity.Error, _uiExceptionWarning);
+        }
+
+        if (ShowUpdateBanner && IsWaitingToInstall)
+        {
+            Consider(NoticeKind.UpdateInProgress, BannerSeverity.Info, null);
+        }
+
+        if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Failed } failedOutcome)
+        {
+            Consider(NoticeKind.UpdateOutcomeFailed, BannerSeverity.Error, FormatUpdateOutcomeMessage(failedOutcome));
+        }
+
+        if (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning))
+        {
+            Consider(NoticeKind.LanListen, BannerSeverity.Warning, _lanWarning);
+        }
+
+        if (!_configLoadDismissed && !string.IsNullOrEmpty(_configLoadWarning))
+        {
+            Consider(NoticeKind.ConfigLoad, BannerSeverity.Warning, _configLoadWarning);
+        }
+
+        if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Cancelled or UpdateInstallStatus.NeedsPermission } retryableOutcome)
+        {
+            Consider(NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome));
+        }
+
+        if (ShowUpdateBanner && !IsWaitingToInstall)
+        {
+            var updateSeverity = HasUpdateError ? BannerSeverity.Error : BannerSeverity.Info;
+            Consider(NoticeKind.UpdateAvailable, updateSeverity, null);
+        }
+
+        if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Installed } installedOutcome)
+        {
+            Consider(NoticeKind.UpdateOutcomeInstalled, BannerSeverity.Success, FormatUpdateOutcomeMessage(installedOutcome));
+        }
+
+        if (!string.IsNullOrEmpty(_generalNotice))
+        {
+            Consider(NoticeKind.General, BannerSeverity.Info, _generalNotice);
+        }
+
+        var kindChanged = _activeNoticeKind != activeKind;
+        var severityChanged = _bannerSeverity != activeSeverity;
+        var queuedCount = Math.Max(0, activeCount - 1);
+        var queuedChanged = _queuedBannerCount != queuedCount;
+
+        _activeNoticeKind = activeKind;
+        _bannerSeverity = activeSeverity;
+        _queuedBannerCount = queuedCount;
+
+        var textChanged = SetProperty(ref _notice, activeText, nameof(Notice));
         if (textChanged)
         {
             OnPropertyChanged(nameof(HasNotice));
+        }
+
+        if (kindChanged)
+        {
+            OnPropertyChanged(nameof(HasBanner));
+            OnPropertyChanged(nameof(IsUpdateBannerActive));
+            OnPropertyChanged(nameof(IsNoticeBannerActive));
+        }
+
+        if (severityChanged)
+        {
+            OnPropertyChanged(nameof(BannerSeverity));
+            OnPropertyChanged(nameof(IsBannerInfo));
+            OnPropertyChanged(nameof(IsBannerSuccess));
+            OnPropertyChanged(nameof(IsBannerWarning));
+            OnPropertyChanged(nameof(IsBannerError));
+        }
+
+        if (queuedChanged)
+        {
+            OnPropertyChanged(nameof(QueuedBannerCount));
+            OnPropertyChanged(nameof(HasQueuedBanners));
+            OnPropertyChanged(nameof(QueuedBannersText));
         }
 
         if (kindChanged || textChanged)

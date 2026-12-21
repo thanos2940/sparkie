@@ -17,6 +17,18 @@
       <SolidColorBrush x:Key="WarningBrush" Color="#FFB547" />
       <SolidColorBrush x:Key="ErrorBrush" Color="#FF5D73" />
       <SolidColorBrush x:Key="NoticeBrush" Color="#2A2216" />
+      <SolidColorBrush x:Key="BannerInfoBackgroundBrush" Color="#142030" />
+      <SolidColorBrush x:Key="BannerInfoBorderBrush" Color="#2A4B73" />
+      <SolidColorBrush x:Key="BannerInfoAccentBrush" Color="#60A5FA" />
+      <SolidColorBrush x:Key="BannerSuccessBackgroundBrush" Color="#13261C" />
+      <SolidColorBrush x:Key="BannerSuccessBorderBrush" Color="#265C3B" />
+      <SolidColorBrush x:Key="BannerSuccessAccentBrush" Color="#4ADE80" />
+      <SolidColorBrush x:Key="BannerWarningBackgroundBrush" Color="#2A2216" />
+      <SolidColorBrush x:Key="BannerWarningBorderBrush" Color="#5A4424" />
+      <SolidColorBrush x:Key="BannerWarningAccentBrush" Color="#FFB547" />
+      <SolidColorBrush x:Key="BannerErrorBackgroundBrush" Color="#2B161B" />
+      <SolidColorBrush x:Key="BannerErrorBorderBrush" Color="#6B2834" />
+      <SolidColorBrush x:Key="BannerErrorAccentBrush" Color="#FF5D73" />
       <SolidColorBrush x:Key="OnAccentBrush" Color="#1B1208" />
       <SolidColorBrush x:Key="AccentTextBrush" Color="#FFB866" />
       <SolidColorBrush x:Key="AccentFillBrush" Color="#2B2317" />
@@ -160,6 +172,58 @@
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Padding" Value="16,10" />
+    </Style>
+    <Style Selector="Border.banner">
+      <Setter Property="Background" Value="{StaticResource BannerInfoBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerInfoBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="14,10,16,10" />
+    </Style>
+    <Style Selector="Border.banner Border.bannerAccent">
+      <Setter Property="Width" Value="4" />
+      <Setter Property="CornerRadius" Value="2" />
+      <Setter Property="Background" Value="{StaticResource BannerInfoAccentBrush}" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Border.banner.info">
+      <Setter Property="Background" Value="{StaticResource BannerInfoBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerInfoBorderBrush}" />
+    </Style>
+    <Style Selector="Border.banner.info Border.bannerAccent">
+      <Setter Property="Background" Value="{StaticResource BannerInfoAccentBrush}" />
+    </Style>
+    <Style Selector="Border.banner.success">
+      <Setter Property="Background" Value="{StaticResource BannerSuccessBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerSuccessBorderBrush}" />
+    </Style>
+    <Style Selector="Border.banner.success Border.bannerAccent">
+      <Setter Property="Background" Value="{StaticResource BannerSuccessAccentBrush}" />
+    </Style>
+    <Style Selector="Border.banner.warning">
+      <Setter Property="Background" Value="{StaticResource BannerWarningBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerWarningBorderBrush}" />
+    </Style>
+    <Style Selector="Border.banner.warning Border.bannerAccent">
+      <Setter Property="Background" Value="{StaticResource BannerWarningAccentBrush}" />
+    </Style>
+    <Style Selector="Border.banner.error">
+      <Setter Property="Background" Value="{StaticResource BannerErrorBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerErrorBorderBrush}" />
+    </Style>
+    <Style Selector="Border.banner.error Border.bannerAccent">
+      <Setter Property="Background" Value="{StaticResource BannerErrorAccentBrush}" />
+    </Style>
+    <Style Selector="Border.bannerQueueBadge">
+      <Setter Property="Background" Value="#26FFFFFF" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.bannerQueueBadge > TextBlock">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
     <Style Selector="FlyoutPresenter.goveeNames">
       <Setter Property="Background" Value="{StaticResource CardBrush}" />
