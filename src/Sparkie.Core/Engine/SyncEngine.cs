@@ -42,6 +42,8 @@ public sealed class SyncEngine : IAsyncDisposable
     private volatile Pipeline? _pipeline;
     private volatile bool _stopRequested;
     private volatile bool _previewFrames = true;
+    private volatile bool _previewRefreshRequested;
+    private long _previewCopyCount;
     private Thread? _thread;
     private IDisposable? _timingPeriod;
     private double _processMs;
@@ -68,8 +70,18 @@ public sealed class SyncEngine : IAsyncDisposable
     public bool PreviewFrames
     {
         get => _previewFrames;
-        set => _previewFrames = value;
+        set
+        {
+            if (value && !_previewFrames)
+            {
+                _previewRefreshRequested = true;
+            }
+
+            _previewFrames = value;
+        }
     }
+
+    internal long PreviewCopyCount => Volatile.Read(ref _previewCopyCount);
 
     public bool IsRunning => _thread is not null;
 
@@ -318,6 +330,8 @@ public sealed class SyncEngine : IAsyncDisposable
         var letterbox = new LetterboxDetector();
         var content = RectN.Full;
         long lastLetterboxSeq = -1;
+        long lastPreviewSeq = -1;
+        ScreenFrame? lastPreviewFrame = null;
         var letterboxEnabled = false;
         var clock = Stopwatch.StartNew();
         var lastLoop = clock.Elapsed;
@@ -360,6 +374,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     activeSettings = null;
                     last = null;
                     lastLetterboxSeq = -1;
+                    lastPreviewSeq = -1;
+                    lastPreviewFrame = null;
                     content = RectN.Full;
                 }
 
@@ -401,7 +417,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 if (nowLighting - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
                 {
                     lastSnapshot = nowLighting;
-                    PublishSnapshot(pipeline, null, RectN.Full, null);
+                    PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
                 }
 
                 var lightingRemaining = deadline - clock.Elapsed;
@@ -424,6 +440,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     letterbox.Reset();
                     content = RectN.Full;
                     lastLetterboxSeq = -1;
+                    lastPreviewSeq = -1;
+                    lastPreviewFrame = null;
                     last = null;
                     _captureDescription = capture.Description;
                     _log.Info(Source, $"Capturing: {capture.Description}");
@@ -445,6 +463,8 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 capture?.Dispose();
                 capture = null;
+                lastPreviewSeq = -1;
+                lastPreviewFrame = null;
                 failures++;
                 _captureError = ex.Message;
                 if (_throttle.ShouldLog("capture" + ex.GetType().Name))
@@ -452,7 +472,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     _log.Warn(Source, "Screen capture failed; retrying", ex);
                 }
 
-                PublishSnapshot(pipeline, null, RectN.Full, null);
+                PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
                 SleepWhileRunning(DxgiCapturePolicy.GetCaptureRecreateDelay(failures, ex is IOException));
                 nextTick = null;
                 continue;
@@ -527,7 +547,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
                 lastSnapshot = now;
-                PublishSnapshot(pipeline, last, content, screenAverage);
+                PublishSnapshot(pipeline, last, content, screenAverage, ref lastPreviewSeq, ref lastPreviewFrame);
             }
 
             // Backends that return immediately (test patterns, GDI) need pacing; Desktop Duplication already waited.
@@ -578,7 +598,7 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content, Rgb? screenAverage)
+    private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content, Rgb? screenAverage, ref long lastPreviewSeq, ref ScreenFrame? lastPreviewFrame)
     {
         var handler = SnapshotReady;
         if (handler is null)
@@ -593,8 +613,23 @@ public sealed class SyncEngine : IAsyncDisposable
             devices[i] = slots[i].Snapshot();
         }
 
-        // Captures reuse their pixel buffers, so the preview gets its own copy (only while a preview is shown).
-        var copy = frame is null || !_previewFrames ? null : CopyForPreview(frame);
+        // Captures reuse their pixel buffers, so the preview gets its own copy only when the frame changed or a
+        // preview page just became visible again.
+        ScreenFrame? copy = null;
+        if (frame is not null && _previewFrames)
+        {
+            var isSameFrame = frame.Sequence > 0
+                ? frame.Sequence == lastPreviewSeq
+                : ReferenceEquals(frame, lastPreviewFrame);
+            if (!isSameFrame || _previewRefreshRequested)
+            {
+                copy = CopyForPreview(frame);
+                lastPreviewSeq = frame.Sequence;
+                lastPreviewFrame = frame;
+                _previewRefreshRequested = false;
+            }
+        }
+
         try
         {
             handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage));
@@ -610,6 +645,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
     private ScreenFrame CopyForPreview(ScreenFrame frame)
     {
+        Interlocked.Increment(ref _previewCopyCount);
         byte[]? pixels = null;
         lock (_previewPool)
         {

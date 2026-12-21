@@ -65,6 +65,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly Action<string?> _configSaveResult;
     private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
+    private readonly Dictionary<string, DeviceSnapshot> _snapshotDevices = [];
     private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
@@ -1397,7 +1398,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     internal void SetCalibrationOutputForTesting(ILightOutput? output) => _calibrationOutput = output;
 
     /// <summary>Colours to draw for a light's zones, matched to segments (single-colour lights repeat one colour).</summary>
-    internal static IReadOnlyList<Rgb>? ColorsForZones(IReadOnlyList<Rgb>? colors, int zoneCount)
+    internal static IReadOnlyList<Rgb>? ColorsForZones(IReadOnlyList<Rgb>? colors, int zoneCount, IReadOnlyList<Rgb>? existing = null)
     {
         if (colors is null || colors.Count == 0)
         {
@@ -1406,10 +1407,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (colors.Count == 1 && zoneCount > 1)
         {
-            return Enumerable.Repeat(colors[0], zoneCount).ToArray();
+            var single = colors[0];
+            if (existing is not null && existing.Count == zoneCount && AllEqual(existing, single))
+            {
+                return existing;
+            }
+
+            var repeated = new Rgb[zoneCount];
+            repeated.AsSpan().Fill(single);
+            return repeated;
         }
 
         return colors;
+    }
+
+    private static bool AllEqual(IReadOnlyList<Rgb> colors, Rgb expected)
+    {
+        for (var i = 0; i < colors.Count; i++)
+        {
+            if (colors[i] != expected)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string Describe(TestPattern pattern) => pattern switch
@@ -1694,6 +1716,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
+    internal void DeliverSnapshotForTesting(EngineSnapshot snapshot) => OnSnapshot(snapshot);
+
     private void OnSnapshot(EngineSnapshot snapshot)
     {
         if (_disposed)
@@ -1701,10 +1725,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        // A snapshot replaced before the UI got to it was never shown: its preview buffer can be reused.
-        if (Interlocked.Exchange(ref _latest, snapshot) is { Frame: { } skipped })
+        // Preserve an unshown queued frame when a newer frame-less snapshot arrives before the UI drains;
+        // return the displaced frame only when a newer frame or capture error replaces it.
+        while (true)
         {
-            Host.Engine.ReturnPreviewFrame(skipped);
+            var previous = Volatile.Read(ref _latest);
+            var next = snapshot;
+            Core.Capture.ScreenFrame? displacedFrame = null;
+
+            if (previous?.Frame is { } pendingFrame)
+            {
+                if (snapshot.Frame is null && snapshot.CaptureError is null)
+                {
+                    next = snapshot with { Frame = pendingFrame };
+                }
+                else
+                {
+                    displacedFrame = pendingFrame;
+                }
+            }
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _latest, next, previous), previous))
+            {
+                if (displacedFrame is not null)
+                {
+                    Host.Engine.ReturnPreviewFrame(displacedFrame);
+                }
+
+                break;
+            }
         }
 
         if (Interlocked.Exchange(ref _snapshotPosted, 1) == 0)
@@ -1739,13 +1788,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        var byId = snapshot.Devices.ToDictionary(d => d.DeviceId);
+        _snapshotDevices.Clear();
+        var snapshotDevices = snapshot.Devices;
+        for (var i = 0; i < snapshotDevices.Count; i++)
+        {
+            var deviceSnapshot = snapshotDevices[i];
+            _snapshotDevices[deviceSnapshot.DeviceId] = deviceSnapshot;
+        }
+
+        var visualColorsChanged = false;
         var pushVisualColors = showPreview || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
         foreach (var device in Devices)
         {
-            if (byId.TryGetValue(device.Id, out var state))
+            if (_snapshotDevices.TryGetValue(device.Id, out var state))
             {
-                _visualColors[device.Id] = state.VisualColors;
+                if (!_visualColors.TryGetValue(device.Id, out var previousVisual) || !ReferenceEquals(previousVisual, state.VisualColors))
+                {
+                    _visualColors[device.Id] = state.VisualColors;
+                    visualColorsChanged = true;
+                }
+
                 if (statusDue)
                 {
                     device.ApplyRuntime(state, updateColors: showPreview);
@@ -1770,16 +1832,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 if (reason is not null && (device.StatusText != reason || device.State is not null || device.VisualColors.Count > 0))
                 {
                     device.ClearRuntime(reason);
-                    _visualColors.Remove(device.Id);
+                    if (_visualColors.Remove(device.Id))
+                    {
+                        visualColorsChanged = true;
+                    }
                 }
             }
         }
 
-        VisualColorsChanged?.Invoke();
+        if (visualColorsChanged)
+        {
+            VisualColorsChanged?.Invoke();
+        }
 
         if (trayVisible)
         {
-            UpdateScreenStrip(snapshot, byId);
+            UpdateScreenStrip(snapshot, _snapshotDevices);
         }
 
         if (statusDue)
@@ -1818,7 +1886,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
             Preview.Content = snapshot.Content;
             Preview.ScreenAverage = snapshot.ScreenAverage;
-            RebuildLayers(byId);
+            RebuildLayers(_snapshotDevices);
         }
         else
         {
@@ -1993,26 +2061,104 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {
-        var layers = new List<PreviewLayer>(Devices.Count);
-        foreach (var device in Devices)
+        var current = Preview.Layers;
+        var deviceCount = Devices.Count;
+        if (current.Count == deviceCount)
         {
-            if (!_zones.TryGetValue(device.Id, out var placed))
+            var unchanged = true;
+            for (var i = 0; i < deviceCount; i++)
             {
-                var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
-                placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups));
-                _zones[device.Id] = placed;
+                var device = Devices[i];
+                var placed = GetOrResolveZones(device);
+                var existing = current[i];
+                IReadOnlyList<Rgb>? incomingColors = runtime is not null && runtime.TryGetValue(device.Id, out var state)
+                    ? state.VisualColors
+                    : null;
+
+                if (existing.Id != device.Id ||
+                    existing.Name != device.Title ||
+                    existing.Enabled != device.Enabled ||
+                    !ReferenceEquals(existing.Zones, placed.Zones) ||
+                    !ReferenceEquals(existing.Leaders, placed.Leaders) ||
+                    !ColorsMatchForZones(existing.Colors, incomingColors, placed.Zones.Length))
+                {
+                    unchanged = false;
+                    break;
+                }
             }
 
+            if (unchanged)
+            {
+                return;
+            }
+        }
+
+        var layers = new List<PreviewLayer>(deviceCount);
+        for (var i = 0; i < deviceCount; i++)
+        {
+            var device = Devices[i];
+            var placed = GetOrResolveZones(device);
+            var existingColors = i < current.Count && current[i].Id == device.Id ? current[i].Colors : null;
             IReadOnlyList<Rgb>? colors = null;
             if (runtime is not null && runtime.TryGetValue(device.Id, out var state))
             {
-                colors = ColorsForZones(state.VisualColors, placed.Zones.Length);
+                colors = ColorsForZones(state.VisualColors, placed.Zones.Length, existingColors);
             }
 
             layers.Add(new PreviewLayer(device.Id, device.Title, placed.Zones, colors, device.Enabled, placed.Leaders));
         }
 
         Preview.Layers = layers;
+    }
+
+    private (RectN?[] Zones, int[]? Leaders) GetOrResolveZones(DeviceViewModel device)
+    {
+        if (!_zones.TryGetValue(device.Id, out var placed))
+        {
+            var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
+            placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups));
+            _zones[device.Id] = placed;
+        }
+
+        return placed;
+    }
+
+    private static bool ColorsMatchForZones(IReadOnlyList<Rgb>? existing, IReadOnlyList<Rgb>? incoming, int zoneCount)
+    {
+        if (incoming is null || incoming.Count == 0)
+        {
+            return existing is null;
+        }
+
+        if (incoming.Count == 1 && zoneCount > 1)
+        {
+            return existing is not null && existing.Count == zoneCount && AllEqual(existing, incoming[0]);
+        }
+
+        return ColorsEqual(existing, incoming);
+    }
+
+    private static bool ColorsEqual(IReadOnlyList<Rgb>? a, IReadOnlyList<Rgb>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null || a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 
