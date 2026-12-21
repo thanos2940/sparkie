@@ -1551,6 +1551,59 @@ public sealed class ArrangeAndSegmentToolsTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+
+    [AvaloniaFact]
+    public async Task Custom_region_edits_sort_mappings_and_raise_notifications_across_all_paths()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+
+        var hasCustomRegionNotifications = 0;
+        layout.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(LayoutPageViewModel.HasCustomRegions))
+            {
+                hasCustomRegionNotifications++;
+            }
+        };
+
+        // AssignRegionToSelection sorts SegmentRegions and notifies HasCustomRegions.
+        layout.SelectedSegments = [5, 1];
+        hasCustomRegionNotifications = 0;
+        layout.AssignRegionToSelection(new RectN(0.1, 0.2, 0.3, 0.4));
+        Assert.True(layout.HasCustomRegions);
+        Assert.Equal([1, 5], bars.Model.SegmentRegions.Select(r => r.SegmentIndex));
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        // EditZones inserts out-of-order segment, sorts SegmentRegions, and notifies HasCustomRegions.
+        var originalZone = LayoutBuilder.ResolveVisualZones(bars.Model)[3]!.Value;
+        var movedZone = new RectN(0.2, 0.3, originalZone.W, originalZone.H);
+        hasCustomRegionNotifications = 0;
+        layout.EditZonesCommand.Execute(new ZoneEdit([3], originalZone, movedZone));
+        Assert.Equal([1, 3, 5], bars.Model.SegmentRegions.Select(r => r.SegmentIndex));
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        // ResetSelectedAreas removes selected custom regions and notifies HasCustomRegions.
+        layout.SelectedSegments = [3];
+        hasCustomRegionNotifications = 0;
+        layout.ResetSelectedAreasCommand.Execute(null);
+        Assert.Equal([1, 5], bars.Model.SegmentRegions.Select(r => r.SegmentIndex));
+        Assert.True(layout.HasCustomRegions);
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        // ClearCustomRegions clears all custom regions and notifies HasCustomRegions.
+        hasCustomRegionNotifications = 0;
+        layout.ClearCustomRegionsCommand.Execute(null);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.False(layout.HasCustomRegions);
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        AssertNoBindingErrors(ui);
+    }
 }
 
 /// <summary>The Smooth blend choice on Live sync and Settings.</summary>

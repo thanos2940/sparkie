@@ -122,45 +122,15 @@ public static class DeviceGeometryBuilder
         return DeviceShapeKind.LedStrip;
     }
 
-    private static bool HasOpposingEdgeRuns(int n, List<SegmentRun>? runs)
+    private static bool HasOpposingEdgeRuns(int n, IReadOnlyList<SegmentRun>? runs)
     {
-        if (runs is null || runs.Count < 2 || n < 2)
+        if (!TryCountEdgeSegments(n, runs, minCount: 2, out var counts))
         {
             return false;
         }
 
-        var segEdges = AssignSegmentEdges(n, runs);
-        var hasLeft = false;
-        var hasRight = false;
-        var hasTop = false;
-        var hasBottom = false;
-        var covered = 0;
-
-        foreach (var edge in segEdges)
-        {
-            if (edge is null)
-            {
-                continue;
-            }
-
-            covered++;
-            switch (edge.Value)
-            {
-                case EdgePreset.Left: hasLeft = true; break;
-                case EdgePreset.Right: hasRight = true; break;
-                case EdgePreset.Top: hasTop = true; break;
-                case EdgePreset.Bottom: hasBottom = true; break;
-                default: return false;
-            }
-        }
-
-        if (covered != n)
-        {
-            return false;
-        }
-
-        return (hasLeft && hasRight && !hasTop && !hasBottom) ||
-               (hasTop && hasBottom && !hasLeft && !hasRight);
+        return (counts.Left > 0 && counts.Right > 0 && counts.Top == 0 && counts.Bottom == 0) ||
+               (counts.Top > 0 && counts.Bottom > 0 && counts.Left == 0 && counts.Right == 0);
     }
 
     private static bool TryExtractPerimeterCounts(
@@ -168,8 +138,30 @@ public static class DeviceGeometryBuilder
         IReadOnlyList<SegmentRun>? runs,
         out (int Left, int Top, int Right, int Bottom) counts)
     {
+        if (!TryCountEdgeSegments(n, runs, minCount: 3, out counts))
+        {
+            return false;
+        }
+
+        var distinctSides = (counts.Left > 0 ? 1 : 0) + (counts.Top > 0 ? 1 : 0) +
+                            (counts.Right > 0 ? 1 : 0) + (counts.Bottom > 0 ? 1 : 0);
+        if (distinctSides < 3)
+        {
+            counts = default;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryCountEdgeSegments(
+        int n,
+        IReadOnlyList<SegmentRun>? runs,
+        int minCount,
+        out (int Left, int Top, int Right, int Bottom) counts)
+    {
         counts = default;
-        if (runs is null || runs.Count < 3 || n < 3)
+        if (runs is null || runs.Count < minCount || n < minCount)
         {
             return false;
         }
@@ -196,12 +188,6 @@ public static class DeviceGeometryBuilder
         }
 
         if (covered != n)
-        {
-            return false;
-        }
-
-        var distinctSides = (left > 0 ? 1 : 0) + (top > 0 ? 1 : 0) + (right > 0 ? 1 : 0) + (bottom > 0 ? 1 : 0);
-        if (distinctSides < 3)
         {
             return false;
         }

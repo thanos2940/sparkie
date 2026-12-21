@@ -577,10 +577,7 @@ public sealed partial class LayoutPageViewModel
 
         _lastEdgePreset = null;
         device.Model.SegmentRegions.Sort((a, b) => a.SegmentIndex.CompareTo(b.SegmentIndex));
-        OnPropertyChanged(nameof(HasCustomRegions));
-        UpdateSummary();
-        SyncRegionSlidersFromSelection();
-        _main.NotifyDeviceChanged(device);
+        NotifyCustomRegionsChanged(device);
     }
 
     /// <summary>Switches to the light whose segment was clicked on the stage, with that segment selected.</summary>
@@ -636,10 +633,7 @@ public sealed partial class LayoutPageViewModel
         }
 
         _lastEdgePreset = null;
-        OnPropertyChanged(nameof(HasCustomRegions));
-        UpdateSummary();
-        SyncRegionSlidersFromSelection();
-        _main.NotifyDeviceChanged(device);
+        NotifyCustomRegionsChanged(device);
     }
 
     private static RectN FitInside(RectN area)

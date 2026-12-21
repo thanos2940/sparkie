@@ -1293,10 +1293,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         device.Model.SegmentRegions.Clear();
-        OnPropertyChanged(nameof(HasCustomRegions));
-        UpdateSummary();
-        SyncRegionSlidersFromSelection();
-        _main.NotifyDeviceChanged(device);
+        NotifyCustomRegionsChanged(device);
     }
 
     /// <summary>
@@ -1357,6 +1354,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         device.Model.SegmentRegions.Sort((a, b) => a.SegmentIndex.CompareTo(b.SegmentIndex));
+        NotifyCustomRegionsChanged(device);
+    }
+
+    private void NotifyCustomRegionsChanged(DeviceViewModel device)
+    {
         OnPropertyChanged(nameof(HasCustomRegions));
         UpdateSummary();
         SyncRegionSlidersFromSelection();
@@ -1796,16 +1798,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var top = Count(EdgePreset.Top);
         var right = Count(EdgePreset.Right);
         var bottom = Count(EdgePreset.Bottom);
-        _perimeterLeft = left;
-        _perimeterTop = top;
-        _perimeterRight = right;
-        _perimeterBottom = bottom;
-        OnPropertyChanged(nameof(PerimeterLeft));
-        OnPropertyChanged(nameof(PerimeterTop));
-        OnPropertyChanged(nameof(PerimeterRight));
-        OnPropertyChanged(nameof(PerimeterBottom));
-        OnPropertyChanged(nameof(PerimeterTotal));
-        OnPropertyChanged(nameof(PerimeterTotalText));
+        SetPerimeterCounts(left, top, right, bottom);
 
         foreach (var corner in Choices.Corners)
         {
@@ -1851,6 +1844,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             bottom = horizontal - top;
         }
 
+        SetPerimeterCounts(left, top, right, bottom);
+    }
+
+    private void SetPerimeterCounts(int left, int top, int right, int bottom)
+    {
         _perimeterLeft = left;
         _perimeterTop = top;
         _perimeterRight = right;
