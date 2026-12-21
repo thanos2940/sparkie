@@ -29,7 +29,8 @@ public sealed class UiHarness : IAsyncDisposable
         bool updateFolderNeedsPermission,
         int? listenPort,
         TimeSpan? listenRetryInterval,
-        IStartupRegistration? startup)
+        IStartupRegistration? startup,
+        IScreenCaptureProvider? captureProvider)
     {
         Logger.Sink = Sink;
         Sink.Clear();
@@ -72,7 +73,7 @@ public sealed class UiHarness : IAsyncDisposable
                 UseMulticast = false,
                 UseBroadcast = false,
             },
-            Platform = _ => new PlatformServices(new PortableCaptureProvider(), Bluetooth, startup),
+            Platform = _ => new PlatformServices(captureProvider ?? new PortableCaptureProvider(), Bluetooth, startup),
         });
         Host.Platform.Startup?.Reconcile();
         Main = new MainViewModel(Host);
@@ -110,8 +111,9 @@ public sealed class UiHarness : IAsyncDisposable
         bool updateFolderNeedsPermission = false,
         int? listenPort = null,
         TimeSpan? listenRetryInterval = null,
-        IStartupRegistration? startup = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup);
+        IStartupRegistration? startup = null,
+        IScreenCaptureProvider? captureProvider = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

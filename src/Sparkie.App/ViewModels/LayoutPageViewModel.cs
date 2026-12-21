@@ -1,9 +1,13 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Logging;
 
 namespace Sparkie.App.ViewModels;
 
@@ -76,6 +80,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private string _saveStatus = string.Empty;
     private bool _showAdvanced;
 
+    private ScreenFrame? _idleSnapshot;
+    private CancellationTokenSource? _snapshotCts;
+    private bool _isCapturingSnapshot;
+    private int _snapshotRequestVersion;
+
     /// <summary>How deep the edge presets on step 3 reach into the screen by default, in percent.</summary>
     public const double DefaultRegionDepthPercent = 20;
 
@@ -103,8 +112,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         };
         main.VisualColorsChanged += OnVisualColorsChanged;
 
-        // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test).
-        main.SyncStateChanged += RequestSelectionLight;
+        // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test),
+        // and switches Step 3 between the live preview frame and the idle desktop snapshot.
+        main.SyncStateChanged += OnSyncStateChanged;
+        main.PropertyChanged += OnMainPropertyChanged;
+        main.Preview.PropertyChanged += OnPreviewPropertyChanged;
         main.SaveStateChanged += OnSaveStateChanged;
         SelectedDevice = main.Devices.FirstOrDefault();
     }
@@ -112,6 +124,19 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private void OnSaveStateChanged() => OnPropertyChanged(nameof(FooterSaveStatus));
 
     public MainViewModel Main => _main;
+
+    /// <summary>The frame drawn on the stage: the live preview during Screen Sync, otherwise the Step 3 idle snapshot.</summary>
+    public ScreenFrame? StageFrame => _main.IsScreenSyncActive ? _main.Preview.Frame : _idleSnapshot;
+
+    /// <summary>The stage screen's aspect ratio: tracks the live preview during Screen Sync, otherwise the idle snapshot.</summary>
+    public double StageAspectRatio => _main.IsScreenSyncActive
+        ? _main.Preview.AspectRatio
+        : _idleSnapshot is { Width: > 0, Height: > 0 }
+            ? _idleSnapshot.Width / (double)_idleSnapshot.Height
+            : _main.Preview.AspectRatio;
+
+    /// <summary>Whether the stage card shows the Refresh snapshot button (Step 3 while Screen Sync is inactive).</summary>
+    public bool ShowRefreshSnapshotButton => IsScreenAreasStep && !_main.IsScreenSyncActive && IsStageScreen;
 
     public ObservableCollection<DeviceViewModel> Devices => _main.Devices;
 
@@ -213,6 +238,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 SetOrientationConfirmed(value is not null && value.Model.Runs.Count > 0);
                 CurrentStep = Runs.Count > 0 ? LayoutStep.ScreenAreas : LayoutStep.Shape;
                 NotifySelectionTools();
+                RequestIdleSnapshot();
             }
         }
     }
@@ -541,6 +567,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 OnPropertyChanged(nameof(IsShapeStep));
                 OnPropertyChanged(nameof(IsOrientationStep));
                 OnPropertyChanged(nameof(IsScreenAreasStep));
+                OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
                 OnPropertyChanged(nameof(StepCaption));
 
                 // The walk and the identify wizard light the real light and pause sync: they only run on step 2.
@@ -552,6 +579,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 if (IsArrangeMode)
                 {
                     IsArrangeMode = false;
+                }
+
+                if (value == LayoutStep.ScreenAreas)
+                {
+                    RequestIdleSnapshot();
+                }
+                else
+                {
+                    ClearIdleSnapshot();
                 }
 
                 RequestSelectionLight();
@@ -1225,8 +1261,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         _disposed = true;
         _lightCancelled = true;
         _main.VisualColorsChanged -= OnVisualColorsChanged;
-        _main.SyncStateChanged -= RequestSelectionLight;
+        _main.SyncStateChanged -= OnSyncStateChanged;
+        _main.PropertyChanged -= OnMainPropertyChanged;
+        _main.Preview.PropertyChanged -= OnPreviewPropertyChanged;
         _main.SaveStateChanged -= OnSaveStateChanged;
+
+        ClearIdleSnapshot();
 
         var walkCts = _walkCts;
         _walkCts = null;
@@ -1534,6 +1574,205 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         RebuildDeviceGeometry();
         SyncRegionSlidersFromSelection();
         DetectShapePreset();
+        RequestIdleSnapshot();
+    }
+
+    [RelayCommand]
+    private void RefreshPreviewSnapshot() => RequestIdleSnapshot(force: true);
+
+    private bool IsEligibleForIdleSnapshot() =>
+        !_disposed &&
+        _main.CurrentPage == AppPage.Layout &&
+        _main.IsWindowVisible &&
+        HasSelection &&
+        IsScreenAreasStep &&
+        IsStageScreen &&
+        !_main.IsScreenSyncActive;
+
+    internal void RequestIdleSnapshot(bool force = false)
+    {
+        if (!IsEligibleForIdleSnapshot())
+        {
+            ClearIdleSnapshot();
+            return;
+        }
+
+        if (!force && (_idleSnapshot is not null || _isCapturingSnapshot))
+        {
+            return;
+        }
+
+        CancelPendingSnapshot();
+        var version = ++_snapshotRequestVersion;
+        var cts = new CancellationTokenSource();
+        _snapshotCts = cts;
+        _isCapturingSnapshot = true;
+
+        var settings = _main.Host.Config.Capture.Clone();
+        _ = CaptureIdleSnapshotAsync(settings, version, cts);
+    }
+
+    internal void ClearIdleSnapshot()
+    {
+        _snapshotRequestVersion++;
+        CancelPendingSnapshot();
+        _isCapturingSnapshot = false;
+        if (_idleSnapshot is not null)
+        {
+            _idleSnapshot = null;
+            OnPropertyChanged(nameof(StageFrame));
+            OnPropertyChanged(nameof(StageAspectRatio));
+        }
+    }
+
+    private void CancelPendingSnapshot()
+    {
+        var previous = _snapshotCts;
+        _snapshotCts = null;
+        if (previous is not null)
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
+    }
+
+    private async Task CaptureIdleSnapshotAsync(CaptureSettings settings, int version, CancellationTokenSource cts)
+    {
+        ScreenFrame? captured = null;
+        var token = cts.Token;
+        try
+        {
+            captured = await Task.Run(() => CaptureOneFrame(settings, token));
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _main.Host.Log.Warn(Source, "Couldn't capture idle preview snapshot", ex);
+        }
+
+        void Apply()
+        {
+            if (_disposed || version != _snapshotRequestVersion)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(_snapshotCts, cts))
+            {
+                _snapshotCts = null;
+                cts.Dispose();
+            }
+
+            _isCapturingSnapshot = false;
+            if (!IsEligibleForIdleSnapshot())
+            {
+                ClearIdleSnapshot();
+                return;
+            }
+
+            if (captured is not null)
+            {
+                _idleSnapshot = captured;
+                OnPropertyChanged(nameof(StageFrame));
+                OnPropertyChanged(nameof(StageAspectRatio));
+            }
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(Apply);
+        }
+    }
+
+    private ScreenFrame? CaptureOneFrame(CaptureSettings settings, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var capture = _main.Host.Platform.Capture.Create(settings);
+
+        const int totalBudgetMs = 400;
+        const int attemptTimeoutMs = 80;
+        var deadline = Environment.TickCount64 + totalBudgetMs;
+
+        while (!ct.IsCancellationRequested)
+        {
+            var remaining = (int)(deadline - Environment.TickCount64);
+            var timeout = Math.Clamp(remaining, 1, attemptTimeoutMs);
+            var frame = capture.CaptureFrame(timeout);
+            if (frame is not null)
+            {
+                var length = checked(frame.Width * frame.Height * 4);
+                var copy = new byte[length];
+                Buffer.BlockCopy(frame.Bgra, 0, copy, 0, length);
+                return new ScreenFrame(frame.Width, frame.Height, copy, frame.Sequence);
+            }
+
+            if (Environment.TickCount64 >= deadline)
+            {
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_main.IsScreenSyncActive)
+        {
+            if (e.PropertyName == nameof(PreviewState.AspectRatio) && _idleSnapshot is null)
+            {
+                OnPropertyChanged(nameof(StageAspectRatio));
+            }
+
+            return;
+        }
+
+        if (e.PropertyName == nameof(PreviewState.Frame))
+        {
+            OnPropertyChanged(nameof(StageFrame));
+        }
+        else if (e.PropertyName == nameof(PreviewState.AspectRatio))
+        {
+            OnPropertyChanged(nameof(StageAspectRatio));
+        }
+    }
+
+    private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.IsScreenSyncActive))
+        {
+            HandleScreenSyncStateChanged();
+        }
+    }
+
+    private void OnSyncStateChanged()
+    {
+        RequestSelectionLight();
+        HandleScreenSyncStateChanged();
+    }
+
+    private void HandleScreenSyncStateChanged()
+    {
+        OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
+        if (_main.IsScreenSyncActive)
+        {
+            ClearIdleSnapshot();
+            OnPropertyChanged(nameof(StageFrame));
+            OnPropertyChanged(nameof(StageAspectRatio));
+        }
+        else
+        {
+            OnPropertyChanged(nameof(StageFrame));
+            OnPropertyChanged(nameof(StageAspectRatio));
+            RequestIdleSnapshot();
+        }
     }
 
     internal void OnDeviceModelChanged(DeviceViewModel device)

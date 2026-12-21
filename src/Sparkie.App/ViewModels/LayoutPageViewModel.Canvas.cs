@@ -234,6 +234,7 @@ public sealed partial class LayoutPageViewModel
                 NotifyArrangeGrid();
 
                 OnPropertyChanged(nameof(IsStageScreen));
+                OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
                 OnPropertyChanged(nameof(ShowStepWorkspace));
                 OnPropertyChanged(nameof(ArrangeHost));
                 OnPropertyChanged(nameof(ArrangeOriginText));
@@ -241,6 +242,14 @@ public sealed partial class LayoutPageViewModel
                 OnPropertyChanged(nameof(IsWalkPanelVisible));
                 OnPropertyChanged(nameof(StepCaption));
                 RequestSelectionLight();
+                if (value)
+                {
+                    ClearIdleSnapshot();
+                }
+                else
+                {
+                    RequestIdleSnapshot();
+                }
             }
         }
     }

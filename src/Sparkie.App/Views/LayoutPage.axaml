@@ -114,10 +114,10 @@
                              SelectGroupsTogether="True"
                              ShowSelectionBounds="{Binding IsScreenAreasStep}"
                              HighlightSegment="{Binding WalkVisualIndex}"
-                             Frame="{Binding Main.Preview.Frame}"
+                             Frame="{Binding StageFrame}"
                              ContentArea="{Binding Main.Preview.Content}"
                              Layers="{Binding Main.Preview.Layers}"
-                             AspectRatio="{Binding Main.Preview.AspectRatio}"
+                             AspectRatio="{Binding StageAspectRatio}"
                              HighlightId="{Binding SelectedDeviceId}"
                              SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}"
                              RegionCommittedCommand="{Binding ApplyDrawnRegionCommand}"
@@ -125,8 +125,18 @@
                              LightPickedCommand="{Binding PickLightCommand}"
                              SegmentSettingsRequestedCommand="{Binding OpenSegmentSettingsCommand}" />
 
-            <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
-            <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding StepCaption}" />
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="4" VerticalAlignment="Center">
+                <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
+                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding StepCaption}" />
+              </StackPanel>
+              <Button Grid.Column="1"
+                      Margin="12,0,0,0"
+                      VerticalAlignment="Center"
+                      Content="Refresh snapshot"
+                      IsVisible="{Binding ShowRefreshSnapshotButton}"
+                      Command="{Binding RefreshPreviewSnapshotCommand}" />
+            </Grid>
           </StackPanel>
         </Border>
       </ScrollViewer>

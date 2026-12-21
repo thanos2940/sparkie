@@ -237,6 +237,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             {
                 if (previous == AppPage.Layout && value != AppPage.Layout)
                 {
+                    LayoutPage.ClearIdleSnapshot();
                     _ = LayoutPage.CancelSegmentCalibrationAsync();
                 }
 
@@ -551,6 +552,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 {
                     // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
                     // minimising it) is an exit path too, so nothing keeps walking out of sight.
+                    LayoutPage.ClearIdleSnapshot();
                     _ = LayoutPage.StopWalkAsync();
                     _ = LayoutPage.StopSelectionLightAsync();
                     _ = LightsPage.CloseSegmentFinderAsync();
@@ -559,6 +561,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 else
                 {
                     LayoutPage.RequestSelectionLight();
+                    LayoutPage.RequestIdleSnapshot();
                 }
             }
         }
