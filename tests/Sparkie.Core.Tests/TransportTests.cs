@@ -214,6 +214,122 @@ public sealed class LanTransportTests : IDisposable
             $"expected deferred re-arm with first frame; enables={_light.RazerEnables} (was {enables}), frames={_light.RazerFrames.Count}, armed={_light.RazerArmed}");
     }
 
+    [Fact]
+    public async Task RazerOutput_ConfirmedDropoutReArm_SendsThreeEnablesAndWaitsStartDelay()
+    {
+        const int startDelayMs = 300;
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = startDelayMs };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(400),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        var enablesBefore = _light.RazerEnables;
+        _light.RazerArmed = false;
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables >= enablesBefore + 3 && _light.RazerArmed, 5000),
+            $"expected 3 re-arm enables after confirmed dropout; enables={_light.RazerEnables} (was {enablesBefore}), armed={_light.RazerArmed}");
+
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var thirdRearmEnableTs = enableTimes[enablesBefore + 2];
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrameTimestamps.Any(t => t > thirdRearmEnableTs), 5000),
+            "expected a colour frame after dropout re-arm");
+
+        var firstFrameAfterRearmTs = _light.RazerFrameTimestamps.First(t => t > thirdRearmEnableTs);
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(thirdRearmEnableTs, firstFrameAfterRearmTs);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(220),
+            $"expected at least ~{startDelayMs} ms delay after 3rd dropout re-arm enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task RazerOutput_GapReArm_SendsThreeEnablesAndWaitsStartDelay()
+    {
+        const int startDelayMs = 300;
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = startDelayMs };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            GapRearmPeriod = TimeSpan.FromMilliseconds(200),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(800),
+        };
+        output.Start();
+        output.Submit([new Rgb(1, 2, 3)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        var enablesBefore = _light.RazerEnables;
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        output.Submit([new Rgb(4, 5, 6)]);
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables >= enablesBefore + 3, 5000),
+            $"expected 3 gap re-arm enables; enables={_light.RazerEnables} (was {enablesBefore})");
+
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var thirdGapEnableTs = enableTimes[enablesBefore + 2];
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrameTimestamps.Any(t => t > thirdGapEnableTs), 5000),
+            "expected a colour frame after gap re-arm");
+
+        var firstFrameAfterGapRearmTs = _light.RazerFrameTimestamps.First(t => t > thirdGapEnableTs);
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(thirdGapEnableTs, firstFrameAfterGapRearmTs);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(220),
+            $"expected at least ~{startDelayMs} ms delay after 3rd gap re-arm enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task RazerOutput_RelocationReArm_SendsThreeEnablesAndWaitsStartDelay()
+    {
+        const int startDelayMs = 300;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 1,
+            RazerStartDelayMs = startDelayMs,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(200),
+        };
+        output.Start();
+
+        Assert.True(
+            SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000),
+            $"expected output to enter Running state before runtime relocation; state={output.State}");
+        Assert.Equal(0, _light.RazerEnables);
+        Assert.Empty(_light.RazerFrames);
+
+        // Now let runtime relocation discover the light at 127.0.0.1.
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            await PumpUntil(output, [new Rgb(7, 8, 9)], () => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, TimeSpan.FromSeconds(10)),
+            $"expected runtime relocation re-arm and frame; enables={_light.RazerEnables}, frames={_light.RazerFrames.Count}, addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var frameTimes = _light.RazerFrameTimestamps.ToArray();
+        Assert.True(enableTimes.Length >= 3, $"expected at least 3 relocation enables, got {enableTimes.Length}");
+        var thirdRelocateEnableTs = enableTimes[2];
+        var firstFrameTs = frameTimes[0];
+        Assert.True(firstFrameTs > thirdRelocateEnableTs, "expected first frame after relocation to arrive after all 3 enables");
+
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(thirdRelocateEnableTs, firstFrameTs);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(220),
+            $"expected at least ~{startDelayMs} ms delay after 3rd relocation re-arm enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+    }
+
     public void Dispose()
     {
         _client.Dispose();
