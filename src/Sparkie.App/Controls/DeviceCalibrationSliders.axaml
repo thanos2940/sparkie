@@ -15,10 +15,10 @@
       <Setter Property="TextAlignment" Value="Right" />
     </Style>
     <Style Selector="c|DeviceCalibrationSliders.compact TextBlock.sliderLabel">
-      <Setter Property="Width" Value="180" />
+      <Setter Property="Width" Value="NaN" />
     </Style>
     <Style Selector="c|DeviceCalibrationSliders.compact TextBlock.value">
-      <Setter Property="Width" Value="105" />
+      <Setter Property="Width" Value="130" />
     </Style>
     <Style Selector="c|DeviceCalibrationSliders.compact Slider">
       <Setter Property="MinHeight" Value="32" />
@@ -26,7 +26,12 @@
     </Style>
   </UserControl.Styles>
   <Grid DataContext="{Binding #Root.Device}" x:DataType="vm:DeviceViewModel"
-        ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+        ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" SharedSizeGroup="CalLabel" MinWidth="128" />
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
+    </Grid.ColumnDefinitions>
     <TextBlock Grid.Row="0" Classes="sliderLabel" Text="Warmth" IsVisible="{Binding #Root.ShowWarmth}" />
     <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding ColorTemperatureK}" IsVisible="{Binding #Root.ShowWarmth}" AutomationProperties.Name="Warmth" />
     <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding ColorTemperatureText}" IsVisible="{Binding #Root.ShowWarmth}" />

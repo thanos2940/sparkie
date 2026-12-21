@@ -85,7 +85,7 @@ public sealed class AccessibilityAndShortcutsTests
 
         ui.Main.LightsPage.SelectedDetailTab = 1;
         UiHarness.Pump();
-        var dangerButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("danger"));
+        var dangerButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("danger") && b.IsEffectivelyVisible);
         AssertFocusVisibleOnTemplatedControl(dangerButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
 
         // LayoutPage: ListBox.chips ListBoxItem, Button.step, and Button.regionPreset

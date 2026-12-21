@@ -166,11 +166,11 @@ public sealed class TrayFlyoutTests
             Assert.False(ui.Host.Engine.PreviewFrames);
 
             // Mode-aware labels, native tray menu text, and tooltip.
-            Assert.Equal("Ambient on", ui.Main.PowerButtonText);
+            Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
             Assert.Equal("Stop ambient", ui.Main.SyncButtonText);
             Assert.Equal("Sparkie · Ambient on", ui.Main.TrayToolTipText);
             var texts = UiHarness.VisibleTexts(view).ToList();
-            Assert.Contains("Lights on", texts);
+            Assert.Contains("Ambient on", texts);
             Assert.DoesNotContain("Part", texts);
             Assert.DoesNotContain("All", texts);
 
@@ -301,11 +301,11 @@ public sealed class TrayFlyoutTests
             Assert.Equal(0.70, ui.Host.Config.Color.Brightness, 3);
             var ambientBrightnessBefore = ui.Host.Config.Lighting.Brightness;
 
-            // Switch to Solid: Part/All swaps to quick swatches, power label becomes Lights on, brightness edits Lighting.Brightness.
+            // Switch to Solid: Part/All swaps to quick swatches, power label becomes Ambient on, brightness edits Lighting.Brightness.
             solidBtn.IsChecked = true;
             UiHarness.Pump();
             Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
-            Assert.Equal("Lights on", vm.PowerButtonText);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
             Assert.DoesNotContain("Part", UiHarness.VisibleTexts(view));
             Assert.DoesNotContain("All", UiHarness.VisibleTexts(view));
             var swatches = view.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("traySwatch") && b.IsVisible).ToList();
@@ -335,7 +335,7 @@ public sealed class TrayFlyoutTests
             scenesBtn.IsChecked = true;
             UiHarness.Pump();
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
-            Assert.Equal("Lights on", vm.PowerButtonText);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
             Assert.Equal(85, slider.Value);
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "Ambient · 3 lights playing Aurora"
@@ -395,7 +395,7 @@ public sealed class TrayFlyoutTests
         try
         {
             Assert.True(vm.IsSceneMode);
-            Assert.Equal("Lights off", vm.PowerButtonText);
+            Assert.Equal("Ambient off", vm.PowerButtonText);
 
             // Turn on: starts Aurora scene (not ScreenSync).
             await vm.TogglePowerCommand.ExecuteAsync(null);
@@ -404,7 +404,7 @@ public sealed class TrayFlyoutTests
                 $"Tray status: {ui.Main.TrayHeadline}");
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
             Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
-            Assert.Equal("Lights on", vm.PowerButtonText);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
 
             // Turn off: keeps Scene mode and Aurora selected.
             await vm.TogglePowerCommand.ExecuteAsync(null);
@@ -412,7 +412,7 @@ public sealed class TrayFlyoutTests
             Assert.False(ui.Main.IsSyncing);
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
             Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
-            Assert.Equal("Lights off", vm.PowerButtonText);
+            Assert.Equal("Ambient off", vm.PowerButtonText);
 
             // Turn back on: resumes Aurora scene without switching to ScreenSync.
             await vm.TogglePowerCommand.ExecuteAsync(null);
@@ -421,7 +421,7 @@ public sealed class TrayFlyoutTests
                 $"Tray status: {ui.Main.TrayHeadline}");
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
             Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
-            Assert.Equal("Lights on", vm.PowerButtonText);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
 
             await ui.Main.StopSyncAsync();
             AssertNoBindingErrors(ui);
@@ -649,6 +649,7 @@ public sealed class TrayFlyoutTests
 
         var opened = 0;
         var vm = new TrayFlyoutViewModel(ui.Main, () => opened++, () => { });
+        vm.IsSceneMode = true;
         var flyout = new TrayFlyoutWindow { DataContext = vm };
         try
         {
@@ -700,6 +701,8 @@ public sealed class TrayFlyoutTests
             ui.Main.AmbientPage.IsSolidMode = true;
             UiHarness.Pump();
             Assert.False(ui.Main.AmbientPage.IsSceneMode);
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
 
             var ambientLink = flyout.GetVisualDescendants()
                 .OfType<Button>()
@@ -1082,6 +1085,7 @@ public sealed class TrayFlyoutTests
 
         var events = new List<string>();
         var vm = new TrayFlyoutViewModel(ui.Main, () => events.Add("open"), () => events.Add("quit"));
+        vm.IsSceneMode = true;
         vm.CloseRequested += () => events.Add("close");
 
         var view = new TrayFlyoutView { DataContext = vm };
@@ -1091,8 +1095,8 @@ public sealed class TrayFlyoutTests
         try
         {
             var allScenesButton = view.GetVisualDescendants().OfType<Button>()
-                .Single(b => b.Classes.Contains("link") && UiHarness.VisibleTexts(b).Contains("All scenes"));
-            Assert.Same(vm.OpenAllScenesCommand, allScenesButton.Command);
+                .Single(b => b.Classes.Contains("link") && UiHarness.VisibleTexts(b).Contains("More scene controls"));
+            Assert.Same(vm.OpenAmbientCommand, allScenesButton.Command);
 
             allScenesButton.Command!.Execute(null);
             UiHarness.Pump();
