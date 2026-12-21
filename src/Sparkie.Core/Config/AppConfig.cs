@@ -203,6 +203,11 @@ public static class ConfigStore
                     device.CustomLayout = null;
                 }
             }
+
+            if (device.HasRoomTransform && RoomTransform.FromDevice(device) is { } roomTransform)
+            {
+                roomTransform.ApplyTo(device);
+            }
             device.Name ??= "Govee light";
             device.Sku ??= string.Empty;
             device.Address ??= string.Empty;

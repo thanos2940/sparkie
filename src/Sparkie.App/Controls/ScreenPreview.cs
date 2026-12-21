@@ -28,7 +28,9 @@ public sealed record PreviewLayer(
     IReadOnlyList<RectN?> Zones,
     IReadOnlyList<Rgb>? Colors,
     bool Enabled,
-    IReadOnlyList<int>? Leaders = null);
+    IReadOnlyList<int>? Leaders = null,
+    RoomTransform? RoomTransform = null,
+    DevicePhysicalLayout? PhysicalLayout = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame
@@ -40,7 +42,7 @@ public sealed record PreviewLayer(
     "Reliability",
     "CA1001:Types that own disposable fields should be disposable",
     Justification = "Avalonia Control lifecycle disposes _bitmap in OnDetachedFromVisualTree.")]
-public sealed class ScreenPreview : Control, ICustomHitTest
+public sealed partial class ScreenPreview : Control, ICustomHitTest
 {
     public static readonly StyledProperty<ScreenFrame?> FrameProperty =
         AvaloniaProperty.Register<ScreenPreview, ScreenFrame?>(nameof(Frame));
@@ -101,6 +103,13 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
     public static readonly StyledProperty<bool> ShowSelectionBoundsProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(ShowSelectionBounds));
+
+    public static readonly StyledProperty<bool> IsRoomPlacementModeProperty =
+        AvaloniaProperty.Register<ScreenPreview, bool>(nameof(IsRoomPlacementMode));
+
+    /// <summary>Executed with a <see cref="RoomTransformEdit"/> when a light is moved, scaled, or rotated in Room Placement mode.</summary>
+    public static readonly StyledProperty<ICommand?> RoomTransformCommittedCommandProperty =
+        AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformCommittedCommand));
 
     /// <summary>Room left around the monitor for the glow.</summary>
     private const double GlowMargin = 40;
@@ -218,6 +227,15 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
         /// <summary>Resizing the selected segments' areas with a corner handle.</summary>
         Resize,
+
+        /// <summary>Dragging a light's 2D room-space position around the monitor.</summary>
+        RoomMove,
+
+        /// <summary>Scaling a light's 2D room-space footprint with a corner handle.</summary>
+        RoomScale,
+
+        /// <summary>Rotating a light's 2D room-space footprint with the top rotation handle.</summary>
+        RoomRotate,
     }
 
     private bool IsDrawingRegion => _mode == DragMode.Draw;
@@ -251,8 +269,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             SelectedSegmentsProperty,
             ShowLightsAroundProperty,
             HighlightSegmentProperty,
-            ShowSelectionBoundsProperty);
-        AffectsMeasure<ScreenPreview>(AspectRatioProperty, ShowGlowProperty, ShowLightsAroundProperty);
+            ShowSelectionBoundsProperty,
+            IsRoomPlacementModeProperty);
+        AffectsMeasure<ScreenPreview>(AspectRatioProperty, ShowGlowProperty, ShowLightsAroundProperty, IsRoomPlacementModeProperty);
     }
 
     public ICommand? ZonesEditedCommand
@@ -388,10 +407,26 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         set => SetValue(ShowSelectionBoundsProperty, value);
     }
 
-    /// <summary>Room left around the monitor: for the glow or the lights drawn around it, else just the bezel.</summary>
-    private double OuterMargin => ShowGlow || ShowLightsAround ? GlowMargin : BezelMargin;
+    /// <summary>Enables interactive 2D room-space placement (drag, scale, rotate, click-to-select) for all visible lights.</summary>
+    public bool IsRoomPlacementMode
+    {
+        get => GetValue(IsRoomPlacementModeProperty);
+        set => SetValue(IsRoomPlacementModeProperty, value);
+    }
 
-    public bool HitTest(Point point) => AllowRegionSelection && IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
+    public ICommand? RoomTransformCommittedCommand
+    {
+        get => GetValue(RoomTransformCommittedCommandProperty);
+        set => SetValue(RoomTransformCommittedCommandProperty, value);
+    }
+
+    /// <summary>Room left around the monitor: generous room margin when placing/showing room-transformed lights, glow/lights margin otherwise, else just the bezel.</summary>
+    private double OuterMargin =>
+        ShowLightsAround && (IsRoomPlacementMode || _hasRoomTransforms)
+            ? RoomPlacementMargin
+            : ShowGlow || ShowLightsAround ? GlowMargin : BezelMargin;
+
+    public bool HitTest(Point point) => (AllowRegionSelection || IsRoomPlacementMode) && IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
 
     /// <summary>
     /// Where segment <paramref name="segment"/> of light <paramref name="layerId"/> was last drawn around the screen
@@ -439,7 +474,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (!AllowRegionSelection || !TryGetScreenRect(out var screen, out var content))
+        if (!TryGetScreenRect(out var screen, out var content))
+        {
+            return;
+        }
+
+        if (IsRoomPlacementMode)
+        {
+            OnRoomPointerPressed(e, screen);
+            return;
+        }
+
+        if (!AllowRegionSelection)
         {
             return;
         }
@@ -508,7 +554,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!AllowRegionSelection || !TryGetScreenRect(out _, out var content))
+        if (!TryGetScreenRect(out var screen, out var content))
+        {
+            return;
+        }
+
+        if (IsRoomPlacementMode)
+        {
+            OnRoomPointerMoved(e, screen);
+            return;
+        }
+
+        if (!AllowRegionSelection)
         {
             return;
         }
@@ -564,6 +621,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var mode = _mode;
         if (mode == DragMode.None)
         {
+            return;
+        }
+
+        if (mode is DragMode.RoomMove or DragMode.RoomScale or DragMode.RoomRotate)
+        {
+            OnRoomPointerReleased(e);
             return;
         }
 
@@ -634,6 +697,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     {
         base.OnPointerCaptureLost(e);
         _mode = DragMode.None;
+        _roomEditLayerId = null;
+        _roomDragged = false;
         InvalidateVisual();
     }
 
@@ -931,6 +996,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         {
             UpdateBitmap(change.GetNewValue<ScreenFrame?>());
         }
+        else if (change.Property == LayersProperty)
+        {
+            var hasRoom = HasAnyRoomTransform(change.GetNewValue<IReadOnlyList<PreviewLayer>?>());
+            if (hasRoom != _hasRoomTransforms)
+            {
+                _hasRoomTransforms = hasRoom;
+                if (ShowLightsAround)
+                {
+                    InvalidateMeasure();
+                }
+            }
+        }
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -1064,6 +1141,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         }
 
         _blockHits.Clear();
+        _roomHits.Clear();
         if (ShowLightsAround && layers is { Count: > 0 })
         {
             DrawLightsAround(context, screen, contentRect, layers);
@@ -1236,6 +1314,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         _lanes.Clear();
         for (var li = 0; li < layers.Count; li++)
         {
+            if (IsLayerRoomPlaced(layers[li]))
+            {
+                _lanes.Add(new LayerLanes(-1, -1, -1, -1, -1, 0));
+                continue;
+            }
+
             var zones = layers[li].Zones;
             var mask = 0;
             var detached = 0;
@@ -1274,16 +1358,33 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var opacity = (highlight is null ? 1.0 : 0.3) * (layer.Enabled ? 1.0 : 0.45);
+            var roomPlaced = IsLayerRoomPlaced(layer);
+            var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
+            var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
             using (context.PushOpacity(opacity))
             {
-                DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
+                if (roomPlaced)
+                {
+                    DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false);
+                }
+                else
+                {
+                    DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
+                }
             }
         }
 
         if (highlightedIndex >= 0)
         {
-            DrawLightAround(context, layers[highlightedIndex], _lanes[highlightedIndex], screen, content, isHighlighted: true);
+            var highlightedLayer = layers[highlightedIndex];
+            if (IsLayerRoomPlaced(highlightedLayer))
+            {
+                DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true);
+            }
+            else
+            {
+                DrawLightAround(context, highlightedLayer, _lanes[highlightedIndex], screen, content, isHighlighted: true);
+            }
         }
     }
 

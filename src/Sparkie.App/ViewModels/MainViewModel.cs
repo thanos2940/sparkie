@@ -63,7 +63,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
     private readonly Action<string?> _configSaveResult;
-    private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
+    private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
     private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
@@ -1999,7 +1999,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             if (!_zones.TryGetValue(device.Id, out var placed))
             {
                 var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
-                placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups));
+                var physicalLayout = DeviceGeometryBuilder.Build(device.Model);
+                placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups), physicalLayout);
                 _zones[device.Id] = placed;
             }
 
@@ -2009,7 +2010,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 colors = ColorsForZones(state.VisualColors, placed.Zones.Length);
             }
 
-            layers.Add(new PreviewLayer(device.Id, device.Title, placed.Zones, colors, device.Enabled, placed.Leaders));
+            layers.Add(new PreviewLayer(
+                device.Id,
+                device.Title,
+                placed.Zones,
+                colors,
+                device.Enabled,
+                placed.Leaders,
+                RoomTransform.FromDevice(device.Model),
+                placed.PhysicalLayout));
         }
 
         Preview.Layers = layers;
