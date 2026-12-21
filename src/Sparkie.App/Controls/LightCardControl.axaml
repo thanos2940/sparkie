@@ -24,7 +24,7 @@
         <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
         <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
                    Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-        <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+        <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
                    IsVisible="{Binding #Root.ShowDetails}" />
       </StackPanel>
     </ToggleButton>

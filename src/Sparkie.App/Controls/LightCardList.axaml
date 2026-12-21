@@ -22,13 +22,12 @@
     <ItemsControl ItemsSource="{Binding Devices}" IsVisible="{Binding !!Devices.Count}">
       <ItemsControl.ItemsPanel>
         <ItemsPanelTemplate>
-          <WrapPanel />
+          <c:ResponsiveUniformGrid MinColumnWidth="320" MaxColumns="3" ColumnSpacing="14" RowSpacing="14" />
         </ItemsPanelTemplate>
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="vm:DeviceViewModel">
-          <c:LightCardControl Width="356" Margin="0,0,14,14"
-                              ShowSettingsButton="True"
+          <c:LightCardControl ShowSettingsButton="True"
                               OpenSettingsCommand="{Binding $parent[c:LightCardList].Main.OpenLightCommand}"
                               ShowDetails="{Binding $parent[c:LightCardList].ShowDetails}"
                               CardToolTip="Click to use or skip this light" />
