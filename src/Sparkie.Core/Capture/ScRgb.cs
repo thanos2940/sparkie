@@ -14,15 +14,12 @@ public static class ScRgb
     /// <summary>The scRGB value of SDR white when Windows can't say: 200 nits, inside Windows' 80 to 480 range.</summary>
     public const float DefaultSdrWhite = 2.5f;
 
-    /// <summary>Converts RGBA half-float pixels to BGRA bytes. <paramref name="sdrWhite"/> is SDR white in scRGB units (nits / 80).</summary>
-    public static void ToBgra(ReadOnlySpan<Half> rgba, Span<byte> bgra, float sdrWhite) =>
-        ToBgra(rgba, bgra, sdrWhite, softShoulder: false);
-
     /// <summary>
-    /// Converts RGBA half-float pixels to BGRA bytes. When <paramref name="softShoulder"/> is true, applies a smooth
-    /// hue-preserving highlight shoulder above 0.85 so HDR specular highlights stay distinct from SDR white.
+    /// Converts RGBA half-float pixels to BGRA bytes, applying a smooth hue-preserving highlight shoulder above 0.85
+    /// so HDR specular highlights stay distinct from SDR white. <paramref name="sdrWhite"/> is SDR white in scRGB
+    /// units (nits / 80).
     /// </summary>
-    public static void ToBgra(ReadOnlySpan<Half> rgba, Span<byte> bgra, float sdrWhite, bool softShoulder)
+    public static void ToBgra(ReadOnlySpan<Half> rgba, Span<byte> bgra, float sdrWhite)
     {
         var scale = 1f / Math.Max(sdrWhite, 0.01f);
         var pixels = Math.Min(rgba.Length, bgra.Length) / 4;
@@ -33,22 +30,12 @@ public static class ScRgb
             var g = Positive((float)rgba[s + 1] * scale);
             var b = Positive((float)rgba[s + 2] * scale);
             var peak = Math.Max(r, Math.Max(g, b));
-            if (softShoulder)
+            const float knee = 0.85f;
+            if (peak > knee)
             {
-                const float knee = 0.85f;
-                if (peak > knee)
-                {
-                    var excess = peak - knee;
-                    var compressed = knee + (0.15f * excess / (excess + 0.35f));
-                    var k = compressed / peak;
-                    r *= k;
-                    g *= k;
-                    b *= k;
-                }
-            }
-            else if (peak > 1f)
-            {
-                var k = 1f / peak;
+                var excess = peak - knee;
+                var compressed = knee + (0.15f * excess / (excess + 0.35f));
+                var k = compressed / peak;
                 r *= k;
                 g *= k;
                 b *= k;

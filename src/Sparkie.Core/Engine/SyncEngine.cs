@@ -498,7 +498,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             var targetFps = isScreenSync
                 ? Math.Clamp(pipeline.Capture.TargetFps, 5, 120)
-                : ResolveAmbientFps(pipeline.Slots, pipeline.Capture.TargetFps);
+                : ResolveAmbientFps(pipeline.Slots.AsSpan(), static slot => slot.EffectiveMaxFps, pipeline.Capture.TargetFps);
             var interval = TimeSpan.FromSeconds(1.0 / targetFps);
             var deadline = AdvanceDeadline(nextTick, clock.Elapsed, interval);
             nextTick = deadline;
@@ -898,33 +898,17 @@ public sealed class SyncEngine : IAsyncDisposable
             ? Math.Min(device.MaxFps, 15)
             : device.MaxFps;
 
-    internal static int ResolveAmbientFps(IReadOnlyList<DeviceConfig> activeDevices, int fallbackTargetFps)
+    internal static int ResolveAmbientFps<T>(ReadOnlySpan<T> items, Func<T, int> effectiveMaxFps, int fallbackTargetFps)
     {
-        if (activeDevices.Count == 0)
+        if (items.IsEmpty)
         {
             return Math.Clamp(fallbackTargetFps, 5, 120);
         }
 
         var maxFps = 0;
-        for (var i = 0; i < activeDevices.Count; i++)
+        for (var i = 0; i < items.Length; i++)
         {
-            maxFps = Math.Max(maxFps, EffectiveMaxFps(activeDevices[i]));
-        }
-
-        return Math.Clamp(maxFps, 5, 120);
-    }
-
-    private static int ResolveAmbientFps(DeviceSlot[] slots, int fallbackTargetFps)
-    {
-        if (slots.Length == 0)
-        {
-            return Math.Clamp(fallbackTargetFps, 5, 120);
-        }
-
-        var maxFps = 0;
-        for (var i = 0; i < slots.Length; i++)
-        {
-            maxFps = Math.Max(maxFps, slots[i].EffectiveMaxFps);
+            maxFps = Math.Max(maxFps, effectiveMaxFps(items[i]));
         }
 
         return Math.Clamp(maxFps, 5, 120);

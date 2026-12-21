@@ -81,9 +81,6 @@ public sealed class GoveeLanClient : IDisposable
 
     public event Action<LanDeviceInfo>? DeviceDiscovered;
 
-    /// <summary>Every parsed message that isn't a scan reply: source address, command, data.</summary>
-    public event Action<IPAddress, string, JsonElement>? MessageReceived;
-
     /// <summary>Raised when <see cref="IsListenPortContested"/> or <see cref="ListenWarning"/> changes.</summary>
     public event Action? ListenStateChanged;
 
@@ -1141,8 +1138,6 @@ public sealed class GoveeLanClient : IDisposable
                 waiter.Completion.TrySetResult(data);
             }
         }
-
-        MessageReceived?.Invoke(from, command, data);
     }
 
     private enum ListenBindMode

@@ -1155,6 +1155,9 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     [Fact]
     public void SyncEngine_ResolveAmbientFps_UsesHighestEffectiveDeviceRate_WithColorWcCapAndFallback()
     {
+        static int Resolve(ReadOnlySpan<DeviceConfig> devices, int fallbackTargetFps) =>
+            SyncEngine.ResolveAmbientFps(devices, SyncEngine.EffectiveMaxFps, fallbackTargetFps);
+
         // Multi-segment LAN Razer light (e.g. H6022 Table Lamp 2) gets MaxFps = 60 from ModelCatalog.
         var h6022 = new DeviceConfig
         {
@@ -1164,33 +1167,33 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         };
         ModelCatalog.ApplyDefaults(h6022);
         Assert.Equal(60, h6022.MaxFps);
-        Assert.Equal(60, SyncEngine.ResolveAmbientFps([h6022], fallbackTargetFps: 30));
+        Assert.Equal(60, Resolve([h6022], fallbackTargetFps: 30));
 
         // LAN ColorWc is capped at 15 FPS even when MaxFps is higher, while lower MaxFps is respected.
         var colorWcHigh = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.ColorWc, MaxFps = 60 };
         var colorWcLow = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.ColorWc, MaxFps = 10 };
-        Assert.Equal(15, SyncEngine.ResolveAmbientFps([colorWcHigh], fallbackTargetFps: 30));
-        Assert.Equal(10, SyncEngine.ResolveAmbientFps([colorWcLow], fallbackTargetFps: 30));
+        Assert.Equal(15, Resolve([colorWcHigh], fallbackTargetFps: 30));
+        Assert.Equal(10, Resolve([colorWcLow], fallbackTargetFps: 30));
 
         // BLE devices are not capped by LanMode.ColorWc.
         var bleDevice = new DeviceConfig { Transport = TransportKind.Ble, LanMode = LanStreamMode.ColorWc, MaxFps = 30 };
-        Assert.Equal(30, SyncEngine.ResolveAmbientFps([bleDevice], fallbackTargetFps: 30));
+        Assert.Equal(30, Resolve([bleDevice], fallbackTargetFps: 30));
 
         // Mixed active devices pick the highest effective rate.
-        Assert.Equal(60, SyncEngine.ResolveAmbientFps([colorWcHigh, bleDevice, h6022], fallbackTargetFps: 30));
-        Assert.Equal(30, SyncEngine.ResolveAmbientFps([colorWcHigh, bleDevice], fallbackTargetFps: 30));
+        Assert.Equal(60, Resolve([colorWcHigh, bleDevice, h6022], fallbackTargetFps: 30));
+        Assert.Equal(30, Resolve([colorWcHigh, bleDevice], fallbackTargetFps: 30));
 
         // Extreme device MaxFps values are clamped to [5, 120].
         var verySlow = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, MaxFps = 1 };
         var veryFast = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, MaxFps = 240 };
-        Assert.Equal(5, SyncEngine.ResolveAmbientFps([verySlow], fallbackTargetFps: 30));
-        Assert.Equal(120, SyncEngine.ResolveAmbientFps([veryFast], fallbackTargetFps: 30));
+        Assert.Equal(5, Resolve([verySlow], fallbackTargetFps: 30));
+        Assert.Equal(120, Resolve([veryFast], fallbackTargetFps: 30));
 
         // No active slots falls back to Capture.TargetFps clamped between 5 and 120.
-        Assert.Equal(30, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 30));
-        Assert.Equal(60, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 60));
-        Assert.Equal(5, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 1));
-        Assert.Equal(120, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 240));
+        Assert.Equal(30, Resolve([], fallbackTargetFps: 30));
+        Assert.Equal(60, Resolve([], fallbackTargetFps: 60));
+        Assert.Equal(5, Resolve([], fallbackTargetFps: 1));
+        Assert.Equal(120, Resolve([], fallbackTargetFps: 240));
     }
 
     [Fact]
@@ -1477,7 +1480,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1528,7 +1531,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         public event Action? Disconnected;
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1556,8 +1559,6 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     private sealed class DelegatePlatform(Func<string, bool, IBleLink> create) : IBluetoothPlatform, IBleLinkFactory
     {
         public IBleLinkFactory Links => this;
-
-        public IBleLink Create(string address) => create(address, false);
 
         public IBleLink Create(string address, bool highThroughput) => create(address, highThroughput);
 

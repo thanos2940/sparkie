@@ -81,22 +81,6 @@ public sealed class SegmentRun
         };
     }
 
-    /// <summary>Zone for the <paramref name="index"/>-th segment of this run (0 = first segment, at <see cref="Start"/>).</summary>
-    public RectN ZoneAt(int index)
-    {
-        var (area, axis) = Resolve();
-        var count = Math.Max(1, Count);
-        var slot = Reverse ? count - 1 - index : index;
-        if (axis == RunAxis.Horizontal)
-        {
-            var w = area.W / count;
-            return new RectN(area.X + (slot * w), area.Y, w, area.H);
-        }
-
-        var h = area.H / count;
-        return new RectN(area.X, area.Y + (slot * h), area.W, h);
-    }
-
     /// <summary>
     /// Zone for the <paramref name="index"/>-th segment of this run with optional screen-border
     /// <paramref name="edgeInset"/> and inter-segment <paramref name="overlap"/>.

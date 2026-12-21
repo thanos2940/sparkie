@@ -222,9 +222,12 @@ public class ScRgbTests
     [Fact]
     public void SdrWhite_BecomesFullWhite_AndMidGreyKeepsItsSdrValue()
     {
-        Assert.Equal(new Rgb(255, 255, 255), Convert(SdrWhite, SdrWhite, SdrWhite));
+        var sdrWhite = Convert(SdrWhite, SdrWhite, SdrWhite);
+        Assert.Equal(sdrWhite.R, sdrWhite.G);
+        Assert.Equal(sdrWhite.G, sdrWhite.B);
+        Assert.Equal(new Rgb(243, 243, 243), sdrWhite);
 
-        // Half of SDR white is 188 in SDR, so it must be 188 here too (not clipped or washed out).
+        // Half of SDR white is below the 0.85 soft-shoulder knee and is 188 in SDR, so it stays 188 here too.
         Assert.Equal(new Rgb(188, 188, 188), Convert(SdrWhite / 2, SdrWhite / 2, SdrWhite / 2));
         Assert.Equal(Rgb.Black, Convert(0, 0, 0));
     }
@@ -232,14 +235,17 @@ public class ScRgbTests
     [Fact]
     public void BrightHighlights_KeepTheirHue()
     {
-        // Twice as bright as SDR white, orange: scaled down to fit, not clipped towards yellow-white.
-        Assert.Equal(new Rgb(255, 188, 0), Convert(2 * SdrWhite, SdrWhite, 0));
+        // Twice as bright as SDR white, orange: soft-shoulder scales channels uniformly, preserving the 2:1 R:G ratio.
+        var orange = Convert(2 * SdrWhite, SdrWhite, 0);
+        Assert.Equal(new Rgb(251, 185, 0), orange);
+        Assert.Equal(0.5, Srgb.ToLinear(orange.G) / Srgb.ToLinear(orange.R), 2);
     }
 
     [Fact]
     public void ColoursOutsideSrgb_AreClipped()
     {
-        Assert.Equal(new Rgb(0, 255, 0), Convert(-0.2f, SdrWhite, -0.1f));
+        Assert.Equal(Convert(0f, SdrWhite, 0f), Convert(-0.2f, SdrWhite, -0.1f));
+        Assert.Equal(new Rgb(0, 243, 0), Convert(-0.2f, SdrWhite, -0.1f));
     }
 
     [Fact]
@@ -253,16 +259,18 @@ public class ScRgbTests
     [Fact]
     public void SoftShoulder_PreservesBelowKnee_AndKeepsSpecularHighlightsDistinct()
     {
-        Assert.Equal(Convert(0.5f * SdrWhite, 0.25f * SdrWhite, 0f), ConvertSoft(0.5f * SdrWhite, 0.25f * SdrWhite, 0f));
+        Assert.Equal(
+            new Rgb(Srgb.FromLinearFast(0.5f), Srgb.FromLinearFast(0.25f), 0),
+            Convert(0.5f * SdrWhite, 0.25f * SdrWhite, 0f));
 
-        var sdrWhite = ConvertSoft(SdrWhite, SdrWhite, SdrWhite);
-        var brightHdr = ConvertSoft(2f * SdrWhite, 2f * SdrWhite, 2f * SdrWhite);
-        var specularHdr = ConvertSoft(10f * SdrWhite, 10f * SdrWhite, 10f * SdrWhite);
+        var sdrWhite = Convert(SdrWhite, SdrWhite, SdrWhite);
+        var brightHdr = Convert(2f * SdrWhite, 2f * SdrWhite, 2f * SdrWhite);
+        var specularHdr = Convert(10f * SdrWhite, 10f * SdrWhite, 10f * SdrWhite);
 
         Assert.True(sdrWhite.R < brightHdr.R);
         Assert.True(brightHdr.R < specularHdr.R);
 
-        var orangeHdr = ConvertSoft(2f * SdrWhite, SdrWhite, 0f);
+        var orangeHdr = Convert(2f * SdrWhite, SdrWhite, 0f);
         Assert.True(orangeHdr.R > orangeHdr.G && orangeHdr.G > orangeHdr.B);
     }
 
@@ -270,33 +278,23 @@ public class ScRgbTests
     public void PositiveInfinity_MapsToPeakBrightness_AndPreservesDominantHue()
     {
         Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity));
-        Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity, softShoulder: true));
-
         Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f));
-        Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f, softShoulder: true));
-
         Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f));
-        Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f, softShoulder: true));
     }
 
     [Fact]
-    public void NegativeInfinityAndNaN_MapToZero_InBothModes()
+    public void NegativeInfinityAndNaN_MapToZero()
     {
         Assert.Equal(Rgb.Black, ConvertHalf(Half.NegativeInfinity, Half.NaN, Half.NegativeInfinity));
-        Assert.Equal(Rgb.Black, ConvertHalf(Half.NegativeInfinity, Half.NaN, Half.NegativeInfinity, softShoulder: true));
-
-        Assert.Equal(new Rgb(0, 255, 0), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity));
-        Assert.Equal(ConvertSoft(0f, SdrWhite, 0f), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity, softShoulder: true));
+        Assert.Equal(Convert(0f, SdrWhite, 0f), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity));
     }
 
     private static Rgb Convert(float r, float g, float b) => ConvertHalf((Half)r, (Half)g, (Half)b);
 
-    private static Rgb ConvertSoft(float r, float g, float b) => ConvertHalf((Half)r, (Half)g, (Half)b, softShoulder: true);
-
-    private static Rgb ConvertHalf(Half r, Half g, Half b, bool softShoulder = false)
+    private static Rgb ConvertHalf(Half r, Half g, Half b)
     {
         var bgra = new byte[4];
-        ScRgb.ToBgra([r, g, b, (Half)1f], bgra, SdrWhite, softShoulder);
+        ScRgb.ToBgra([r, g, b, (Half)1f], bgra, SdrWhite);
         return new Rgb(bgra[2], bgra[1], bgra[0]);
     }
 }
@@ -307,18 +305,18 @@ public class LayoutTests
     public void LeftEdge_IsVertical_TopToBottomUnlessReversed()
     {
         var run = new SegmentRun { Count = 4, Edge = EdgePreset.Left, Depth = 0.1 };
-        Assert.Equal(new RectN(0, 0, 0.1, 0.25), run.ZoneAt(0));
-        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(3));
+        Assert.Equal(new RectN(0, 0, 0.1, 0.25), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(3, overlap: 0, edgeInset: 0));
         run.Reverse = true;
-        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(0));
+        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(0, overlap: 0, edgeInset: 0));
     }
 
     [Fact]
     public void TopEdge_RespectsFromTo()
     {
         var run = new SegmentRun { Count = 2, Edge = EdgePreset.Top, From = 0.5, To = 1, Depth = 0.2 };
-        Assert.Equal(new RectN(0.5, 0, 0.25, 0.2), run.ZoneAt(0));
-        Assert.Equal(new RectN(0.75, 0, 0.25, 0.2), run.ZoneAt(1));
+        Assert.Equal(new RectN(0.5, 0, 0.25, 0.2), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+        Assert.Equal(new RectN(0.75, 0, 0.25, 0.2), run.ZoneAt(1, overlap: 0, edgeInset: 0));
     }
 
     [Fact]
@@ -433,7 +431,7 @@ public class LayoutTests
     public void ZoneAt_WithOverlapAndEdgeInset_InsetsScreenBordersAndExpandsSlices()
     {
         var run = new SegmentRun { Count = 4, Edge = EdgePreset.Top, Depth = 0.2 };
-        Assert.Equal(run.ZoneAt(0), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+        Assert.Equal(new RectN(0, 0, 0.25, 0.2), run.ZoneAt(0, overlap: 0, edgeInset: 0));
 
         var z0 = run.ZoneAt(0, overlap: 0.25, edgeInset: 0.05);
         Assert.Equal(0.05, z0.X, 6);

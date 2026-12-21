@@ -767,7 +767,7 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
         public event Action<byte[]>? Notification { add { } remove { } }
         public event Action? Disconnected { add { } remove { } }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;

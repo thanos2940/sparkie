@@ -387,12 +387,22 @@ public class RelativeBrightnessTests
         Rgb[] samples = [Rgb.Black, new Rgb(40, 25, 15), new Rgb(80, 50, 30), new Rgb(128, 80, 40), new Rgb(180, 120, 60), Rgb.White];
         var output = new Rgb[samples.Length];
         new ColorProcessor().Process(samples, output, CreateNeutral(), DeviceColorAdjust.Neutral, 0.033);
+        var styled = CreateNeutral();
+        styled.BlackThreshold = 10;
+        styled.Saturation = 1.25;
+        styled.Gamma = 1.2;
+        var styledOut = new Rgb[samples.Length];
+        new ColorProcessor().Process(samples, styledOut, styled, DeviceColorAdjust.Neutral, 0.033);
         for (var i = 0; i < samples.Length; i++)
         {
             Assert.Equal(samples[i], output[i]);
-            Assert.Equal(
-                ColorProcessor.Correct(samples[i], 10, 1.25f, 1.2f, Vector3.One),
-                ColorProcessor.Correct(samples[i], 10, 1.25f, 1.2f, Vector3.One, 0.0f));
+            var linear = new Vector3((float)Srgb.ToLinear(samples[i].R), (float)Srgb.ToLinear(samples[i].G), (float)Srgb.ToLinear(samples[i].B));
+            var blackScale = ColorProcessor.SoftKneeBlackScale((double)samples[i].Max, 10);
+            var corrected = ColorProcessor.CorrectLinear(linear, blackScale, 1.25f, 1.2f, Vector3.One, 0.0f);
+            Assert.Equal(styledOut[i], new Rgb(
+                (byte)Math.Clamp((int)MathF.Round(corrected.X * 255f), 0, 255),
+                (byte)Math.Clamp((int)MathF.Round(corrected.Y * 255f), 0, 255),
+                (byte)Math.Clamp((int)MathF.Round(corrected.Z * 255f), 0, 255)));
         }
     }
 
@@ -530,12 +540,14 @@ public class RelativeBrightnessTests
 
         // Invalid values (NaN, Infinity, negative, >1) are safely clamped/sanitized.
         var sample = new Rgb(80, 50, 30);
-        var zero = ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, 0f);
-        var one = ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, 1f);
-        Assert.Equal(zero, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, float.NaN));
-        Assert.Equal(zero, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, float.PositiveInfinity));
-        Assert.Equal(zero, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, -0.5f));
-        Assert.Equal(one, ColorProcessor.Correct(sample, 0, 1f, 1f, Vector3.One, 2.5f));
+        var sampleLinear = new Vector3((float)Srgb.ToLinear(sample.R), (float)Srgb.ToLinear(sample.G), (float)Srgb.ToLinear(sample.B));
+        var sampleBlackScale = ColorProcessor.SoftKneeBlackScale((double)sample.Max, 0);
+        var zero = ColorProcessor.CorrectLinear(sampleLinear, sampleBlackScale, 1f, 1f, Vector3.One, 0f);
+        var one = ColorProcessor.CorrectLinear(sampleLinear, sampleBlackScale, 1f, 1f, Vector3.One, 1f);
+        Assert.Equal(zero, ColorProcessor.CorrectLinear(sampleLinear, sampleBlackScale, 1f, 1f, Vector3.One, float.NaN));
+        Assert.Equal(zero, ColorProcessor.CorrectLinear(sampleLinear, sampleBlackScale, 1f, 1f, Vector3.One, float.PositiveInfinity));
+        Assert.Equal(zero, ColorProcessor.CorrectLinear(sampleLinear, sampleBlackScale, 1f, 1f, Vector3.One, -0.5f));
+        Assert.Equal(one, ColorProcessor.CorrectLinear(sampleLinear, sampleBlackScale, 1f, 1f, Vector3.One, 2.5f));
     }
 
     [Fact]
@@ -708,8 +720,10 @@ public class ColorScienceUpgradeTests
         var wbLinear = CoreTestHelpers.ToLinearGains(3500);
         var midGrey = new Rgb(128, 128, 128);
 
-        var c1 = ColorProcessor.Correct(midGrey, 0, 1.0f, 1.0f, wbLinear, 0f);
-        var c2 = ColorProcessor.Correct(midGrey, 0, 1.0f, 2.2f, wbLinear, 0f);
+        var midGreyLinear = new Vector3((float)Srgb.ToLinear(midGrey.R), (float)Srgb.ToLinear(midGrey.G), (float)Srgb.ToLinear(midGrey.B));
+        var blackScale = ColorProcessor.SoftKneeBlackScale((double)midGrey.Max, 0);
+        var c1 = ColorProcessor.CorrectLinear(midGreyLinear, blackScale, 1.0f, 1.0f, wbLinear, 0f);
+        var c2 = ColorProcessor.CorrectLinear(midGreyLinear, blackScale, 1.0f, 2.2f, wbLinear, 0f);
 
         // Linear RGB channel ratios of a calibrated grey must match the white-balance gains regardless of Gamma.
         var lin1 = new Vector3((float)Srgb.ToLinearUnit(c1.X), (float)Srgb.ToLinearUnit(c1.Y), (float)Srgb.ToLinearUnit(c1.Z));
@@ -873,7 +887,15 @@ public class ColorScienceUpgradeTests
     [Fact]
     public void Correct_PureBlueAtDefaultSaturation_HasZeroGreenChannel()
     {
-        var result = ColorProcessor.Correct(new Rgb(0, 0, 255), blackThreshold: 0, saturation: 1.25f, gamma: 1.0f);
+        var blue = new Rgb(0, 0, 255);
+        var blueLinear = new Vector3((float)Srgb.ToLinear(blue.R), (float)Srgb.ToLinear(blue.G), (float)Srgb.ToLinear(blue.B));
+        var result = ColorProcessor.CorrectLinear(
+            blueLinear,
+            ColorProcessor.SoftKneeBlackScale((double)blue.Max, 0),
+            saturation: 1.25f,
+            gamma: 1.0f,
+            Vector3.One,
+            0f);
 
         Assert.Equal(0f, result.X, 4);
         Assert.Equal(0f, result.Y, 4);
@@ -960,7 +982,9 @@ public class ColorScienceUpgradeTests
         {
             foreach (var sat in saturations)
             {
-                var corrected = ColorProcessor.Correct(color, blackThreshold: 0, saturation: sat, gamma: 1.0f);
+                var linear = new Vector3((float)Srgb.ToLinear(color.R), (float)Srgb.ToLinear(color.G), (float)Srgb.ToLinear(color.B));
+                var blackScale = ColorProcessor.SoftKneeBlackScale((double)color.Max, 0);
+                var corrected = ColorProcessor.CorrectLinear(linear, blackScale, saturation: sat, gamma: 1.0f, Vector3.One, 0f);
                 var r = (int)MathF.Round(corrected.X * 255f);
                 var g = (int)MathF.Round(corrected.Y * 255f);
                 var b = (int)MathF.Round(corrected.Z * 255f);

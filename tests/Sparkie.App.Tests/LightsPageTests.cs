@@ -571,7 +571,7 @@ public sealed class LightsPageTests
         page.ShowDiscovery = true;
 
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.50"), "AA:BB:CC:DD:EE:01", "H6022", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.50"), "AA:BB:CC:DD:EE:01", "H6022"));
         page.OnBleFound(new Sparkie.Core.Ble.BleAdvertisement("A4:C1:38:11:22:33", "Govee_H6054_2233", -62, "H6054", true));
         UiHarness.Pump();
 
@@ -637,7 +637,7 @@ public sealed class LightsPageTests
 
         // Another Wi-Fi light (H6048) answers at the same IP 192.168.1.3 with a different DeviceId.
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048"));
         UiHarness.Pump();
 
         var h6048 = Assert.Single(page.Discovered);
@@ -647,9 +647,9 @@ public sealed class LightsPageTests
         // Even if Rope had no LanDeviceId yet, mismatched SKU (H61D5 vs H6048) must not mark H6048 as Added or steal its id.
         ui.Main.Devices[0].Model.LanDeviceId = string.Empty;
         ui.Main.OnLanDeviceSeen(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048"));
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048"));
         UiHarness.Pump();
 
         Assert.Equal(string.Empty, ui.Main.Devices[0].Model.LanDeviceId);

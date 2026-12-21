@@ -223,11 +223,7 @@ public static class GoveeLan
         return new LanDeviceInfo(
             address,
             Str(data, "device"),
-            Str(data, "sku"),
-            Str(data, "bleVersionHard"),
-            Str(data, "bleVersionSoft"),
-            Str(data, "wifiVersionHard"),
-            Str(data, "wifiVersionSoft"));
+            Str(data, "sku"));
     }
 
     public static LanDeviceStatus? ParseDevStatus(JsonElement data)
@@ -258,10 +254,6 @@ public static class GoveeLan
 public sealed record LanDeviceInfo(
     IPAddress Address,
     string DeviceId,
-    string Sku,
-    string BleVersionHard,
-    string BleVersionSoft,
-    string WifiVersionHard,
-    string WifiVersionSoft);
+    string Sku);
 
 public sealed record LanDeviceStatus(bool On, int Brightness, Rgb Color, int ColorTemperatureK);
