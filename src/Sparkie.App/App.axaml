@@ -29,12 +29,15 @@
       <SolidColorBrush x:Key="BannerErrorBackgroundBrush" Color="#2B161B" />
       <SolidColorBrush x:Key="BannerErrorBorderBrush" Color="#6B2834" />
       <SolidColorBrush x:Key="BannerErrorAccentBrush" Color="#FF5D73" />
+      <SolidColorBrush x:Key="NoticeBorderBrush" Color="#5A4424" />
+      <SolidColorBrush x:Key="CalloutBrush" Color="#1F1A12" />
       <SolidColorBrush x:Key="OnAccentBrush" Color="#1B1208" />
       <SolidColorBrush x:Key="AccentTextBrush" Color="#FFB866" />
       <SolidColorBrush x:Key="AccentFillBrush" Color="#2B2317" />
       <SolidColorBrush x:Key="FocusRingBrush" Color="#FFC278" />
       <BoxShadows x:Key="FocusRingShadow">inset 0 0 0 2 #FFFFC278, inset 0 0 0 3 #0E1015</BoxShadows>
       <BoxShadows x:Key="InsetFocusRingShadow">inset 0 0 0 2 #FFFFC278, inset 0 0 0 3 #0E1015</BoxShadows>
+      <BoxShadows x:Key="OuterFocusRingShadow">0 0 0 2 #0E1015, 0 0 0 4 #FFFFC278</BoxShadows>
       <SolidColorBrush x:Key="GoodBrush" Color="#4ADE80" />
       <SolidColorBrush x:Key="SubtleFill2Brush" Color="#1A1D25" />
       <SolidColorBrush x:Key="ControlBorderBrush" Color="#2E3340" />
@@ -117,6 +120,11 @@
     <!-- Plain buttons: softer corners to match the cards (styled buttons below set their own radius). -->
     <Style Selector="Button">
       <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
     <!-- A bare on/off switch with no label: drop the empty content column Fluent keeps on the right so it lines up with the edge. -->
@@ -171,7 +179,7 @@
     </Style>
     <Style Selector="Border.notice">
       <Setter Property="Background" Value="{StaticResource NoticeBrush}" />
-      <Setter Property="BorderBrush" Value="#5A4424" />
+      <Setter Property="BorderBrush" Value="{StaticResource NoticeBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Padding" Value="16,10" />
@@ -227,6 +235,13 @@
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Border.callout">
+      <Setter Property="Background" Value="{StaticResource CalloutBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource NoticeBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="16,14" />
     </Style>
     <Style Selector="FlyoutPresenter.goveeNames">
       <Setter Property="Background" Value="{StaticResource CardBrush}" />
@@ -437,6 +452,10 @@
     <Style Selector="RadioButton.segment:focus-visible /template/ Border#SegmentBorder">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="RadioButton.segment:checked:focus-visible /template/ Border#SegmentBorder">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
     </Style>
 
     <!-- Horizontal tab strip (Overview / Connection / Colour): amber text and underline on the selected tab. -->
@@ -886,6 +905,11 @@
       <Setter Property="BorderBrush" Value="#33FFFFFF" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.swatch:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="Button.swatch.selected">
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
@@ -931,11 +955,16 @@
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
       <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
     </Style>
     <Style Selector="Button.trayPill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#1F232C" />
       <Setter Property="BorderBrush" Value="#3A3F4B" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.trayPill:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="Button.trayPill.selected">
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
@@ -946,6 +975,10 @@
       <Setter Property="Background" Value="#33291A" />
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.trayPill.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
     </Style>
     <Style Selector="Button.traySwatch">
       <Setter Property="Padding" Value="3" />
@@ -960,10 +993,15 @@
       <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
     </Style>
     <Style Selector="Button.traySwatch:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#1F232C" />
       <Setter Property="BorderBrush" Value="#4A505E" />
+    </Style>
+    <Style Selector="Button.traySwatch:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="Button.traySwatch.selected">
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
@@ -974,8 +1012,17 @@
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
     </Style>
+    <Style Selector="Button.traySwatch.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
+    </Style>
     <Style Selector="Button.danger">
       <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.danger:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="Button.link">
       <Setter Property="Background" Value="Transparent" />
@@ -1098,9 +1145,24 @@
       <Setter Property="BoxShadow" Value="{StaticResource InsetFocusRingShadow}" />
     </Style>
 
+    <Style Selector="ListBox.log">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="ListBox.log:focus-visible">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+    </Style>
     <Style Selector="ListBox.log ListBoxItem">
       <Setter Property="Padding" Value="10,3" />
       <Setter Property="MinHeight" Value="0" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="ListBox.log ListBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="ListBox.log ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
   </Application.Styles>
 </Application>

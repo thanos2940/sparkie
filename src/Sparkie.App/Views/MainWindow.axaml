@@ -96,7 +96,7 @@
               Classes.success="{Binding IsBannerSuccess}"
               Classes.warning="{Binding IsBannerWarning}"
               Classes.error="{Binding IsBannerError}"
-              Margin="28,18,28,0"
+              Margin="32,18,32,0"
               IsVisible="{Binding HasBanner}">
         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
           <Border Classes="bannerAccent" />
