@@ -24,6 +24,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public SettingsPageViewModel(MainViewModel main)
     {
         _main = main;
+        _startupProblem = main.Host.Platform.Startup?.StartupProblem;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();

@@ -41,6 +41,7 @@ public partial class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             _host = AppHost.Create();
+            _host.Platform.Startup?.Reconcile();
 
             // Left by the installer when an update started this Sparkie: say how it went, and carry on as the old one was.
             // A success note is only for the version it installed (not another copy of Sparkie opened later).
@@ -399,6 +400,8 @@ public partial class App : Application
             CloseFlyout();
             _tray?.Dispose();
             _tray = null;
+            Instance?.Dispose();
+            Instance = null;
         }
     }
 
