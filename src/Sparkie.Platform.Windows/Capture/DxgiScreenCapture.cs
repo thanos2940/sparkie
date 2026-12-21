@@ -41,7 +41,8 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private Format _sourceFormat = Format.Unknown;
     private ID3D11Texture2D? _mipTexture;
     private ID3D11ShaderResourceView? _mipView;
-    private ID3D11Texture2D? _staging;
+    private readonly ID3D11Texture2D?[] _staging = new ID3D11Texture2D?[DxgiStagingRing.SlotCount];
+    private readonly DxgiStagingRing _stagingRing = new();
     private bool _linearMips;
     private float _sdrWhite = 1f;
     private bool _sdrWhiteKnown;
@@ -109,19 +110,32 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_stagingRing.HasFreeSlot)
+        {
+            TryAcquireAndQueueFrame(timeoutMs);
+        }
+
+        return TryReadbackOldestFrame();
+    }
+
+    private bool TryAcquireAndQueueFrame(int timeoutMs)
+    {
         var budgetMs = Math.Max(0, timeoutMs);
         var startTimestamp = Stopwatch.GetTimestamp();
+        var protectedContent = false;
         while (true)
         {
             var elapsedMs = (int)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
             var remainingMs = Math.Max(0, budgetMs - elapsedMs);
-            var result = _duplication.AcquireNextFrame((uint)remainingMs, out var info, out var resource);
+            var acquireTimeoutMs = _stagingRing.GetAcquireTimeoutMs(remainingMs);
+            var result = _duplication.AcquireNextFrame((uint)acquireTimeoutMs, out var info, out var resource);
             var acquired = false;
             try
             {
                 if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
                 {
-                    return null;
+                    return false;
                 }
 
                 if (result.Code == Vortice.DXGI.ResultCode.AccessLost.Code)
@@ -133,17 +147,22 @@ internal sealed class DxgiScreenCapture : IScreenCapture
                 acquired = true;
 
                 // LastPresentTime == 0 means only the mouse moved; the desktop image is unchanged.
-                if (info.LastPresentTime == 0 && _hasFrame)
+                if (info.LastPresentTime == 0 && (_hasFrame || _stagingRing.HasInFlight))
                 {
+                    if (_stagingRing.HasInFlight)
+                    {
+                        return false;
+                    }
+
                     if (Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds < budgetMs)
                     {
                         continue;
                     }
 
-                    return null;
+                    return false;
                 }
 
-                Notice = info.ProtectedContentMaskedOut ? ProtectedContentNotice : null;
+                protectedContent = info.ProtectedContentMaskedOut;
                 using var texture = resource!.QueryInterface<ID3D11Texture2D>();
                 var format = texture.Description.Format;
                 if (format != _sourceFormat || _mipTexture is null)
@@ -165,21 +184,43 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         }
 
         _context.GenerateMips(_mipView);
-        _context.CopySubresourceRegion(_staging, 0, 0, 0, 0, _mipTexture, _mipLevel);
-
-        var hdr = _sourceFormat == Format.R16G16B16A16_Float;
-        if (hdr)
+        if (!_stagingRing.TryReserveWriteSlot(protectedContent, out var writeSlot))
         {
-            RefreshSdrWhite();
+            throw new InvalidOperationException("Staging ring had no free slot after acquiring a frame.");
+        }
+
+        _context.CopySubresourceRegion(_staging[writeSlot]!, 0, 0, 0, 0, _mipTexture, _mipLevel);
+        _context.Flush();
+        return true;
+    }
+
+    private ScreenFrame? TryReadbackOldestFrame()
+    {
+        if (!_stagingRing.TryPeekInFlight(out var readSlot))
+        {
+            return null;
+        }
+
+        var staging = _staging[readSlot.Index]!;
+        var mapResult = _context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait, out var mapped);
+        if (mapResult.Code == Vortice.DXGI.ResultCode.WasStillDrawing.Code)
+        {
+            return null;
+        }
+
+        if (mapResult.Failure)
+        {
+            mapResult.CheckError();
         }
 
         // Two buffers in turn: the engine is still reading the previous frame while this one is written.
         var pixels = _buffers[_sequence & 1];
-        var mapped = _context.Map(_staging!, 0, MapMode.Read);
+        var hdr = _sourceFormat == Format.R16G16B16A16_Float;
         try
         {
             if (hdr)
             {
+                RefreshSdrWhite();
                 ReadHdr(mapped, pixels);
             }
             else
@@ -189,9 +230,11 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         }
         finally
         {
-            _context.Unmap(_staging, 0);
+            _context.Unmap(staging, 0);
         }
 
+        Notice = readSlot.ProtectedContent ? ProtectedContentNotice : null;
+        _stagingRing.CompleteReadback();
         _hasFrame = true;
         return new ScreenFrame(_width, _height, pixels, ++_sequence);
     }
@@ -210,10 +253,10 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     /// <summary>(Re)creates the GPU textures for the desktop's pixel format, which is only known once a frame arrives.</summary>
     private void Prepare(Format source)
     {
-        _staging?.Dispose();
+        DisposeStagingTextures();
+        _stagingRing.Reset();
         _mipView?.Dispose();
         _mipTexture?.Dispose();
-        _staging = null;
         _mipView = null;
         _mipTexture = null;
 
@@ -249,7 +292,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             MiscFlags = ResourceOptionFlags.GenerateMips,
         });
         _mipView = _device.CreateShaderResourceView(_mipTexture);
-        _staging = _device.CreateTexture2D(new Texture2DDescription
+        var stagingDescription = new Texture2DDescription
         {
             Width = (uint)_width,
             Height = (uint)_height,
@@ -259,7 +302,11 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Staging,
             CPUAccessFlags = CpuAccessFlags.Read,
-        });
+        };
+        for (var i = 0; i < _staging.Length; i++)
+        {
+            _staging[i] = _device.CreateTexture2D(stagingDescription);
+        }
         _sourceFormat = source;
         _description = Describe();
     }
@@ -324,9 +371,19 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         return _sourceFormat != Format.Unknown && !_linearMips ? text + " · gamma-space downscale" : text;
     }
 
+    private void DisposeStagingTextures()
+    {
+        for (var i = 0; i < _staging.Length; i++)
+        {
+            _staging[i]?.Dispose();
+            _staging[i] = null;
+        }
+    }
+
     private void DisposeResources()
     {
-        _staging?.Dispose();
+        DisposeStagingTextures();
+        _stagingRing.Reset();
         _mipView?.Dispose();
         _mipTexture?.Dispose();
         _duplication?.Dispose();

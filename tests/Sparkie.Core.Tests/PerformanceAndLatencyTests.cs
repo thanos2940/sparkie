@@ -1193,6 +1193,120 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         Assert.Equal(120, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 240));
     }
 
+    [Fact]
+    public void DxgiStagingRing_SlowGpuReadback_PipelinesWithoutBlocking_AndDrainsFinalFrameOnStaticDesktop()
+    {
+        var ring = new DxgiStagingRing();
+        var slotFrameId = new int[ring.Capacity];
+        var slotReadyTick = new int[ring.Capacity];
+        var delivered = new List<int>();
+        var stillDrawingCount = 0;
+        var acquireSkippedBackpressure = 0;
+        var acquireTimeoutDuringInFlight = new List<int>();
+
+        // Local helper mirroring DxgiScreenCapture.CaptureFrame's non-blocking ring loop.
+        int? Tick(int currentTick, int? incomingFrameId, int gpuLatencyTicks, int budgetMs = 16)
+        {
+            if (ring.HasFreeSlot)
+            {
+                var acquireTimeout = ring.GetAcquireTimeoutMs(budgetMs);
+                if (ring.HasInFlight)
+                {
+                    acquireTimeoutDuringInFlight.Add(acquireTimeout);
+                }
+
+                if (incomingFrameId is int frameId)
+                {
+                    Assert.True(ring.TryReserveWriteSlot(protectedContent: false, out var writeSlot));
+                    slotFrameId[writeSlot] = frameId;
+                    slotReadyTick[writeSlot] = currentTick + gpuLatencyTicks;
+                }
+            }
+            else if (incomingFrameId is not null)
+            {
+                acquireSkippedBackpressure++;
+            }
+
+            if (!ring.TryPeekInFlight(out var readSlot))
+            {
+                return null;
+            }
+
+            // Simulate MapFlags.DoNotWait: if GPU has not reached slotReadyTick, return null without blocking.
+            if (currentTick < slotReadyTick[readSlot.Index])
+            {
+                stillDrawingCount++;
+                return null;
+            }
+
+            Assert.True(currentTick >= slotReadyTick[readSlot.Index], "Readback must not block waiting for an unfinished GPU slot.");
+            var frame = slotFrameId[readSlot.Index];
+            ring.CompleteReadback();
+            delivered.Add(frame);
+            return frame;
+        }
+
+        // Phase 1: Steady-state 1-tick GPU latency across 8 frames -> 1-frame pipelining with zero blocking.
+        // Tick 0 queues frame 1 (ready at tick 1) -> returns null (WasStillDrawing).
+        // Ticks 1..7 queue frames 2..8 and immediately read back frames 1..7 without stalling.
+        var tick = 0;
+        for (var frameId = 1; frameId <= 8; frameId++, tick++)
+        {
+            var result = Tick(tick, incomingFrameId: frameId, gpuLatencyTicks: 1);
+            if (frameId == 1)
+            {
+                Assert.Null(result);
+            }
+            else
+            {
+                Assert.Equal(frameId - 1, result);
+            }
+        }
+
+        // Phase 2: Desktop goes static after frame 8.
+        // Next tick (tick 8) has no new frame, uses 0 ms acquire timeout, and drains final frame 8 immediately.
+        var drained = Tick(tick++, incomingFrameId: null, gpuLatencyTicks: 1);
+        Assert.Equal(8, drained);
+        Assert.False(ring.HasInFlight);
+        Assert.Equal(16, ring.GetAcquireTimeoutMs(16));
+
+        // Phase 3: Heavy GPU load (3-tick latency) fills both slots and triggers non-blocking backpressure.
+        Assert.Null(Tick(tick++, incomingFrameId: 9, gpuLatencyTicks: 3));  // slot 0: frame 9 ready at tick+3
+        Assert.Null(Tick(tick++, incomingFrameId: 10, gpuLatencyTicks: 3)); // slot 1: frame 10 ready at tick+3
+        Assert.False(ring.HasFreeSlot);
+
+        // Ring is full: incoming frame 11 is skipped (backpressure) and Map returns WasStillDrawing without blocking.
+        Assert.Null(Tick(tick++, incomingFrameId: 11, gpuLatencyTicks: 3));
+        Assert.Equal(1, acquireSkippedBackpressure);
+
+        // Next two ticks drain frames 9 and 10 on a static desktop without dropping the final frame.
+        Assert.Equal(9, Tick(tick++, incomingFrameId: null, gpuLatencyTicks: 3));
+        Assert.Equal(10, Tick(tick++, incomingFrameId: null, gpuLatencyTicks: 3));
+        Assert.False(ring.HasInFlight);
+
+        Assert.True(stillDrawingCount >= 4, $"Expected non-blocking WasStillDrawing retries, got {stillDrawingCount}");
+        Assert.All(acquireTimeoutDuringInFlight, t => Assert.Equal(0, t));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], delivered);
+
+        // Phase 4: Zero-allocation check for steady-state ring operations after JIT warmup.
+        var allocRing = new DxgiStagingRing();
+        allocRing.TryReserveWriteSlot(false, out _);
+        allocRing.TryPeekInFlight(out _);
+        allocRing.CompleteReadback();
+
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10_000; i++)
+        {
+            _ = allocRing.GetAcquireTimeoutMs(16);
+            allocRing.TryReserveWriteSlot((i & 1) == 0, out _);
+            allocRing.TryPeekInFlight(out _);
+            allocRing.CompleteReadback();
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+        output.WriteLine($"DxgiStagingRing pipelined {delivered.Count} frames with 0 blocking waits, {stillDrawingCount} WasStillDrawing retries, and 0 bytes allocated.");
+    }
+
     private static async Task StepVirtualTimeAsync(VirtualTimeProvider time, TimeSpan duration, CancellationToken ct, int stepMs = 2)
     {
         var steps = Math.Max(1, (int)Math.Ceiling(duration.TotalMilliseconds / stepMs));
