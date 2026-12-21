@@ -38,6 +38,12 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public int Connects;
 
+    public int InvalidateCachedServicesCalls;
+
+    public Action? OnConnectStarted { get; set; }
+
+    public Action? OnInvalidateCachedServices { get; set; }
+
     /// <summary>Plain 20-byte frames the light accepted (decrypted when encrypted).</summary>
     public ConcurrentQueue<byte[]> Frames { get; } = new();
 
@@ -63,6 +69,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
         Tracker?.Enter();
         try
         {
+            OnConnectStarted?.Invoke();
             if (ConnectDelay > TimeSpan.Zero)
             {
                 await Task.Delay(ConnectDelay, ct);
@@ -75,6 +82,12 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
         Interlocked.Increment(ref Connects);
         _deviceSession = null;
+    }
+
+    public void InvalidateCachedServices()
+    {
+        Interlocked.Increment(ref InvalidateCachedServicesCalls);
+        OnInvalidateCachedServices?.Invoke();
     }
 
     public Task<byte[]?> ReadVersionAsync(CancellationToken ct) =>

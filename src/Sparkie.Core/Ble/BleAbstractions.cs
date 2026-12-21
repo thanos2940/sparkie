@@ -29,6 +29,9 @@ public interface IBleLink : IAsyncDisposable
     /// <summary>Connects, finds the Govee service and subscribes to notifications.</summary>
     Task ConnectAsync(CancellationToken ct);
 
+    /// <summary>Marks any platform-cached GATT services for this link as stale so the next attempt discovers them over the air.</summary>
+    void InvalidateCachedServices() { }
+
     /// <summary>Reads the protocol-version characteristic (2b12); null when the light doesn't have it.</summary>
     Task<byte[]?> ReadVersionAsync(CancellationToken ct);
 
