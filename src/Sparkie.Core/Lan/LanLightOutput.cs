@@ -70,6 +70,8 @@ public sealed class LanLightOutput : LightOutputBase
 
     internal TimeSpan RazerKeepAliveInterval { get; init; } = RazerKeepAlive;
 
+    internal TimeSpan SlowKeepAliveInterval { get; init; } = SlowKeepAlive;
+
     internal TimeSpan StatusPollPeriod { get; init; } = StatusPollInterval;
 
     internal TimeSpan GapRearmPeriod { get; init; } = GapRearm;
@@ -111,6 +113,7 @@ public sealed class LanLightOutput : LightOutputBase
         var frame = Array.Empty<Rgb>();
         var lastSent = Array.Empty<Rgb>();
         var lastSendTime = TimeSpan.Zero;
+        var nextFrameSlot = TimeSpan.Zero;
         var lastArm = Clock.Elapsed;
         var lastReply = Clock.Elapsed;
         var lastStatusPoll = Clock.Elapsed;
@@ -119,7 +122,7 @@ public sealed class LanLightOutput : LightOutputBase
         SegmentScheduler? scheduler = null;
         var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
         var packedPtRealBuffer = new byte[16 * GoveeBle.FrameLength];
-        var keepAlive = mode == LanStreamMode.Razer ? RazerKeepAliveInterval : SlowKeepAlive;
+        var keepAlive = mode == LanStreamMode.Razer ? RazerKeepAliveInterval : SlowKeepAliveInterval;
         bool? statusSupported = null;
         var unansweredPolls = 0;
         var pendingRearm = false;
@@ -163,20 +166,38 @@ public sealed class LanLightOutput : LightOutputBase
 
             while (!ct.IsCancellationRequested)
             {
-                var got = await WaitForFrameAsync(keepAlive, ct).ConfigureAwait(false);
+                TimeSpan waitTimeout;
+                if (frame.Length == 0 || lastSendTime == TimeSpan.Zero)
+                {
+                    waitTimeout = keepAlive;
+                }
+                else
+                {
+                    var remainingKeepAlive = keepAlive - (Clock.Elapsed - lastSendTime);
+                    waitTimeout = remainingKeepAlive <= TimeSpan.Zero
+                        ? TimeSpan.Zero
+                        : TimeSpan.FromMilliseconds(Math.Ceiling(remainingKeepAlive.TotalMilliseconds));
+                }
+
+                var got = await WaitForFrameAsync(waitTimeout, ct).ConfigureAwait(false);
 
                 // Respect the frame-rate cap (read live, so changing it needs no reconnect).
                 var device = Device;
                 var maxFps = mode == LanStreamMode.ColorWc ? Math.Min(device.MaxFps, 15) : device.MaxFps;
                 var minInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(maxFps, 1, 120));
-                var sinceLast = Clock.Elapsed - lastSendTime;
-                if (!(got && sinceLast >= minInterval) && sinceLast < minInterval)
+                var now = Clock.Elapsed;
+                if (nextFrameSlot > now + minInterval)
                 {
-                    await Task.Delay(minInterval - sinceLast, ct).ConfigureAwait(false);
+                    nextFrameSlot = now + minInterval;
+                }
+
+                if (nextFrameSlot > now)
+                {
+                    await Task.Delay(nextFrameSlot - now, ct).ConfigureAwait(false);
                 }
 
                 var fresh = got && TryTakeFrame(ref frame);
-                var now = Clock.Elapsed;
+                now = Clock.Elapsed;
 
                 // Results of the background checks started below.
                 if (statusPoll is { IsCompleted: true })
@@ -279,6 +300,7 @@ public sealed class LanLightOutput : LightOutputBase
                     continue;
                 }
 
+                var sendStart = Clock.Elapsed;
                 if (mode == LanStreamMode.Razer)
                 {
                     if (lastSendTime != TimeSpan.Zero && now - lastSendTime > GapRearmPeriod)
@@ -354,6 +376,9 @@ public sealed class LanLightOutput : LightOutputBase
                 }
 
                 lastSendTime = Clock.Elapsed;
+                nextFrameSlot = nextFrameSlot == TimeSpan.Zero || sendStart - nextFrameSlot >= minInterval
+                    ? sendStart + minInterval
+                    : nextFrameSlot + minInterval;
                 CountFrame();
             }
         }
