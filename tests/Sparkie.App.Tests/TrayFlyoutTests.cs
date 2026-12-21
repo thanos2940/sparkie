@@ -505,14 +505,14 @@ public sealed class TrayFlyoutTests
             mainNotifications.Clear();
             trayNotifications.Clear();
 
-            // ResetColor restores default brightness (100%) and updates header & tray sliders in the same UI pass.
+            // ResetColor is scoped to advanced tuning (preserving Brightness) while still refreshing header & tray sliders.
             ui.Main.SettingsPage.ResetColorCommand.Execute(null);
             Assert.Contains(nameof(MainViewModel.ActiveBrightnessPercent), mainNotifications);
             Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), trayNotifications);
-            Assert.Equal(100, ui.Main.ActiveBrightnessPercent);
-            Assert.Equal(100, vm.BrightnessPercent);
+            Assert.Equal(42, ui.Main.ActiveBrightnessPercent);
+            Assert.Equal(42, vm.BrightnessPercent);
             UiHarness.Pump();
-            Assert.Equal(100, slider.Value);
+            Assert.Equal(42, slider.Value);
             AssertNoBindingErrors(ui);
         }
         finally

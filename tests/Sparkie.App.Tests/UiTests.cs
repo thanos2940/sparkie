@@ -627,7 +627,7 @@ public sealed class UiTests
     {
         var config = DemoConfig();
         config.Capture.Backend = CaptureBackendKind.Auto;
-        await using var ui = UiHarness.Create(config);
+        await using var ui = UiHarness.Create(config, captureProvider: new LiveCaptureTestProvider());
         var settings = ui.Main.SettingsPage;
         ui.ShowPage(AppPage.Settings);
 
@@ -720,7 +720,7 @@ public sealed class UiTests
     {
         var config = DemoConfig();
         config.Capture.Backend = CaptureBackendKind.Auto;
-        await using var ui = UiHarness.Create(config);
+        await using var ui = UiHarness.Create(config, captureProvider: new LiveCaptureTestProvider());
         var settings = ui.Main.SettingsPage;
         ui.ShowPage(AppPage.Settings);
 
@@ -827,7 +827,7 @@ public sealed class UiTests
     {
         var config = DemoConfig();
         config.Capture.Backend = CaptureBackendKind.Auto;
-        await using var ui = UiHarness.Create(config);
+        await using var ui = UiHarness.Create(config, captureProvider: new LiveCaptureTestProvider());
         var settings = ui.Main.SettingsPage;
 
         // 1. Live sync "More colour settings" tooltip omits warmth/scenes and deep-links with Advanced colour tuning expanded.
@@ -1050,7 +1050,7 @@ public sealed class UiTests
     {
         var config = DemoConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        await using var ui = UiHarness.Create(config);
+        await using var ui = UiHarness.Create(config, captureProvider: new LiveCaptureTestProvider());
         var settings = ui.Main.SettingsPage;
         ui.ShowPage(AppPage.Settings);
 

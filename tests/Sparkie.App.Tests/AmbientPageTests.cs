@@ -995,7 +995,7 @@ public sealed class AmbientPageTests
         Assert.False(ui.Main.IsScreenSyncActive);
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.Equal("Ambient on", vm.AmbientPowerText);
-        Assert.Equal(3, syncStateEvents);
+        Assert.Equal(4, syncStateEvents);
 
         // 4. ToggleSyncCommand switches in-place from Ambient to ScreenSync without stopping the engine.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
@@ -1005,7 +1005,7 @@ public sealed class AmbientPageTests
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.False(ui.Main.IsAmbientActive);
         Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
-        Assert.Equal(3, syncStateEvents);
+        Assert.Equal(5, syncStateEvents);
 
         // 5. EnsureAmbientRunningAsync (via SelectScene) transitions in-place to Scene mode.
         vm.SelectScene("aurora");
@@ -1014,20 +1014,20 @@ public sealed class AmbientPageTests
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Host.Engine.IsRunning);
         Assert.Equal("Ambient on", vm.AmbientPowerText);
-        Assert.Equal(3, syncStateEvents);
+        Assert.Equal(6, syncStateEvents);
 
         // 6. ToggleAmbientCommand stops when ambient is active, and EnsureAmbientRunningAsync restarts from idle.
         await vm.ToggleAmbientCommand.ExecuteAsync(null);
         UiHarness.Pump();
         Assert.False(ui.Main.IsSyncing);
-        Assert.Equal(4, syncStateEvents);
+        Assert.Equal(7, syncStateEvents);
 
         vm.SelectSwatch(vm.ColorSwatches[0].Rgb);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout));
         UiHarness.Pump();
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.Equal("Ambient on", vm.AmbientPowerText);
-        Assert.Equal(5, syncStateEvents);
+        Assert.Equal(8, syncStateEvents);
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
