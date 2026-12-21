@@ -1,4 +1,5 @@
 #if WINDOWS
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Sparkie.Platform.Windows.Capture;
@@ -52,6 +53,22 @@ public sealed class WindowsInteropStructTests
         var thirtyTwoChars = new string('B', DisplayConfig.SourceDeviceName.DeviceNameLength);
         WriteUtf16AtOffset(ref full, 20, thirtyTwoChars, trailingGarbage: null);
         Assert.Equal(thirtyTwoChars, full.GetViewGdiDeviceName());
+    }
+
+    [Fact]
+    public void GdiScreenCapture_declares_finalizer_and_disposes_idempotently()
+    {
+        var finalizeMethod = typeof(GdiScreenCapture).GetMethod(
+            "Finalize",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(finalizeMethod);
+        Assert.Equal(typeof(GdiScreenCapture), finalizeMethod.DeclaringType);
+
+        var capture = (GdiScreenCapture)RuntimeHelpers.GetUninitializedObject(typeof(GdiScreenCapture));
+        capture.Dispose();
+        capture.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => capture.CaptureFrame(0));
     }
 
     private static void WriteUtf16AtOffset<T>(ref T value, int byteOffset, string text, string? trailingGarbage)
