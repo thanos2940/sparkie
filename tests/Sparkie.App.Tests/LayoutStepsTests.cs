@@ -38,12 +38,12 @@ public sealed class LayoutStepsTests
         Assert.True(layout.IsPresetSideBars);
         Assert.False(layout.IsCustomShape);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Layout", "Shape", "Orientation", "Screen areas", "3 · Screen areas", "All 12 segments are placed.", "Save layout" })
+        foreach (var expected in new[] { "Layout", "Shape", "Orientation", "Screen areas", "3 Â· Screen areas", "All 12 segments are placed.", "Save layout" })
         {
             Assert.Contains(expected, texts);
         }
 
-        Assert.DoesNotContain("1 · Shape", texts);
+        Assert.DoesNotContain("1 Â· Shape", texts);
 
         // Selected segments are outlined in amber with a dashed box around the area they sample.
         layout.SelectPartCommand.Execute("Left Bar");
@@ -80,7 +80,7 @@ public sealed class LayoutStepsTests
         Assert.False(layout.IsAreasStepDone);
         Assert.False(layout.IsCustomShape);
         texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "1 · Shape", "Strip around screen", "Bars on both sides", "One edge", "Whole screen", "Segment 1 starts at" })
+        foreach (var expected in new[] { "1 Â· Shape", "Strip around screen", "Bars on both sides", "One edge", "Whole screen", "Segment 1 starts at" })
         {
             Assert.Contains(expected, texts);
         }
@@ -238,7 +238,7 @@ public sealed class LayoutStepsTests
         UiHarness.Pump();
         Assert.Equal("Play walk", layout.WalkButtonText);
         Assert.Contains("Play walk", ui.VisibleTexts());
-        Assert.Contains("Yes, it matches →", ui.VisibleTexts());
+        Assert.Contains("Yes, it matches â†’", ui.VisibleTexts());
         Assert.Contains("Doesn't match? Identify each segment", ui.VisibleTexts());
 
         var oldV2h = layout.VisualToHardware.ToArray();
@@ -416,7 +416,7 @@ public sealed class LayoutStepsTests
         layout.RegionDepthPercent = 40;
         Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), Assert.Single(bars.Model.SegmentRegions).Area);
 
-        // Depth is clamped to 5–50 %.
+        // Depth is clamped to 5â€“50 %.
         layout.RegionDepthPercent = 80;
         Assert.Equal(50, layout.RegionDepthPercent);
         layout.RegionDepthPercent = 1;
@@ -442,7 +442,7 @@ public sealed class LayoutStepsTests
         layout.IsSpreadAlongArea = true;
         Assert.Equal(RegionSpreadAxis.Vertical, layout.SpreadMode);
 
-        // The 3×3 presets, Full screen, spread choices and depth are on the page.
+        // The 3Ã—3 presets, Full screen, spread choices and depth are on the page.
         UiHarness.Pump();
         var texts = ui.VisibleTexts().ToList();
         foreach (var expected in new[] { "Full screen", "Spread along area", "Same area", "Depth", "Drag on the screen to draw a custom area for the selected segments." })
@@ -506,7 +506,7 @@ public sealed class LayoutStepsTests
         Assert.False(layout.IsShapeStepDone);
         Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
         UiHarness.Pump();
-        Assert.Contains("1 · Shape", ui.VisibleTexts());
+        Assert.Contains("1 Â· Shape", ui.VisibleTexts());
 
         // ...and "Identify & calibrate" opens the identify wizard on the Orientation step.
         ui.ShowPage(AppPage.Lights);
@@ -683,7 +683,7 @@ public sealed class LayoutStepsTests
         Assert.Equal("Saved automatically", layout.FooterSaveStatus);
         layout.ApplyRegionPresetCommand.Execute("LeftEdge");
         Assert.True(ui.Main.IsSavePending);
-        Assert.Equal("Saving changes…", layout.FooterSaveStatus);
+        Assert.Equal("Saving changesâ€¦", layout.FooterSaveStatus);
         layout.SaveLayoutCommand.Execute(null);
         Assert.False(ui.Main.IsSavePending);
         Assert.Equal("Layout saved.", layout.FooterSaveStatus);
@@ -729,7 +729,7 @@ public sealed class LayoutStepsTests
 
         ui.Main.ConfigChanged();
         Assert.True(ui.Main.IsSavePending);
-        Assert.Equal("Saving changes…", layout.FooterSaveStatus);
+        Assert.Equal("Saving changesâ€¦", layout.FooterSaveStatus);
 
         Assert.True(
             await UiHarness.WaitUntilAsync(() => !ui.Main.IsSavePending && layout.FooterSaveStatus == "Saved automatically", TimeSpan.FromSeconds(4)),
@@ -842,4 +842,168 @@ public sealed class LayoutStepsTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+    [AvaloniaFact]
+    public async Task Shared_header_undo_and_redo_work_across_all_steps_without_selection_and_hide_in_arrange_mode()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        UiHarness.Pump();
+
+        Button VisibleUndoButton() => Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.UndoCommand));
+
+        Button VisibleRedoButton() => Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.RedoCommand));
+
+        // Step 3 opens with no history yet: header Undo and Redo are visible, disabled, and match the Arrange tooltips.
+        var headerUndo = VisibleUndoButton();
+        var headerRedo = VisibleRedoButton();
+        Assert.Equal("Undo", headerUndo.Content);
+        Assert.Equal("Redo", headerRedo.Content);
+        Assert.Equal("Undo the last change (Ctrl+Z)", ToolTip.GetTip(headerUndo));
+        Assert.Equal("Make the undone change again (Ctrl+Y)", ToolTip.GetTip(headerRedo));
+        Assert.False(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+
+        // Step 3's selection-gated row has Merge, Split, and Reset area (3 columns, no Undo button).
+        var mergeButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.MergeSelectionCommand));
+        var actionRow = Assert.IsType<Grid>(mergeButton.Parent);
+        Assert.Equal(5, actionRow.ColumnDefinitions.Count);
+        Assert.Equal(3, actionRow.Children.OfType<Button>().Count());
+        Assert.DoesNotContain(actionRow.Children.OfType<Button>(), b => ReferenceEquals(b.Command, layout.UndoCommand));
+
+        // Step 3 edit followed by clearing selection keeps header Undo enabled; Undo restores layout and enables Redo.
+        layout.SelectPartCommand.Execute("Left Bar");
+        layout.MergeSelectionCommand.Execute(null);
+        Assert.Single(bars.Model.Groups);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(layout.HasSelectedSegments);
+        Assert.True(layout.CanUndo);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+        ui.Screenshot("layout-header-step3-undo-enabled");
+
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Empty(bars.Model.Groups);
+        Assert.False(headerUndo.IsEffectivelyEnabled);
+        Assert.True(headerRedo.IsEffectivelyEnabled);
+
+        headerRedo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Single(bars.Model.Groups);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+
+        // Undo back to clean state before testing Step 1 and Step 2.
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+
+        // Step 1: applying a shape preset enables header Undo; Undo restores the previous shape and enables Redo.
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.Same(headerRedo, VisibleRedoButton());
+        var originalRunCount = tv.Model.Runs.Count;
+        Assert.Equal(4, originalRunCount);
+
+        layout.ShapePreset = ShapePresetKind.WholeScreen;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Single(tv.Model.Runs);
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+        Assert.True(layout.CanUndo);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        ui.Screenshot("layout-header-step1-undo-enabled");
+
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(originalRunCount, tv.Model.Runs.Count);
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.True(headerRedo.IsEffectivelyEnabled);
+
+        // Step 2: rotating orientation updates CalibrationSummary and enables Undo; Undo/Redo keep CalibrationSummary in sync.
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.Orientation;
+        UiHarness.Pump();
+
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.Same(headerRedo, VisibleRedoButton());
+        var initialSummary = layout.CalibrationSummary;
+        var summaryNotifications = 0;
+        layout.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(LayoutPageViewModel.CalibrationSummary))
+            {
+                summaryNotifications++;
+            }
+        };
+
+        layout.Rotate90Command.Execute(null);
+        UiHarness.Pump();
+        var rotatedSummary = layout.CalibrationSummary;
+        Assert.NotEqual(initialSummary, rotatedSummary);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        ui.Screenshot("layout-header-step2-undo-enabled");
+
+        summaryNotifications = 0;
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(initialSummary, layout.CalibrationSummary);
+        Assert.True(summaryNotifications > 0);
+        Assert.True(headerRedo.IsEffectivelyEnabled);
+
+        summaryNotifications = 0;
+        headerRedo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(rotatedSummary, layout.CalibrationSummary);
+        Assert.True(summaryNotifications > 0);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+
+        // Interactive segment calibration disables both header buttons until calibration ends.
+        layout.StartSegmentCalibrationCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsSegmentCalibrationActive);
+        Assert.False(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+        layout.SegmentCalibration!.CancelCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsSegmentCalibrationActive);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+
+        // Entering Arrange mode hides the shared header buttons so only the Arrange canvas header shows Undo and Redo.
+        layout.StartArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsArrangeMode);
+        Assert.False(headerUndo.IsEffectivelyVisible);
+        Assert.False(headerRedo.IsEffectivelyVisible);
+        var arrangeUndo = VisibleUndoButton();
+        var arrangeRedo = VisibleRedoButton();
+        Assert.NotSame(headerUndo, arrangeUndo);
+        Assert.NotSame(headerRedo, arrangeRedo);
+        ui.Screenshot("layout-header-arrange-no-duplicate");
+
+        layout.FinishArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsArrangeMode);
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.Same(headerRedo, VisibleRedoButton());
+        AssertNoBindingErrors(ui);
+    }
+
 }

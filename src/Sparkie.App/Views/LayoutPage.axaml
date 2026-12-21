@@ -8,11 +8,20 @@
 
     <!-- Header and light picker -->
     <StackPanel Grid.Row="0" Spacing="12">
-      <StackPanel Spacing="4">
-        <TextBlock Classes="h1" Text="Layout" />
-        <TextBlock Classes="muted" TextWrapping="Wrap"
-                   Text="Tell Sparkie where each light sits and which part of the screen each segment follows." />
-      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Classes="h1" Text="Layout" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="Tell Sparkie where each light sits and which part of the screen each segment follows." />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0" VerticalAlignment="Center"
+                    IsVisible="{Binding ShowStepWorkspace}">
+          <Button Padding="10,5" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
+                  ToolTip.Tip="Undo the last change (Ctrl+Z)" />
+          <Button Padding="10,5" Content="Redo" IsEnabled="{Binding CanRedo}" Command="{Binding RedoCommand}"
+                  ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
+        </StackPanel>
+      </Grid>
 
       <ListBox Classes="chips" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
                IsVisible="{Binding HasDevices}" AutomationProperties.Name="Light">
@@ -349,15 +358,13 @@
                         ToolTip.Tip="Drag the segments to where they really are on the light" Command="{Binding StartArrangeCommand}" />
               </Grid>
 
-              <Grid ColumnDefinitions="*,5,*,5,*,5,*" IsEnabled="{Binding HasSelectedSegments}">
+              <Grid ColumnDefinitions="*,5,*,5,*" IsEnabled="{Binding HasSelectedSegments}">
                 <Button Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Merge" IsEnabled="{Binding CanMergeSelection}"
                         ToolTip.Tip="The selected segments act as one: one colour from all of their screen areas" Command="{Binding MergeSelectionCommand}" />
                 <Button Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Split" IsEnabled="{Binding CanSplitSelection}"
                         ToolTip.Tip="Merged segments show their own colours again" Command="{Binding SplitSelectionCommand}" />
                 <Button Grid.Column="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,4" Content="Reset area"
                         ToolTip.Tip="The selected segments follow their run's area again" Command="{Binding ResetSelectedAreasCommand}" />
-                <Button Grid.Column="6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
-                        ToolTip.Tip="Undo the last change (Ctrl+Z)" />
               </Grid>
               <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding GroupStatus}" IsVisible="{Binding HasGroupStatus}" />
               <StackPanel Spacing="4" IsVisible="{Binding HasGroups}">

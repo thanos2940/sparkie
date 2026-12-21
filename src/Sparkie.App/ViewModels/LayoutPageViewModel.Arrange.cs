@@ -78,6 +78,7 @@ public sealed partial class LayoutPageViewModel
         // The runs, merged segments and arrangement are new objects now: rebuild everything that shows them.
         RebuildRuns();
         DetectShapePreset();
+        OnPropertyChanged(nameof(CalibrationSummary));
         OnPropertyChanged(nameof(HasCustomArrangement));
         ArrangeStatus = undo ? "Undid the last change." : "Made the change again.";
         _main.NotifyDeviceChanged(device);
