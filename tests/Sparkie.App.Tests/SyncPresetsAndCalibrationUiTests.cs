@@ -843,23 +843,6 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
-using Avalonia.Automation;
-            var footerButtons = new[] { "Reset to factory", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
-                    .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
-            if (expectBadge)
-            {
-                Assert.Contains("Shared across all synced lights", cardTexts);
-                var restoreGlobal = card.GetVisualDescendants().OfType<Button>()
-                    .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Restore global"));
-                var restoreRect = WindowRect(ui.Window, restoreGlobal);
-                Assert.True(restoreRect.Top >= 0 && restoreRect.Bottom <= ui.Window.Bounds.Height,
-                    $"Step {step + 1} Restore global clipped vertically at 1280x800: {restoreRect}");
-            }
-            else
-            {
-                Assert.DoesNotContain("Shared across all synced lights", cardTexts);
-            }
-
     [AvaloniaFact]
     public async Task Guided_calibration_reflows_at_1000x840_aligns_columns_and_pins_footer_when_expanded()
     {

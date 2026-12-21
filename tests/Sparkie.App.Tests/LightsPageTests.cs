@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
@@ -13,6 +14,8 @@ using Sparkie.Core.Ble;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
+using Sparkie.Core.Protocol;
 using Sparkie.Core.Tests.Fakes;
 using Xunit;
 
@@ -53,7 +56,7 @@ public sealed class LightsPageTests
         while (ui.Main.Devices.Count > 0)
         {
             page.SelectedDevice = ui.Main.Devices[0];
-            await page.RemoveSelectedCommand.ExecuteAsync(null);
+            await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
         }
 
         Assert.Equal("No lights yet", page.LightsCountSummary);
@@ -585,7 +588,7 @@ public sealed class LightsPageTests
 
         // Remove the Wi-Fi light -> must immediately clear IsAdded so it can be re-added.
         page.SelectedDevice = ui.Main.Devices.Single(d => d.IsLan);
-        await page.RemoveSelectedCommand.ExecuteAsync(null);
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
         UiHarness.Pump();
         Assert.False(lanFound.IsAdded);
         Assert.True(lanFound.CanAdd);
@@ -972,8 +975,7 @@ public sealed class LightsPageTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
-        // Fail with 401: flyout stays open, ApiKey clears, Read names re-enables, inline error is shown, no top banner.
-        Assert.Equal(string.Empty, page.ApiKey);
+
     [AvaloniaFact]
     public async Task Govee_names_light_dismiss_surfaces_progress_and_error_in_banner_and_always_clears_api_key()
     {
@@ -1069,9 +1071,6 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
-using Avalonia.Automation;
-using Sparkie.Core.Layout;
-using Sparkie.Core.Protocol;
     [AvaloniaFact]
     public async Task Editing_segment_count_syncs_default_run_and_preserves_custom_runs()
     {
@@ -1222,12 +1221,6 @@ using Sparkie.Core.Protocol;
         AssertNoBindingErrors(ui);
     }
 
-        Assert.Contains("Add your first light", ui.VisibleTexts());
-        Assert.DoesNotContain("Select a light", ui.VisibleTexts());
-        foreach (var expected in new[] { "Overview", "Connection", "Colour", "Test this light", "Segments", "Map to screen", "Calibrate segment order", "About this light", "Blink light", "Used when syncing", "Segment 1 is outlined in white" })
-        Assert.DoesNotContain("Identify", texts);
-        Assert.DoesNotContain("Identify & calibrate", texts);
-
     [AvaloniaFact]
     public async Task Empty_state_card_has_inline_actions_hides_during_discovery_and_scopes_select_prompt()
     {
@@ -1373,8 +1366,6 @@ using Sparkie.Core.Protocol;
         AssertNoBindingErrors(ui);
     }
 
-            await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
-        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
     [AvaloniaFact]
     public async Task Remove_light_requires_inline_confirmation_and_cancels_on_cancel_device_or_tab_switch()
     {
