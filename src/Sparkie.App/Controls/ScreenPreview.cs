@@ -39,7 +39,7 @@ public sealed record PreviewLayer(
 [SuppressMessage(
     "Reliability",
     "CA1001:Types that own disposable fields should be disposable",
-    Justification = "Avalonia Control lifecycle disposes _bitmap in OnDetachedFromVisualTree.")]
+    Justification = "Avalonia Control lifecycle disposes _bitmap and _glowBitmap in OnDetachedFromVisualTree.")]
 public sealed class ScreenPreview : Control, ICustomHitTest
 {
     public static readonly StyledProperty<ScreenFrame?> FrameProperty =
@@ -105,6 +105,14 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     /// <summary>Room left around the monitor for the glow.</summary>
     private const double GlowMargin = 40;
 
+    /// <summary>Fixed low-resolution texture dimensions for single-pass edge glow rendering.</summary>
+    private const int GlowBufferWidth = 96;
+    private const int GlowBufferHeight = 60;
+    private const double GlowBlur = GlowMargin + 6;
+    private const double GlowSpread = 8;
+    private const byte GlowAlpha = 235;
+    private const int GlowBlurPasses = 3;
+
     /// <summary>Room left around the monitor for its bezel.</summary>
     private const double BezelMargin = 4;
 
@@ -168,8 +176,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private static readonly IBrush BadgeTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x1B, 0x12, 0x08));
 
     private WriteableBitmap? _bitmap;
+    private WriteableBitmap? _glowBitmap;
+    private int[]? _glowAccum;
+    private float[]? _glowBlurA;
+    private float[]? _glowBlurB;
+    private byte[]? _glowPixels;
     private readonly List<Rect> _groupBuffer = [];
-    private readonly List<GlowEdge> _glowEdges = [];
     private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
@@ -200,7 +212,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private Point _dragStartNorm;
     private Point _dragCurrentNorm;
 
-    private readonly record struct GlowEdge(int Edge, Rect Source, Rgb Color);
+    internal bool HasGlowBitmapForTesting => _glowBitmap is not null;
+
+    internal int LastGlowDrawCallCountForTesting { get; private set; }
 
     /// <summary>What a press on the preview turned into.</summary>
     private enum DragMode
@@ -938,6 +952,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         base.OnDetachedFromVisualTree(e);
         _bitmap?.Dispose();
         _bitmap = null;
+        _glowBitmap?.Dispose();
+        _glowBitmap = null;
     }
 
     public override void Render(DrawingContext context)
@@ -1442,9 +1458,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     /// </summary>
     private void DrawGlow(DrawingContext context, Rect screen, Rect content, IReadOnlyList<PreviewLayer> layers)
     {
-        using var clip = context.PushClip(new Rect(Bounds.Size));
+        var glowBounds = screen.Inflate(GlowMargin);
+        if (glowBounds.Width <= 0 || glowBounds.Height <= 0)
+        {
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
         var reach = Math.Min(screen.Width, screen.Height) * 0.15;
-        _glowEdges.Clear();
+        var scaleX = GlowBufferWidth / glowBounds.Width;
+        var scaleY = GlowBufferHeight / glowBounds.Height;
+        int[]? accum = null;
+        var anySegment = false;
 
         for (var li = 0; li < layers.Count; li++)
         {
@@ -1469,11 +1494,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                     continue;
                 }
 
-                int edge;
                 Rect source;
                 if (rect.Width >= screen.Width * 0.6 && rect.Height >= screen.Height * 0.6)
                 {
-                    edge = 4;
                     source = screen;
                 }
                 else
@@ -1491,52 +1514,225 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
                     if (nearest == toLeft)
                     {
-                        edge = 0;
                         source = new Rect(screen.Left, rect.Top, 2, rect.Height);
                     }
                     else if (nearest == toRight)
                     {
-                        edge = 1;
                         source = new Rect(screen.Right - 2, rect.Top, 2, rect.Height);
                     }
                     else if (nearest == toTop)
                     {
-                        edge = 2;
                         source = new Rect(rect.Left, screen.Top, rect.Width, 2);
                     }
                     else
                     {
-                        edge = 3;
                         source = new Rect(rect.Left, screen.Bottom - 2, rect.Width, 2);
                     }
                 }
 
-                // Coalesce adjacent segments on the same edge with similar colours to keep Gaussian blur passes low.
-                if (_glowEdges.Count > 0)
+                var spread = source.Inflate(GlowSpread);
+                var x0 = Math.Clamp((int)Math.Floor((spread.Left - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+                var x1 = Math.Clamp((int)Math.Ceiling((spread.Right - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+                var y0 = Math.Clamp((int)Math.Floor((spread.Top - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+                var y1 = Math.Clamp((int)Math.Ceiling((spread.Bottom - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+                if (x1 <= x0 || y1 <= y0)
                 {
-                    var prev = _glowEdges[^1];
-                    if (prev.Edge == edge && edge < 4 && IsSimilarColor(prev.Color, rgb) && AreAdjacentOnEdge(edge, prev.Source, source))
-                    {
-                        var merged = prev.Source.Union(source);
-                        var avg = new Rgb(
-                            (byte)((prev.Color.R + rgb.R) / 2),
-                            (byte)((prev.Color.G + rgb.G) / 2),
-                            (byte)((prev.Color.B + rgb.B) / 2));
-                        _glowEdges[^1] = new GlowEdge(edge, merged, avg);
-                        continue;
-                    }
+                    continue;
                 }
 
-                _glowEdges.Add(new GlowEdge(edge, source, rgb));
+                if (!anySegment)
+                {
+                    accum = _glowAccum ??= new int[GlowBufferWidth * GlowBufferHeight * 4];
+                    Array.Clear(accum);
+                    anySegment = true;
+                }
+
+                for (var y = y0; y < y1; y++)
+                {
+                    var idx = ((y * GlowBufferWidth) + x0) * 4;
+                    for (var x = x0; x < x1; x++)
+                    {
+                        accum![idx] += rgb.B;
+                        accum[idx + 1] += rgb.G;
+                        accum[idx + 2] += rgb.R;
+                        accum[idx + 3] += 1;
+                        idx += 4;
+                    }
+                }
             }
         }
 
-        for (var i = 0; i < _glowEdges.Count; i++)
+        if (!anySegment)
         {
-            var g = _glowEdges[i];
-            var colour = Color.FromArgb(235, g.Color.R, g.Color.G, g.Color.B);
-            var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-            context.DrawRectangle(_brushes.Get(235, g.Color.R, g.Color.G, g.Color.B), null, new RoundedRect(g.Source), glow);
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        const int pixelCount = GlowBufferWidth * GlowBufferHeight;
+        var blurA = _glowBlurA ??= new float[pixelCount * 4];
+        var blurB = _glowBlurB ??= new float[pixelCount * 4];
+        var pixels = _glowPixels ??= new byte[pixelCount * 4];
+
+        const float alphaScale = GlowAlpha / 255f;
+        for (var i = 0; i < pixelCount * 4; i += 4)
+        {
+            var count = accum![i + 3];
+            if (count > 0)
+            {
+                var inv = alphaScale / count;
+                blurA[i] = accum[i] * inv;
+                blurA[i + 1] = accum[i + 1] * inv;
+                blurA[i + 2] = accum[i + 2] * inv;
+                blurA[i + 3] = GlowAlpha;
+            }
+            else
+            {
+                blurA[i] = 0f;
+                blurA[i + 1] = 0f;
+                blurA[i + 2] = 0f;
+                blurA[i + 3] = 0f;
+            }
+        }
+
+        // Scale the 46px Gaussian blur sigma (~GlowBlur / 2) into low-res buffer pixels for a 3-pass separable box blur.
+        var sigmaDip = GlowBlur * 0.5;
+        var radiusX = Math.Clamp((int)Math.Round((sigmaDip * scaleX) - 0.5), 1, 16);
+        var radiusY = Math.Clamp((int)Math.Round((sigmaDip * scaleY) - 0.5), 1, 16);
+
+        for (var pass = 0; pass < GlowBlurPasses; pass++)
+        {
+            BoxBlurHorizontal(blurA, blurB, GlowBufferWidth, GlowBufferHeight, radiusX);
+            BoxBlurVertical(blurB, blurA, GlowBufferWidth, GlowBufferHeight, radiusY);
+        }
+
+        for (var i = 0; i < pixelCount * 4; i += 4)
+        {
+            var a = (byte)Math.Clamp((int)MathF.Round(blurA[i + 3]), 0, 255);
+            pixels[i] = (byte)Math.Clamp((int)MathF.Round(blurA[i]), 0, a);
+            pixels[i + 1] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 1]), 0, a);
+            pixels[i + 2] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 2]), 0, a);
+            pixels[i + 3] = a;
+        }
+
+        _glowBitmap ??= new WriteableBitmap(
+            new PixelSize(GlowBufferWidth, GlowBufferHeight),
+            new Vector(96, 96),
+            PixelFormat.Bgra8888,
+            AlphaFormat.Premul);
+
+        using (var locked = _glowBitmap.Lock())
+        {
+            const int rowBytes = GlowBufferWidth * 4;
+            for (var y = 0; y < GlowBufferHeight; y++)
+            {
+                Marshal.Copy(pixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
+            }
+        }
+
+        using var clip = context.PushClip(new Rect(Bounds.Size));
+        context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+        LastGlowDrawCallCountForTesting = 1;
+    }
+
+    private static void BoxBlurHorizontal(float[] src, float[] dst, int width, int height, int radius)
+    {
+        var invWindow = 1f / ((2 * radius) + 1);
+        var rowFloats = width * 4;
+        var initEnd = Math.Min(radius, width - 1);
+
+        for (var y = 0; y < height; y++)
+        {
+            var rowOffset = y * rowFloats;
+            float sb = 0f, sg = 0f, sr = 0f, sa = 0f;
+
+            for (var x = 0; x <= initEnd; x++)
+            {
+                var idx = rowOffset + (x * 4);
+                sb += src[idx];
+                sg += src[idx + 1];
+                sr += src[idx + 2];
+                sa += src[idx + 3];
+            }
+
+            for (var x = 0; x < width; x++)
+            {
+                var dstIdx = rowOffset + (x * 4);
+                dst[dstIdx] = sb * invWindow;
+                dst[dstIdx + 1] = sg * invWindow;
+                dst[dstIdx + 2] = sr * invWindow;
+                dst[dstIdx + 3] = sa * invWindow;
+
+                var removeX = x - radius;
+                if (removeX >= 0)
+                {
+                    var remIdx = rowOffset + (removeX * 4);
+                    sb -= src[remIdx];
+                    sg -= src[remIdx + 1];
+                    sr -= src[remIdx + 2];
+                    sa -= src[remIdx + 3];
+                }
+
+                var addX = x + radius + 1;
+                if (addX < width)
+                {
+                    var addIdx = rowOffset + (addX * 4);
+                    sb += src[addIdx];
+                    sg += src[addIdx + 1];
+                    sr += src[addIdx + 2];
+                    sa += src[addIdx + 3];
+                }
+            }
+        }
+    }
+
+    private static void BoxBlurVertical(float[] src, float[] dst, int width, int height, int radius)
+    {
+        var invWindow = 1f / ((2 * radius) + 1);
+        var rowFloats = width * 4;
+        var initEnd = Math.Min(radius, height - 1);
+
+        for (var x = 0; x < width; x++)
+        {
+            var colOffset = x * 4;
+            float sb = 0f, sg = 0f, sr = 0f, sa = 0f;
+
+            for (var y = 0; y <= initEnd; y++)
+            {
+                var idx = (y * rowFloats) + colOffset;
+                sb += src[idx];
+                sg += src[idx + 1];
+                sr += src[idx + 2];
+                sa += src[idx + 3];
+            }
+
+            for (var y = 0; y < height; y++)
+            {
+                var dstIdx = (y * rowFloats) + colOffset;
+                dst[dstIdx] = sb * invWindow;
+                dst[dstIdx + 1] = sg * invWindow;
+                dst[dstIdx + 2] = sr * invWindow;
+                dst[dstIdx + 3] = sa * invWindow;
+
+                var removeY = y - radius;
+                if (removeY >= 0)
+                {
+                    var remIdx = (removeY * rowFloats) + colOffset;
+                    sb -= src[remIdx];
+                    sg -= src[remIdx + 1];
+                    sr -= src[remIdx + 2];
+                    sa -= src[remIdx + 3];
+                }
+
+                var addY = y + radius + 1;
+                if (addY < height)
+                {
+                    var addIdx = (addY * rowFloats) + colOffset;
+                    sb += src[addIdx];
+                    sg += src[addIdx + 1];
+                    sr += src[addIdx + 2];
+                    sa += src[addIdx + 3];
+                }
+            }
         }
     }
 
@@ -1553,19 +1749,6 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var colour = Color.FromArgb(235, rgb.R, rgb.G, rgb.B);
         var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
         context.DrawRectangle(_brushes.Get(235, rgb.R, rgb.G, rgb.B), null, new RoundedRect(screen, 6), glow);
-    }
-
-    private static bool IsSimilarColor(Rgb a, Rgb b) =>
-        Math.Abs(a.R - b.R) <= 14 && Math.Abs(a.G - b.G) <= 14 && Math.Abs(a.B - b.B) <= 14;
-
-    private static bool AreAdjacentOnEdge(int edge, Rect a, Rect b)
-    {
-        if (edge is 0 or 1)
-        {
-            return a.Top <= b.Bottom + 2 && b.Top <= a.Bottom + 2;
-        }
-
-        return a.Left <= b.Right + 2 && b.Left <= a.Right + 2;
     }
 
     private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live, bool isHighlightedLayer)
