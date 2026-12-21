@@ -122,23 +122,40 @@
         </Button>
       </Grid>
 
-      <!-- Mode selector -->
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="640" HorizontalAlignment="Left">
-        <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                     IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
-          <StackPanel Spacing="2">
-            <TextBlock Text="Solid colour" FontWeight="SemiBold" />
-            <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
-          </StackPanel>
-        </RadioButton>
-        <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                     IsChecked="{Binding IsSceneMode}" AutomationProperties.Name="Scenes &amp; effects">
-          <StackPanel Spacing="2">
-            <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
-            <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
-          </StackPanel>
-        </RadioButton>
-      </Grid>
+      <!-- Mode selector & target light picker -->
+      <WrapPanel Orientation="Horizontal">
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="640" Margin="0,0,16,8">
+          <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Solid colour" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsSceneMode}" AutomationProperties.Name="Scenes &amp; effects">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
+            </StackPanel>
+          </RadioButton>
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,0,8">
+          <TextBlock Classes="label" Text="Apply to" Margin="0" VerticalAlignment="Center" />
+          <ComboBox Name="TargetLightPicker"
+                    MinWidth="170"
+                    MaxWidth="220"
+                    ItemsSource="{Binding Targets}"
+                    SelectedItem="{Binding SelectedTarget}"
+                    AutomationProperties.Name="Apply to light"
+                    ToolTip.Tip="Choose whether to update all lights or set a custom mode for one light" />
+          <Button Content="Reset"
+                  IsVisible="{Binding SelectedTargetHasOverride}"
+                  Command="{Binding ClearSelectedTargetOverrideCommand}"
+                  ToolTip.Tip="Clear this light's custom mode and follow the shared mode" />
+        </StackPanel>
+      </WrapPanel>
 
       <!-- SOLID COLOUR -->
       <Border Classes="card" IsVisible="{Binding IsSolidMode}">

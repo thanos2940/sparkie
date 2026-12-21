@@ -1,10 +1,12 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Protocol;
 
 namespace Sparkie.App.ViewModels;
@@ -12,21 +14,99 @@ namespace Sparkie.App.ViewModels;
 /// <summary>One configured light: edits write straight through to its <see cref="DeviceConfig"/>.</summary>
 public sealed partial class DeviceViewModel : ViewModelBase
 {
+    private static readonly LightingSettings DefaultLighting = new();
     private readonly Action<DeviceViewModel> _changed;
+    private readonly Func<LightingSettings>? _getGlobalLighting;
     private bool _wasRunning;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
 
-    public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed)
+    public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed, Func<LightingSettings>? getGlobalLighting = null)
     {
         Model = model;
         _changed = changed;
+        _getGlobalLighting = getGlobalLighting;
+        SetLightingModeCommand = new RelayCommand<LightingMode>(SetLightingModeOverride);
+        ClearLightingOverrideCommand = new RelayCommand(() => ClearLightingOverride());
         StatusText = "Not syncing";
         Colors = [];
         VisualColors = [];
     }
 
     public DeviceConfig Model { get; }
+
+    public IRelayCommand<LightingMode> SetLightingModeCommand { get; }
+
+    public IRelayCommand ClearLightingOverrideCommand { get; }
+
+    public bool HasLightingOverride => Model.LightingOverride is not null;
+
+    public LightingSettings EffectiveLighting => Model.LightingOverride ?? _getGlobalLighting?.Invoke() ?? DefaultLighting;
+
+    public LightingMode EffectiveLightingMode => EffectiveLighting.Mode;
+
+    public bool IsScreenSyncEffective => EffectiveLightingMode == LightingMode.ScreenSync;
+
+    public bool IsAmbientEffective => EffectiveLightingMode != LightingMode.ScreenSync;
+
+    public string LightingModeBadge => EffectiveLightingMode switch
+    {
+        LightingMode.ScreenSync => "Screen sync",
+        LightingMode.SolidColor => "Solid",
+        LightingMode.Scene => LightingScenes.Find(EffectiveLighting.SceneId).Name,
+        _ => "Screen sync",
+    };
+
+    public string LightingModeToolTip => HasLightingOverride
+        ? $"Custom mode: {LightingModeBadge} (click to change)"
+        : $"Shared mode: {LightingModeBadge} (click to override)";
+
+    public void SetLightingOverride(LightingSettings? lightingOverride, bool notify = true)
+    {
+        Model.LightingOverride = lightingOverride?.Clone();
+        NotifyLightingModeChanged();
+        if (notify)
+        {
+            _changed(this);
+        }
+    }
+
+    public void SetLightingModeOverride(LightingMode mode)
+    {
+        var next = EffectiveLighting.Clone();
+        next.Mode = mode;
+        Model.LightingOverride = next;
+        NotifyLightingModeChanged();
+        _changed(this);
+    }
+
+    public bool ClearLightingOverride(bool notify = true)
+    {
+        if (Model.LightingOverride is null)
+        {
+            return false;
+        }
+
+        Model.LightingOverride = null;
+        NotifyLightingModeChanged();
+        if (notify)
+        {
+            _changed(this);
+        }
+
+        return true;
+    }
+
+    public void NotifyLightingModeChanged()
+    {
+        OnPropertyChanged(nameof(HasLightingOverride));
+        OnPropertyChanged(nameof(EffectiveLighting));
+        OnPropertyChanged(nameof(EffectiveLightingMode));
+        OnPropertyChanged(nameof(IsScreenSyncEffective));
+        OnPropertyChanged(nameof(IsAmbientEffective));
+        OnPropertyChanged(nameof(LightingModeBadge));
+        OnPropertyChanged(nameof(LightingModeToolTip));
+    }
 
     public string Id => Model.Id;
 
@@ -469,6 +549,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public partial string StatusText { get; private set; }
 
     partial void OnStatusTextChanged(string value) => RaiseRuntimeDerived();
+
     /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
     [ObservableProperty]
     public partial double FramesPerSecond { get; private set; }

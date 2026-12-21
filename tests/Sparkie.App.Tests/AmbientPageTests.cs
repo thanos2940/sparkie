@@ -1041,4 +1041,94 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Ambient_target_selector_overrides_individual_light_without_affecting_other_lights_or_screen_sync()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        // Start live ScreenSync for all 3 lights.
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+        // Open Ambient page: target picker contains "All lights" plus each device.
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        var vm = ui.Main.AmbientPage;
+        Assert.Equal(4, vm.Targets.Count);
+        Assert.True(vm.IsTargetingAllLights);
+        Assert.Equal("All lights", vm.Targets[0].Label);
+
+        // Select Desk Lamp (index 3) and apply Warm White swatch -> overrides only Desk Lamp.
+        var desk = ui.Main.Devices[2];
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+        Assert.True(vm.HasIndividualTarget);
+
+        var warmWhite = vm.WhiteSwatches[1];
+        warmWhite.SelectCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.Null(tv.Model.LightingOverride);
+        Assert.NotNull(desk.Model.LightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal("Solid", desk.LightingModeBadge);
+        Assert.Equal("Screen sync", bars.LightingModeBadge);
+        Assert.True(vm.SelectedTargetHasOverride);
+        Assert.True(vm.HasAnyOverrides);
+
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsMixedMode);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsAmbientOnlyActive);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.SyncHeadline == "2 lights syncing · 1 ambient", Timeout),
+            "Headline: " + ui.Main.SyncHeadline);
+        ui.Screenshot("ambient-mixed-mode");
+
+        // SyncPage keeps the live screen preview active (no ambient-only overlay) in mixed mode.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<Sparkie.App.Controls.ScreenPreview>());
+        Assert.DoesNotContain("off", preview.Classes);
+        Assert.DoesNotContain("Ambient lighting is active", ui.VisibleTexts());
+        ui.Screenshot("sync-mixed-mode");
+
+        // Light card quick override commands switch and clear a single light without touching others.
+        tv.SetLightingModeCommand.Execute(LightingMode.Scene);
+        UiHarness.Pump();
+        Assert.True(tv.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, tv.EffectiveLightingMode);
+        Assert.Equal("1 light syncing · 2 ambient", ui.Main.SyncHeadline);
+
+        tv.ClearLightingOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(tv.HasLightingOverride);
+        Assert.Equal(LightingMode.ScreenSync, tv.EffectiveLightingMode);
+
+        // Selecting "All lights" and choosing a scene clears all per-light overrides and applies uniformly.
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

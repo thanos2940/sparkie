@@ -27,7 +27,7 @@
           </StackPanel>
         </ToggleButton>
         <Button Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0"
-                IsVisible="{Binding Main.IsAmbientActive}"
+                IsVisible="{Binding Main.IsAmbientOnlyActive}"
                 Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
                 Content="Turn off"
                 ToolTip.Tip="Turn all lights off and return them to normal" />
@@ -208,7 +208,7 @@
               <Border Background="#F214171F" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
                       CornerRadius="12" Padding="10,7" Margin="56,48" MaxWidth="194"
                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                      IsVisible="{Binding Main.IsAmbientActive}">
+                      IsVisible="{Binding Main.IsAmbientOnlyActive}">
                 <StackPanel Spacing="3" HorizontalAlignment="Center">
                   <TextBlock Text="Ambient lighting is active" FontSize="12.5" FontWeight="SemiBold"
                              HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
