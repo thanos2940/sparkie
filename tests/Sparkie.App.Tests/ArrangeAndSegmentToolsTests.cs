@@ -1403,6 +1403,162 @@ public sealed class ArrangeAndSegmentToolsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Zooming_away_from_segment_1_hides_badge_and_clamps_visible_overlays_to_viewport()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100));
+        var (layout, _, view) = await ArrangeAsync(ui);
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        var viewport = view.GetViewportRect()!.Value;
+        Assert.True(viewport.Width > 0 && viewport.Height > 0);
+        Assert.NotNull(view.FirstSegmentBadgeRect);
+        Assert.True(viewport.Inflate(1e-6).Contains(view.FirstSegmentBadgeRect!.Value), "Unzoomed segment 1 badge fell outside viewport.");
+
+        // Zoom in on the far right side (segments 76..80), well away from segment 1 on the left.
+        layout.SelectedSegments = [75, 76, 77, 78, 79];
+        layout.ZoomToPickedCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsZoomedIn);
+        viewport = view.GetViewportRect()!.Value;
+        Assert.False(view.GetNodeRenderRect(0)!.Value.Intersects(viewport), "Segment 1 should be off-screen.");
+        Assert.Null(view.FirstSegmentBadgeRect);
+        ui.Screenshot("layout-arrange-zoomed-away-from-seg1");
+
+        // Zoom in where segment 1 is visible near the edge: the badge appears and stays inside the viewport.
+        layout.SelectedSegments = [0, 1, 2];
+        layout.ZoomToPickedCommand.Execute(null);
+        UiHarness.Pump();
+        viewport = view.GetViewportRect()!.Value;
+        Assert.True(view.GetNodeRenderRect(0)!.Value.Intersects(viewport), "Segment 1 should be visible.");
+        Assert.NotNull(view.FirstSegmentBadgeRect);
+        Assert.True(viewport.Inflate(1e-6).Contains(view.FirstSegmentBadgeRect!.Value),
+            $"Zoomed segment 1 badge {view.FirstSegmentBadgeRect} escaped viewport {viewport}.");
+        ui.Screenshot("layout-arrange-zoomed-seg1-visible");
+
+        // Moderate zoom on a dense strip still uses number tags: off-screen nodes are skipped and visible tags clamp to viewport.
+        layout.SelectedSegments = [];
+        layout.ArrangeZoom = 1.6;
+        layout.ArrangeViewCenter = new CanvasPoint(0.85, 0.2);
+        UiHarness.Pump();
+        viewport = view.GetViewportRect()!.Value;
+        Assert.NotEmpty(view.NumberTags);
+        Assert.Equal(view.NumberTags.Count, view.NumberTagRects.Count);
+        Assert.All(view.NumberTags, idx => Assert.True(
+            view.GetNodeRenderRect(idx)!.Value.Intersects(viewport),
+            $"Off-screen segment {idx + 1} placed a number tag while zoomed."));
+        Assert.All(view.NumberTagRects, tag => Assert.True(
+            viewport.Inflate(1e-6).Contains(tag),
+            $"Number tag {tag} escaped viewport {viewport}."));
+
+        // Path draft endpoint tags also render cleanly when zoomed and clamped to viewport.
+        layout.SelectedSegments = [.. Enumerable.Range(25, 50)];
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        Click(ui.Window, view, view.GetCanvasPoint(0.75, 0.1)!.Value);
+        Click(ui.Window, view, view.GetCanvasPoint(0.98, 0.1)!.Value);
+        UiHarness.Pump();
+        layout.CancelPathCommand.Execute(null);
+
+        // Tiny viewports narrower/shorter than a badge or tag render without throwing.
+        var tinyView = new DeviceShapeView
+        {
+            Layout = layout.ArrangeLayout,
+            ShowFirstSegmentMarker = true,
+            AllowZoom = true,
+            Zoom = 2.0,
+            ViewCenter = new CanvasPoint(0.05, 0.95),
+        };
+        var tinyWindow = new Window { Content = tinyView, Width = 30, Height = 30 };
+        tinyWindow.Show();
+        UiHarness.Pump();
+        using var tinyFrame = tinyWindow.CaptureRenderedFrame();
+        Assert.NotNull(tinyFrame);
+        tinyWindow.Close();
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Zoom_is_opt_in_for_arrange_view_and_blocked_on_step_2_and_step_3_views()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        Point OnWindow(Control c, Point p) => c.TranslatePoint(p, ui.Window)!.Value;
+
+        // Step 3 ShapeView does not opt in to zoom: Ctrl+wheel and Ctrl++ are ignored.
+        var shape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+        Assert.False(shape.AllowZoom);
+        Assert.Equal(1.0, shape.Zoom);
+        var shapeCenter = new Point(shape.Bounds.Width * 0.5, shape.Bounds.Height * 0.5);
+        ui.Window.MouseWheel(OnWindow(shape, shapeCenter), new Vector(0, 3), RawInputModifiers.Control);
+        shape.Focus();
+        ui.Window.KeyPress(Key.OemPlus, RawInputModifiers.Control, PhysicalKey.Equal, null);
+        UiHarness.Pump();
+        Assert.Equal(1.0, shape.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), shape.ViewCenter);
+
+        // Step 2 calibration DeviceShapeView also blocks zoom.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = bars;
+        await ui.Main.LightsPage.CalibrateSegmentsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var calShape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.IsCalibrationTargetMode);
+        Assert.False(calShape.AllowZoom);
+        var calCenter = new Point(calShape.Bounds.Width * 0.5, calShape.Bounds.Height * 0.5);
+        ui.Window.MouseWheel(OnWindow(calShape, calCenter), new Vector(0, 3), RawInputModifiers.Control);
+        calShape.Focus();
+        ui.Window.KeyPress(Key.OemPlus, RawInputModifiers.Control, PhysicalKey.Equal, null);
+        UiHarness.Pump();
+        Assert.Equal(1.0, calShape.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), calShape.ViewCenter);
+        await layout.CancelSegmentCalibrationAsync();
+
+        // ArrangeView opts in to zoom, and dragging a tile (replacing ArrangeLayout) preserves zoom and view center.
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var arrange = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        Assert.True(arrange.AllowZoom);
+        var tile = arrange.GetNodeRenderRect(4)!.Value;
+        ui.Window.MouseWheel(OnWindow(arrange, tile.Center), new Vector(0, 3), RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.True(arrange.Zoom > 1.5, $"ArrangeView did not zoom in: {arrange.Zoom}");
+        var zoomBeforeDrag = arrange.Zoom;
+        var centerBeforeDrag = arrange.ViewCenter;
+
+        var zoomedTile = arrange.GetNodeRenderRect(4)!.Value;
+        DragAcross(ui.Window, arrange, zoomedTile.Center, zoomedTile.Center + new Point(30, 20));
+        UiHarness.Pump();
+        Assert.Equal(zoomBeforeDrag, arrange.Zoom, 6);
+        Assert.Equal(centerBeforeDrag.X, arrange.ViewCenter.X, 6);
+        Assert.Equal(centerBeforeDrag.Y, arrange.ViewCenter.Y, 6);
+
+        // Disabling AllowZoom or clearing Layout resets Zoom and ViewCenter back to (1.0, (0.5, 0.5)).
+        arrange.AllowZoom = false;
+        UiHarness.Pump();
+        Assert.Equal(1.0, arrange.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), arrange.ViewCenter);
+
+        arrange.AllowZoom = true;
+        ui.Window.MouseWheel(OnWindow(arrange, tile.Center), new Vector(0, 3), RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.True(arrange.Zoom > 1.5);
+        arrange.Layout = null;
+        UiHarness.Pump();
+        Assert.Equal(1.0, arrange.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), arrange.ViewCenter);
+
+        AssertNoBindingErrors(ui);
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------
 
     private static AppConfig BarsConfig()
