@@ -131,19 +131,23 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:DeviceViewModel">
                   <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
-                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="24">
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                             Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                      <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                                 Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
-                                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                    </StackPanel>
-                    <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
-                                  ToolTip.Tip="Use or skip this light"
-                                  AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
-                  </Grid>
+                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" MinHeight="24">
+                      <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                               Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
+                                   Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                      </StackPanel>
+                      <Border Grid.Column="2" Classes="badge" VerticalAlignment="Center" IsVisible="{Binding HasLightingOverride}"
+                              ToolTip.Tip="{Binding LightingModeToolTip}">
+                        <TextBlock Text="{Binding LightingModeBadge}" />
+                      </Border>
+                      <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+                                    ToolTip.Tip="Use or skip this light"
+                                    AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
+                    </Grid>
                     <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
                           Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
                       <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
@@ -178,7 +182,7 @@
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:DeviceViewModel">
                           <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="8,0,0,4">
-                            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="24">
+                            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" MinHeight="24">
                               <Ellipse Width="8" Height="8" VerticalAlignment="Center"
                                        Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
                               <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -187,7 +191,11 @@
                                            Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                               </StackPanel>
-                              <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+                              <Border Grid.Column="2" Classes="badge" VerticalAlignment="Center" IsVisible="{Binding HasLightingOverride}"
+                                      ToolTip.Tip="{Binding LightingModeToolTip}">
+                                <TextBlock Text="{Binding LightingModeBadge}" />
+                              </Border>
+                              <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
                                             ToolTip.Tip="Use or skip this light"
                                             AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
                             </Grid>

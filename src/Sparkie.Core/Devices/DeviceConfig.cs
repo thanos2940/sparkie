@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Devices;
 
@@ -156,6 +157,11 @@ public sealed class DeviceConfig
     [JsonIgnore]
     public bool HasRoomTransform => CanvasX.HasValue || CanvasY.HasValue || CanvasScale.HasValue || CanvasRotationDeg.HasValue;
 
+    /// <summary>
+    /// Optional per-light lighting mode override (null: follows the global <see cref="Config.AppConfig.Lighting"/>).
+    /// </summary>
+    public LightingSettings? LightingOverride { get; set; }
+
     public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma, RelativeBrightness);
 
     public DeviceConfig Clone()
@@ -170,6 +176,7 @@ public sealed class DeviceConfig
         copy.CanvasY = CanvasY;
         copy.CanvasScale = CanvasScale;
         copy.CanvasRotationDeg = CanvasRotationDeg;
+        copy.LightingOverride = LightingOverride?.Clone();
         return copy;
     }
 

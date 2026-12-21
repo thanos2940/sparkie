@@ -338,16 +338,21 @@ public sealed class SyncEngine : IAsyncDisposable
 
         foreach (var device in wanted.Values)
         {
+            var effectiveLighting = (device.LightingOverride ?? config.Lighting).Clone();
+            var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
+                ? LightingScenes.Find(effectiveLighting.SceneId)
+                : null;
+
             if (_slots.TryGetValue(device.Id, out var slot))
             {
-                slot.Update(device, config.Color);
+                slot.Update(device, config.Color, effectiveLighting, effectiveScene);
                 slot.Output.UpdateSettings(device.Clone());
                 continue;
             }
 
             var endpointKeys = LightOutputFactory.EndpointKeys(device);
             var output = _createOutput(device.Clone());
-            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), endpointKeys, config.Color);
+            slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), endpointKeys, config.Color, effectiveLighting, effectiveScene);
             _slots[device.Id] = slot;
             var moving = slot;
             var deviceId = device.Id;
@@ -392,11 +397,54 @@ public sealed class SyncEngine : IAsyncDisposable
         AssignSpatialCoordinates(orderedSlots);
 
         var lightingCopy = config.Lighting.Clone();
-        var activeScene = lightingCopy.Mode == LightingMode.Scene ? LightingScenes.Find(lightingCopy.SceneId) : null;
-        var ambientDescription = lightingCopy.Mode == LightingMode.SolidColor
-            ? "Solid colour"
-            : $"Scene · {(activeScene ?? LightingScenes.Find(lightingCopy.SceneId)).Name}";
-        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), lightingCopy, activeScene, ambientDescription, orderedSlots);
+        var hasScreenSync = orderedSlots.Length == 0
+            ? lightingCopy.Mode == LightingMode.ScreenSync
+            : orderedSlots.Any(static s => s.LightingMode == LightingMode.ScreenSync);
+        var hasAmbient = orderedSlots.Length == 0
+            ? lightingCopy.Mode != LightingMode.ScreenSync
+            : orderedSlots.Any(static s => s.LightingMode != LightingMode.ScreenSync);
+        var ambientDescription = DescribeAmbient(orderedSlots, lightingCopy);
+        _pipeline = new Pipeline(config.Capture.Clone(), config.Color.Clone(), hasScreenSync, hasAmbient, ambientDescription, orderedSlots);
+    }
+
+    private static string DescribeAmbient(DeviceSlot[] slots, LightingSettings fallback)
+    {
+        if (slots.Length == 0)
+        {
+            return fallback.Mode == LightingMode.SolidColor
+                ? "Solid colour"
+                : $"Scene · {LightingScenes.Find(fallback.SceneId).Name}";
+        }
+
+        LightingMode? firstMode = null;
+        string? firstSceneId = null;
+        foreach (var slot in slots)
+        {
+            var mode = slot.LightingMode;
+            if (mode == LightingMode.ScreenSync)
+            {
+                continue;
+            }
+
+            if (firstMode is null)
+            {
+                firstMode = mode;
+                firstSceneId = slot.SceneId;
+            }
+            else if (firstMode != mode || (mode == LightingMode.Scene && !string.Equals(firstSceneId, slot.SceneId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return "Mixed ambient";
+            }
+        }
+
+        return firstMode switch
+        {
+            LightingMode.SolidColor => "Solid colour",
+            LightingMode.Scene => $"Scene · {LightingScenes.Find(firstSceneId).Name}",
+            _ => fallback.Mode == LightingMode.SolidColor
+                ? "Solid colour"
+                : $"Scene · {LightingScenes.Find(fallback.SceneId).Name}",
+        };
     }
 
     /// <summary>
@@ -463,8 +511,8 @@ public sealed class SyncEngine : IAsyncDisposable
         var clock = Stopwatch.StartNew();
         var lastLoop = clock.Elapsed;
         var lastSnapshot = TimeSpan.Zero;
-        var sceneTime = 0.0;
         TimeSpan? nextTick = null;
+        TimeSpan? captureRetryAt = null;
         bool? lastScreenSync = null;
         var solidColorParked = false;
         var failures = 0;
@@ -489,21 +537,21 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
-            var isScreenSync = pipeline.Lighting.Mode == LightingMode.ScreenSync;
-            if (lastScreenSync != isScreenSync)
+            var anyScreenSync = pipeline.HasScreenSync;
+            if (lastScreenSync != anyScreenSync)
             {
                 nextTick = null;
-                lastScreenSync = isScreenSync;
+                lastScreenSync = anyScreenSync;
             }
 
-            var targetFps = isScreenSync
+            var targetFps = anyScreenSync
                 ? Math.Clamp(pipeline.Capture.TargetFps, 5, 120)
                 : ResolveAmbientFps(pipeline.Slots.AsSpan(), static slot => slot.EffectiveMaxFps, pipeline.Capture.TargetFps);
             var interval = TimeSpan.FromSeconds(1.0 / targetFps);
             var deadline = AdvanceDeadline(nextTick, clock.Elapsed, interval);
             nextTick = deadline;
 
-            if (!isScreenSync)
+            if (!anyScreenSync)
             {
                 if (capture is not null)
                 {
@@ -520,6 +568,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 failures = 0;
                 hadCaptureFailure = false;
                 loggedCaptureDescription = null;
+                captureRetryAt = null;
                 _captureError = null;
                 _captureNotice = null;
                 _captureDescription = pipeline.AmbientDescription;
@@ -528,7 +577,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
-                var isSolidColor = pipeline.Lighting.Mode == LightingMode.SolidColor;
+                var isSolidColor = pipeline.Slots.All(static s => s.LightingMode == LightingMode.SolidColor);
                 var hasOverrides = !_tests.IsEmpty || !_staticFrames.IsEmpty;
 
                 if (solidColorParked)
@@ -540,7 +589,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         {
                             TestPattern? test = _tests.TryGetValue(slot.DeviceId, out var p) ? p : null;
                             var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
-                            if (!slot.IsSolidColorIdle(pipeline.Lighting, test, staticFrame))
+                            if (!slot.IsSolidColorIdle(test, staticFrame))
                             {
                                 stillIdle = false;
                                 break;
@@ -569,11 +618,6 @@ public sealed class SyncEngine : IAsyncDisposable
                     solidColorParked = false;
                 }
 
-                if (pipeline.Lighting.Mode == LightingMode.Scene)
-                {
-                    sceneTime = AdvanceSceneTime(sceneTime, dtLighting, pipeline.Lighting.SceneSpeed);
-                }
-
                 var allSlotsIdle = isSolidColor && !hasOverrides;
                 var lightingWorkStart = Stopwatch.GetTimestamp();
                 foreach (var slot in pipeline.Slots)
@@ -582,7 +626,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
                     try
                     {
-                        if (!slot.ProcessLighting(pipeline.Lighting, pipeline.ActiveScene, dtLighting, nowLighting.TotalSeconds, sceneTime, test, staticFrame, ref _lightingProcessLinearCount))
+                        if (!slot.ProcessLighting(dtLighting, nowLighting.TotalSeconds, test, staticFrame, ref _lightingProcessLinearCount))
                         {
                             allSlotsIdle = false;
                         }
@@ -631,71 +675,90 @@ public sealed class SyncEngine : IAsyncDisposable
                 solidColorParked = false;
             }
 
-            try
+            if (!SameSource(activeSettings, pipeline.Capture))
             {
-                if (capture is null || !SameSource(activeSettings, pipeline.Capture))
+                captureRetryAt = null;
+            }
+
+            if (captureRetryAt is null || clock.Elapsed >= captureRetryAt.Value)
+            {
+                try
+                {
+                    if (capture is null || !SameSource(activeSettings, pipeline.Capture))
+                    {
+                        capture?.Dispose();
+                        capture = null;
+                        capture = _captures.Create(pipeline.Capture);
+                        activeSettings = pipeline.Capture;
+                        letterbox.Reset();
+                        content = RectN.Full;
+                        lastLetterboxSeq = -1;
+                        lastPreviewSeq = -1;
+                        lastPreviewFrame = null;
+                        last = null;
+                        _captureDescription = capture.Description;
+                    }
+
+                    var frame = capture.CaptureFrame(Math.Max(1, (int)interval.TotalMilliseconds));
+                    if (frame is not null)
+                    {
+                        last = frame;
+                        _captureRate.Add();
+                    }
+
+                    failures = 0;
+                    captureRetryAt = null;
+                    _captureError = null;
+                    _captureDescription = capture.Description;
+                    _captureNotice = capture.Notice;
+
+                    var descriptionChanged = !string.Equals(loggedCaptureDescription, _captureDescription, StringComparison.Ordinal);
+                    if (frame is not null ? (hadCaptureFailure || descriptionChanged) : (!hadCaptureFailure && descriptionChanged))
+                    {
+                        _log.Info(Source, $"Capturing: {_captureDescription}");
+                        loggedCaptureDescription = _captureDescription;
+                        if (frame is not null)
+                        {
+                            hadCaptureFailure = false;
+                        }
+                    }
+                }
+                catch (Exception ex)
                 {
                     capture?.Dispose();
                     capture = null;
-                    capture = _captures.Create(pipeline.Capture);
-                    activeSettings = pipeline.Capture;
-                    letterbox.Reset();
-                    content = RectN.Full;
+                    last = null;
                     lastLetterboxSeq = -1;
                     lastPreviewSeq = -1;
                     lastPreviewFrame = null;
-                    last = null;
-                    _captureDescription = capture.Description;
-                }
-
-                var frame = capture.CaptureFrame(Math.Max(1, (int)interval.TotalMilliseconds));
-                if (frame is not null)
-                {
-                    last = frame;
-                    _captureRate.Add();
-                }
-
-                failures = 0;
-                _captureError = null;
-                _captureDescription = capture.Description;
-                _captureNotice = capture.Notice;
-
-                var descriptionChanged = !string.Equals(loggedCaptureDescription, _captureDescription, StringComparison.Ordinal);
-                if (frame is not null ? (hadCaptureFailure || descriptionChanged) : (!hadCaptureFailure && descriptionChanged))
-                {
-                    _log.Info(Source, $"Capturing: {_captureDescription}");
-                    loggedCaptureDescription = _captureDescription;
-                    if (frame is not null)
+                    content = RectN.Full;
+                    failures++;
+                    hadCaptureFailure = true;
+                    _captureError = ex.Message;
+                    if (_throttle.ShouldLog("capture" + ex.GetType().Name))
                     {
-                        hadCaptureFailure = false;
+                        _log.Warn(Source, "Screen capture failed; retrying", ex);
                     }
-                }
-            }
-            catch (Exception ex)
-            {
-                capture?.Dispose();
-                capture = null;
-                lastPreviewSeq = -1;
-                lastPreviewFrame = null;
-                failures++;
-                hadCaptureFailure = true;
-                _captureError = ex.Message;
-                if (_throttle.ShouldLog("capture" + ex.GetType().Name))
-                {
-                    _log.Warn(Source, "Screen capture failed; retrying", ex);
-                }
 
-                PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
-                SleepWhileRunning(DxgiCapturePolicy.GetCaptureRecreateDelay(failures, ex is IOException));
-                nextTick = null;
-                continue;
+                    var retryDelay = DxgiCapturePolicy.GetCaptureRecreateDelay(failures, ex is IOException);
+                    if (!pipeline.HasAmbient)
+                    {
+                        PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
+                        SleepWhileRunning(retryDelay);
+                        nextTick = null;
+                        continue;
+                    }
+
+                    // In mixed mode, schedule capture retry without blocking ambient slots.
+                    captureRetryAt = clock.Elapsed + retryDelay;
+                }
             }
 
             var now = clock.Elapsed;
             var dt = Math.Min((now - lastLoop).TotalSeconds, 0.5);
             lastLoop = now;
 
-            if (!pipeline.Capture.LetterboxDetection)
+            if (!anyScreenSync || !pipeline.Capture.LetterboxDetection)
             {
                 if (letterboxEnabled)
                 {
@@ -724,7 +787,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var workStart = Stopwatch.GetTimestamp();
             Rgb? screenAverage = null;
             Vector3? allModeLinear = null;
-            if (last is not null)
+            if (anyScreenSync && last is not null)
             {
                 // Measured once per new frame; every zone of every light then costs a few lookups.
                 sampler.Load(last);
@@ -743,7 +806,14 @@ public sealed class SyncEngine : IAsyncDisposable
                 var staticFrame = _staticFrames.TryGetValue(slot.DeviceId, out var sf) ? sf : null;
                 try
                 {
-                    slot.Process(last is null ? null : sampler, content, pipeline.Color, allModeLinear, dt, now.TotalSeconds, test, staticFrame);
+                    if (slot.LightingMode == LightingMode.ScreenSync)
+                    {
+                        slot.Process(last is null ? null : sampler, content, pipeline.Color, allModeLinear, dt, now.TotalSeconds, test, staticFrame);
+                    }
+                    else
+                    {
+                        slot.ProcessLighting(dt, now.TotalSeconds, test, staticFrame, ref _lightingProcessLinearCount);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -760,10 +830,10 @@ public sealed class SyncEngine : IAsyncDisposable
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
                 lastSnapshot = now;
-                PublishSnapshot(pipeline, last, content, screenAverage, ref lastPreviewSeq, ref lastPreviewFrame);
+                PublishSnapshot(pipeline, anyScreenSync ? last : null, anyScreenSync ? content : RectN.Full, anyScreenSync ? screenAverage : null, ref lastPreviewSeq, ref lastPreviewFrame);
             }
 
-            // Backends that return immediately (test patterns, GDI) need pacing; Desktop Duplication already waited.
+            // Backends that return immediately (test patterns, GDI, ambient) need pacing; Desktop Duplication already waited.
             var remaining = deadline - clock.Elapsed;
             if (remaining > TimeSpan.FromMilliseconds(1))
             {
@@ -1102,8 +1172,8 @@ public sealed class SyncEngine : IAsyncDisposable
     private sealed record Pipeline(
         CaptureSettings Capture,
         ColorSettings Color,
-        LightingSettings Lighting,
-        LightingScene? ActiveScene,
+        bool HasScreenSync,
+        bool HasAmbient,
         string AmbientDescription,
         DeviceSlot[] Slots);
 
@@ -1149,16 +1219,17 @@ public sealed class SyncEngine : IAsyncDisposable
         private Rgb _lastSolidColor;
         private double _lastLightingBrightness;
         private bool _wasTest;
+        private double _sceneTime;
 
         private readonly HashSet<string> _endpointKeys;
         private string? _movedKey;
 
-        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey, string[] endpointKeys, ColorSettings? color = null)
+        public DeviceSlot(DeviceConfig device, ILightOutput output, string connectionKey, string[] endpointKeys, ColorSettings? color, LightingSettings lighting, LightingScene? activeScene)
         {
             Output = output;
             ConnectionKey = connectionKey;
             _endpointKeys = new HashSet<string>(endpointKeys, StringComparer.Ordinal);
-            _config = SlotConfig.For(device, color);
+            _config = SlotConfig.For(device, color, lighting, activeScene);
         }
 
         public ILightOutput Output { get; }
@@ -1204,26 +1275,31 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public SlotConfig Config => _config;
 
-        public void Update(DeviceConfig device, ColorSettings? color = null)
+        public LightingMode LightingMode => _config.Lighting.Mode;
+
+        public string SceneId => _config.Lighting.SceneId;
+
+        public void Update(DeviceConfig device, ColorSettings? color, LightingSettings lighting, LightingScene? activeScene)
         {
             foreach (var key in LightOutputFactory.EndpointKeys(device))
             {
                 _endpointKeys.Add(key);
             }
 
-            _config = SlotConfig.For(device, color);
+            _config = SlotConfig.For(device, color, lighting, activeScene);
         }
 
         public void SetSpatialCoords(Vector2[] spatialCoords) => _config = _config with { SpatialCoords = spatialCoords };
 
-        public bool IsSolidColorIdle(LightingSettings lighting, TestPattern? test, Rgb[]? staticFrame)
+        public bool IsSolidColorIdle(TestPattern? test, Rgb[]? staticFrame)
         {
+            var config = _config;
+            var lighting = config.Lighting;
             if (test is not null || staticFrame is not null || _wasTest || lighting.Mode != LightingMode.SolidColor)
             {
                 return false;
             }
 
-            var config = _config;
             if (_visualOutput.Length != config.Device.EffectiveSegmentCount)
             {
                 return false;
@@ -1238,10 +1314,11 @@ public sealed class SyncEngine : IAsyncDisposable
                 _repeats >= UnchangedRepeats;
         }
 
-        public bool ProcessLighting(LightingSettings lighting, LightingScene? activeScene, double dt, double seconds, double sceneSeconds, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount)
+        public bool ProcessLighting(double dt, double seconds, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount)
         {
             var config = _config;
             var device = config.Device;
+            var lighting = config.Lighting;
             var channels = device.EffectiveSegmentCount;
             EnsureChannelBuffers(channels);
 
@@ -1288,16 +1365,17 @@ public sealed class SyncEngine : IAsyncDisposable
             else
             {
                 ClearLightingCache();
-                var scene = activeScene ?? LightingScenes.Find(lighting.SceneId);
+                _sceneTime = AdvanceSceneTime(_sceneTime, dt, lighting.SceneSpeed);
+                var scene = config.ActiveScene ?? LightingScenes.Find(lighting.SceneId);
                 var dst = _visualRawLinear.AsSpan(0, channels);
                 if (lighting.SpatialScenes && config.SpatialCoords.Length >= channels)
                 {
                     var angleRadians = (float)(lighting.SceneDirectionDegrees * (Math.PI / 180.0));
-                    scene.RenderSpatial(dst, config.SpatialCoords.AsSpan(0, channels), sceneSeconds, angleRadians);
+                    scene.RenderSpatial(dst, config.SpatialCoords.AsSpan(0, channels), _sceneTime, angleRadians);
                 }
                 else
                 {
-                    scene.RenderLinear(dst, sceneSeconds);
+                    scene.RenderLinear(dst, _sceneTime);
                 }
 
                 var groupLeaders = lighting.SpatialScenes && channels > 1 ? config.Leaders.AsSpan() : default;
@@ -1317,7 +1395,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var config = _config;
             if (config.EdgeInset != color.EdgeInset || config.SpatialBlend != color.SpatialBlend)
             {
-                config = SlotConfig.For(config.Device, color) with { SpatialCoords = config.SpatialCoords };
+                config = SlotConfig.For(config.Device, color, config.Lighting, config.ActiveScene) with { SpatialCoords = config.SpatialCoords };
                 _config = config;
             }
 
@@ -1611,9 +1689,11 @@ public sealed class SyncEngine : IAsyncDisposable
             bool IsIdentityMapping,
             float EdgeInset,
             float SpatialBlend,
-            Vector2[] SpatialCoords)
+            Vector2[] SpatialCoords,
+            LightingSettings Lighting,
+            LightingScene? ActiveScene)
         {
-            public static SlotConfig For(DeviceConfig device, ColorSettings? color = null)
+            public static SlotConfig For(DeviceConfig device, ColorSettings? color, LightingSettings lighting, LightingScene? activeScene)
             {
                 var edgeInset = color?.EdgeInset ?? 0.02f;
                 var spatialBlend = color?.SpatialBlend ?? 0.25f;
@@ -1633,7 +1713,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
 
                 var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, Math.Max(1, device.EffectiveSegmentCount));
-                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords);
+                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene);
             }
         }
     }
