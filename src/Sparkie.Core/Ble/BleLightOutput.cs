@@ -25,6 +25,7 @@ public sealed class BleLightOutput : LightOutputBase
     private static readonly TimeSpan RazerRefresh = TimeSpan.FromSeconds(1);
     private const double MaxEchoDrainMs = 1200.0;
     private const double MinAdaptivePpsFactor = 0.35;
+    private const double AdaptivePpsBackoffMultiplier = 0.85;
     private const double SiblingConnectingMaxPps = 4.0;
 
     /// <summary>Longest wait for new colours before checking for refreshes and keep-alives.</summary>
@@ -150,7 +151,7 @@ public sealed class BleLightOutput : LightOutputBase
             var mode = Device.BleMode;
             var nextSlot = Now();
 
-            var echoGate = new object();
+            var echoGate = new Lock();
             var pendingKeepAlives = new Queue<TimeSpan>(4);
             var hasKeepAliveEcho = false;
             var awaitingKeepAliveEcho = false;
@@ -223,7 +224,7 @@ public sealed class BleLightOutput : LightOutputBase
                             drainUntil = candidate;
                         }
 
-                        adaptivePpsFactor = Math.Max(MinAdaptivePpsFactor, adaptivePpsFactor * 0.85);
+                        adaptivePpsFactor = Math.Max(MinAdaptivePpsFactor, adaptivePpsFactor * AdaptivePpsBackoffMultiplier);
                         drainTriggered = true;
                         drainLoggedRtt = rtt;
                     }
@@ -423,6 +424,8 @@ public sealed class BleLightOutput : LightOutputBase
                         var resetTakeAfterDrain = false;
                         Task? fenceSignalTask = null;
                         var fenceUntil = TimeSpan.Zero;
+                        TimeSpan? fenceTimedOutAfter = null;
+                        double? fenceTimedOutFactor = null;
                         lock (echoGate)
                         {
                             activeDrainUntil = drainUntil;
@@ -439,6 +442,9 @@ public sealed class BleLightOutput : LightOutputBase
                                 {
                                     awaitingKeepAliveEcho = false;
                                     pendingKeepAlives.Clear();
+                                    adaptivePpsFactor = Math.Max(MinAdaptivePpsFactor, adaptivePpsFactor * AdaptivePpsBackoffMultiplier);
+                                    fenceTimedOutAfter = awaitingFor;
+                                    fenceTimedOutFactor = adaptivePpsFactor;
                                 }
                                 else if (awaitingFor >= EchoFenceDelay)
                                 {
@@ -446,6 +452,13 @@ public sealed class BleLightOutput : LightOutputBase
                                     fenceUntil = keepAliveSentAt + EchoFenceMaxWait;
                                 }
                             }
+                        }
+
+                        if (fenceTimedOutAfter is { } timedOutAfter && fenceTimedOutFactor is { } updatedFactor)
+                        {
+                            Log.Debug(
+                                Source,
+                                $"Keep-alive echo fence timed out after {timedOutAfter.TotalMilliseconds:0} ms; backing off adaptive PPS factor to {updatedFactor:0.00}.");
                         }
 
                         if (resetTakeAfterDrain)
@@ -785,7 +798,7 @@ public sealed class BleLightOutput : LightOutputBase
             var completed = await Task.WhenAny(timer, signal).ConfigureAwait(false);
             if (completed == signal)
             {
-                delayCts.Cancel();
+                await delayCts.CancelAsync().ConfigureAwait(false);
                 break;
             }
 
@@ -862,6 +875,7 @@ public sealed class BleLightOutput : LightOutputBase
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                link.InvalidateCachedServices();
                 throw new TimeoutException(
                     $"Connecting took longer than {ConnectTimeout.TotalSeconds:0} s. The light may be out of range or connected to a phone.");
             }
@@ -892,12 +906,37 @@ public sealed class BleLightOutput : LightOutputBase
 
     private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct)
     {
-        var encrypt = Device.BleEncryption switch
+        bool encrypt;
+        switch (Device.BleEncryption)
         {
-            BleEncryptionMode.On => true,
-            BleEncryptionMode.Off => false,
-            _ => GoveeBleCrypto.RequiresEncryption(await link.ReadVersionAsync(ct).ConfigureAwait(false) ?? []),
-        };
+            case BleEncryptionMode.On:
+                encrypt = true;
+                break;
+            case BleEncryptionMode.Off:
+                encrypt = false;
+                break;
+            default:
+                if (lost.IsCompleted)
+                {
+                    throw new IOException("Bluetooth connection lost while reading protocol version");
+                }
+
+                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var versionRead = link.ReadVersionAsync(readCts.Token);
+                    if (await Task.WhenAny(versionRead, lost).ConfigureAwait(false) == lost)
+                    {
+                        readCts.Cancel();
+                        _ = versionRead.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        throw new IOException("Bluetooth connection lost while reading protocol version");
+                    }
+
+                    var version = await versionRead.ConfigureAwait(false);
+                    encrypt = GoveeBleCrypto.RequiresEncryption(version ?? []);
+                }
+
+                break;
+        }
 
         if (!encrypt)
         {

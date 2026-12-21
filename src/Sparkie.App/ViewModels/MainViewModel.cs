@@ -1,5 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Avalonia.Threading;
@@ -13,6 +16,7 @@ using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
+using Sparkie.Core.Updates;
 
 namespace Sparkie.App.ViewModels;
 
@@ -24,6 +28,14 @@ public enum AppPage
     Layout,
     Settings,
     Log,
+}
+
+public enum BannerSeverity
+{
+    Info,
+    Success,
+    Warning,
+    Error,
 }
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
@@ -43,14 +55,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     /// <summary>Minimum interval between UI exception banner updates so repeated errors don't flood the banner.</summary>
     internal static readonly TimeSpan UiExceptionCooldown = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan GateDrainTimeout = TimeSpan.FromMilliseconds(500);
 
     private enum NoticeKind
     {
         None,
         ConfigSave,
         UiException,
+        UpdateInProgress,
+        UpdateOutcomeFailed,
         LanListen,
         ConfigLoad,
+        UpdateOutcomeRetryable,
+        UpdateAvailable,
+        UpdateOutcomeInstalled,
         General,
     }
 
@@ -60,19 +78,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly DispatcherTimer _testUpdateTimer;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly SemaphoreSlim _testGate = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
     private readonly Action<string?> _configSaveResult;
-    private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders)> _zones = [];
+    private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
+    private readonly Dictionary<string, DeviceSnapshot> _snapshotDevices = [];
     private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
     private long _lastUiExceptionTimestamp = long.MinValue;
     private bool _stopPending;
-    private bool _disposed;
+    private int _disposeStarted;
+    private volatile bool _disposed;
     private string? _notice;
     private NoticeKind _activeNoticeKind;
+    private BannerSeverity _bannerSeverity = BannerSeverity.Info;
+    private int _queuedBannerCount;
     private string? _configLoadWarning;
     private bool _configLoadDismissed;
     private string? _configSaveWarning;
@@ -81,6 +104,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool _lanWarningDismissed;
     private string? _uiExceptionWarning;
     private bool _uiExceptionDismissed;
+    private UpdateOutcome? _updateOutcome;
+    private bool _updateOutcomeDismissed;
     private string? _generalNotice;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private DeviceViewModel? _calibrationDevice;
@@ -104,10 +129,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         TrayHeadline = TrayOffHeadline;
         ShowZones = true;
         ScreenStripColors = [];
-        foreach (var device in host.Config.Devices)
+        if (host.Config.Devices.Count > 1)
         {
+            var ordered = host.Config.Devices
+                .Select((device, index) => (device, index))
+                .OrderBy(x => x.device.SortOrder)
+                .ThenBy(x => x.index)
+                .Select(x => x.device)
+                .ToList();
+            host.Config.Devices.Clear();
+            host.Config.Devices.AddRange(ordered);
+        }
+
+        for (var i = 0; i < host.Config.Devices.Count; i++)
+        {
+            var device = host.Config.Devices[i];
+            device.SortOrder = i;
             Devices.Add(new DeviceViewModel(device, OnDeviceChanged));
         }
+
+        SyncRoomGroups();
 
         _applyTimer = new DispatcherTimer { Interval = ApplyDelay };
         _applyTimer.Tick += OnApplyTick;
@@ -127,18 +168,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         LightsPage = new DevicesPageViewModel(this);
         LayoutPage = new LayoutPageViewModel(this);
         SettingsPage = new SettingsPageViewModel(this);
-        LogPage = new LogPageViewModel(host.Log, Path.GetDirectoryName(host.LogPath ?? host.ConfigPath));
+        LogPage = new LogPageViewModel(
+            host.Log,
+            Path.GetDirectoryName(host.LogPath ?? host.ConfigPath),
+            CreateLogDiagnostics);
 
         SettingsPage.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
             {
                 OnPropertyChanged(nameof(ActiveBrightnessPercent));
             }
         };
         AmbientPage.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
             {
                 OnPropertyChanged(nameof(ActiveBrightnessPercent));
             }
@@ -195,6 +239,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public ObservableCollection<DeviceViewModel> Devices { get; } = [];
 
+    /// <summary>Flat list of devices populated only when no device has a room tag (avoids duplicate hidden visual trees).</summary>
+    public ObservableCollection<DeviceViewModel> FlatDevices { get; } = [];
+
+    /// <summary>Room-grouped devices populated when at least one device has a room tag.</summary>
+    public ObservableCollection<DeviceRoomGroupViewModel> RoomGroups { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFlatDevices))]
+    public partial bool HasRoomGroups { get; private set; }
+
+    public bool ShowFlatDevices => Devices.Count > 0 && !HasRoomGroups;
+
     public PreviewState Preview { get; }
 
     public SyncPageViewModel SyncPage { get; }
@@ -217,6 +273,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         if (oldValue == AppPage.Layout && newValue != AppPage.Layout)
         {
+            LayoutPage.ClearIdleSnapshot();
             _ = LayoutPage.CancelSegmentCalibrationAsync();
         }
 
@@ -291,17 +348,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : IsScreenSyncActive ? "Syncing with your screen"
         : "Ambient lighting active";
 
-    /// <summary>The Live sync power button's label: reflects screen sync state only ("Sync on" / "Sync off").</summary>
-    public string PowerButtonText => IsScreenSyncActive ? "Sync on" : "Sync off";
+    /// <summary>The Live sync power button's label: "Sync on" when screen sync is active, "Switch to sync" during ambient lighting, or "Sync off" when idle.</summary>
+    public string PowerButtonText => IsScreenSyncActive ? "Sync on"
+        : IsAmbientActive ? "Switch to sync"
+        : "Sync off";
 
-    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Ambient on", or "Sync off").</summary>
-    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
-        : IsScreenSyncActive ? "Sync on"
-        : "Ambient on";
-
-    public string TrayPowerButtonToolTip => IsAmbientActive
-        ? "Turn ambient lighting off and return your lights to normal."
-        : "Turn screen sync on or off. When it is off your lights go back to normal.";
+    /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting screen sync toggle vs. switching from ambient.</summary>
+    public string PowerButtonToolTip => IsAmbientActive
+        ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
+        : "Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync or ambient lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -321,6 +376,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ? "Your lights are playing an ambient scene. Switch to live sync to follow your screen."
         : "Your lights are showing a solid colour. Switch to live sync to follow your screen.";
 
+    /// <summary>The active lighting mode (Live sync, Solid colour, or Scenes).</summary>
+    public LightingMode LightingMode => Host.Config.Lighting.Mode;
+
+    /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
+    [ObservableProperty]
+    public partial string SyncHeadline { get; private set; }
+
     /// <summary>Software brightness for the active mode: ambient brightness during ambient lighting, screen sync brightness otherwise.</summary>
     public double ActiveBrightnessPercent
     {
@@ -337,17 +399,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
         }
     }
-
-    public string ActiveBrightnessToolTip => IsAmbientActive
-        ? "How bright the ambient lighting is"
-        : "How bright the synced colours are";
-
-    /// <summary>The active lighting mode (Live sync, Solid colour, or Scenes).</summary>
-    public LightingMode LightingMode => Host.Config.Lighting.Mode;
-
-    /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
-    [ObservableProperty]
-    public partial string SyncHeadline { get; private set; }
 
     /// <summary>The tray flyout's status line: "On · 3 lights following your screen" or the off wording.</summary>
     [ObservableProperty]
@@ -366,23 +417,61 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool HasNotice => !string.IsNullOrEmpty(Notice);
 
-    /// <summary>True when the active warning supports a direct Retry action (config save failure or contested UDP 4002).</summary>
+    /// <summary>True when any global banner (update or runtime notice) is active at the top of the window.</summary>
+    public bool HasBanner => _activeNoticeKind != NoticeKind.None;
+
+    /// <summary>True when the active top banner is the update availability/progress banner.</summary>
+    public bool IsUpdateBannerActive => _activeNoticeKind is NoticeKind.UpdateInProgress or NoticeKind.UpdateAvailable;
+
+    /// <summary>True when the active top banner is a runtime notice or update outcome banner.</summary>
+    public bool IsNoticeBannerActive => HasBanner && !IsUpdateBannerActive;
+
+    /// <summary>Semantic severity of the active global banner.</summary>
+    public BannerSeverity BannerSeverity => _bannerSeverity;
+
+    public bool IsBannerInfo => _bannerSeverity == BannerSeverity.Info;
+
+    public bool IsBannerSuccess => _bannerSeverity == BannerSeverity.Success;
+
+    public bool IsBannerWarning => _bannerSeverity == BannerSeverity.Warning;
+
+    public bool IsBannerError => _bannerSeverity == BannerSeverity.Error;
+
+    /// <summary>Number of additional undismissed banners waiting behind the active banner.</summary>
+    public int QueuedBannerCount => _queuedBannerCount;
+
+    public bool HasQueuedBanners => _queuedBannerCount > 0;
+
+    public string QueuedBannersText => _queuedBannerCount > 0 ? $"+{_queuedBannerCount} more" : string.Empty;
+
+    /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or retryable update failure).</summary>
     public bool CanRetryNotice => _activeNoticeKind switch
     {
         NoticeKind.ConfigSave => true,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
+        NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
         _ => false,
     };
 
     /// <summary>Label for the banner's retry button.</summary>
-    public string NoticeRetryText => _activeNoticeKind == NoticeKind.LanListen ? "Retry now" : "Retry";
+    public string NoticeRetryText => _activeNoticeKind switch
+    {
+        NoticeKind.LanListen => "Retry now",
+        NoticeKind.UpdateOutcomeRetryable => "Retry update",
+        _ => "Retry",
+    };
 
     /// <summary>True while a banner retry action is running in the background.</summary>
     [ObservableProperty]
     public partial bool IsRetryingNotice { get; private set; }
 
-    /// <summary>True when the active notice is an operational warning that has details in the Log page.</summary>
-    public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave or NoticeKind.UiException or NoticeKind.LanListen or NoticeKind.ConfigLoad;
+    /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
+    public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave
+        or NoticeKind.UiException
+        or NoticeKind.UpdateOutcomeFailed
+        or NoticeKind.LanListen
+        or NoticeKind.ConfigLoad
+        or NoticeKind.UpdateOutcomeRetryable;
 
     /// <summary>Clock source for UI exception rate limiting (overridable in tests).</summary>
     internal Func<DateTimeOffset> UtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
@@ -478,6 +567,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
             // minimising it) is an exit path too, so nothing keeps walking out of sight.
+            LayoutPage.ClearIdleSnapshot();
             _ = LayoutPage.StopWalkAsync();
             _ = LayoutPage.StopSelectionLightAsync();
             _ = LightsPage.CloseSegmentFinderAsync();
@@ -486,6 +576,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         else
         {
             LayoutPage.RequestSelectionLight();
+            LayoutPage.RequestIdleSnapshot();
         }
     }
 
@@ -515,6 +606,41 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public IReadOnlyList<Rgb>? GetVisualColors(string? deviceId) =>
         deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
 
+    /// <summary>Updates the active lighting mode, applies it to the running engine if active, and refreshes all views.</summary>
+    public Task SetLightingModeAsync(LightingMode mode, bool startIfStopped = false)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        var modeChanged = Host.Config.Lighting.Mode != mode;
+        if (!modeChanged && !startIfStopped)
+        {
+            return Task.CompletedTask;
+        }
+
+        Host.Config.Lighting.Mode = mode;
+        ConfigChanged();
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+            RefreshLightingStatus();
+            if (modeChanged)
+            {
+                SyncStateChanged?.Invoke();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        RefreshLightingStatus();
+        return startIfStopped ? StartSyncAsync() : Task.CompletedTask;
+    }
+
+    public Task ActivateLightingModeAsync(LightingMode mode) =>
+        SetLightingModeAsync(mode, startIfStopped: true);
+
     [RelayCommand]
     private Task ToggleSyncAsync()
     {
@@ -523,16 +649,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
-        ConfigChanged();
-        if (IsSyncing)
-        {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
-            RefreshLightingStatus();
-            return Task.CompletedTask;
-        }
-
-        return StartSyncAsync();
+        return ActivateLightingModeAsync(LightingMode.ScreenSync);
     }
 
     /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
@@ -548,17 +665,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        Host.Config.Lighting.Mode = LightingMode.ScreenSync;
-        ConfigChanged();
-        if (IsSyncing)
-        {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
-            RefreshLightingStatus();
-            SyncStateChanged?.Invoke();
-            return Task.CompletedTask;
-        }
-
-        return StartSyncAsync();
+        return SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
     }
 
     [RelayCommand]
@@ -571,6 +678,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 break;
             case NoticeKind.UiException:
                 _uiExceptionDismissed = true;
+                break;
+            case NoticeKind.UpdateInProgress:
+            case NoticeKind.UpdateAvailable:
+                DismissUpdateBanner();
+                return;
+            case NoticeKind.UpdateOutcomeFailed:
+            case NoticeKind.UpdateOutcomeRetryable:
+            case NoticeKind.UpdateOutcomeInstalled:
+                _updateOutcomeDismissed = true;
                 break;
             case NoticeKind.LanListen:
                 _lanWarningDismissed = true;
@@ -626,10 +742,30 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 IsRetryingNotice = false;
             }
         }
+        else if (kind == NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
+        {
+            IsRetryingNotice = true;
+            try
+            {
+                await RetryUpdateOutcomeAsync();
+            }
+            finally
+            {
+                IsRetryingNotice = false;
+            }
+        }
     }
 
     [RelayCommand]
     private void Navigate(AppPage page) => CurrentPage = page;
+
+    /// <summary>Opens Settings with Advanced colour tuning expanded.</summary>
+    [RelayCommand]
+    private void OpenAdvancedColourSettings()
+    {
+        SettingsPage.ShowAdvancedColour = true;
+        CurrentPage = AppPage.Settings;
+    }
 
     /// <summary>Opens a light's settings on the Lights page.</summary>
     [RelayCommand]
@@ -651,7 +787,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await _syncGate.WaitAsync();
+        if (!await TryEnterGateAsync(_syncGate))
+        {
+            return;
+        }
+
         try
         {
             if (IsSyncing || _disposed)
@@ -701,7 +841,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _syncGate.Release();
+            ReleaseGate(_syncGate);
         }
 
         SyncStateChanged?.Invoke();
@@ -716,7 +856,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await _syncGate.WaitAsync();
+        if (!await TryEnterGateAsync(_syncGate))
+        {
+            return;
+        }
+
         try
         {
             if (!IsSyncing && !Host.Engine.IsRunning)
@@ -756,7 +900,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _syncGate.Release();
+            ReleaseGate(_syncGate);
         }
 
         SyncStateChanged?.Invoke();
@@ -765,10 +909,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
     public async Task RunTestAsync(DeviceViewModel device, TestPattern pattern)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         await LayoutPage.CancelSegmentCalibrationAsync();
         await LightsPage.CloseCalibrationAsync();
         await LightsPage.CloseSegmentFinderAsync();
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopCalibrationCoreAsync();
@@ -841,20 +994,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
     public async Task StopTestAsync()
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopTestCoreAsync();
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -864,7 +1021,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// </summary>
     public async Task<bool> StopTestIfAsync(DeviceViewModel device, TestPattern pattern)
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return false;
+        }
+
         try
         {
             if (_disposed || TestingDevice != device || ActiveTestPattern != pattern)
@@ -877,7 +1038,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -915,7 +1076,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await _testGate.WaitAsync(CancellationToken.None);
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             if (ct.IsCancellationRequested || !IsStaticFrameOwned(device))
@@ -956,7 +1121,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -999,7 +1164,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Stops the test output if it is still driving <paramref name="device"/>.</summary>
     public async Task StopTestIfDeviceAsync(DeviceViewModel device)
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             if (!_disposed && TestingDevice == device)
@@ -1009,26 +1178,57 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
+
+    /// <summary>True while Guided Calibration is active for <paramref name="device"/>.</summary>
+    public bool IsCalibrationOwned(DeviceViewModel device) => LightsPage.Calibration?.Device == device;
 
     /// <summary>
     /// Drives a single light with a calibrated solid reference colour during Guided Calibration.
     /// Applies global <see cref="ColorSettings"/> and the light's <see cref="DeviceConfig.ColorAdjust"/> live.
     /// </summary>
-    public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor)
+    public async Task RunCalibrationColorAsync(DeviceViewModel device, Rgb referenceColor, CancellationToken ct = default)
     {
+        if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+        {
+            return;
+        }
+
         await LayoutPage.CancelSegmentCalibrationAsync();
+        if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+        {
+            return;
+        }
+
         if (IsSyncing)
         {
             await StopSyncAsync();
         }
 
-        await _testGate.WaitAsync();
+        if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+        {
+            return;
+        }
+
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
         try
         {
+            if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+            {
+                return;
+            }
+
             await StopTestCoreAsync();
+            if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+            {
+                return;
+            }
+
             _calibrationDevice = device;
             _calibrationReferenceColor = referenceColor;
 
@@ -1045,6 +1245,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 if (_calibrationOutput is null || _calibrationKey != key)
                 {
                     await DisposeCalibrationOutputAsync();
+                    if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
+                    {
+                        _calibrationDevice = null;
+                        _calibrationReferenceColor = null;
+                        return;
+                    }
+
                     var output = Host.Factory.Create(device.Model.Clone());
                     output.Start();
                     _calibrationOutput = output;
@@ -1067,20 +1274,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
     public async Task StopCalibrationAsync()
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             await StopCalibrationCoreAsync();
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
@@ -1151,16 +1362,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var colorSettings = Host.Config.Color;
-        if (LightsPage.Calibration?.StepIndex is 0 or 1 && colorSettings.RelativeBrightness > 0f)
+        var deviceAdjust = device.Model.ColorAdjust;
+        if (LightsPage.Calibration?.StepIndex is 0 or 1)
         {
-            colorSettings = colorSettings.Clone();
-            colorSettings.RelativeBrightness = 0f;
+            if (colorSettings.RelativeBrightness > 0f)
+            {
+                colorSettings = colorSettings.Clone();
+                colorSettings.RelativeBrightness = 0f;
+            }
+
+            deviceAdjust = deviceAdjust with { RelativeBrightness = 0f };
         }
 
         ReadOnlySpan<Rgb> input = [referenceColor];
         Span<Rgb> processed = stackalloc Rgb[1];
         _calibrationProcessor.Reset();
-        _calibrationProcessor.Process(input, processed, colorSettings, device.Model.ColorAdjust, 0);
+        _calibrationProcessor.Process(input, processed, colorSettings, deviceAdjust, 0);
 
         var buffer = new Rgb[device.Model.EffectiveSegmentCount];
         Array.Fill(buffer, processed[0]);
@@ -1169,9 +1386,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public DeviceViewModel AddDevice(DeviceConfig device)
     {
+        device.SortOrder = Devices.Count;
         Host.Config.Devices.Add(device);
         var vm = new DeviceViewModel(device, OnDeviceChanged);
         Devices.Add(vm);
+        SyncRoomGroups();
+        LightsPage?.RefreshProjection();
+        ConfigChanged();
+        return vm;
+    }
+
+    public DeviceViewModel RestoreDevice(DeviceConfig device, int index)
+    {
+        var configIndex = Math.Clamp(index, 0, Host.Config.Devices.Count);
+        Host.Config.Devices.Insert(configIndex, device);
+        var vm = new DeviceViewModel(device, OnDeviceChanged);
+        var listIndex = Math.Clamp(index, 0, Devices.Count);
+        Devices.Insert(listIndex, vm);
         ConfigChanged();
         return vm;
     }
@@ -1207,7 +1438,211 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _visualColors.Remove(device.Id);
         Host.Config.Devices.Remove(device.Model);
         Devices.Remove(device);
+        NormalizeDeviceSortOrders();
+        SyncRoomGroups();
+        LightsPage?.RefreshProjection();
         ConfigChanged();
+    }
+
+    /// <summary>Moves a light to <paramref name="targetIndex"/> in <see cref="Devices"/>, updates SortOrder, and triggers one save/sync update.</summary>
+    public bool MoveDevice(DeviceViewModel device, int targetIndex)
+    {
+        var currentIndex = Devices.IndexOf(device);
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= Devices.Count || currentIndex == targetIndex)
+        {
+            return false;
+        }
+
+        Host.Config.Devices.RemoveAt(currentIndex);
+        Host.Config.Devices.Insert(targetIndex, device.Model);
+        Devices.Move(currentIndex, targetIndex);
+        NormalizeDeviceSortOrders();
+        SyncRoomGroups();
+        LightsPage?.RefreshProjection();
+        ConfigChanged();
+        return true;
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.Enabled"/> for every light in the given room in one batch.</summary>
+    public void SetRoomEnabled(string roomKey, bool enabled)
+    {
+        var normalizedKey = (roomKey ?? string.Empty).Trim();
+        var changedDevices = new List<DeviceViewModel>();
+        foreach (var device in Devices)
+        {
+            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
+                device.SetEnabledSilent(enabled))
+            {
+                changedDevices.Add(device);
+            }
+        }
+
+        if (changedDevices.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var device in changedDevices)
+        {
+            _zones.Remove(device.Id);
+            LayoutPage.OnDeviceModelChanged(device);
+            LightsPage.OnDeviceModelChanged(device);
+        }
+
+        RefreshRoomGroupStates();
+        LightsPage.RefreshRoomGroupStates();
+        if (IsSyncing)
+        {
+            UpdateSyncSummary();
+        }
+
+        ConfigChanged();
+    }
+
+    internal static string NormalizeRoomKey(string? room) => (room ?? string.Empty).Trim();
+
+    internal static List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> BuildRoomGroups(IEnumerable<DeviceViewModel> devices)
+    {
+        var byKey = new Dictionary<string, (string Name, List<DeviceViewModel> Devices)>(StringComparer.OrdinalIgnoreCase);
+        var ungrouped = new List<DeviceViewModel>();
+        foreach (var device in devices)
+        {
+            var trimmed = NormalizeRoomKey(device.Room);
+            if (trimmed.Length == 0)
+            {
+                ungrouped.Add(device);
+                continue;
+            }
+
+            if (!byKey.TryGetValue(trimmed, out var entry))
+            {
+                entry = (trimmed, []);
+                byKey[trimmed] = entry;
+            }
+
+            entry.Devices.Add(device);
+        }
+
+        var result = byKey.Values
+            .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (Key: g.Name, g.Name, IsUngrouped: false, g.Devices))
+            .ToList();
+
+        if (ungrouped.Count > 0)
+        {
+            result.Add((string.Empty, DeviceRoomGroupViewModel.UngroupedName, true, ungrouped));
+        }
+
+        return result;
+    }
+
+    private void NormalizeDeviceSortOrders()
+    {
+        for (var i = 0; i < Devices.Count; i++)
+        {
+            Devices[i].SetSortOrderSilent(i);
+        }
+    }
+
+    private void SyncRoomGroups()
+    {
+        var hasAnyRoom = Devices.Any(d => d.HasRoom);
+        if (!hasAnyRoom)
+        {
+            if (RoomGroups.Count > 0)
+            {
+                RoomGroups.Clear();
+            }
+
+            SyncCollectionInPlace(FlatDevices, Devices);
+            HasRoomGroups = false;
+            OnPropertyChanged(nameof(ShowFlatDevices));
+            return;
+        }
+
+        if (FlatDevices.Count > 0)
+        {
+            FlatDevices.Clear();
+        }
+
+        var desired = BuildRoomGroups(Devices);
+        if (MatchesCurrentRoomGroups(desired))
+        {
+            RefreshRoomGroupStates();
+        }
+        else
+        {
+            RoomGroups.Clear();
+            foreach (var (key, name, isUngrouped, members) in desired)
+            {
+                RoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => SetRoomEnabled(group.Key, enabled)));
+            }
+        }
+
+        HasRoomGroups = true;
+        OnPropertyChanged(nameof(ShowFlatDevices));
+    }
+
+    private bool MatchesCurrentRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
+    {
+        if (RoomGroups.Count != desired.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var current = RoomGroups[i];
+            var target = desired[i];
+            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
+                current.IsUngrouped != target.IsUngrouped ||
+                current.Devices.Count != target.Devices.Count)
+            {
+                return false;
+            }
+
+            for (var j = 0; j < target.Devices.Count; j++)
+            {
+                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void RefreshRoomGroupStates()
+    {
+        foreach (var group in RoomGroups)
+        {
+            group.RefreshState();
+        }
+    }
+
+    internal static void SyncCollectionInPlace<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
+    {
+        for (var i = target.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(target[i]))
+            {
+                target.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var current = target.IndexOf(desired[i]);
+            if (current < 0)
+            {
+                target.Insert(i, desired[i]);
+            }
+            else if (current != i)
+            {
+                target.Move(current, i);
+            }
+        }
     }
 
     /// <summary>True while a debounced auto-save is queued on the 1-second timer.</summary>
@@ -1254,15 +1689,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public void Dispose()
     {
-        if (DisposeCore() is { } calOutput)
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+        {
+            return;
+        }
+
+        var calOutput = DisposeCore();
+        _disposeCts.Cancel();
+        if (calOutput is not null)
         {
             _ = ObserveCalibrationDisposeAsync(calOutput.DisposeAsync().AsTask());
         }
+
+        _syncGate.Dispose();
+        _testGate.Dispose();
+        _disposeCts.Dispose();
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (DisposeCore() is { } calOutput)
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+        {
+            return;
+        }
+
+        var calOutput = DisposeCore();
+        await _disposeCts.CancelAsync().ConfigureAwait(false);
+        if (calOutput is not null)
         {
             try
             {
@@ -1273,15 +1726,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 Host.Log.Warn(Source, "Error stopping calibration output", ex);
             }
         }
+
+        await Task.WhenAll(
+            DrainAndDisposeGateAsync(_syncGate),
+            DrainAndDisposeGateAsync(_testGate)).ConfigureAwait(false);
+        _disposeCts.Dispose();
     }
 
     private ILightOutput? DisposeCore()
     {
-        if (_disposed)
-        {
-            return null;
-        }
-
         _disposed = true;
         DisposeUpdates();
         _applyTimer.Stop();
@@ -1307,6 +1760,63 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return calOutput;
     }
 
+    private async Task<bool> TryEnterGateAsync(SemaphoreSlim gate)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        try
+        {
+            await gate.WaitAsync(_disposeCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException) when (_disposed)
+        {
+            return false;
+        }
+
+        if (_disposed)
+        {
+            ReleaseGate(gate);
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void ReleaseGate(SemaphoreSlim gate)
+    {
+        try
+        {
+            gate.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+            // MainViewModel was disposed while an operation was still winding down.
+        }
+    }
+
+    private static async Task DrainAndDisposeGateAsync(SemaphoreSlim gate)
+    {
+        try
+        {
+            _ = await gate.WaitAsync(GateDrainTimeout).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        finally
+        {
+            gate.Dispose();
+        }
+    }
+
     private async Task ObserveCalibrationDisposeAsync(Task disposeTask)
     {
         try
@@ -1319,10 +1829,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
+    internal ILightOutput? CalibrationOutputForTesting => _calibrationOutput;
+
     internal void SetCalibrationOutputForTesting(ILightOutput? output) => _calibrationOutput = output;
 
     /// <summary>Colours to draw for a light's zones, matched to segments (single-colour lights repeat one colour).</summary>
-    internal static IReadOnlyList<Rgb>? ColorsForZones(IReadOnlyList<Rgb>? colors, int zoneCount)
+    internal static IReadOnlyList<Rgb>? ColorsForZones(IReadOnlyList<Rgb>? colors, int zoneCount, IReadOnlyList<Rgb>? existing = null)
     {
         if (colors is null || colors.Count == 0)
         {
@@ -1331,10 +1843,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (colors.Count == 1 && zoneCount > 1)
         {
-            return Enumerable.Repeat(colors[0], zoneCount).ToArray();
+            var single = colors[0];
+            if (existing is not null && existing.Count == zoneCount && AllEqual(existing, single))
+            {
+                return existing;
+            }
+
+            var repeated = new Rgb[zoneCount];
+            repeated.AsSpan().Fill(single);
+            return repeated;
         }
 
         return colors;
+    }
+
+    private static bool AllEqual(IReadOnlyList<Rgb> colors, Rgb expected)
+    {
+        for (var i = 0; i < colors.Count; i++)
+        {
+            if (colors[i] != expected)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string Describe(TestPattern pattern) => pattern switch
@@ -1422,6 +1955,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                       string.Equals(model.Sku.Trim(), info.Sku.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
                 model.LanDeviceId = info.DeviceId;
+                LightsPage.OnDeviceModelChanged(device);
                 ConfigChanged();
             }
         }
@@ -1505,44 +2039,151 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RefreshNotice();
     }
 
-    private static string FormatUiExceptionMessage(Exception exception)
+    internal static string FormatUiExceptionMessage(Exception exception)
     {
-        var detail = exception.Message?.Trim();
-        if (string.IsNullOrEmpty(detail))
+        ArgumentNullException.ThrowIfNull(exception);
+        var unwrapped = UnwrapException(exception);
+        return unwrapped switch
         {
-            return "Something went wrong. Open the log for details.";
-        }
+            UnauthorizedAccessException => "Sparkie doesn't have permission to complete that action. Open the log for details.",
+            IOException => "Sparkie couldn't read or write a required file. Open the log for details.",
+            TimeoutException => "That operation timed out before it could finish. Open the log for details.",
+            HttpRequestException or SocketException => "Sparkie couldn't complete a network request. Open the log for details.",
+            OperationCanceledException => "That operation was cancelled before it finished. Open the log for details.",
+            FormatException or JsonException => "Sparkie received unexpected data and couldn't process it. Open the log for details.",
+            InvalidOperationException or NotSupportedException => "Sparkie couldn't complete that action right now. Open the log for details.",
+            _ => "Something unexpected happened, but Sparkie is still running. Open the log for details.",
+        };
+    }
 
-        var lineEnd = detail.IndexOfAny(['\r', '\n']);
-        if (lineEnd >= 0)
+    private static Exception UnwrapException(Exception exception)
+    {
+        while (true)
         {
-            detail = detail[..lineEnd].Trim();
-        }
+            if (exception is AggregateException aggregate)
+            {
+                var flattened = aggregate.Flatten();
+                if (flattened.InnerExceptions.Count > 0)
+                {
+                    exception = flattened.InnerExceptions[0];
+                    continue;
+                }
+            }
+            else if (exception is TargetInvocationException { InnerException: { } inner })
+            {
+                exception = inner;
+                continue;
+            }
 
-        if (detail.Length > 140)
-        {
-            detail = detail[..137] + "...";
+            return exception;
         }
-
-        return $"Something went wrong ({detail}). Open the log for details.";
     }
 
     private void RefreshNotice()
     {
-        (NoticeKind kind, string? text) =
-            (!_configSaveDismissed && !string.IsNullOrEmpty(_configSaveWarning)) ? (NoticeKind.ConfigSave, _configSaveWarning) :
-            (!_uiExceptionDismissed && !string.IsNullOrEmpty(_uiExceptionWarning)) ? (NoticeKind.UiException, _uiExceptionWarning) :
-            (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning)) ? (NoticeKind.LanListen, _lanWarning) :
-            (!_configLoadDismissed && !string.IsNullOrEmpty(_configLoadWarning)) ? (NoticeKind.ConfigLoad, _configLoadWarning) :
-            !string.IsNullOrEmpty(_generalNotice) ? (NoticeKind.General, _generalNotice) :
-            (NoticeKind.None, null);
+        var activeKind = NoticeKind.None;
+        var activeSeverity = BannerSeverity.Info;
+        string? activeText = null;
+        var activeCount = 0;
 
-        var kindChanged = _activeNoticeKind != kind;
-        _activeNoticeKind = kind;
-        var textChanged = SetProperty(ref _notice, text, nameof(Notice));
+        void Consider(NoticeKind candidateKind, BannerSeverity candidateSeverity, string? candidateText)
+        {
+            activeCount++;
+            if (activeKind == NoticeKind.None)
+            {
+                activeKind = candidateKind;
+                activeSeverity = candidateSeverity;
+                activeText = candidateText;
+            }
+        }
+
+        if (!_configSaveDismissed && !string.IsNullOrEmpty(_configSaveWarning))
+        {
+            Consider(NoticeKind.ConfigSave, BannerSeverity.Error, _configSaveWarning);
+        }
+
+        if (!_uiExceptionDismissed && !string.IsNullOrEmpty(_uiExceptionWarning))
+        {
+            Consider(NoticeKind.UiException, BannerSeverity.Error, _uiExceptionWarning);
+        }
+
+        if (ShowUpdateBanner && IsWaitingToInstall)
+        {
+            Consider(NoticeKind.UpdateInProgress, BannerSeverity.Info, null);
+        }
+
+        if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Failed } failedOutcome)
+        {
+            Consider(NoticeKind.UpdateOutcomeFailed, BannerSeverity.Error, FormatUpdateOutcomeMessage(failedOutcome));
+        }
+
+        if (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning))
+        {
+            Consider(NoticeKind.LanListen, BannerSeverity.Warning, _lanWarning);
+        }
+
+        if (!_configLoadDismissed && !string.IsNullOrEmpty(_configLoadWarning))
+        {
+            Consider(NoticeKind.ConfigLoad, BannerSeverity.Warning, _configLoadWarning);
+        }
+
+        if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Cancelled or UpdateInstallStatus.NeedsPermission } retryableOutcome)
+        {
+            Consider(NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome));
+        }
+
+        if (ShowUpdateBanner && !IsWaitingToInstall)
+        {
+            var updateSeverity = HasUpdateError ? BannerSeverity.Error : BannerSeverity.Info;
+            Consider(NoticeKind.UpdateAvailable, updateSeverity, null);
+        }
+
+        if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Installed } installedOutcome)
+        {
+            Consider(NoticeKind.UpdateOutcomeInstalled, BannerSeverity.Success, FormatUpdateOutcomeMessage(installedOutcome));
+        }
+
+        if (!string.IsNullOrEmpty(_generalNotice))
+        {
+            Consider(NoticeKind.General, BannerSeverity.Info, _generalNotice);
+        }
+
+        var kindChanged = _activeNoticeKind != activeKind;
+        var severityChanged = _bannerSeverity != activeSeverity;
+        var queuedCount = Math.Max(0, activeCount - 1);
+        var queuedChanged = _queuedBannerCount != queuedCount;
+
+        _activeNoticeKind = activeKind;
+        _bannerSeverity = activeSeverity;
+        _queuedBannerCount = queuedCount;
+
+        var textChanged = SetProperty(ref _notice, activeText, nameof(Notice));
         if (textChanged)
         {
             OnPropertyChanged(nameof(HasNotice));
+        }
+
+        if (kindChanged)
+        {
+            OnPropertyChanged(nameof(HasBanner));
+            OnPropertyChanged(nameof(IsUpdateBannerActive));
+            OnPropertyChanged(nameof(IsNoticeBannerActive));
+        }
+
+        if (severityChanged)
+        {
+            OnPropertyChanged(nameof(BannerSeverity));
+            OnPropertyChanged(nameof(IsBannerInfo));
+            OnPropertyChanged(nameof(IsBannerSuccess));
+            OnPropertyChanged(nameof(IsBannerWarning));
+            OnPropertyChanged(nameof(IsBannerError));
+        }
+
+        if (queuedChanged)
+        {
+            OnPropertyChanged(nameof(QueuedBannerCount));
+            OnPropertyChanged(nameof(HasQueuedBanners));
+            OnPropertyChanged(nameof(QueuedBannersText));
         }
 
         if (kindChanged || textChanged)
@@ -1566,7 +2207,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private async Task RefreshActiveTestAsync(DeviceViewModel device)
     {
-        await _testGate.WaitAsync();
+        if (!await TryEnterGateAsync(_testGate))
+        {
+            return;
+        }
+
         try
         {
             if (_disposed || TestingDevice != device || IsSyncing)
@@ -1583,13 +2228,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            _testGate.Release();
+            ReleaseGate(_testGate);
         }
     }
 
     private void OnDeviceChanged(DeviceViewModel device)
     {
         _zones.Remove(device.Id);
+        SyncRoomGroups();
         ConfigChanged();
         LayoutPage.OnDeviceModelChanged(device);
         LightsPage.OnDeviceModelChanged(device);
@@ -1619,6 +2265,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
+    internal void DeliverSnapshotForTesting(EngineSnapshot snapshot) => OnSnapshot(snapshot);
+
     private void OnSnapshot(EngineSnapshot snapshot)
     {
         if (_disposed)
@@ -1626,10 +2274,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        // A snapshot replaced before the UI got to it was never shown: its preview buffer can be reused.
-        if (Interlocked.Exchange(ref _latest, snapshot) is { Frame: { } skipped })
+        // Preserve an unshown queued frame when a newer frame-less snapshot arrives before the UI drains;
+        // return the displaced frame only when a newer frame or capture error replaces it.
+        while (true)
         {
-            Host.Engine.ReturnPreviewFrame(skipped);
+            var previous = Volatile.Read(ref _latest);
+            var next = snapshot;
+            Core.Capture.ScreenFrame? displacedFrame = null;
+
+            if (previous?.Frame is { } pendingFrame)
+            {
+                if (snapshot.Frame is null && snapshot.CaptureError is null)
+                {
+                    next = snapshot with { Frame = pendingFrame };
+                }
+                else
+                {
+                    displacedFrame = pendingFrame;
+                }
+            }
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _latest, next, previous), previous))
+            {
+                if (displacedFrame is not null)
+                {
+                    Host.Engine.ReturnPreviewFrame(displacedFrame);
+                }
+
+                break;
+            }
         }
 
         if (Interlocked.Exchange(ref _snapshotPosted, 1) == 0)
@@ -1664,13 +2337,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        var byId = snapshot.Devices.ToDictionary(d => d.DeviceId);
+        _snapshotDevices.Clear();
+        var snapshotDevices = snapshot.Devices;
+        for (var i = 0; i < snapshotDevices.Count; i++)
+        {
+            var deviceSnapshot = snapshotDevices[i];
+            _snapshotDevices[deviceSnapshot.DeviceId] = deviceSnapshot;
+        }
+
+        var visualColorsChanged = false;
         var pushVisualColors = showPreview || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
         foreach (var device in Devices)
         {
-            if (byId.TryGetValue(device.Id, out var state))
+            if (_snapshotDevices.TryGetValue(device.Id, out var state))
             {
-                _visualColors[device.Id] = state.VisualColors;
+                if (!_visualColors.TryGetValue(device.Id, out var previousVisual) || !ReferenceEquals(previousVisual, state.VisualColors))
+                {
+                    _visualColors[device.Id] = state.VisualColors;
+                    visualColorsChanged = true;
+                }
+
                 if (statusDue)
                 {
                     device.ApplyRuntime(state, updateColors: showPreview);
@@ -1695,16 +2381,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 if (reason is not null && (device.StatusText != reason || device.State is not null || device.VisualColors.Count > 0))
                 {
                     device.ClearRuntime(reason);
-                    _visualColors.Remove(device.Id);
+                    if (_visualColors.Remove(device.Id))
+                    {
+                        visualColorsChanged = true;
+                    }
                 }
             }
         }
 
-        VisualColorsChanged?.Invoke();
+        if (visualColorsChanged)
+        {
+            VisualColorsChanged?.Invoke();
+        }
 
         if (trayVisible)
         {
-            UpdateScreenStrip(snapshot, byId);
+            UpdateScreenStrip(snapshot, _snapshotDevices);
         }
 
         if (statusDue)
@@ -1743,7 +2435,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
             Preview.Content = snapshot.Content;
             Preview.ScreenAverage = snapshot.ScreenAverage;
-            RebuildLayers(byId);
+            RebuildLayers(_snapshotDevices);
         }
         else
         {
@@ -1853,15 +2545,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(IsAmbientActive));
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
+        OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(SyncStateText));
-        OnPropertyChanged(nameof(TrayPowerButtonText));
-        OnPropertyChanged(nameof(TrayPowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
-        OnPropertyChanged(nameof(ActiveBrightnessToolTip));
     }
 
     private void UpdateSyncSummary()
@@ -1918,26 +2608,126 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {
-        var layers = new List<PreviewLayer>(Devices.Count);
-        foreach (var device in Devices)
+        var current = Preview.Layers;
+        var deviceCount = Devices.Count;
+        if (current.Count == deviceCount)
         {
-            if (!_zones.TryGetValue(device.Id, out var placed))
+            var unchanged = true;
+            for (var i = 0; i < deviceCount; i++)
             {
-                var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
-                placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups));
-                _zones[device.Id] = placed;
+                var device = Devices[i];
+                var placed = GetOrResolveZones(device);
+                var existing = current[i];
+                IReadOnlyList<Rgb>? incomingColors = runtime is not null && runtime.TryGetValue(device.Id, out var state)
+                    ? state.VisualColors
+                    : null;
+
+                if (existing.Id != device.Id ||
+                    existing.Name != device.Title ||
+                    existing.Enabled != device.Enabled ||
+                    !ReferenceEquals(existing.Zones, placed.Zones) ||
+                    !ReferenceEquals(existing.Leaders, placed.Leaders) ||
+                    existing.RoomTransform != RoomTransform.FromDevice(device.Model) ||
+                    !ReferenceEquals(existing.PhysicalLayout, placed.PhysicalLayout) ||
+                    !ColorsMatchForZones(existing.Colors, incomingColors, placed.Zones.Length))
+                {
+                    unchanged = false;
+                    break;
+                }
             }
 
+            if (unchanged)
+            {
+                return;
+            }
+        }
+
+        var layers = new List<PreviewLayer>(deviceCount);
+        for (var i = 0; i < deviceCount; i++)
+        {
+            var device = Devices[i];
+            var placed = GetOrResolveZones(device);
+            var existingColors = i < current.Count && current[i].Id == device.Id ? current[i].Colors : null;
             IReadOnlyList<Rgb>? colors = null;
             if (runtime is not null && runtime.TryGetValue(device.Id, out var state))
             {
-                colors = ColorsForZones(state.VisualColors, placed.Zones.Length);
+                colors = ColorsForZones(state.VisualColors, placed.Zones.Length, existingColors);
             }
 
-            layers.Add(new PreviewLayer(device.Id, device.Title, placed.Zones, colors, device.Enabled, placed.Leaders));
+            layers.Add(new PreviewLayer(
+                device.Id,
+                device.Title,
+                placed.Zones,
+                colors,
+                device.Enabled,
+                placed.Leaders,
+                RoomTransform.FromDevice(device.Model),
+                placed.PhysicalLayout));
         }
 
         Preview.Layers = layers;
+    }
+
+    private LogDiagnosticSnapshot CreateLogDiagnostics()
+    {
+        var version = typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        var os = System.Runtime.InteropServices.RuntimeInformation.OSDescription;
+        var providerName = Host.Platform.Capture.GetType().Name;
+        var captureDetail = IsSyncing && !string.IsNullOrWhiteSpace(_latest?.CaptureDescription)
+            ? $"{providerName} ({_latest.CaptureDescription})"
+            : $"{providerName} ({Host.Config.Capture.Backend})";
+        return new LogDiagnosticSnapshot(version, os, captureDetail, Devices.Count);
+    }
+
+    private (RectN?[] Zones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout) GetOrResolveZones(DeviceViewModel device)
+    {
+        if (!_zones.TryGetValue(device.Id, out var placed))
+        {
+            var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
+            var physicalLayout = DeviceGeometryBuilder.Build(device.Model);
+            placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups), physicalLayout);
+            _zones[device.Id] = placed;
+        }
+
+        return placed;
+    }
+
+    private static bool ColorsMatchForZones(IReadOnlyList<Rgb>? existing, IReadOnlyList<Rgb>? incoming, int zoneCount)
+    {
+        if (incoming is null || incoming.Count == 0)
+        {
+            return existing is null;
+        }
+
+        if (incoming.Count == 1 && zoneCount > 1)
+        {
+            return existing is not null && existing.Count == zoneCount && AllEqual(existing, incoming[0]);
+        }
+
+        return ColorsEqual(existing, incoming);
+    }
+
+    private static bool ColorsEqual(IReadOnlyList<Rgb>? a, IReadOnlyList<Rgb>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null || a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 

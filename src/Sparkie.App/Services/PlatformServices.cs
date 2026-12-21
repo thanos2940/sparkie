@@ -3,6 +3,7 @@ using Sparkie.Core.Capture;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Logging;
 #if WINDOWS
+using Sparkie.Core.Startup;
 using Sparkie.Platform.Windows;
 using Sparkie.Platform.Windows.Bluetooth;
 using Sparkie.Platform.Windows.Capture;
@@ -15,7 +16,11 @@ public interface IStartupRegistration
 {
     bool IsEnabled { get; }
 
+    string? StartupProblem { get; }
+
     void SetEnabled(bool enabled);
+
+    void Reconcile();
 }
 
 /// <summary>The OS-specific pieces: screen capture, Bluetooth, autostart and precise timers.</summary>
@@ -31,7 +36,7 @@ public sealed record PlatformServices(
         return new PlatformServices(
             new WindowsCaptureProvider(log),
             new WindowsBluetoothPlatform(log),
-            new WindowsStartupRegistration(),
+            new WindowsStartupRegistration(log),
             new WindowsPrecisionTiming(log));
 #else
         return new PlatformServices(new PortableCaptureProvider(), null, null);
@@ -39,14 +44,42 @@ public sealed record PlatformServices(
     }
 
 #if WINDOWS
-    private sealed class WindowsStartupRegistration : IStartupRegistration
+    private sealed class WindowsStartupRegistration(ILog log) : IStartupRegistration
     {
         public bool IsEnabled => WindowsStartup.IsEnabled();
+
+        public string? StartupProblem { get; private set; }
 
         public void SetEnabled(bool enabled)
         {
             var path = Environment.ProcessPath ?? throw new InvalidOperationException("Can't find Sparkie.exe.");
             WindowsStartup.SetEnabled(enabled, path);
+            StartupProblem = null;
+        }
+
+        public void Reconcile()
+        {
+            var path = Environment.ProcessPath;
+            var result = WindowsStartup.Reconcile(path);
+            StartupProblem = result.Problem;
+
+            switch (result.Status)
+            {
+                case StartupReconcileStatus.RepairedMissingPath:
+                    log.Info("Startup", $"Updated Windows startup entry from missing path {result.RegisteredPath} to {path}");
+                    break;
+                case StartupReconcileStatus.MigratedLegacyMinimized:
+                    log.Info("Startup", $"Updated Windows startup entry for {path} to remove legacy --minimized flag");
+                    break;
+                case StartupReconcileStatus.ConflictDifferentExecutable:
+                case StartupReconcileStatus.RepairFailed:
+                    if (result.Problem is not null)
+                    {
+                        log.Warn("Startup", result.Problem);
+                    }
+
+                    break;
+            }
         }
     }
 #endif

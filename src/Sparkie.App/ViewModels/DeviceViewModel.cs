@@ -5,6 +5,7 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Protocol;
 
 namespace Sparkie.App.ViewModels;
 
@@ -13,7 +14,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
 {
     private readonly Action<DeviceViewModel> _changed;
     private bool _wasRunning;
-    private long _runningSince;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
 
@@ -22,7 +22,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Model = model;
         _changed = changed;
         StatusText = "Not syncing";
-        RateText = string.Empty;
         Colors = [];
         VisualColors = [];
     }
@@ -49,10 +48,56 @@ public sealed partial class DeviceViewModel : ViewModelBase
         set => Set(Model.Sku, (value ?? string.Empty).Trim().ToUpperInvariant(), v => Model.Sku = v, [nameof(ModelDescription), nameof(Subtitle), nameof(CanApplyModelDefaults), nameof(ModelName), nameof(DetailsLine), nameof(ListMeta), nameof(DetailLine)]);
     }
 
+    public string Room
+    {
+        get => Model.Room;
+        set => Set(Model.Room, value ?? string.Empty, v => Model.Room = v, [nameof(HasRoom)]);
+    }
+
+    public bool HasRoom => !string.IsNullOrWhiteSpace(Model.Room);
+
+    public int SortOrder
+    {
+        get => Model.SortOrder;
+        set => Set(Model.SortOrder, value, v => Model.SortOrder = v);
+    }
+
+    /// <summary>UI selection state for grouped rows on the Lights page.</summary>
+    [ObservableProperty]
+    public partial bool IsSelected { get; internal set; }
+
+    /// <summary>Updates <see cref="Enabled"/> without invoking the per-device change callback (used for batch room toggles).</summary>
+    internal bool SetEnabledSilent(bool value)
+    {
+        if (Model.Enabled == value)
+        {
+            return false;
+        }
+
+        Model.Enabled = value;
+        OnPropertyChanged(nameof(Enabled));
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(HasProblem));
+        return true;
+    }
+
+    /// <summary>Updates <see cref="SortOrder"/> without invoking the per-device change callback (used for batch reordering).</summary>
+    internal bool SetSortOrderSilent(int value)
+    {
+        if (Model.SortOrder == value)
+        {
+            return false;
+        }
+
+        Model.SortOrder = value;
+        OnPropertyChanged(nameof(SortOrder));
+        return true;
+    }
+
     public Choice<TransportKind> Transport
     {
         get => Choices.Find(Choices.Transports, Model.Transport);
-        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
+        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
     }
 
     public string Address
@@ -73,13 +118,28 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public decimal? SegmentCount
     {
         get => Model.SegmentCount;
-        set => Set(Model.SegmentCount, (int)Math.Clamp(value ?? 1, 1, 255), v => Model.SegmentCount = v, [nameof(ChannelSummary), nameof(ListMeta)]);
+        set
+        {
+            var max = SupportsMultipleSegments ? Model.SegmentChannelLimit : GoveeRazer.MaxColors;
+            var next = (int)Math.Clamp(value ?? 1, 1, max);
+            Set(Model.SegmentCount, next, Model.SetSegmentCount, [nameof(ChannelSummary), nameof(ListMeta)]);
+        }
     }
+
+    /// <summary>True when the chosen transport and mode can colour more than one segment.</summary>
+    public bool SupportsMultipleSegments => Model.SegmentChannelLimit > 1;
+
+    /// <summary>
+    /// Upper bound for the Overview segment counter: the active protocol's limit when multi-segment, or
+    /// <see cref="GoveeRazer.MaxColors"/> while disabled in single-colour mode so switching temporarily to
+    /// single-colour does not coerce a saved multi-segment count down to 1.
+    /// </summary>
+    public decimal MaxSegmentCount => SupportsMultipleSegments ? Model.SegmentChannelLimit : GoveeRazer.MaxColors;
 
     public Choice<LanStreamMode> LanMode
     {
         get => Choices.Find(Choices.LanModes, Model.LanMode);
-        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
+        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
     }
 
     public bool RazerGradient
@@ -97,7 +157,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public Choice<BleStreamMode> BleMode
     {
         get => Choices.Find(Choices.BleModes, Model.BleMode);
-        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary), nameof(ListMeta), nameof(ModeLabel)]);
+        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(ListMeta), nameof(ModeLabel)]);
     }
 
     public Choice<BleEncryptionMode> BleEncryption
@@ -197,8 +257,25 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _changed(this);
     }
 
-    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
-    public IReadOnlyList<Choice<TransportKind>> TransportChoices => Choices.Transports;
+    public void RestoreColorCalibration(
+        double brightness,
+        float relativeBrightness,
+        double redGain,
+        double greenGain,
+        double blueGain,
+        int colorTemperatureK,
+        float gamma)
+    {
+        Model.Brightness = brightness;
+        Model.RelativeBrightness = relativeBrightness;
+        Model.RedGain = redGain;
+        Model.GreenGain = greenGain;
+        Model.BlueGain = blueGain;
+        Model.ColorTemperatureK = colorTemperatureK;
+        Model.Gamma = gamma;
+        Refresh();
+        _changed(this);
+    }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<LanStreamMode>> LanModeChoices => Choices.LanModes;
@@ -360,6 +437,14 @@ public sealed partial class DeviceViewModel : ViewModelBase
         get
         {
             var count = Model.EffectiveSegmentCount;
+            var limit = Model.SegmentChannelLimit;
+            if (Model.SegmentCount > limit)
+            {
+                return limit == 1
+                    ? "Sends one colour for the whole light (current mode supports 1 segment)."
+                    : $"Sends {count} colours (current mode supports up to {limit} segments).";
+            }
+
             return count == 1 ? "Sends one colour for the whole light." : $"Sends {count} colours, one per segment.";
         }
     }
@@ -384,12 +469,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public partial string StatusText { get; private set; }
 
     partial void OnStatusTextChanged(string value) => RaiseRuntimeDerived();
-
-    [ObservableProperty]
-    public partial string RateText { get; private set; }
-
-    partial void OnRateTextChanged(string value) => RaiseRuntimeDerived();
-
     /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
     [ObservableProperty]
     public partial double FramesPerSecond { get; private set; }
@@ -457,22 +536,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public void ApplyRuntime(DeviceSnapshot snapshot, bool updateColors = true)
     {
-        var now = Environment.TickCount64;
-        if (snapshot.State == OutputState.Running && State != OutputState.Running)
-        {
-            _runningSince = now;
-        }
-
         State = snapshot.State;
         StatusText = snapshot.Status;
         FramesPerSecond = snapshot.State == OutputState.Running ? snapshot.FramesPerSecond : 0;
-        RateText = snapshot.State != OutputState.Running ? string.Empty
-            : snapshot.FramesPerSecond >= 1 ? $"{snapshot.FramesPerSecond:0} fps · {snapshot.PacketsPerSecond:0} packets/s"
-
-            // Colours that don't change aren't sent again (only kept alive), so a still screen is quiet, not stuck.
-            // Rates need a second to settle after connecting, so say nothing until then.
-            : now - _runningSince >= 2000 ? "Up to date: nothing new to send"
-            : string.Empty;
         if (updateColors)
         {
             Colors = snapshot.Colors;
@@ -489,7 +555,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
     {
         State = state;
         StatusText = status;
-        RateText = string.Empty;
         FramesPerSecond = 0;
     }
 
@@ -498,7 +563,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _wasRunning = false;
         State = null;
         StatusText = status;
-        RateText = string.Empty;
         FramesPerSecond = 0;
         Colors = [];
         VisualColors = [];

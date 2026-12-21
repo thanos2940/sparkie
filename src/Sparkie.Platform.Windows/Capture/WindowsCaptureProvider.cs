@@ -6,6 +6,8 @@ namespace Sparkie.Platform.Windows.Capture;
 
 public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
 {
+    private readonly CaptureFallbackLogState _fallbackLog = new();
+
     public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } =
     [
         CaptureBackendKind.Auto,
@@ -23,48 +25,64 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
         switch (settings.Backend)
         {
             case CaptureBackendKind.TestRainbow:
+                _fallbackLog.Reset();
                 return new TestPatternCapture(TestPatternKind.Rainbow);
             case CaptureBackendKind.TestEdges:
+                _fallbackLog.Reset();
                 return new TestPatternCapture(TestPatternKind.Edges);
         }
 
         var monitor = Monitors.Resolve(settings.MonitorId);
         if (settings.Backend == CaptureBackendKind.Gdi)
         {
+            _fallbackLog.Reset();
             return new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
         }
 
+        Func<IScreenCapture> createDxgi = () =>
+        {
+            var recovered = new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId);
+            _fallbackLog.Reset();
+            return recovered;
+        };
+        Func<IScreenCapture> createFallback = () =>
+            new GdiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId);
+
         try
         {
-            var dxgi = new DxgiScreenCapture(monitor, settings.SampleWidth);
+            var dxgi = new DxgiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
+            _fallbackLog.Reset();
             return settings.Backend == CaptureBackendKind.Auto
                 ? new AutoUpgradeCapture(
-                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
+                    createDxgi,
                     IsTransientDxgiError,
                     dxgi,
                     log,
-                    createFallback: () => new GdiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
+                    createFallback: createFallback,
                     initialUsingFallback: false)
                 : dxgi;
         }
         catch (Exception ex) when (settings.Backend == CaptureBackendKind.Auto)
         {
             var transient = IsTransientDxgiError(ex);
-            log.Info(
-                "Capture",
-                transient
-                    ? $"Desktop Duplication temporarily unavailable ({ex.Message}); using GDI until it recovers."
-                    : $"Desktop Duplication unavailable ({ex.Message}); using GDI and retrying periodically.");
+            var message = transient
+                ? $"Desktop Duplication temporarily unavailable ({ex.Message}); using GDI until it recovers."
+                : $"Desktop Duplication unavailable ({ex.Message}); using GDI and retrying periodically.";
+            if (_fallbackLog.ShouldLog(settings.MonitorId, message))
+            {
+                log.Info("Capture", message);
+            }
 
             GdiScreenCapture? fallback = new GdiScreenCapture(monitor, settings.SampleWidth, settings.MonitorId);
             try
             {
                 var wrapped = new AutoUpgradeCapture(
-                    () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth),
+                    createDxgi,
                     IsTransientDxgiError,
                     fallback,
                     log,
-                    initialNonTransientFailure: !transient);
+                    initialNonTransientFailure: !transient,
+                    createFallback: createFallback);
                 fallback = null;
                 return wrapped;
             }

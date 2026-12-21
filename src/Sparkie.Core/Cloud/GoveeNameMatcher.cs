@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Sparkie.Core.Devices;
@@ -14,6 +16,9 @@ public readonly record struct LightIdentity(string? DeviceId, string? BleAddress
 /// <summary>Matches names from the Govee Home app to the lights Sparkie sees.</summary>
 public static partial class GoveeNameMatcher
 {
+    private const int NoMatch = -1;
+    private const int Ambiguous = -2;
+
     /// <summary>
     /// The Govee Home name of each light, or null. Matches, from the most to the least certain: the same device id (Wi-Fi
     /// lights); a device id that contains the light's Bluetooth address (true of many models); the same model with a
@@ -26,52 +31,168 @@ public static partial class GoveeNameMatcher
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(lights);
         var result = new string?[lights.Count];
-        var used = new bool[names.Count];
-        var ids = names.Select(n => Hex(n.DeviceId)).ToArray();
+        if (names.Count == 0 || lights.Count == 0)
+        {
+            return result;
+        }
 
-        // The same device id, or one that contains the whole Bluetooth address.
+        var used = new bool[names.Count];
+        var ids = new string[names.Count];
+        var byExactId = new Dictionary<string, int>(names.Count, StringComparer.Ordinal);
+        var byBleWindow = new Dictionary<string, int>(names.Count, StringComparer.Ordinal);
+
+        for (var n = 0; n < names.Count; n++)
+        {
+            var id = Hex(names[n].DeviceId);
+            ids[n] = id;
+            if (id.Length == 0)
+            {
+                continue;
+            }
+
+            AddUniqueIndex(byExactId, id, n);
+            for (var offset = 0; offset <= id.Length - 12; offset += 2)
+            {
+                AddUniqueIndex(byBleWindow, id.Substring(offset, 12), n);
+            }
+        }
+
+        // Pass 1: The same device id, or one that contains the whole Bluetooth address.
+        var bleAddresses = new string[lights.Count];
+        var unnamedCount = lights.Count;
         for (var i = 0; i < lights.Count; i++)
         {
             var device = Hex(lights[i].DeviceId);
             var address = Hex(lights[i].BleAddress);
-            var match = Single(names.Count, n =>
-                ids[n].Length > 0 &&
-                ((device.Length > 0 && ids[n] == device) || (address.Length == 12 && ContainsBytes(ids[n], address))));
+            bleAddresses[i] = address;
+
+            var exactMatch = device.Length > 0 && byExactId.TryGetValue(device, out var exactIdx) ? exactIdx : NoMatch;
+            var bleMatch = address.Length == 12 && byBleWindow.TryGetValue(address, out var bleIdx) ? bleIdx : NoMatch;
+            var match = CombineUnique(exactMatch, bleMatch);
             if (match >= 0)
             {
                 result[i] = names[match].Name;
                 used[match] = true;
+                unnamedCount--;
             }
         }
 
-        // The same model, with a device id containing the address's last two bytes.
+        if (unnamedCount == 0)
+        {
+            return result;
+        }
+
+        // Pass 2: The same model, with a device id containing the address's last two bytes.
+        var bySkuAndTail = new Dictionary<(string Sku, string Tail), List<int>>(SkuTailComparer.Instance);
+        for (var n = 0; n < names.Count; n++)
+        {
+            if (used[n])
+            {
+                continue;
+            }
+
+            var sku = names[n].Sku;
+            var id = ids[n];
+            if (string.IsNullOrWhiteSpace(sku) || id.Length < 4)
+            {
+                continue;
+            }
+
+            var trimmedSku = sku.Trim();
+            for (var offset = 0; offset <= id.Length - 4; offset += 2)
+            {
+                var key = (trimmedSku, id.Substring(offset, 4));
+                if (!bySkuAndTail.TryGetValue(key, out var bucket))
+                {
+                    bucket = [n];
+                    bySkuAndTail[key] = bucket;
+                }
+                else if (bucket[^1] != n)
+                {
+                    bucket.Add(n);
+                }
+            }
+        }
+
         for (var i = 0; i < lights.Count; i++)
         {
-            if (result[i] is not null || Tail(lights[i]) is not { } tail)
+            if (result[i] is not null)
             {
                 continue;
             }
 
             var sku = lights[i].Sku;
-            var match = Single(names.Count, n => !used[n] && SameSku(names[n].Sku, sku) && ContainsBytes(ids[n], tail));
+            if (string.IsNullOrWhiteSpace(sku) || Tail(lights[i], bleAddresses[i]) is not { } tail)
+            {
+                continue;
+            }
+
+            if (!bySkuAndTail.TryGetValue((sku.Trim(), tail), out var bucket))
+            {
+                continue;
+            }
+
+            var match = SingleUnused(bucket, used);
             if (match >= 0)
             {
                 result[i] = names[match].Name;
                 used[match] = true;
+                unnamedCount--;
             }
         }
 
-        // The only light of a model, and the only name left for it.
-        foreach (var model in lights.Select(l => l.Sku).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))
+        if (unnamedCount == 0)
         {
-            var unnamed = Enumerable.Range(0, lights.Count).Where(i => result[i] is null && SameSku(lights[i].Sku, model)).ToList();
-            var models = Enumerable.Range(0, lights.Count).Count(i => SameSku(lights[i].Sku, model));
-            var left = Enumerable.Range(0, names.Count).Where(n => !used[n] && SameSku(names[n].Sku, model)).ToList();
-            var listed = names.Count(n => SameSku(n.Sku, model));
-            if (unnamed.Count == 1 && models == 1 && left.Count == 1 && listed == 1)
+            return result;
+        }
+
+        // Pass 3: The only light of a model, and the only name left for it.
+        var skuStats = new Dictionary<string, SkuStats>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < lights.Count; i++)
+        {
+            var sku = lights[i].Sku;
+            if (string.IsNullOrWhiteSpace(sku))
             {
-                result[unnamed[0]] = names[left[0]].Name;
-                used[left[0]] = true;
+                continue;
+            }
+
+            ref var stats = ref CollectionsMarshal.GetValueRefOrAddDefault(skuStats, sku.Trim(), out _);
+            stats.TotalLights++;
+            if (result[i] is null)
+            {
+                stats.UnnamedLights++;
+                stats.LastUnnamedLightIndex = i;
+            }
+        }
+
+        for (var n = 0; n < names.Count; n++)
+        {
+            var sku = names[n].Sku;
+            if (string.IsNullOrWhiteSpace(sku))
+            {
+                continue;
+            }
+
+            ref var stats = ref CollectionsMarshal.GetValueRefOrNullRef(skuStats, sku.Trim());
+            if (Unsafe.IsNullRef(ref stats))
+            {
+                continue;
+            }
+
+            stats.TotalNames++;
+            if (!used[n])
+            {
+                stats.UnusedNames++;
+                stats.LastUnusedNameIndex = n;
+            }
+        }
+
+        foreach (var stats in skuStats.Values)
+        {
+            if (stats.UnnamedLights == 1 && stats.TotalLights == 1 && stats.UnusedNames == 1 && stats.TotalNames == 1)
+            {
+                result[stats.LastUnnamedLightIndex] = names[stats.LastUnusedNameIndex].Name;
+                used[stats.LastUnusedNameIndex] = true;
             }
         }
 
@@ -142,59 +263,88 @@ public static partial class GoveeNameMatcher
         return hex.Length % 2 == 0 ? hex.ToString() : string.Empty;
     }
 
-    /// <summary>Whether whole bytes of <paramref name="id"/> spell <paramref name="part"/> (both as hex digits).</summary>
-    private static bool ContainsBytes(string id, string part)
+    private static void AddUniqueIndex(Dictionary<string, int> index, string key, int nameIndex)
     {
-        if (part.Length == 0)
+        if (!index.TryGetValue(key, out var existing))
         {
-            return false;
+            index[key] = nameIndex;
+        }
+        else if (existing != nameIndex)
+        {
+            index[key] = Ambiguous;
+        }
+    }
+
+    private static int CombineUnique(int first, int second)
+    {
+        if (first == Ambiguous || second == Ambiguous)
+        {
+            return NoMatch;
         }
 
-        for (var at = id.IndexOf(part, StringComparison.Ordinal); at >= 0; at = id.IndexOf(part, at + 1, StringComparison.Ordinal))
+        if (first >= 0 && second >= 0)
         {
-            if (at % 2 == 0)
+            return first == second ? first : NoMatch;
+        }
+
+        return first >= 0 ? first : second;
+    }
+
+    private static int SingleUnused(List<int> bucket, bool[] used)
+    {
+        var found = NoMatch;
+        foreach (var index in bucket)
+        {
+            if (used[index])
             {
-                return true;
+                continue;
             }
+
+            if (found >= 0)
+            {
+                return NoMatch;
+            }
+
+            found = index;
         }
 
-        return false;
+        return found;
     }
 
     /// <summary>The last two bytes of the light's Bluetooth address, or of its Bluetooth name.</summary>
-    private static string? Tail(LightIdentity light)
+    private static string? Tail(LightIdentity light, string normalizedBleAddress)
     {
-        var address = Hex(light.BleAddress);
-        if (address.Length == 12)
+        if (normalizedBleAddress.Length == 12)
         {
-            return address[^4..];
+            return normalizedBleAddress[^4..];
         }
 
         var match = light.BleName is null ? null : BluetoothName().Match(light.BleName.Trim());
         return match is { Success: true } ? match.Groups["tail"].Value.ToUpperInvariant() : null;
     }
 
-    private static bool SameSku(string? a, string? b) =>
-        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>The one index that matches, or -1 when none or several do.</summary>
-    private static int Single(int count, Func<int, bool> matches)
+    private struct SkuStats
     {
-        var found = -1;
-        for (var i = 0; i < count; i++)
-        {
-            if (matches(i))
-            {
-                if (found >= 0)
-                {
-                    return -1;
-                }
+        public int TotalLights;
+        public int UnnamedLights;
+        public int LastUnnamedLightIndex;
+        public int TotalNames;
+        public int UnusedNames;
+        public int LastUnusedNameIndex;
+    }
 
-                found = i;
-            }
-        }
+    private sealed class SkuTailComparer : IEqualityComparer<(string Sku, string Tail)>
+    {
+        public static readonly SkuTailComparer Instance = new();
 
-        return found;
+        public bool Equals((string Sku, string Tail) x, (string Sku, string Tail) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.Sku, y.Sku) &&
+            StringComparer.Ordinal.Equals(x.Tail, y.Tail);
+
+        public int GetHashCode((string Sku, string Tail) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Sku),
+                StringComparer.Ordinal.GetHashCode(obj.Tail));
     }
 
     /// <summary>Names Govee lights advertise over Bluetooth: ihoment_H6008_E14F, Govee_H617C_6B18, GBK_H6127_1A2B.</summary>

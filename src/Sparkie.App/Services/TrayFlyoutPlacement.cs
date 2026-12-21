@@ -2,6 +2,15 @@ using Avalonia;
 
 namespace Sparkie.App.Services;
 
+/// <summary>The screen, pointer position, and scaled margin captured when the tray flyout opens, so live size changes
+/// can re-anchor the window against the same taskbar edge.</summary>
+public readonly record struct TrayFlyoutAnchor(
+    PixelRect Bounds,
+    PixelRect WorkingArea,
+    double Scaling,
+    PixelPoint? Cursor,
+    int MarginPx);
+
 /// <summary>Where the tray flyout goes: next to the notification area, on whichever edge the taskbar is.</summary>
 public static class TrayFlyoutPlacement
 {

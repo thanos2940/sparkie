@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Sparkie.App.ViewModels"
              xmlns:c="using:Sparkie.App.Controls"
+             xmlns:views="using:Sparkie.App.Views"
              x:Class="Sparkie.App.Views.DevicesPage"
              x:DataType="vm:DevicesPageViewModel">
   <DockPanel Margin="32,26,32,24">
@@ -70,9 +71,35 @@
 
     <!-- Govee name import status banner -->
     <Border DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasNamesBanner}">
-      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-        <TextBlock Text="{Binding NamesStatus}" TextWrapping="Wrap" VerticalAlignment="Center" />
-        <Button Grid.Column="1" Content="Dismiss" VerticalAlignment="Center" Command="{Binding DismissNamesStatusCommand}" />
+      <StackPanel Spacing="8">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <TextBlock Text="{Binding NamesStatus}"
+                     Classes.error="{Binding IsNamesError}"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Center" />
+          <StackPanel Grid.Column="1"
+                      Orientation="Horizontal"
+                      Spacing="8"
+                      VerticalAlignment="Center"
+                      IsVisible="{Binding !IsFetchingNames}">
+            <Button Content="Try again"
+                    IsVisible="{Binding HasNamesError}"
+                    Command="{Binding ToggleNameImportCommand}" />
+            <Button Content="Dismiss"
+                    IsVisible="{Binding !IsFetchingNames}"
+                    Command="{Binding DismissNamesStatusCommand}" />
+          </StackPanel>
+        </Grid>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
+      </StackPanel>
+    </Border>
+
+    <!-- Recently removed light undo banner -->
+    <Border DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasRemovedDeviceUndo}">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding RemovedDeviceBannerText}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,4,0" />
+        <Button Grid.Column="1" Classes="accent" Content="Undo" VerticalAlignment="Center" Command="{Binding UndoRemoveCommand}" />
+        <Button Grid.Column="2" Content="Dismiss" VerticalAlignment="Center" Command="{Binding DismissUndoCommand}" />
       </Grid>
     </Border>
 
@@ -89,47 +116,132 @@
         <TextBlock Classes="caption" Text="{Binding DiscoveryStatus}" IsVisible="{Binding !IsDiscovering}" />
         <TextBlock Classes="caption warning" Text="{Binding LanProblem}" IsVisible="{Binding HasLanProblem}" />
         <TextBlock Classes="caption warning" Text="{Binding BluetoothProblem}" IsVisible="{Binding HasBluetoothProblem}" />
-        <ScrollViewer MaxHeight="200">
-          <ItemsControl ItemsSource="{Binding Discovered}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:DiscoveredDeviceViewModel">
-                <Border Background="{StaticResource SubtleFill2Brush}" CornerRadius="10" Padding="12,8" Margin="0,0,0,6">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Spacing="2" Margin="0,0,8,0">
-                      <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        <Border Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding !IsLan}">
-                          <TextBlock Text="{Binding TransportLabel}" />
-                        </Border>
-                      </StackPanel>
-                      <TextBlock Classes="caption" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+        <ListBox Classes="discoveredRows"
+                 MaxHeight="200"
+                 ItemsSource="{Binding Discovered}"
+                 AutomationProperties.Name="Nearby lights">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate>
+              <VirtualizingStackPanel />
+            </ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:DiscoveredDeviceViewModel">
+              <Border Background="{StaticResource SubtleFill2Brush}" CornerRadius="10" Padding="12,8" Margin="0,0,0,6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="2" Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Border Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding !IsLan}">
+                        <TextBlock Text="{Binding TransportLabel}" />
+                      </Border>
                     </StackPanel>
-                    <Button Grid.Column="1" VerticalAlignment="Center" Content="Add" IsVisible="{Binding CanAdd}" Command="{Binding AddCommand}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
-                               Foreground="{StaticResource GoodBrush}" Text="Added ✓" IsVisible="{Binding IsAdded}" />
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
+                    <TextBlock Classes="caption" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                  </StackPanel>
+                  <Button Grid.Column="1" VerticalAlignment="Center" Content="Add" IsVisible="{Binding CanAdd}" Command="{Binding AddCommand}" />
+                  <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
+                             Foreground="{StaticResource GoodBrush}" Text="Added ✓" IsVisible="{Binding IsAdded}" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
         <CheckBox Content="Show all Bluetooth devices" IsChecked="{Binding ShowAllBluetooth}" FontSize="12" />
       </StackPanel>
     </Border>
 
-    <!-- Master list and detail -->
-    <Grid>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="2*" MinWidth="300" MaxWidth="380" />
-        <ColumnDefinition Width="3*" />
-      </Grid.ColumnDefinitions>
+    <!-- Empty state and master-detail split -->
+    <Panel>
+      <!-- Actionable empty state when no lights are configured and discovery is closed -->
+      <Border Classes="card"
+              IsVisible="{Binding ShowEmptyState}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              MaxWidth="460"
+              Padding="28,26">
+        <StackPanel Spacing="14" HorizontalAlignment="Center">
+          <Border Width="44" Height="44" CornerRadius="12" Background="{StaticResource AccentFillBrush}"
+                  BorderBrush="#5A4424" BorderThickness="1" HorizontalAlignment="Center">
+            <PathIcon Width="20" Height="20" Foreground="{StaticResource AccentBrush}" Data="{StaticResource IconBulb}" />
+          </Border>
+          <StackPanel Spacing="6" HorizontalAlignment="Center">
+            <TextBlock Classes="h2" Text="Add your first light" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" TextAlignment="Center"
+                       Text="Search your Wi-Fi network and Bluetooth for nearby Govee lights, or add one manually if you already know its address." />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
+            <Button Classes="accent" Command="{Binding FindLightsCommand}" AutomationProperties.Name="Find lights">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Width="14" Height="14" Data="{StaticResource IconSearch}" />
+                <TextBlock Text="Find lights" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding AddManuallyCommand}" AutomationProperties.Name="Add by address"
+                    ToolTip.Tip="Add a light by its IP address or Bluetooth address">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Width="12" Height="12" Data="{StaticResource IconPlus}" />
+                <TextBlock Text="Add by address" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </StackPanel>
+      </Border>
 
-      <DockPanel Grid.Column="0">
-        <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding HasNoDevices}" Margin="2,0,0,10"
-                   Text="No lights yet. Use Find lights, or Add by address if you know the light's IP or Bluetooth address." />
+      <!-- Master list and detail -->
+      <Grid IsVisible="{Binding HasDevices}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="2*" MinWidth="300" MaxWidth="380" />
+          <ColumnDefinition Width="3*" />
+        </Grid.ColumnDefinitions>
 
-        <ListBox Classes="lightRows" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
-                 AutomationProperties.Name="Lights">
+        <DockPanel Grid.Column="0">
+          <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10" IsVisible="{Binding HasDevices}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <TextBox x:Name="LightsSearchBox"
+                       Text="{Binding SearchQuery}"
+                       PlaceholderText="Filter by name, room, model, or address"
+                       AutomationProperties.Name="Filter lights" />
+              <Button Grid.Column="1"
+                      Padding="8,6"
+                      IsVisible="{Binding HasSearchQuery}"
+                      Command="{Binding ClearSearchCommand}"
+                      ToolTip.Tip="Clear filter"
+                      AutomationProperties.Name="Clear filter">
+                <PathIcon Width="12" Height="12" Data="{StaticResource IconClose}" />
+              </Button>
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+              <TextBlock Classes="caption" VerticalAlignment="Center" Text="Order" />
+              <Button Grid.Column="1"
+                      Padding="8,5"
+                      Command="{Binding MoveSelectedUpCommand}"
+                      ToolTip.Tip="Move selected light up"
+                      AutomationProperties.Name="Move light up">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <PathIcon Width="11" Height="11" Data="{StaticResource IconChevronUp}" />
+                  <TextBlock Text="Up" FontSize="12" />
+                </StackPanel>
+              </Button>
+              <Button Grid.Column="2"
+                      Padding="8,5"
+                      Command="{Binding MoveSelectedDownCommand}"
+                      ToolTip.Tip="Move selected light down"
+                      AutomationProperties.Name="Move light down">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <PathIcon Width="11" Height="11" Data="{StaticResource IconChevronDown}" />
+                  <TextBlock Text="Down" FontSize="12" />
+                </StackPanel>
+              </Button>
+            </Grid>
+          </StackPanel>
+
+          <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding ShowNoMatches}" Margin="2,4,0,0"
+                     Text="No lights match your filter." />
+
+          <ListBox Classes="lightRows" ItemsSource="{Binding FilteredDevices}" SelectedItem="{Binding SelectedDevice}"
+                   IsVisible="{Binding ShowFlatList}"
+                   AutomationProperties.Name="Lights">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:DeviceViewModel">
               <Grid ColumnDefinitions="Auto,*,Auto">
@@ -155,6 +267,60 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
+
+        <ScrollViewer IsVisible="{Binding ShowRoomGroups}" HorizontalScrollBarVisibility="Disabled">
+          <ItemsControl ItemsSource="{Binding FilteredRoomGroups}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:DeviceRoomGroupViewModel">
+                <StackPanel Spacing="6" Margin="0,0,0,12">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="2,2,2,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}"
+                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <TextBlock Classes="caption" Text="{Binding CountSummary}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1" Classes="bare"
+                                  IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
+                                  VerticalAlignment="Center"
+                                  ToolTip.Tip="{Binding ToggleToolTip}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Toggle all lights in {0}'}" />
+                  </Grid>
+                  <ItemsControl ItemsSource="{Binding Devices}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DeviceViewModel">
+                        <Button Classes="lightRow" Classes.selected="{Binding IsSelected}"
+                                Command="{Binding $parent[views:DevicesPage].ViewModel.SelectDeviceCommand}"
+                                CommandParameter="{Binding}"
+                                AutomationProperties.Name="{Binding Title}">
+                          <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Grid Width="64" Height="48" Margin="0,0,12,0" VerticalAlignment="Center">
+                              <c:DeviceShapeView Compact="True" Interactive="False" ShowLabels="False" ShowFirstSegmentMarker="False"
+                                                 IsHitTestVisible="False" Width="64" Height="48"
+                                                 Layout="{Binding PhysicalLayout}"
+                                                 Colors="{Binding VisualColors}"
+                                                 VisualToHardware="{Binding VisualToHardware}" />
+                              <Ellipse Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-3,-3"
+                                       Stroke="{StaticResource CardBrush}" StrokeThickness="2"
+                                       Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                            </Grid>
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Classes="caption" Text="{Binding ListMeta}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
+                                         ToolTip.Tip="{Binding ListMeta}" />
+                            </StackPanel>
+                            <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}" Margin="8,0,0,0">
+                              <TextBlock Text="{Binding TransportBadge}" />
+                            </Border>
+                          </Grid>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
       </DockPanel>
 
       <!-- Selected light -->
@@ -181,11 +347,13 @@
                         <TextBlock Classes="h2" FontSize="20" Text="{Binding Device.Title}" TextTrimming="CharacterEllipsis" />
                         <TextBlock Classes="caption" Text="{Binding Device.DetailLine}" />
                         <WrapPanel Margin="0,4,0,0">
-                          <Button Margin="0,0,12,8" Command="{Binding Page.IdentifyCommand}"
-                                  ToolTip.Tip="Blink this light white for a few seconds so you can see which one it is">
+                          <Button Classes="testOption" Classes.selected="{Binding Page.IsIdentifyTestActive}"
+                                  Margin="0,0,12,8" Command="{Binding Page.IdentifyCommand}"
+                                  AutomationProperties.Name="Blink light"
+                                  ToolTip.Tip="Blink this light white for 3 seconds so you can see which one it is">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                               <PathIcon Width="14" Height="14" Data="{StaticResource IconIdentify}" />
-                              <TextBlock Text="Identify" />
+                              <TextBlock Text="Blink light" />
                             </StackPanel>
                           </Button>
                           <ToggleSwitch Margin="0,0,0,8" IsChecked="{Binding Device.Enabled}" OnContent="Used when syncing" OffContent="Not used when syncing" />
@@ -231,15 +399,15 @@
                     <StackPanel Spacing="22" IsVisible="{Binding Page.IsOverviewTab}">
                       <StackPanel Spacing="10">
                         <TextBlock Classes="section" Text="Test this light" />
-                        <TextBlock Classes="caption" Text="Check that Sparkie can reach the light. Segment walk lights one segment at a time, segment 1 in red: count them and note where the strip starts." />
+                        <TextBlock Classes="caption" Text="Check that Sparkie can reach the light. Segment walk sweeps one segment at a time (starting with segment 1 in red) so you can quickly preview where the strip runs." />
                         <WrapPanel>
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" AutomationProperties.Name="Test red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" AutomationProperties.Name="Test green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" AutomationProperties.Name="Test blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
-                          <Button Classes="swatch" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" AutomationProperties.Name="Test white" Command="{Binding Page.TestCommand}" CommandParameter="White" />
-                          <Button Margin="0,0,8,8" Content="Rainbow" Command="{Binding Page.TestCommand}" CommandParameter="Rainbow" />
-                          <Button Margin="0,0,8,8" Content="Segment walk" Command="{Binding Page.TestCommand}" CommandParameter="SegmentWalk" />
-                          <Button Margin="0,0,8,8" Content="Stop test" Command="{Binding Page.TestCommand}" CommandParameter="Off" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsRedTestActive}" Margin="0,0,8,8" Background="#E0303A" ToolTip.Tip="Red" AutomationProperties.Name="Test red" Command="{Binding Page.TestCommand}" CommandParameter="Red" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsGreenTestActive}" Margin="0,0,8,8" Background="#2BBF5A" ToolTip.Tip="Green" AutomationProperties.Name="Test green" Command="{Binding Page.TestCommand}" CommandParameter="Green" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsBlueTestActive}" Margin="0,0,8,8" Background="#3270F0" ToolTip.Tip="Blue" AutomationProperties.Name="Test blue" Command="{Binding Page.TestCommand}" CommandParameter="Blue" />
+                          <Button Classes="swatch" Classes.selected="{Binding Page.IsWhiteTestActive}" Margin="0,0,8,8" Background="#F2F2F2" ToolTip.Tip="White" AutomationProperties.Name="Test white" Command="{Binding Page.TestCommand}" CommandParameter="White" />
+                          <Button Classes="testOption" Classes.selected="{Binding Page.IsRainbowTestActive}" Margin="0,0,8,8" Content="Rainbow" AutomationProperties.Name="Rainbow" Command="{Binding Page.TestCommand}" CommandParameter="Rainbow" />
+                          <Button Classes="testOption" Classes.selected="{Binding Page.IsSegmentWalkTestActive}" Margin="0,0,8,8" Content="Segment walk" AutomationProperties.Name="Segment walk" Command="{Binding Page.TestCommand}" CommandParameter="SegmentWalk" />
+                          <Button Margin="0,0,8,8" Content="Stop test" IsEnabled="{Binding Page.IsSelectedDeviceTesting}" AutomationProperties.Name="Stop test" Command="{Binding Page.TestCommand}" CommandParameter="Off" />
                         </WrapPanel>
                         <TextBlock Classes="caption" Text="{Binding Page.SelectedTestDescription}" IsVisible="{Binding Page.SelectedTestDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                       </StackPanel>
@@ -255,7 +423,7 @@
                         <Grid ColumnDefinitions="180,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="Number of segments" />
-                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="255" Increment="1" FormatString="0"
+                            <NumericUpDown Value="{Binding Device.SegmentCount}" Minimum="1" Maximum="{Binding Device.MaxSegmentCount}" IsEnabled="{Binding Device.SupportsMultipleSegments}" Increment="1" FormatString="0"
                                            AutomationProperties.Name="Number of segments" />
                           </StackPanel>
                           <TextBlock Grid.Column="1" Classes="caption" Margin="16,0,0,8" VerticalAlignment="Bottom" Text="{Binding Device.ChannelSummary}" />
@@ -298,14 +466,21 @@
                         </ContentControl>
                         <WrapPanel>
                           <Button Classes="link" Margin="0,0,20,8" VerticalAlignment="Center" Command="{Binding Page.EditLayoutCommand}"
+                                  AutomationProperties.Name="Map to screen"
                                   ToolTip.Tip="Choose where on the screen each segment takes its colour from">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                               <TextBlock Text="Map to screen" />
                               <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
                             </StackPanel>
                           </Button>
-                          <Button Margin="0,0,8,8" Content="Identify &amp; calibrate" Command="{Binding Page.CalibrateSegmentsCommand}"
-                                  ToolTip.Tip="Light each segment in turn and match it to the drawing" />
+                          <Button Classes="link" Margin="0,0,8,8" VerticalAlignment="Center" Command="{Binding Page.CalibrateSegmentsCommand}"
+                                  AutomationProperties.Name="Calibrate segment order"
+                                  ToolTip.Tip="Open Layout to light each segment in turn and match it to the drawing">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                              <TextBlock Text="Calibrate segment order" />
+                              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+                            </StackPanel>
+                          </Button>
                         </WrapPanel>
                       </StackPanel>
 
@@ -321,6 +496,22 @@
                             <TextBox Text="{Binding Device.Sku}" PlaceholderText="e.g. H6056" AutomationProperties.Name="Model number" />
                           </StackPanel>
                         </Grid>
+                        <StackPanel>
+                          <TextBlock Classes="label" Text="Room" />
+                          <AutoCompleteBox x:Name="RoomAutoCompleteBox"
+                                           Text="{Binding Device.Room, Mode=TwoWay}"
+                                           ItemsSource="{Binding Page.RoomSuggestions}"
+                                           FilterMode="Contains"
+                                           MinimumPrefixLength="0"
+                                           PlaceholderText="Optional, e.g. Desk or Living room"
+                                           AutomationProperties.Name="Room">
+                            <AutoCompleteBox.Styles>
+                              <Style Selector="AutoCompleteBox /template/ TextBox#PART_TextBox">
+                                <Setter Property="AutomationProperties.Name" Value="Room" />
+                              </Style>
+                            </AutoCompleteBox.Styles>
+                          </AutoCompleteBox>
+                        </StackPanel>
                         <Button HorizontalAlignment="Left" Content="Use suggested settings"
                                 IsEnabled="{Binding Device.CanApplyModelDefaults}" Command="{Binding Page.ApplyModelDefaultsCommand}" />
                         <TextBlock Classes="caption" Text="{Binding Device.ModelDescription}" />
@@ -364,11 +555,11 @@
                             </RadioButton>
                           </Grid>
                         </StackPanel>
-                        <TextBlock Classes="caption" Text="DreamView streaming sends every segment's colour in one packet, many times a second. If the light ignores it, try the single-colour mode, or switch to Bluetooth." />
+                        <TextBlock Classes="caption" Text="DreamView streaming updates every segment together, many times a second. If this light ignores it, try Single colour or switch to Bluetooth." />
                         <CheckBox IsVisible="{Binding Device.IsRazer}"
                                   IsChecked="{Binding Device.RazerGradient}"
                                   Content="Blend smoothly between segments"
-                                  ToolTip.Tip="Ask Govee DreamView firmware to interpolate between adjacent segments" />
+                                  ToolTip.Tip="Soften the colour transition between neighbouring segments on the light" />
                         <Expander Header="More Wi-Fi options" HorizontalAlignment="Stretch">
                           <StackPanel Spacing="12">
                             <StackPanel>
@@ -376,10 +567,11 @@
                               <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.LanModeChoices}" SelectedItem="{Binding Device.LanMode}"
                                         AutomationProperties.Name="Wi-Fi mode (all options)" />
                             </StackPanel>
-                            <StackPanel IsVisible="{Binding Device.IsRazer}">
+                            <StackPanel Spacing="4" IsVisible="{Binding Device.IsRazer}">
                               <TextBlock Classes="label" Text="Start delay (ms)" />
                               <NumericUpDown Value="{Binding Device.RazerStartDelayMs}" Minimum="0" Maximum="5000" Increment="50" FormatString="0"
                                              AutomationProperties.Name="Start delay (ms)" />
+                              <TextBlock Classes="caption" Text="Wait time after starting streaming before sending the first colours. Raise to around 700 ms if this light misses the start of sync." />
                             </StackPanel>
                           </StackPanel>
                         </Expander>
@@ -391,42 +583,58 @@
                           <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.BleModeChoices}" SelectedItem="{Binding Device.BleMode}"
                                     AutomationProperties.Name="Bluetooth mode" />
                         </StackPanel>
-                        <Grid ColumnDefinitions="*,16,*">
-                          <StackPanel>
-                            <TextBlock Classes="label" Text="Encryption" />
-                            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}"
-                                      AutomationProperties.Name="Encryption" />
-                          </StackPanel>
-                          <StackPanel Grid.Column="2">
-                            <TextBlock Classes="label" Text="Bluetooth messages per second" />
-                            <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0"
-                                           AutomationProperties.Name="Bluetooth messages per second" />
-                          </StackPanel>
-                        </Grid>
                         <TextBlock Classes="caption" Text="Bluetooth carries a few dozen updates per second, so segments that change most are sent first. Close the Govee Home app on your phone: a light accepts only one Bluetooth connection." />
+                        <Expander Header="More Bluetooth options" HorizontalAlignment="Stretch">
+                          <StackPanel Spacing="12">
+                            <StackPanel Spacing="4">
+                              <TextBlock Classes="label" Text="Encryption" />
+                              <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Device.EncryptionChoices}" SelectedItem="{Binding Device.BleEncryption}"
+                                        AutomationProperties.Name="Encryption" />
+                              <TextBlock Classes="caption" Text="Leave on Automatic unless this light connects but ignores colour changes." />
+                            </StackPanel>
+                            <StackPanel Spacing="4">
+                              <TextBlock Classes="label" Text="Bluetooth messages per second" />
+                              <NumericUpDown Value="{Binding Device.BlePacketsPerSecond}" Minimum="5" Maximum="200" Increment="5" FormatString="0"
+                                             AutomationProperties.Name="Bluetooth messages per second" />
+                              <TextBlock Classes="caption" Text="Caps how many individual Bluetooth messages are sent each second across segments. Lower it if this light stutters or disconnects." />
+                            </StackPanel>
+                          </StackPanel>
+                        </Expander>
                       </StackPanel>
 
                       <Grid ColumnDefinitions="*,16,*">
-                        <StackPanel>
+                        <StackPanel Spacing="4">
                           <TextBlock Classes="label" Text="Max updates per second" />
                           <NumericUpDown Value="{Binding Device.MaxFps}" Minimum="1" Maximum="60" Increment="1" FormatString="0"
                                          AutomationProperties.Name="Max updates per second" />
+                          <TextBlock Classes="caption" Text="Maximum colour frames per second sent to this light during sync." />
                         </StackPanel>
-                        <CheckBox Grid.Column="2" VerticalAlignment="Bottom" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
+                        <CheckBox Grid.Column="2" VerticalAlignment="Top" Margin="0,24,0,0" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
                       </Grid>
 
                       <Border Height="1" Background="{StaticResource LineBrush}" />
-                      <Button Classes="danger" HorizontalAlignment="Left" Content="Remove this light" Command="{Binding Page.RemoveSelectedCommand}" />
+                      <Button Classes="danger" HorizontalAlignment="Left" Content="Remove this light"
+                              IsVisible="{Binding !Page.IsConfirmingRemove}"
+                              Command="{Binding Page.RequestRemoveSelectedCommand}" />
+                      <Border Classes="notice" IsVisible="{Binding Page.IsConfirmingRemove}">
+                        <StackPanel Spacing="8">
+                          <TextBlock TextWrapping="Wrap" Text="{Binding Page.RemoveConfirmMessage}" />
+                          <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Classes="danger" Content="Remove light" Command="{Binding Page.ConfirmRemoveSelectedCommand}" />
+                            <Button Content="Cancel" Command="{Binding Page.CancelRemoveSelectedCommand}" />
+                          </StackPanel>
+                        </StackPanel>
+                      </Border>
                     </StackPanel>
 
                     <!-- COLOUR -->
                     <StackPanel Spacing="16" IsVisible="{Binding Page.IsColourTab}">
-                      <Border Background="#1F1A12" BorderBrush="#5A4424" BorderThickness="1" CornerRadius="12" Padding="16,14"
+                      <Border Classes="callout"
                               IsVisible="{Binding !Page.IsCalibrating}">
                         <Grid ColumnDefinitions="*,Auto">
                           <StackPanel Spacing="3" Margin="0,0,12,0">
                             <TextBlock Text="Guided colour calibration" FontWeight="SemiBold" />
-                            <TextBlock Classes="caption" Text="Five short steps match this light's white point, gamma and channel balance to your screen or other lights." />
+                            <TextBlock Classes="caption" TextWrapping="Wrap" Text="Five short steps match this light's white point, gamma and channel balance to your screen or other lights. Calibration pauses live sync while active." />
                           </StackPanel>
                           <Button Grid.Column="1" Classes="accent" VerticalAlignment="Center" Content="Start calibration" Command="{Binding Page.StartCalibrationCommand}" />
                         </Grid>
@@ -436,53 +644,69 @@
                       <ContentControl Content="{Binding Page.Calibration}" IsVisible="{Binding Page.IsCalibrating}">
                         <ContentControl.ContentTemplate>
                           <DataTemplate x:DataType="vm:GuidedCalibrationViewModel">
-                            <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="16,14">
-                              <StackPanel Spacing="10">
-                                <Grid ColumnDefinitions="*,Auto">
-                                  <StackPanel Spacing="2">
-                                    <TextBlock Classes="h2" Text="{Binding StepHeader}" />
-                                    <TextBlock Classes="caption" Text="{Binding TargetControlHint, StringFormat='Adjust: {0}'}" />
-                                  </StackPanel>
-                                  <Button Grid.Column="1" Content="Done" Command="{Binding DoneCommand}" VerticalAlignment="Top" />
-                                </Grid>
-                                <TextBlock Classes="muted" Text="{Binding Guidance}" />
+                            <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="14,10">
+                              <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+                                <!-- Pinned step header -->
+                                <StackPanel Grid.Row="0" Spacing="4">
+                                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                    <StackPanel Spacing="2">
+                                      <TextBlock Classes="h2" Text="{Binding StepHeader}" />
+                                      <TextBlock Classes="caption" Text="{Binding TargetControlHint, StringFormat='Adjust: {0}'}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="Cancel" Command="{Binding CancelCommand}" VerticalAlignment="Top" />
+                                  </Grid>
+                                  <TextBlock Classes="muted" Text="{Binding Guidance}" />
+                                </StackPanel>
 
-                                <Grid ColumnDefinitions="200,20,*">
-                                  <StackPanel Spacing="6">
-                                    <Border Height="112" CornerRadius="10" Background="{Binding ReferenceSwatchBrush}"
-                                            BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" />
-                                    <Grid ColumnDefinitions="*,Auto">
-                                      <TextBlock Text="{Binding ReferenceSwatchLabel}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                      <TextBlock Grid.Column="1" Classes="caption" Text="{Binding ReferenceSwatchHex}" FontFamily="{StaticResource MonoFont}" />
-                                    </Grid>
-                                    <ItemsControl ItemsSource="{Binding Swatches}" IsVisible="{Binding HasMultipleSwatches}">
-                                      <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                          <WrapPanel />
-                                        </ItemsPanelTemplate>
-                                      </ItemsControl.ItemsPanel>
-                                      <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:CalibrationSwatchViewModel">
-                                          <Button Margin="0,0,6,6" Padding="8,4" Classes.accent="{Binding IsSelected}" Command="{Binding SelectCommand}">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                              <Border Width="11" Height="11" CornerRadius="3" Background="{Binding SwatchBrush}"
-                                                      BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
-                                              <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                          </Button>
-                                        </DataTemplate>
-                                      </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                  </StackPanel>
+                                <!-- Bounded scrollable swatch + slider body -->
+                                <ScrollViewer Grid.Row="1" MaxHeight="185" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                  <StackPanel Spacing="6" Grid.IsSharedSizeScope="True">
+                                    <!-- Compact horizontal swatch strip -->
+                                    <Border Background="{StaticResource SubtleFill2Brush}" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,7">
+                                      <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                          <Border Width="44" Height="24" CornerRadius="6" Background="{Binding ReferenceSwatchBrush}"
+                                                  BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+                                          <TextBlock Grid.Column="1" Text="{Binding ReferenceSwatchLabel}" FontWeight="SemiBold" FontSize="12"
+                                                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                          <TextBlock Grid.Column="2" Classes="caption" Text="{Binding ReferenceSwatchHex}"
+                                                     FontFamily="{StaticResource MonoFont}" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding Swatches}" IsVisible="{Binding HasMultipleSwatches}">
+                                          <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                              <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                          </ItemsControl.ItemsPanel>
+                                          <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:CalibrationSwatchViewModel">
+                                              <Button Margin="0,0,6,4" Padding="8,3" Classes.accent="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                  <Border Width="11" Height="11" CornerRadius="3" Background="{Binding SwatchBrush}"
+                                                          BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+                                                  <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                              </Button>
+                                            </DataTemplate>
+                                          </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                      </StackPanel>
+                                    </Border>
 
-                                  <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
-                                    <Grid ColumnDefinitions="180,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                    <!-- Primary per-light sliders -->
+                                    <Grid Margin="9,0" ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" IsVisible="{Binding ShowPrimaryLightSliders}">
+                                      <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="CalLabel" MinWidth="128" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
+                                      </Grid.ColumnDefinitions>
                                       <Grid.Styles>
                                         <Style Selector="Slider">
-                                          <Setter Property="MinHeight" Value="32" />
-                                          <Setter Property="Margin" Value="0,-2" />
+                                          <Setter Property="MinHeight" Value="30" />
+                                          <Setter Property="Margin" Value="0,-5" />
                                         </Style>
                                       </Grid.Styles>
+
                                       <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowWarmthControl}" />
                                       <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowWarmthControl}" AutomationProperties.Name="Warmth" />
                                       <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowWarmthControl}" />
@@ -495,119 +719,121 @@
                                       <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowBrightnessControl}" AutomationProperties.Name="Brightness" />
                                       <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBrightnessControl}" />
 
-                                      <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                  IsVisible="{Binding ShowBlackLevelControls}"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                        <TextBlock Text="Black threshold" VerticalAlignment="Center" />
-                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                        </Border>
-                                      </StackPanel>
-                                      <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Black threshold"
-                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}" IsVisible="{Binding ShowBlackLevelControls}" />
+                                      <TextBlock Grid.Row="3" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Red" />
+                                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
 
-                                      <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                  IsVisible="{Binding ShowBlackLevelControls}"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                        <TextBlock Text="Min brightness" VerticalAlignment="Center" />
-                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                        </Border>
-                                      </StackPanel>
-                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness Brightness"
-                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                      <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
+                                      <TextBlock Grid.Row="4" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Green" />
+                                      <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
 
-                                      <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                  IsVisible="{Binding ShowSaturationControl}"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                        <TextBlock Text="Saturation" VerticalAlignment="Center" />
-                                        <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                        </Border>
-                                      </StackPanel>
-                                      <Slider Grid.Row="5" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}" IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
-                                              ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                      <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowSaturationControl}" />
-
-                                      <TextBlock Grid.Row="6" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Red" />
-                                      <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-
-                                      <TextBlock Grid.Row="7" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Green" />
-                                      <TextBlock Grid.Row="7" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-
-                                      <TextBlock Grid.Row="8" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="8" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Blue" />
-                                      <TextBlock Grid.Row="8" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <TextBlock Grid.Row="5" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
+                                      <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Blue" />
+                                      <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
                                     </Grid>
 
-                                    <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="10,8">
-                                      <Grid ColumnDefinitions="160,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-                                        <Grid.Styles>
-                                          <Style Selector="Slider">
-                                            <Setter Property="MinHeight" Value="32" />
-                                            <Setter Property="Margin" Value="0,-2" />
-                                          </Style>
-                                        </Grid.Styles>
-                                        <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowMoreWarmthControl}" />
-                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowMoreWarmthControl}" AutomationProperties.Name="Warmth" />
-                                        <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowMoreWarmthControl}" />
+                                    <!-- Global settings subsection (Steps 3 to 5) -->
+                                    <Border IsVisible="{Binding ShowGlobalControlsSection}"
+                                            Background="{StaticResource NoticeBrush}"
+                                            BorderBrush="#5A4424"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="8,8">
+                                      <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                          <StackPanel Spacing="1" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                              <TextBlock Text="Shared across all synced lights" FontWeight="SemiBold" FontSize="12"
+                                                         Foreground="{StaticResource AccentTextBrush}" VerticalAlignment="Center" />
+                                              <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1">
+                                                <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                              </Border>
+                                            </StackPanel>
+                                            <TextBlock Classes="caption" Text="Changes here apply to every synced light, not just this one." />
+                                          </StackPanel>
+                                          <Button Grid.Column="1" Content="Restore global" IsVisible="{Binding HasGlobalChanges}"
+                                                  Command="{Binding RestoreGlobalSettingsCommand}" VerticalAlignment="Center" Padding="10,4" />
+                                        </Grid>
 
-                                        <TextBlock Grid.Row="1" Text="Brightness" VerticalAlignment="Center" IsVisible="{Binding ShowMoreBrightnessControl}" />
-                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowMoreBrightnessControl}" AutomationProperties.Name="Brightness" />
-                                        <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreBrightnessControl}" />
+                                        <Grid ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto">
+                                          <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="CalLabel" MinWidth="128" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
+                                          </Grid.ColumnDefinitions>
+                                          <Grid.Styles>
+                                            <Style Selector="Slider">
+                                              <Setter Property="MinHeight" Value="32" />
+                                              <Setter Property="Margin" Value="0,-2" />
+                                            </Style>
+                                          </Grid.Styles>
 
-                                        <TextBlock Grid.Row="2" Text="Relative brightness" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" />
-                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RelativeBrightnessPercent}" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" AutomationProperties.Name="Relative brightness"
-                                                ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
-                                        <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRelativeBrightnessControl}" />
+                                          <TextBlock Grid.Row="0" Text="Black threshold" VerticalAlignment="Center"
+                                                     IsVisible="{Binding ShowBlackLevelControls}"
+                                                     ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                          <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}"
+                                                  IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Black threshold"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                          <TextBlock Grid.Row="0" Grid.Column="2" Classes="value"
+                                                     Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}"
+                                                     IsVisible="{Binding ShowBlackLevelControls}" />
 
-                                        <TextBlock Grid.Row="3" Text="Gamma" VerticalAlignment="Center" IsVisible="{Binding ShowMoreGammaControl}" />
-                                        <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" IsVisible="{Binding ShowMoreGammaControl}" AutomationProperties.Name="Gamma" />
-                                        <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding ShowMoreGammaControl}" />
+                                          <TextBlock Grid.Row="1" Text="Min brightness" VerticalAlignment="Center"
+                                                     IsVisible="{Binding ShowBlackLevelControls}"
+                                                     ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                          <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}"
+                                                  IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                          <TextBlock Grid.Row="1" Grid.Column="2" Classes="value"
+                                                     Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}"
+                                                     IsVisible="{Binding ShowBlackLevelControls}" />
 
-                                        <TextBlock Grid.Row="4" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                        <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" AutomationProperties.Name="Red" />
-                                        <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
+                                          <TextBlock Grid.Row="2" Text="Saturation" VerticalAlignment="Center"
+                                                     IsVisible="{Binding ShowSaturationControl}"
+                                                     ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                          <Slider Grid.Row="2" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}"
+                                                  IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
+                                                  ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                          <TextBlock Grid.Row="2" Grid.Column="2" Classes="value"
+                                                     Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}"
+                                                     IsVisible="{Binding ShowSaturationControl}" />
+                                        </Grid>
+                                      </StackPanel>
+                                    </Border>
 
-                                        <TextBlock Grid.Row="5" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                        <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" AutomationProperties.Name="Green" />
-                                        <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
-
-                                        <TextBlock Grid.Row="6" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                        <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowMoreRgbGainControls}" AutomationProperties.Name="Blue" />
-                                        <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowMoreRgbGainControls}" />
-                                      </Grid>
+                                    <!-- Expanded per-light sliders -->
+                                    <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="8,8">
+                                      <c:DeviceCalibrationSliders Classes="compact"
+                                                                  Device="{Binding Device}"
+                                                                  ShowWarmth="{Binding ShowMoreWarmthControl}"
+                                                                  ShowBrightness="{Binding ShowMoreBrightnessControl}"
+                                                                  ShowRelativeBrightness="{Binding ShowMoreRelativeBrightnessControl}"
+                                                                  ShowGamma="{Binding ShowMoreGammaControl}"
+                                                                  ShowRgbGains="{Binding ShowMoreRgbGainControls}" />
                                     </Expander>
                                   </StackPanel>
-                                </Grid>
+                                </ScrollViewer>
 
-                                <Border Height="1" Background="{StaticResource LineBrush}" />
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                  <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Reset this light" Command="{Binding ResetToDefaultsCommand}" />
-                                    <Button Content="Restore global" IsVisible="{Binding HasGlobalChanges}" Command="{Binding RestoreGlobalSettingsCommand}" />
-                                  </StackPanel>
-                                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Previous" IsEnabled="{Binding CanGoPrevious}" Command="{Binding PreviousStepCommand}" />
-                                    <Button Classes="accent" Content="Next" IsVisible="{Binding CanGoNext}" Command="{Binding NextStepCommand}" />
-                                    <Button Classes="accent" Content="Done" IsVisible="{Binding !CanGoNext}" Command="{Binding DoneCommand}" />
-                                  </StackPanel>
-                                </Grid>
-                              </StackPanel>
+                                <!-- Pinned navigation footer -->
+                                <StackPanel Grid.Row="2" Spacing="8">
+                                  <Border Height="1" Background="{StaticResource LineBrush}" />
+                                  <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Button Content="Reset to factory" Command="{Binding ResetToDefaultsCommand}" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                                      <Button Content="Previous" IsEnabled="{Binding CanGoPrevious}" Command="{Binding PreviousStepCommand}" />
+                                      <Button Classes="accent" Content="Next" IsVisible="{Binding CanGoNext}" Command="{Binding NextStepCommand}" />
+                                      <Button Classes="accent" Content="Done" IsVisible="{Binding !CanGoNext}" Command="{Binding DoneCommand}" />
+                                    </StackPanel>
+                                  </Grid>
+                                </StackPanel>
+                              </Grid>
                             </Border>
                           </DataTemplate>
                         </ContentControl.ContentTemplate>
                       </ContentControl>
 
                       <StackPanel Spacing="14" IsVisible="{Binding !Page.IsCalibrating}">
-                        <c:DeviceCalibrationSliders DataContext="{Binding Device}" />
+                        <c:DeviceCalibrationSliders Device="{Binding Device}" />
                         <Button HorizontalAlignment="Left" Content="Reset to defaults" Command="{Binding Page.ResetColourCalibrationCommand}" />
                       </StackPanel>
                     </StackPanel>
@@ -617,12 +843,13 @@
             </ContentControl.ContentTemplate>
           </ContentControl>
 
-          <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding !HasSelection}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+          <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding ShowSelectPrompt}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
             <TextBlock Classes="h2" Text="Select a light" HorizontalAlignment="Center" />
             <TextBlock Classes="muted" TextAlignment="Center" Text="Pick a light on the left to change its settings, or use Find lights to add one." />
           </StackPanel>
         </Grid>
       </ScrollViewer>
-    </Grid>
+      </Grid>
+    </Panel>
   </DockPanel>
 </UserControl>

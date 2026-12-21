@@ -99,9 +99,21 @@ public sealed partial class LayoutPageViewModel
     private (DeviceViewModel Device, Rgb[] Frame)? DesiredSelectionLight()
     {
         if (_lightCancelled || !ShowSelectionOnLight || _main.CurrentPage != AppPage.Layout || !_main.IsWindowVisible ||
-            _main.IsBusy || SelectedDevice is not { } device || !(IsScreenAreasStep || IsArrangeMode) ||
-            SelectedSegments.Count == 0 || IsWalkPlaying || IsSegmentCalibrationActive ||
+            _main.IsBusy || SelectedDevice is not { } device || IsWalkPlaying || IsSegmentCalibrationActive ||
             string.IsNullOrWhiteSpace(device.Address) || (_main.IsSyncing && !_main.CanOverrideWhileSyncing(device)))
+        {
+            return null;
+        }
+
+        if (IsRoomPlacementMode)
+        {
+            var allChannels = Math.Max(1, device.Model.EffectiveSegmentCount);
+            var fullFrame = new Rgb[allChannels];
+            Array.Fill(fullFrame, Rgb.White);
+            return (device, fullFrame);
+        }
+
+        if (!(IsScreenAreasStep || IsArrangeMode) || SelectedSegments.Count == 0)
         {
             return null;
         }
@@ -211,7 +223,11 @@ public sealed partial class LayoutPageViewModel
 
     partial void OnIsArrangeModeChanged(bool value)
     {
-        if (!value)
+        if (value)
+        {
+            IsRoomPlacementMode = false;
+        }
+        else
         {
             _arrangeOriginStep = null;
             StopPlacing();
@@ -223,6 +239,7 @@ public sealed partial class LayoutPageViewModel
         NotifyArrangeGrid();
 
         OnPropertyChanged(nameof(IsStageScreen));
+        OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
         OnPropertyChanged(nameof(ShowStepWorkspace));
         OnPropertyChanged(nameof(ArrangeHost));
         OnPropertyChanged(nameof(ArrangeOriginText));
@@ -230,6 +247,14 @@ public sealed partial class LayoutPageViewModel
         OnPropertyChanged(nameof(IsWalkPanelVisible));
         OnPropertyChanged(nameof(StepCaption));
         RequestSelectionLight();
+        if (value)
+        {
+            ClearIdleSnapshot();
+        }
+        else
+        {
+            RequestIdleSnapshot();
+        }
     }
 
     /// <summary>This page while arranging (the stage's arrange canvas is built from it), otherwise null.</summary>
@@ -351,7 +376,20 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        HistoryOf(device);
         device.Model.CustomLayout = null;
+        if (device.Model.Calibration.VisualToHardware is { } explicitMap)
+        {
+            var presetLayout = DeviceGeometryBuilder.Build(device.Model);
+            var presetCalibration = device.Model.Calibration.Clone();
+            presetCalibration.VisualToHardware = null;
+            if (explicitMap.SequenceEqual(presetCalibration.ResolveVisualToHardware(presetLayout)))
+            {
+                device.Model.Calibration.VisualToHardware = null;
+            }
+        }
+
+        ArrangeStatus = "Back to the model's shape.";
         CommitCalibrationChange(device);
         OnPropertyChanged(nameof(HasCustomArrangement));
     }
@@ -407,7 +445,7 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void NamePart()
     {
-        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device || SelectedSegments.Count == 0)
+        if (SelectedDevice is not { } device || SelectedSegments.Count == 0 || EditableArrangement() is not { } custom)
         {
             return;
         }
@@ -561,10 +599,7 @@ public sealed partial class LayoutPageViewModel
 
         _lastEdgePreset = null;
         device.Model.SegmentRegions.Sort((a, b) => a.SegmentIndex.CompareTo(b.SegmentIndex));
-        OnPropertyChanged(nameof(HasCustomRegions));
-        UpdateSummary();
-        SyncRegionSlidersFromSelection();
-        _main.NotifyDeviceChanged(device);
+        NotifyCustomRegionsChanged(device);
     }
 
     /// <summary>Switches to the light whose segment was clicked on the stage, with that segment selected.</summary>
@@ -578,12 +613,40 @@ public sealed partial class LayoutPageViewModel
 
         var step = CurrentStep;
         SelectedDevice = device;
+        if (IsRoomPlacementMode)
+        {
+            RequestSelectionLight();
+            return;
+        }
+
         if (step == LayoutStep.ScreenAreas && IsShapeStepDone)
         {
             CurrentStep = LayoutStep.ScreenAreas;
         }
 
-        SelectedSegments = [pick.Segment];
+        SelectedSegments = ExpandGroup(device, pick.Segment);
+    }
+
+    private static List<int> ExpandGroup(DeviceViewModel device, int segment)
+    {
+        var count = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var leaders = SegmentGroups.Leaders(count, device.Model.Groups);
+        if (leaders is null || (uint)segment >= (uint)leaders.Length)
+        {
+            return [segment];
+        }
+
+        var leader = leaders[segment];
+        var members = new List<int>();
+        for (var i = 0; i < leaders.Length; i++)
+        {
+            if (leaders[i] == leader)
+            {
+                members.Add(i);
+            }
+        }
+
+        return members.Count > 0 ? members : [segment];
     }
 
     /// <summary>Opens the area details for a segment double-clicked on the stage (selecting it first).</summary>
@@ -620,10 +683,7 @@ public sealed partial class LayoutPageViewModel
         }
 
         _lastEdgePreset = null;
-        OnPropertyChanged(nameof(HasCustomRegions));
-        UpdateSummary();
-        SyncRegionSlidersFromSelection();
-        _main.NotifyDeviceChanged(device);
+        NotifyCustomRegionsChanged(device);
     }
 
     private static RectN FitInside(RectN area)
@@ -635,12 +695,15 @@ public sealed partial class LayoutPageViewModel
         return new RectN(x, y, w, h);
     }
 
-    /// <summary>Everything that depends on the selection: the merge buttons and what the real light shows.</summary>
+    /// <summary>Everything that depends on the selection: the merge buttons, stage guidance, and what the real light shows.</summary>
     private void NotifySelectionTools()
     {
         OnPropertyChanged(nameof(CanMergeSelection));
         OnPropertyChanged(nameof(CanSplitSelection));
         OnPropertyChanged(nameof(HasSeveralSelected));
+        OnPropertyChanged(nameof(StepCaption));
+        OnPropertyChanged(nameof(ScreenDrawHint));
+        ApplyDrawnRegionCommand.NotifyCanExecuteChanged();
         RequestSelectionLight();
     }
 }

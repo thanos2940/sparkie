@@ -8,14 +8,11 @@ namespace Sparkie.Core.Updates;
 
 public sealed record UpdateRelease(
     Version Version,
-    string TagName,
     string Name,
-    string ReleaseNotes,
     string ReleasePageUrl,
     string DownloadUrl,
     long AssetSizeBytes,
-    string? ChecksumUrl,
-    DateTimeOffset? PublishedAt);
+    string? ChecksumUrl);
 
 public sealed record UpdateCheckResult(
     Version CurrentVersion,
@@ -158,23 +155,13 @@ public sealed class GitHubReleaseClient
             return new UpdateCheckResult(normalizedCurrent, null, false);
         }
 
-        DateTimeOffset? publishedAt = null;
-        if (root.TryGetProperty("published_at", out var pub) && pub.ValueKind == JsonValueKind.String &&
-            DateTimeOffset.TryParse(pub.GetString(), out var parsedDate))
-        {
-            publishedAt = parsedDate;
-        }
-
         var release = new UpdateRelease(
             Version: latestVersion,
-            TagName: tag,
             Name: string.IsNullOrWhiteSpace(GetString(root, "name")) ? tag : GetString(root, "name"),
-            ReleaseNotes: GetString(root, "body"),
             ReleasePageUrl: GetString(root, "html_url"),
             DownloadUrl: exeUrl,
             AssetSizeBytes: exeSize,
-            ChecksumUrl: checksumUrl,
-            PublishedAt: publishedAt);
+            ChecksumUrl: checksumUrl);
 
         return new UpdateCheckResult(normalizedCurrent, release, latestVersion > normalizedCurrent);
     }

@@ -222,9 +222,12 @@ public class ScRgbTests
     [Fact]
     public void SdrWhite_BecomesFullWhite_AndMidGreyKeepsItsSdrValue()
     {
-        Assert.Equal(new Rgb(255, 255, 255), Convert(SdrWhite, SdrWhite, SdrWhite));
+        var sdrWhite = Convert(SdrWhite, SdrWhite, SdrWhite);
+        Assert.Equal(sdrWhite.R, sdrWhite.G);
+        Assert.Equal(sdrWhite.G, sdrWhite.B);
+        Assert.Equal(new Rgb(243, 243, 243), sdrWhite);
 
-        // Half of SDR white is 188 in SDR, so it must be 188 here too (not clipped or washed out).
+        // Half of SDR white is below the 0.85 soft-shoulder knee and is 188 in SDR, so it stays 188 here too.
         Assert.Equal(new Rgb(188, 188, 188), Convert(SdrWhite / 2, SdrWhite / 2, SdrWhite / 2));
         Assert.Equal(Rgb.Black, Convert(0, 0, 0));
     }
@@ -232,14 +235,17 @@ public class ScRgbTests
     [Fact]
     public void BrightHighlights_KeepTheirHue()
     {
-        // Twice as bright as SDR white, orange: scaled down to fit, not clipped towards yellow-white.
-        Assert.Equal(new Rgb(255, 188, 0), Convert(2 * SdrWhite, SdrWhite, 0));
+        // Twice as bright as SDR white, orange: soft-shoulder scales channels uniformly, preserving the 2:1 R:G ratio.
+        var orange = Convert(2 * SdrWhite, SdrWhite, 0);
+        Assert.Equal(new Rgb(251, 185, 0), orange);
+        Assert.Equal(0.5, Srgb.ToLinear(orange.G) / Srgb.ToLinear(orange.R), 2);
     }
 
     [Fact]
     public void ColoursOutsideSrgb_AreClipped()
     {
-        Assert.Equal(new Rgb(0, 255, 0), Convert(-0.2f, SdrWhite, -0.1f));
+        Assert.Equal(Convert(0f, SdrWhite, 0f), Convert(-0.2f, SdrWhite, -0.1f));
+        Assert.Equal(new Rgb(0, 243, 0), Convert(-0.2f, SdrWhite, -0.1f));
     }
 
     [Fact]
@@ -253,16 +259,18 @@ public class ScRgbTests
     [Fact]
     public void SoftShoulder_PreservesBelowKnee_AndKeepsSpecularHighlightsDistinct()
     {
-        Assert.Equal(Convert(0.5f * SdrWhite, 0.25f * SdrWhite, 0f), ConvertSoft(0.5f * SdrWhite, 0.25f * SdrWhite, 0f));
+        Assert.Equal(
+            new Rgb(Srgb.FromLinearFast(0.5f), Srgb.FromLinearFast(0.25f), 0),
+            Convert(0.5f * SdrWhite, 0.25f * SdrWhite, 0f));
 
-        var sdrWhite = ConvertSoft(SdrWhite, SdrWhite, SdrWhite);
-        var brightHdr = ConvertSoft(2f * SdrWhite, 2f * SdrWhite, 2f * SdrWhite);
-        var specularHdr = ConvertSoft(10f * SdrWhite, 10f * SdrWhite, 10f * SdrWhite);
+        var sdrWhite = Convert(SdrWhite, SdrWhite, SdrWhite);
+        var brightHdr = Convert(2f * SdrWhite, 2f * SdrWhite, 2f * SdrWhite);
+        var specularHdr = Convert(10f * SdrWhite, 10f * SdrWhite, 10f * SdrWhite);
 
         Assert.True(sdrWhite.R < brightHdr.R);
         Assert.True(brightHdr.R < specularHdr.R);
 
-        var orangeHdr = ConvertSoft(2f * SdrWhite, SdrWhite, 0f);
+        var orangeHdr = Convert(2f * SdrWhite, SdrWhite, 0f);
         Assert.True(orangeHdr.R > orangeHdr.G && orangeHdr.G > orangeHdr.B);
     }
 
@@ -270,33 +278,23 @@ public class ScRgbTests
     public void PositiveInfinity_MapsToPeakBrightness_AndPreservesDominantHue()
     {
         Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity));
-        Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity, softShoulder: true));
-
         Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f));
-        Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f, softShoulder: true));
-
         Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f));
-        Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f, softShoulder: true));
     }
 
     [Fact]
-    public void NegativeInfinityAndNaN_MapToZero_InBothModes()
+    public void NegativeInfinityAndNaN_MapToZero()
     {
         Assert.Equal(Rgb.Black, ConvertHalf(Half.NegativeInfinity, Half.NaN, Half.NegativeInfinity));
-        Assert.Equal(Rgb.Black, ConvertHalf(Half.NegativeInfinity, Half.NaN, Half.NegativeInfinity, softShoulder: true));
-
-        Assert.Equal(new Rgb(0, 255, 0), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity));
-        Assert.Equal(ConvertSoft(0f, SdrWhite, 0f), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity, softShoulder: true));
+        Assert.Equal(Convert(0f, SdrWhite, 0f), ConvertHalf(Half.NaN, (Half)SdrWhite, Half.NegativeInfinity));
     }
 
     private static Rgb Convert(float r, float g, float b) => ConvertHalf((Half)r, (Half)g, (Half)b);
 
-    private static Rgb ConvertSoft(float r, float g, float b) => ConvertHalf((Half)r, (Half)g, (Half)b, softShoulder: true);
-
-    private static Rgb ConvertHalf(Half r, Half g, Half b, bool softShoulder = false)
+    private static Rgb ConvertHalf(Half r, Half g, Half b)
     {
         var bgra = new byte[4];
-        ScRgb.ToBgra([r, g, b, (Half)1f], bgra, SdrWhite, softShoulder);
+        ScRgb.ToBgra([r, g, b, (Half)1f], bgra, SdrWhite);
         return new Rgb(bgra[2], bgra[1], bgra[0]);
     }
 }
@@ -307,18 +305,18 @@ public class LayoutTests
     public void LeftEdge_IsVertical_TopToBottomUnlessReversed()
     {
         var run = new SegmentRun { Count = 4, Edge = EdgePreset.Left, Depth = 0.1 };
-        Assert.Equal(new RectN(0, 0, 0.1, 0.25), run.ZoneAt(0));
-        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(3));
+        Assert.Equal(new RectN(0, 0, 0.1, 0.25), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(3, overlap: 0, edgeInset: 0));
         run.Reverse = true;
-        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(0));
+        Assert.Equal(new RectN(0, 0.75, 0.1, 0.25), run.ZoneAt(0, overlap: 0, edgeInset: 0));
     }
 
     [Fact]
     public void TopEdge_RespectsFromTo()
     {
         var run = new SegmentRun { Count = 2, Edge = EdgePreset.Top, From = 0.5, To = 1, Depth = 0.2 };
-        Assert.Equal(new RectN(0.5, 0, 0.25, 0.2), run.ZoneAt(0));
-        Assert.Equal(new RectN(0.75, 0, 0.25, 0.2), run.ZoneAt(1));
+        Assert.Equal(new RectN(0.5, 0, 0.25, 0.2), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+        Assert.Equal(new RectN(0.75, 0, 0.25, 0.2), run.ZoneAt(1, overlap: 0, edgeInset: 0));
     }
 
     [Fact]
@@ -357,6 +355,72 @@ public class LayoutTests
     }
 
     [Fact]
+    public void Perimeter_FourSided_HasZeroCornerOverlap()
+    {
+        const double depth = 0.15;
+        var runs = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 4, StartCorner.BottomLeft, clockwise: true, depth: depth);
+
+        foreach (var run in runs)
+        {
+            if (run.Edge is EdgePreset.Left or EdgePreset.Right)
+            {
+                Assert.Equal(depth, run.From, 6);
+                Assert.Equal(1 - depth, run.To, 6);
+            }
+            else
+            {
+                Assert.Equal(0, run.From, 6);
+                Assert.Equal(1, run.To, 6);
+            }
+        }
+
+        var zones = LayoutBuilder.BuildZones(15, runs);
+        AssertNoZoneOverlap(zones);
+    }
+
+    [Fact]
+    public void Perimeter_ThreeSided_InsetsOnlyPresentHorizontalEndsAndHasZeroOverlap()
+    {
+        const double depth = 0.15;
+
+        // Top present, bottom absent: vertical runs inset at top only (From = depth, To = 1).
+        var noBottom = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 0, StartCorner.BottomLeft, clockwise: true, depth: depth);
+        foreach (var run in noBottom.Where(r => r.Edge is EdgePreset.Left or EdgePreset.Right))
+        {
+            Assert.Equal(depth, run.From, 6);
+            Assert.Equal(1, run.To, 6);
+        }
+
+        AssertNoZoneOverlap(LayoutBuilder.BuildZones(11, noBottom));
+
+        // Bottom present, top absent: vertical runs inset at bottom only (From = 0, To = 1 - depth).
+        var noTop = LayoutBuilder.Perimeter(left: 3, top: 0, right: 3, bottom: 4, StartCorner.TopLeft, clockwise: false, depth: depth);
+        foreach (var run in noTop.Where(r => r.Edge is EdgePreset.Left or EdgePreset.Right))
+        {
+            Assert.Equal(0, run.From, 6);
+            Assert.Equal(1 - depth, run.To, 6);
+        }
+
+        AssertNoZoneOverlap(LayoutBuilder.BuildZones(10, noTop));
+    }
+
+    private static void AssertNoZoneOverlap(RectN?[] zones)
+    {
+        for (var i = 0; i < zones.Length; i++)
+        {
+            var a = zones[i]!.Value;
+            for (var j = i + 1; j < zones.Length; j++)
+            {
+                var b = zones[j]!.Value;
+                var overlapW = Math.Min(a.Right, b.Right) - Math.Max(a.X, b.X);
+                var overlapH = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Y, b.Y);
+                var area = Math.Max(0, overlapW) * Math.Max(0, overlapH);
+                Assert.True(area < 1e-9, $"Zones {i} ({a}) and {j} ({b}) overlap with area {area}.");
+            }
+        }
+    }
+
+    [Fact]
     public void Within_MapsIntoContentArea()
     {
         var content = new RectN(0, 0.1, 1, 0.8);
@@ -367,17 +431,186 @@ public class LayoutTests
     public void ZoneAt_WithOverlapAndEdgeInset_InsetsScreenBordersAndExpandsSlices()
     {
         var run = new SegmentRun { Count = 4, Edge = EdgePreset.Top, Depth = 0.2 };
-        Assert.Equal(run.ZoneAt(0), run.ZoneAt(0, overlap: 0, edgeInset: 0));
+        Assert.Equal(new RectN(0, 0, 0.25, 0.2), run.ZoneAt(0, overlap: 0, edgeInset: 0));
 
         var z0 = run.ZoneAt(0, overlap: 0.25, edgeInset: 0.05);
         Assert.Equal(0.05, z0.X, 6);
         Assert.Equal(0.05, z0.Y, 6);
         Assert.Equal(0.28125, z0.W, 6);
-        Assert.Equal(0.15, z0.H, 6);
+        Assert.Equal(0.2, z0.H, 6);
 
         var z1 = run.ZoneAt(1, overlap: 0.25, edgeInset: 0.05);
         Assert.Equal(0.21875, z1.X, 6);
         Assert.Equal(0.3375, z1.W, 6);
+    }
+
+    [Fact]
+    public void ZoneAt_WhenEdgeInsetMeetsOrExceedsDepth_ShiftsAllFourEdgesInward()
+    {
+        const double depth = 0.08;
+        const double inset = 0.10;
+
+        var left = new SegmentRun { Count = 1, Edge = EdgePreset.Left, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, left.X, 6);
+        Assert.Equal(0.08, left.W, 6);
+        Assert.Equal(0.10, left.Y, 6);
+        Assert.Equal(0.80, left.H, 6);
+
+        var right = new SegmentRun { Count = 1, Edge = EdgePreset.Right, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.82, right.X, 6);
+        Assert.Equal(0.08, right.W, 6);
+        Assert.Equal(0.90, right.Right, 6);
+        Assert.Equal(0.10, right.Y, 6);
+        Assert.Equal(0.80, right.H, 6);
+
+        var top = new SegmentRun { Count = 1, Edge = EdgePreset.Top, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, top.X, 6);
+        Assert.Equal(0.80, top.W, 6);
+        Assert.Equal(0.10, top.Y, 6);
+        Assert.Equal(0.08, top.H, 6);
+
+        var bottom = new SegmentRun { Count = 1, Edge = EdgePreset.Bottom, Depth = depth }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, bottom.X, 6);
+        Assert.Equal(0.80, bottom.W, 6);
+        Assert.Equal(0.82, bottom.Y, 6);
+        Assert.Equal(0.08, bottom.H, 6);
+        Assert.Equal(0.90, bottom.Bottom, 6);
+    }
+
+    [Fact]
+    public void Perimeter_WithMaxEdgeInset_PreservesDefaultDepthInsideContentArea()
+    {
+        const double inset = 0.10;
+        var runs = LayoutBuilder.Perimeter(left: 2, top: 2, right: 2, bottom: 2, StartCorner.BottomLeft, clockwise: true);
+        var zones = LayoutBuilder.BuildZones(8, runs, overlap: 0, edgeInset: inset);
+
+        // Left side: segments 0..1
+        for (var i = 0; i < 2; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.10, z.X, 6);
+            Assert.Equal(0.15, z.W, 6);
+            Assert.True(z.Y >= inset - 1e-9 && z.Bottom <= 1 - inset + 1e-9);
+        }
+
+        // Top side: segments 2..3
+        for (var i = 2; i < 4; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.10, z.Y, 6);
+            Assert.Equal(0.15, z.H, 6);
+            Assert.True(z.X >= inset - 1e-9 && z.Right <= 1 - inset + 1e-9);
+        }
+
+        // Right side: segments 4..5
+        for (var i = 4; i < 6; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.75, z.X, 6);
+            Assert.Equal(0.15, z.W, 6);
+            Assert.Equal(0.90, z.Right, 6);
+            Assert.True(z.Y >= inset - 1e-9 && z.Bottom <= 1 - inset + 1e-9);
+        }
+
+        // Bottom side: segments 6..7
+        for (var i = 6; i < 8; i++)
+        {
+            var z = zones[i]!.Value;
+            Assert.Equal(0.75, z.Y, 6);
+            Assert.Equal(0.15, z.H, 6);
+            Assert.Equal(0.90, z.Bottom, 6);
+            Assert.True(z.X >= inset - 1e-9 && z.Right <= 1 - inset + 1e-9);
+        }
+    }
+
+    [Fact]
+    public void ZoneAt_LargeDepthWithEdgeInset_ClampsToInsetContentSpan()
+    {
+        const double inset = 0.10;
+
+        var left = new SegmentRun { Count = 1, Edge = EdgePreset.Left, Depth = 0.90 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, left.X, 6);
+        Assert.Equal(0.80, left.W, 6);
+        Assert.Equal(0.90, left.Right, 6);
+
+        var right = new SegmentRun { Count = 1, Edge = EdgePreset.Right, Depth = 0.90 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, right.X, 6);
+        Assert.Equal(0.80, right.W, 6);
+        Assert.Equal(0.90, right.Right, 6);
+
+        var top = new SegmentRun { Count = 1, Edge = EdgePreset.Top, Depth = 0.95 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, top.Y, 6);
+        Assert.Equal(0.80, top.H, 6);
+        Assert.Equal(0.90, top.Bottom, 6);
+
+        var bottom = new SegmentRun { Count = 1, Edge = EdgePreset.Bottom, Depth = 0.95 }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, bottom.Y, 6);
+        Assert.Equal(0.80, bottom.H, 6);
+        Assert.Equal(0.90, bottom.Bottom, 6);
+    }
+
+    [Fact]
+    public void ZoneAt_CustomAndCenterRuns_HandleBorderTouchingDegenerateAndInteriorAreas()
+    {
+        const double inset = 0.10;
+
+        // Narrow custom area touching left border shifts inward preserving width.
+        var narrowLeft = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(0, 0.25, 0.05, 0.5),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, narrowLeft.X, 6);
+        Assert.Equal(0.05, narrowLeft.W, 6);
+        Assert.Equal(0.25, narrowLeft.Y, 6);
+        Assert.Equal(0.50, narrowLeft.H, 6);
+
+        // Narrow custom area touching bottom-right corner shifts both axes inward.
+        var narrowCorner = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(0.94, 0.95, 0.06, 0.05),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.84, narrowCorner.X, 6);
+        Assert.Equal(0.06, narrowCorner.W, 6);
+        Assert.Equal(0.85, narrowCorner.Y, 6);
+        Assert.Equal(0.05, narrowCorner.H, 6);
+
+        // Degenerate zero-width custom area touching right border stays inside [inset, 1 - inset] with 0.001 span.
+        var degenerateRight = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(1, 0.3, 0, 0.4),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.899, degenerateRight.X, 6);
+        Assert.Equal(0.001, degenerateRight.W, 6);
+        Assert.Equal(0.90, degenerateRight.Right, 6);
+        Assert.Equal(0.3, degenerateRight.Y, 6);
+        Assert.Equal(0.4, degenerateRight.H, 6);
+
+        // Interior Center and Custom runs remain unchanged.
+        var center = new SegmentRun { Count = 1, Edge = EdgePreset.Center }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), center);
+
+        var interior = new SegmentRun
+        {
+            Count = 1,
+            Edge = EdgePreset.Custom,
+            CustomArea = new RectN(0.2, 0.3, 0.4, 0.3),
+        }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.2, interior.X, 6);
+        Assert.Equal(0.3, interior.Y, 6);
+        Assert.Equal(0.4, interior.W, 6);
+        Assert.Equal(0.3, interior.H, 6);
+
+        var fullScreen = new SegmentRun { Count = 1, Edge = EdgePreset.FullScreen }.ZoneAt(0, overlap: 0, edgeInset: inset);
+        Assert.Equal(0.10, fullScreen.X, 6);
+        Assert.Equal(0.10, fullScreen.Y, 6);
+        Assert.Equal(0.80, fullScreen.W, 6);
+        Assert.Equal(0.80, fullScreen.H, 6);
     }
 }
 
@@ -503,5 +736,35 @@ public class SegmentGroupTests
         Assert.Equal([(2, 3), (6, 2)], groups.Select(g => (g.Start, g.Count)));
         Assert.Equal("Segments 3–5", SegmentGroups.Describe(groups[0]));
         Assert.Throws<ArgumentOutOfRangeException>(() => SegmentGroups.Combine(groups, 0, 1));
+    }
+
+    [Fact]
+    public void TryParseRanges_HandlesHyphensDashesCaseInsensitiveToAndWhitespace()
+    {
+        Assert.True(SegmentGroups.TryParseRanges(" 1 - 3 , 5 to 6 ; 9 TO 8, 11..12, 14–15 ", 15, out var parsed, out var error));
+        Assert.Equal(string.Empty, error);
+        Assert.Equal([0, 1, 2, 4, 5, 7, 8, 10, 11, 13, 14], parsed);
+
+        Assert.True(SegmentGroups.TryParseRanges("2 To 4", 6, out var mixedCase, out _));
+        Assert.Equal([1, 2, 3], mixedCase);
+    }
+
+    [Fact]
+    public void TryParseRanges_RejectsEmptyInvalidAndOutOfRangeInputs()
+    {
+        Assert.False(SegmentGroups.TryParseRanges("   ", 10, out var empty, out var emptyError));
+        Assert.Empty(empty);
+        Assert.Equal("Type segment numbers, like 1-6, 9.", emptyError);
+
+        Assert.False(SegmentGroups.TryParseRanges("1-3, abc", 10, out var invalid, out var invalidError));
+        Assert.Empty(invalid);
+        Assert.Contains("abc", invalidError);
+
+        Assert.False(SegmentGroups.TryParseRanges("1 to 11", 10, out var oob, out var oobError));
+        Assert.Empty(oob);
+        Assert.Equal("Segments go from 1 to 10.", oobError);
+
+        Assert.False(SegmentGroups.TryParseRanges("2", 1, out _, out var singleError));
+        Assert.Equal("This light has only segment 1.", singleError);
     }
 }

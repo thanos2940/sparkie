@@ -12,18 +12,18 @@ public static class OkLab
 {
     /// <summary>OKLab (L, a, b) for an sRGB-encoded colour with channels in 0..1.</summary>
     public static Vector3 FromSrgb(Vector3 srgb) => FromLinear(new Vector3(
-        (float)Srgb.ToLinearUnit(Math.Clamp(srgb.X, 0f, 1f)),
-        (float)Srgb.ToLinearUnit(Math.Clamp(srgb.Y, 0f, 1f)),
-        (float)Srgb.ToLinearUnit(Math.Clamp(srgb.Z, 0f, 1f))));
+        Srgb.ToLinearUnit(Math.Clamp(srgb.X, 0f, 1f)),
+        Srgb.ToLinearUnit(Math.Clamp(srgb.Y, 0f, 1f)),
+        Srgb.ToLinearUnit(Math.Clamp(srgb.Z, 0f, 1f))));
 
     /// <summary>sRGB-encoded colour (0..1, gamut-projected at constant L and hue) for an OKLab (L, a, b).</summary>
     public static Vector3 ToSrgb(Vector3 lab)
     {
         var linear = ToLinearGamut(lab);
         return new Vector3(
-            (float)Srgb.FromLinearUnit(linear.X),
-            (float)Srgb.FromLinearUnit(linear.Y),
-            (float)Srgb.FromLinearUnit(linear.Z));
+            Srgb.FromLinearUnit(linear.X),
+            Srgb.FromLinearUnit(linear.Y),
+            Srgb.FromLinearUnit(linear.Z));
     }
 
     private const float GamutEpsilon = 1e-5f;

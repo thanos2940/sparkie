@@ -29,12 +29,9 @@ public sealed class TestPatternCapture : IScreenCapture
 
     public string Description => _kind == TestPatternKind.Edges ? "Test pattern · coloured edges" : "Test pattern · rainbow";
 
-    /// <summary>Overrides the clock (seconds) for deterministic tests.</summary>
-    public double? FixedTime { get; set; }
-
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
-        var t = FixedTime ?? _clock.Elapsed.TotalSeconds;
+        var t = _clock.Elapsed.TotalSeconds;
         var pixels = _buffers[_sequence & 1];
         if (_kind == TestPatternKind.Edges)
         {

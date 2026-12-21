@@ -214,6 +214,283 @@ public sealed class LanTransportTests : IDisposable
             $"expected deferred re-arm with first frame; enables={_light.RazerEnables} (was {enables}), frames={_light.RazerFrames.Count}, armed={_light.RazerArmed}");
     }
 
+    [Fact]
+    public async Task RazerOutput_ConfirmedDropoutReArm_SendsThreeEnablesAndWaitsStartDelay()
+    {
+        const int startDelayMs = 300;
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = startDelayMs };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(400),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        var enablesBefore = _light.RazerEnables;
+        _light.RazerArmed = false;
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables >= enablesBefore + 3 && _light.RazerArmed, 5000),
+            $"expected 3 re-arm enables after confirmed dropout; enables={_light.RazerEnables} (was {enablesBefore}), armed={_light.RazerArmed}");
+
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var thirdRearmEnableTs = enableTimes[enablesBefore + 2];
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrameTimestamps.Any(t => t > thirdRearmEnableTs), 5000),
+            "expected a colour frame after dropout re-arm");
+
+        var firstFrameAfterRearmTs = _light.RazerFrameTimestamps.First(t => t > thirdRearmEnableTs);
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(thirdRearmEnableTs, firstFrameAfterRearmTs);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(220),
+            $"expected at least ~{startDelayMs} ms delay after 3rd dropout re-arm enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task RazerOutput_GapReArm_SendsThreeEnablesAndWaitsStartDelay()
+    {
+        const int startDelayMs = 300;
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = startDelayMs };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            GapRearmPeriod = TimeSpan.FromMilliseconds(200),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(800),
+        };
+        output.Start();
+        output.Submit([new Rgb(1, 2, 3)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        var enablesBefore = _light.RazerEnables;
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        output.Submit([new Rgb(4, 5, 6)]);
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables >= enablesBefore + 3, 5000),
+            $"expected 3 gap re-arm enables; enables={_light.RazerEnables} (was {enablesBefore})");
+
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var thirdGapEnableTs = enableTimes[enablesBefore + 2];
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrameTimestamps.Any(t => t > thirdGapEnableTs), 5000),
+            "expected a colour frame after gap re-arm");
+
+        var firstFrameAfterGapRearmTs = _light.RazerFrameTimestamps.First(t => t > thirdGapEnableTs);
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(thirdGapEnableTs, firstFrameAfterGapRearmTs);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(220),
+            $"expected at least ~{startDelayMs} ms delay after 3rd gap re-arm enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task RazerOutput_RelocationReArm_SendsThreeEnablesAndWaitsStartDelay()
+    {
+        const int startDelayMs = 300;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 1,
+            RazerStartDelayMs = startDelayMs,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(200),
+        };
+        output.Start();
+
+        Assert.True(
+            SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000),
+            $"expected output to enter Running state before runtime relocation; state={output.State}");
+        Assert.Equal(0, _light.RazerEnables);
+        Assert.Empty(_light.RazerFrames);
+
+        // Now let runtime relocation discover the light at 127.0.0.1.
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            await PumpUntil(output, [new Rgb(7, 8, 9)], () => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, TimeSpan.FromSeconds(10)),
+            $"expected runtime relocation re-arm and frame; enables={_light.RazerEnables}, frames={_light.RazerFrames.Count}, addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var frameTimes = _light.RazerFrameTimestamps.ToArray();
+        Assert.True(enableTimes.Length >= 3, $"expected at least 3 relocation enables, got {enableTimes.Length}");
+        var thirdRelocateEnableTs = enableTimes[2];
+        var firstFrameTs = frameTimes[0];
+        Assert.True(firstFrameTs > thirdRelocateEnableTs, "expected first frame after relocation to arrive after all 3 enables");
+
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(thirdRelocateEnableTs, firstFrameTs);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(220),
+            $"expected at least ~{startDelayMs} ms delay after 3rd relocation re-arm enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task RazerOutput_StaticScene_KeepAliveStaysOnSchedule()
+    {
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.Razer,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 60,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(150),
+        };
+        output.Start();
+        output.Submit([new Rgb(9, 9, 9)]);
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty, 5000), "expected initial frame");
+
+        var before = _light.RazerFrames.Count;
+        var sw = Stopwatch.StartNew();
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrames.Count >= before + 4, 5000),
+            $"expected 4 static-scene keep-alives, got {_light.RazerFrames.Count - before}");
+        sw.Stop();
+
+        // Four 150 ms keep-alives should land near 600 ms — neither spinning (< 450 ms) nor double-sleeping (~1200 ms).
+        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(450), TimeSpan.FromMilliseconds(1050));
+    }
+
+    [Fact]
+    public async Task ColorWcOutput_SkippedFrames_StillSendKeepAliveOnTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 15,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SlowKeepAliveInterval = TimeSpan.FromMilliseconds(450),
+        };
+        output.Start();
+        output.Submit([new Rgb(120, 120, 120)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.Commands.Count(c => c == "colorwc") >= 1, 5000), "expected initial colorwc frame");
+
+        var initialCount = _light.Commands.Count(c => c == "colorwc");
+        var sw = Stopwatch.StartNew();
+
+        // Submit three near-identical frames (distance <= 1 with Max > 30) that ColorWc skips;
+        // skipping must not reset the keep-alive wait back to a full 450 ms.
+        for (var i = 0; i < 3; i++)
+        {
+            await Task.Delay(110, ct);
+            output.Submit([new Rgb((byte)(120 + (i & 1)), 120, 120)]);
+        }
+
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.Commands.Count(c => c == "colorwc") > initialCount, 3000),
+            "expected ColorWc keep-alive after skipped frames");
+        sw.Stop();
+
+        // With remaining keep-alive waits, the resend lands near 450 ms (whereas resetting the full wait on the 3rd skip would exceed 780 ms).
+        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(380), TimeSpan.FromMilliseconds(700));
+    }
+
+    [Fact]
+    public async Task RazerOutput_LiveMaxFpsIncrease_ClampsNextFrameSlot()
+    {
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.Razer,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 1,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance);
+        output.Start();
+        output.Submit([new Rgb(10, 0, 0)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerFrames.Count >= 1, 5000), "expected initial frame");
+
+        // Increase MaxFps live from 1 FPS (1000 ms slot) to 30 FPS (33 ms slot); nextFrameSlot must clamp immediately.
+        output.UpdateSettings(new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.Razer,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 30,
+        });
+
+        var before = _light.RazerFrames.Count;
+        var sw = Stopwatch.StartNew();
+        output.Submit([new Rgb(0, 200, 0)]);
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrames.Count > before, 3000),
+            "expected next frame after live MaxFps increase");
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(400), $"expected clamped frame slot well under 1000 ms, took {sw.Elapsed.TotalMilliseconds:0} ms");
+    }
+
+    [Fact]
+    public async Task RazerOutput_MonotonicPacing_MaintainsSteadyRateAndResetsAfterIdle()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.Razer,
+            RazerStartDelayMs = 0,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 25,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance);
+        output.Start();
+        output.Submit([new Rgb(1, 0, 0)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerFrames.Count >= 1, 5000), "expected initial frame");
+
+        // Drive 12 additional frames continuously at 25 FPS (40 ms/frame -> ~480 ms).
+        var before = _light.RazerFrames.Count;
+        var target = before + 12;
+        var sw = Stopwatch.StartNew();
+        byte seq = 2;
+        while (_light.RazerFrames.Count < target && sw.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            output.Submit([new Rgb(seq++, 10, 20)]);
+            await Task.Delay(5, ct);
+        }
+
+        sw.Stop();
+        Assert.True(_light.RazerFrames.Count >= target, $"expected {target} frames, got {_light.RazerFrames.Count}");
+        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(850));
+
+        // Pause longer than minInterval (40 ms) so nextFrameSlot falls behind, then submit frames rapidly;
+        // stale nextFrameSlot must reset to sendStart + minInterval instead of bursting.
+        await Task.Delay(160, ct);
+        var afterPause = _light.RazerFrames.Count;
+        var burstTarget = afterPause + 4;
+        var burstSw = Stopwatch.StartNew();
+        while (_light.RazerFrames.Count < burstTarget && burstSw.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            output.Submit([new Rgb(seq++, 30, 40)]);
+            await Task.Delay(5, ct);
+        }
+
+        burstSw.Stop();
+        Assert.True(_light.RazerFrames.Count >= burstTarget, $"expected {burstTarget} frames after pause, got {_light.RazerFrames.Count}");
+        // First frame after pause sends immediately, followed by 3 paced 40 ms intervals (~120 ms).
+        Assert.True(burstSw.Elapsed >= TimeSpan.FromMilliseconds(90), $"expected paced intervals after idle pause, took {burstSw.Elapsed.TotalMilliseconds:0} ms");
+    }
+
     public void Dispose()
     {
         _client.Dispose();
@@ -433,6 +710,66 @@ public sealed class EngineTests : IDisposable
         Rgb purple = new(188, 0, 188);
         Assert.NotNull(await _light.WaitForRazerFrameAsync(f => f.SequenceEqual([red, purple, purple, blue]), TimeSpan.FromSeconds(5)));
         Assert.Equal(3, _light.RazerEnables);
+    }
+
+    [Theory]
+    [InlineData(0.25f)]
+    [InlineData(0.50f)]
+    public async Task GroupedSegments_WithSpatialBlend_ContiguousGroupIsSymmetricAcrossMembers(float spatialBlend)
+    {
+        var config = TwoSegmentConfig();
+        config.Color.SpatialBlend = spatialBlend;
+        var device = config.Devices[0];
+        device.SegmentCount = 4;
+        device.Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }];
+        SegmentGroups.Combine(device.Groups, 1, 2);
+
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        var normal = await _light.WaitForRazerFrameAsync(f => f.Length == 4 && f[0].R > f[0].B && f[3].B > f[3].R, TimeSpan.FromSeconds(5));
+        Assert.NotNull(normal);
+        Assert.Equal(normal[1], normal[2]);
+
+        // Reversing the symmetric split screen swaps left/right neighbours; the group's colour must remain identical
+        // (no one-sided leader contamination from the preceding neighbour).
+        device.Runs[0].Reverse = true;
+        engine.UpdateConfig(config);
+
+        var reversed = await _light.WaitForRazerFrameAsync(f => f.Length == 4 && f[0].B > f[0].R && f[3].R > f[3].B, TimeSpan.FromSeconds(5));
+        Assert.NotNull(reversed);
+        Assert.Equal(reversed[1], reversed[2]);
+        Assert.Equal(normal[1], reversed[1]);
+    }
+
+    [Theory]
+    [InlineData(0.25f)]
+    [InlineData(0.50f)]
+    public async Task GroupedSegments_WithSpatialBlend_NonContiguousGroupIsSymmetricAcrossMembers(float spatialBlend)
+    {
+        var config = TwoSegmentConfig();
+        config.Color.SpatialBlend = spatialBlend;
+        var device = config.Devices[0];
+        device.SegmentCount = 6;
+        device.Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }];
+        SegmentGroups.Merge(device.Groups, [1, 4]);
+
+        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        engine.Start(config);
+
+        var normal = await _light.WaitForRazerFrameAsync(f => f.Length == 6 && f[0].R > f[0].B && f[5].B > f[5].R, TimeSpan.FromSeconds(5));
+        Assert.NotNull(normal);
+        Assert.Equal(normal[1], normal[4]);
+
+        // Reversing the symmetric split screen swaps the ungrouped neighbours around segments 1 and 4;
+        // both members must still match each other and produce the same group colour.
+        device.Runs[0].Reverse = true;
+        engine.UpdateConfig(config);
+
+        var reversed = await _light.WaitForRazerFrameAsync(f => f.Length == 6 && f[0].B > f[0].R && f[5].R > f[5].B, TimeSpan.FromSeconds(5));
+        Assert.NotNull(reversed);
+        Assert.Equal(reversed[1], reversed[4]);
+        Assert.Equal(normal[1], reversed[1]);
     }
 
     [Fact]

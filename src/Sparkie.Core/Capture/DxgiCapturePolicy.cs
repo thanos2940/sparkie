@@ -18,7 +18,7 @@ public static class DxgiCapturePolicy
     public static readonly TimeSpan MaxUpgradeDelay = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan CaptureInterruptedSettleDelay = TimeSpan.FromMilliseconds(500);
     public static readonly TimeSpan DefaultCaptureRetryDelay = TimeSpan.FromMilliseconds(200);
-    public static readonly TimeSpan MaxCaptureRetryDelay = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan MaxCaptureRetryDelay = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Whether an HRESULT represents a transient DXGI / desktop-session interruption (e.g. display mode switch,
@@ -83,16 +83,17 @@ public static class DxgiCapturePolicy
     /// <summary>
     /// Delay before <c>SyncEngine</c> recreates capture after a capture error.
     /// Capture-interrupted errors (such as <c>DXGI_ERROR_ACCESS_LOST</c>) wait at least 500 ms so display mode
-    /// transitions can settle before the first DXGI recreate runs.
+    /// transitions can settle before the first DXGI recreate runs, then escalate with capped exponential backoff up to 30 s.
     /// </summary>
     public static TimeSpan GetCaptureRecreateDelay(int consecutiveFailures, bool isCaptureInterrupted)
     {
         var failures = Math.Max(1, consecutiveFailures);
+        var shift = Math.Clamp(failures - 1, 0, 10);
         var baseMs = isCaptureInterrupted
-            ? (int)CaptureInterruptedSettleDelay.TotalMilliseconds
-            : (int)DefaultCaptureRetryDelay.TotalMilliseconds;
-        var maxMs = (int)MaxCaptureRetryDelay.TotalMilliseconds;
-        var delayMs = Math.Min(maxMs, baseMs * failures);
+            ? (long)CaptureInterruptedSettleDelay.TotalMilliseconds
+            : (long)DefaultCaptureRetryDelay.TotalMilliseconds;
+        var maxMs = (long)MaxCaptureRetryDelay.TotalMilliseconds;
+        var delayMs = Math.Min(maxMs, baseMs * (1L << shift));
         return TimeSpan.FromMilliseconds(delayMs);
     }
 }

@@ -28,7 +28,9 @@ public sealed record PreviewLayer(
     IReadOnlyList<RectN?> Zones,
     IReadOnlyList<Rgb>? Colors,
     bool Enabled,
-    IReadOnlyList<int>? Leaders = null);
+    IReadOnlyList<int>? Leaders = null,
+    RoomTransform? RoomTransform = null,
+    DevicePhysicalLayout? PhysicalLayout = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame
@@ -39,8 +41,8 @@ public sealed record PreviewLayer(
 [SuppressMessage(
     "Reliability",
     "CA1001:Types that own disposable fields should be disposable",
-    Justification = "Avalonia Control lifecycle disposes _bitmap in OnDetachedFromVisualTree.")]
-public sealed class ScreenPreview : Control, ICustomHitTest
+    Justification = "Avalonia Control lifecycle disposes _bitmap and _glowBitmap in OnDetachedFromVisualTree.")]
+public sealed partial class ScreenPreview : Control, ICustomHitTest
 {
     public static readonly StyledProperty<ScreenFrame?> FrameProperty =
         AvaloniaProperty.Register<ScreenPreview, ScreenFrame?>(nameof(Frame));
@@ -75,6 +77,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     public static readonly StyledProperty<bool> AllowRegionSelectionProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(AllowRegionSelection));
 
+    public static readonly StyledProperty<bool> SelectGroupsTogetherProperty =
+        AvaloniaProperty.Register<ScreenPreview, bool>(nameof(SelectGroupsTogether));
+
     public static readonly StyledProperty<IReadOnlyList<int>?> SelectedSegmentsProperty =
         AvaloniaProperty.Register<ScreenPreview, IReadOnlyList<int>?>(nameof(SelectedSegments), defaultBindingMode: BindingMode.TwoWay);
 
@@ -102,8 +107,23 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     public static readonly StyledProperty<bool> ShowSelectionBoundsProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(ShowSelectionBounds));
 
+    public static readonly StyledProperty<bool> IsRoomPlacementModeProperty =
+        AvaloniaProperty.Register<ScreenPreview, bool>(nameof(IsRoomPlacementMode));
+
+    /// <summary>Executed with a <see cref="RoomTransformEdit"/> when a light is moved, scaled, or rotated in Room Placement mode.</summary>
+    public static readonly StyledProperty<ICommand?> RoomTransformCommittedCommandProperty =
+        AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformCommittedCommand));
+
     /// <summary>Room left around the monitor for the glow.</summary>
     private const double GlowMargin = 40;
+
+    /// <summary>Fixed low-resolution texture dimensions for single-pass edge glow rendering.</summary>
+    private const int GlowBufferWidth = 96;
+    private const int GlowBufferHeight = 60;
+    private const double GlowBlur = GlowMargin + 6;
+    private const double GlowSpread = 8;
+    private const byte GlowAlpha = 235;
+    private const int GlowBlurPasses = 3;
 
     /// <summary>Room left around the monitor for its bezel.</summary>
     private const double BezelMargin = 4;
@@ -125,14 +145,23 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private const double MinDragPixels = 4.0;
     private const double MinDragNormalized = 0.02;
 
-    /// <summary>Size of a resize handle, drawn just outside each corner of the selection's box.</summary>
-    private const double HandleSize = 8;
+    /// <summary>Size of a resize handle, anchored on each corner of the selection's box and clamped inside the screen.</summary>
+    internal const double HandleSize = 10;
 
-    /// <summary>How far a handle's centre sits outside the selection box's corner (so a drag from the corner still draws).</summary>
-    private const double HandleOffset = 7;
+    /// <summary>Half-size of a resize handle's hit box (22x22 px on normal selections).</summary>
+    internal const double HandleHitRadius = 11;
 
-    /// <summary>Radius of the move grip in the middle of the selection's box.</summary>
-    private const double GripRadius = 8;
+    /// <summary>Padding from <c>contentRect</c> edges so a resize handle and its stroke stay strictly inside the screen.</summary>
+    private const double HandleClampPad = (HandleSize * 0.5) + 1.0;
+
+    /// <summary>Radius of the move grip anchored on the inward-facing border of the selection's box.</summary>
+    internal const double GripRadius = 8;
+
+    /// <summary>Half-size of the move grip's hit area (22x22 px).</summary>
+    internal const double GripHitRadius = 11;
+
+    /// <summary>Padding from <c>contentRect</c> edges so the move grip and its stroke stay strictly inside the screen.</summary>
+    private const double GripClampPad = GripRadius + 1.0;
 
     private static readonly IBrush BezelBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0B, 0x0C, 0x10));
     private static readonly IBrush EmptyScreenBrush = new ImmutableLinearGradientBrush(
@@ -168,8 +197,15 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private static readonly IBrush BadgeTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x1B, 0x12, 0x08));
 
     private WriteableBitmap? _bitmap;
+    private WriteableBitmap? _glowBitmap;
+    private int[]? _glowAccum;
+    private float[]? _glowBlurA;
+    private float[]? _glowBlurB;
+    private byte[]? _glowPixels;
+    private ScreenFrame? _bitmapFrame;
+    private long _bitmapUploadCount;
     private readonly List<Rect> _groupBuffer = [];
-    private readonly List<GlowEdge> _glowEdges = [];
+    private readonly List<(string Text, Rect Rect)> _labelBuffer = [];
     private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
@@ -193,6 +229,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private readonly List<(string LayerId, int Segment, Rect Block)> _blockHits = [];
     private Cursor? _moveCursor;
     private Cursor? _handCursor;
+    private Cursor? _crossCursor;
     private Cursor? _resizeNwseCursor;
     private Cursor? _resizeNeswCursor;
     private Point _dragStartPoint;
@@ -200,7 +237,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     private Point _dragStartNorm;
     private Point _dragCurrentNorm;
 
-    private readonly record struct GlowEdge(int Edge, Rect Source, Rgb Color);
+    internal bool HasGlowBitmapForTesting => _glowBitmap is not null;
+
+    internal int LastGlowDrawCallCountForTesting { get; private set; }
 
     /// <summary>What a press on the preview turned into.</summary>
     private enum DragMode
@@ -218,9 +257,20 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
         /// <summary>Resizing the selected segments' areas with a corner handle.</summary>
         Resize,
+
+        /// <summary>Dragging a light's 2D room-space position around the monitor.</summary>
+        RoomMove,
+
+        /// <summary>Scaling a light's 2D room-space footprint with a corner handle.</summary>
+        RoomScale,
+
+        /// <summary>Rotating a light's 2D room-space footprint with the top rotation handle.</summary>
+        RoomRotate,
     }
 
     private bool IsDrawingRegion => _mode == DragMode.Draw;
+
+    private bool HasSelectedSegments => SelectedSegments is { Count: > 0 };
 
     /// <summary>The lane each edge of a light is drawn in around the monitor (-1 when the light doesn't use that edge).</summary>
     private readonly record struct LayerLanes(int Left, int Right, int Top, int Bottom, int Detached, int DetachedCount)
@@ -251,8 +301,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             SelectedSegmentsProperty,
             ShowLightsAroundProperty,
             HighlightSegmentProperty,
-            ShowSelectionBoundsProperty);
-        AffectsMeasure<ScreenPreview>(AspectRatioProperty, ShowGlowProperty, ShowLightsAroundProperty);
+            ShowSelectionBoundsProperty,
+            IsRoomPlacementModeProperty);
+        AffectsMeasure<ScreenPreview>(AspectRatioProperty, ShowGlowProperty, ShowLightsAroundProperty, IsRoomPlacementModeProperty);
     }
 
     public ICommand? ZonesEditedCommand
@@ -347,6 +398,13 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         set => SetValue(AllowRegionSelectionProperty, value);
     }
 
+    /// <summary>When true, a plain click on a merged segment selects its whole group.</summary>
+    public bool SelectGroupsTogether
+    {
+        get => GetValue(SelectGroupsTogetherProperty);
+        set => SetValue(SelectGroupsTogetherProperty, value);
+    }
+
     /// <summary>Visual segment indices highlighted on the currently highlighted layer.</summary>
     public IReadOnlyList<int>? SelectedSegments
     {
@@ -388,10 +446,26 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         set => SetValue(ShowSelectionBoundsProperty, value);
     }
 
-    /// <summary>Room left around the monitor: for the glow or the lights drawn around it, else just the bezel.</summary>
-    private double OuterMargin => ShowGlow || ShowLightsAround ? GlowMargin : BezelMargin;
+    /// <summary>Enables interactive 2D room-space placement (drag, scale, rotate, click-to-select) for all visible lights.</summary>
+    public bool IsRoomPlacementMode
+    {
+        get => GetValue(IsRoomPlacementModeProperty);
+        set => SetValue(IsRoomPlacementModeProperty, value);
+    }
 
-    public bool HitTest(Point point) => AllowRegionSelection && IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
+    public ICommand? RoomTransformCommittedCommand
+    {
+        get => GetValue(RoomTransformCommittedCommandProperty);
+        set => SetValue(RoomTransformCommittedCommandProperty, value);
+    }
+
+    /// <summary>Room left around the monitor: generous room margin when placing/showing room-transformed lights, glow/lights margin otherwise, else just the bezel.</summary>
+    private double OuterMargin =>
+        ShowLightsAround && (IsRoomPlacementMode || _hasRoomTransforms)
+            ? RoomPlacementMargin
+            : ShowGlow || ShowLightsAround ? GlowMargin : BezelMargin;
+
+    public bool HitTest(Point point) => (AllowRegionSelection || IsRoomPlacementMode) && IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
 
     /// <summary>
     /// Where segment <paramref name="segment"/> of light <paramref name="layerId"/> was last drawn around the screen
@@ -439,7 +513,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (!AllowRegionSelection || !TryGetScreenRect(out var screen, out var content))
+        if (!TryGetScreenRect(out var screen, out var content))
+        {
+            return;
+        }
+
+        if (IsRoomPlacementMode)
+        {
+            OnRoomPointerPressed(e, screen);
+            return;
+        }
+
+        if (!AllowRegionSelection)
         {
             return;
         }
@@ -482,8 +567,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
         if (ShowSelectionBounds && TrySelectionUnion(content, out var unionN, out var unionPx))
         {
-            var corner = HitCorner(unionPx, pos);
-            if (corner >= 0 || HitGrip(unionPx, pos))
+            var corner = HitCorner(unionPx, content, pos);
+            if (corner >= 0 || HitGrip(unionPx, content, pos))
             {
                 _mode = corner >= 0 ? DragMode.Resize : DragMode.Move;
                 _resizeCorner = corner;
@@ -508,7 +593,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!AllowRegionSelection || !TryGetScreenRect(out _, out var content))
+        if (!TryGetScreenRect(out var screen, out var content))
+        {
+            return;
+        }
+
+        if (IsRoomPlacementMode)
+        {
+            OnRoomPointerMoved(e, screen);
+            return;
+        }
+
+        if (!AllowRegionSelection)
         {
             return;
         }
@@ -516,7 +612,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var pos = e.GetPosition(this);
         if (_mode == DragMode.None)
         {
-            UpdateHoverCursor(pos, content);
+            UpdateHoverCursor(pos, screen, content);
             return;
         }
 
@@ -525,7 +621,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         switch (_mode)
         {
             case DragMode.Pending:
-                if (Distance(_dragStartPoint, pos) >= MinDragPixels && _pressOnScreen)
+                if (Distance(_dragStartPoint, pos) >= MinDragPixels && _pressOnScreen && HasSelectedSegments)
                 {
                     _mode = DragMode.Draw;
                 }
@@ -564,6 +660,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var mode = _mode;
         if (mode == DragMode.None)
         {
+            return;
+        }
+
+        if (mode is DragMode.RoomMove or DragMode.RoomScale or DragMode.RoomRotate)
+        {
+            OnRoomPointerReleased(e);
             return;
         }
 
@@ -634,11 +736,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     {
         base.OnPointerCaptureLost(e);
         _mode = DragMode.None;
+        _roomEditLayerId = null;
+        _roomDragged = false;
         InvalidateVisual();
     }
 
     private void CommitDrawnRegion(Point pos, Rect content)
     {
+        if (!AllowRegionSelection || !HasSelectedSegments)
+        {
+            return;
+        }
+
         var endNorm = NormalizePoint(pos, content);
         var pxDist = Distance(_dragStartPoint, pos);
         var normX = Math.Min(_dragStartNorm.X, endNorm.X);
@@ -699,7 +808,23 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         }
         else
         {
-            next.Add(segment);
+            if (SelectGroupsTogether && HighlightId is { } id && Layers is { } layers &&
+                FindLayer(layers, id) is { Leaders: { } leaders } && (uint)segment < (uint)leaders.Count)
+            {
+                var leader = leaders[segment];
+                for (var i = 0; i < leaders.Count; i++)
+                {
+                    if (leaders[i] == leader)
+                    {
+                        next.Add(i);
+                    }
+                }
+            }
+            else
+            {
+                next.Add(segment);
+            }
+
             _anchorSegment = segment;
         }
 
@@ -786,34 +911,95 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return true;
     }
 
-    /// <summary>Centres of the four resize handles (top-left, top-right, bottom-right, bottom-left), just outside the box.</summary>
-    private static Point[] HandleCentres(Rect union)
+    /// <summary>Centres of the four resize handles (top-left, top-right, bottom-right, bottom-left), anchored on the box corners and clamped inside <paramref name="contentRect"/>.</summary>
+    internal static Point[] HandleCentres(Rect union, Rect contentRect)
     {
-        var box = union.Inflate(2);
         return
         [
-            new Point(box.Left - HandleOffset, box.Top - HandleOffset),
-            new Point(box.Right + HandleOffset, box.Top - HandleOffset),
-            new Point(box.Right + HandleOffset, box.Bottom + HandleOffset),
-            new Point(box.Left - HandleOffset, box.Bottom + HandleOffset),
+            ClampInside(new Point(union.Left, union.Top), contentRect, HandleClampPad),
+            ClampInside(new Point(union.Right, union.Top), contentRect, HandleClampPad),
+            ClampInside(new Point(union.Right, union.Bottom), contentRect, HandleClampPad),
+            ClampInside(new Point(union.Left, union.Bottom), contentRect, HandleClampPad),
         ];
     }
 
-    private static int HitCorner(Rect union, Point pos)
+    internal static int HitCorner(Rect union, Rect contentRect, Point pos)
     {
-        var centres = HandleCentres(union);
+        var centres = HandleCentres(union, contentRect);
+        var dx = Math.Abs(centres[1].X - centres[0].X);
+        var dy = Math.Abs(centres[3].Y - centres[0].Y);
+        var rx = dx < HandleHitRadius * 2 ? Math.Max(1.0, (dx * 0.5) - 0.5) : HandleHitRadius;
+        var ry = dy < HandleHitRadius * 2 ? Math.Max(1.0, (dy * 0.5) - 0.5) : HandleHitRadius;
+
+        var best = -1;
+        var bestDistSq = double.MaxValue;
         for (var i = 0; i < centres.Length; i++)
         {
-            if (Math.Abs(pos.X - centres[i].X) <= HandleSize * 0.5 + 1 && Math.Abs(pos.Y - centres[i].Y) <= HandleSize * 0.5 + 1)
+            var offX = Math.Abs(pos.X - centres[i].X);
+            var offY = Math.Abs(pos.Y - centres[i].Y);
+            if (offX <= rx && offY <= ry)
             {
-                return i;
+                var distSq = (offX * offX) + (offY * offY);
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    best = i;
+                }
             }
         }
 
-        return -1;
+        return best;
     }
 
-    private static bool HitGrip(Rect union, Point pos) => Distance(union.Center, pos) <= GripRadius;
+    /// <summary>Centre of the move grip, anchored on the inward-facing border of <paramref name="union"/> and clamped inside <paramref name="contentRect"/>.</summary>
+    internal static Point MoveGripCentre(Rect union, Rect contentRect)
+    {
+        var width = Math.Max(1.0, contentRect.Width);
+        var height = Math.Max(1.0, contentRect.Height);
+        var distTop = Math.Max(0, union.Top - contentRect.Top) / height;
+        var distBottom = Math.Max(0, contentRect.Bottom - union.Bottom) / height;
+        var distLeft = Math.Max(0, union.Left - contentRect.Left) / width;
+        var distRight = Math.Max(0, contentRect.Right - union.Right) / width;
+
+        // Pick the side with the most room toward the screen interior (ties break Top -> Bottom -> Right -> Left).
+        var best = distTop;
+        var anchor = new Point(union.Center.X, union.Top);
+        if (distBottom > best)
+        {
+            best = distBottom;
+            anchor = new Point(union.Center.X, union.Bottom);
+        }
+
+        if (distRight > best)
+        {
+            best = distRight;
+            anchor = new Point(union.Right, union.Center.Y);
+        }
+
+        if (distLeft > best)
+        {
+            anchor = new Point(union.Left, union.Center.Y);
+        }
+
+        return ClampInside(anchor, contentRect, GripClampPad);
+    }
+
+    internal static bool HitGrip(Rect union, Rect contentRect, Point pos)
+    {
+        var grip = MoveGripCentre(union, contentRect);
+        return Math.Abs(pos.X - grip.X) <= GripHitRadius && Math.Abs(pos.Y - grip.Y) <= GripHitRadius;
+    }
+
+    private static Point ClampInside(Point point, Rect bounds, double pad)
+    {
+        var x = bounds.Width <= pad * 2
+            ? bounds.Center.X
+            : Math.Clamp(point.X, bounds.Left + pad, bounds.Right - pad);
+        var y = bounds.Height <= pad * 2
+            ? bounds.Center.Y
+            : Math.Clamp(point.Y, bounds.Top + pad, bounds.Bottom - pad);
+        return new Point(x, y);
+    }
 
     /// <summary>The box with <paramref name="corner"/> dragged to <paramref name="pointer"/> and the opposite corner fixed.</summary>
     private static RectN ResizedRect(RectN from, int corner, Point pointer)
@@ -854,19 +1040,19 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return new RectN(x0, y0, Math.Max(MinDragNormalized, x1 - x0), Math.Max(MinDragNormalized, y1 - y0));
     }
 
-    private void UpdateHoverCursor(Point pos, Rect content)
+    private void UpdateHoverCursor(Point pos, Rect screen, Rect content)
     {
         Cursor? cursor = null;
         if (ShowSelectionBounds && TrySelectionUnion(content, out _, out var unionPx))
         {
-            var corner = HitCorner(unionPx, pos);
+            var corner = HitCorner(unionPx, content, pos);
             if (corner >= 0)
             {
                 cursor = corner is 0 or 2
                     ? _resizeNwseCursor ??= new Cursor(StandardCursorType.TopLeftCorner)
                     : _resizeNeswCursor ??= new Cursor(StandardCursorType.TopRightCorner);
             }
-            else if (HitGrip(unionPx, pos))
+            else if (HitGrip(unionPx, content, pos))
             {
                 cursor = _moveCursor ??= new Cursor(StandardCursorType.SizeAll);
             }
@@ -875,6 +1061,21 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         if (cursor is null && HitBlock(pos) is not null)
         {
             cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
+        }
+
+        if (cursor is null)
+        {
+            if (!HasSelectedSegments)
+            {
+                if (HitZone(pos, content) is not null)
+                {
+                    cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
+                }
+            }
+            else if (screen.Contains(pos) || content.Contains(pos))
+            {
+                cursor = _crossCursor ??= new Cursor(StandardCursorType.Cross);
+            }
         }
 
         if (!ReferenceEquals(Cursor, cursor))
@@ -924,12 +1125,45 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         return new Size(width, height);
     }
 
+    internal bool HasBitmap => _bitmap is not null;
+
+    internal long BitmapUploadCount => _bitmapUploadCount;
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == FrameProperty)
         {
-            UpdateBitmap(change.GetNewValue<ScreenFrame?>());
+            var next = change.GetNewValue<ScreenFrame?>();
+            if (next is null)
+            {
+                _bitmapFrame = null;
+            }
+            else
+            {
+                UpdateBitmap(next);
+            }
+        }
+        else if (change.Property == LayersProperty)
+        {
+            var hasRoom = HasAnyRoomTransform(change.GetNewValue<IReadOnlyList<PreviewLayer>?>());
+            if (hasRoom != _hasRoomTransforms)
+            {
+                _hasRoomTransforms = hasRoom;
+                if (ShowLightsAround)
+                {
+                    InvalidateMeasure();
+                }
+            }
+        }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (_bitmap is null && Frame is { } frame)
+        {
+            UpdateBitmap(frame);
         }
     }
 
@@ -938,6 +1172,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         base.OnDetachedFromVisualTree(e);
         _bitmap?.Dispose();
         _bitmap = null;
+        _glowBitmap?.Dispose();
+        _glowBitmap = null;
+        _bitmapFrame = null;
     }
 
     public override void Render(DrawingContext context)
@@ -1047,7 +1284,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 DrawEditPreview(context, contentRect);
             }
 
-            if (IsDrawingRegion && AllowRegionSelection)
+            if (IsDrawingRegion && AllowRegionSelection && HasSelectedSegments)
             {
                 var dx = _dragCurrentPoint.X - _dragStartPoint.X;
                 var dy = _dragCurrentPoint.Y - _dragStartPoint.Y;
@@ -1064,6 +1301,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         }
 
         _blockHits.Clear();
+        _roomHits.Clear();
         if (ShowLightsAround && layers is { Count: > 0 })
         {
             DrawLightsAround(context, screen, contentRect, layers);
@@ -1072,7 +1310,7 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         if (AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
             TrySelectionUnion(contentRect, out _, out var handlesFor))
         {
-            DrawSelectionHandles(context, handlesFor);
+            DrawSelectionHandles(context, handlesFor, contentRect);
         }
     }
 
@@ -1097,16 +1335,16 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         context.DrawRectangle(SelectionBoundsPen, Map(_editTo, content).Inflate(2), 3);
     }
 
-    /// <summary>The move grip in the middle of the selection's box and a resize handle outside each corner.</summary>
-    private static void DrawSelectionHandles(DrawingContext context, Rect union)
+    /// <summary>The move grip on the inward-facing border of the selection's box and a resize handle clamped to each corner.</summary>
+    private static void DrawSelectionHandles(DrawingContext context, Rect union, Rect contentRect)
     {
-        foreach (var centre in HandleCentres(union))
+        foreach (var centre in HandleCentres(union, contentRect))
         {
             var handle = new Rect(centre.X - (HandleSize * 0.5), centre.Y - (HandleSize * 0.5), HandleSize, HandleSize);
             context.DrawRectangle(HandleBrush, HandlePen, handle, 1.5, 1.5);
         }
 
-        var c = union.Center;
+        var c = MoveGripCentre(union, contentRect);
         context.DrawEllipse(HandleBrush, HandlePen, c, GripRadius, GripRadius);
         const double arm = 4.5;
         context.DrawLine(GripArrowPen, new Point(c.X - arm, c.Y), new Point(c.X + arm, c.Y));
@@ -1236,6 +1474,12 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         _lanes.Clear();
         for (var li = 0; li < layers.Count; li++)
         {
+            if (IsLayerRoomPlaced(layers[li]))
+            {
+                _lanes.Add(new LayerLanes(-1, -1, -1, -1, -1, 0));
+                continue;
+            }
+
             var zones = layers[li].Zones;
             var mask = 0;
             var detached = 0;
@@ -1274,16 +1518,33 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var opacity = (highlight is null ? 1.0 : 0.3) * (layer.Enabled ? 1.0 : 0.45);
+            var roomPlaced = IsLayerRoomPlaced(layer);
+            var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
+            var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
             using (context.PushOpacity(opacity))
             {
-                DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
+                if (roomPlaced)
+                {
+                    DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false);
+                }
+                else
+                {
+                    DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
+                }
             }
         }
 
         if (highlightedIndex >= 0)
         {
-            DrawLightAround(context, layers[highlightedIndex], _lanes[highlightedIndex], screen, content, isHighlighted: true);
+            var highlightedLayer = layers[highlightedIndex];
+            if (IsLayerRoomPlaced(highlightedLayer))
+            {
+                DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true);
+            }
+            else
+            {
+                DrawLightAround(context, highlightedLayer, _lanes[highlightedIndex], screen, content, isHighlighted: true);
+            }
         }
     }
 
@@ -1442,9 +1703,18 @@ public sealed class ScreenPreview : Control, ICustomHitTest
     /// </summary>
     private void DrawGlow(DrawingContext context, Rect screen, Rect content, IReadOnlyList<PreviewLayer> layers)
     {
-        using var clip = context.PushClip(new Rect(Bounds.Size));
+        var glowBounds = screen.Inflate(GlowMargin);
+        if (glowBounds.Width <= 0 || glowBounds.Height <= 0)
+        {
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
         var reach = Math.Min(screen.Width, screen.Height) * 0.15;
-        _glowEdges.Clear();
+        var scaleX = GlowBufferWidth / glowBounds.Width;
+        var scaleY = GlowBufferHeight / glowBounds.Height;
+        int[]? accum = null;
+        var anySegment = false;
 
         for (var li = 0; li < layers.Count; li++)
         {
@@ -1469,11 +1739,9 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                     continue;
                 }
 
-                int edge;
                 Rect source;
                 if (rect.Width >= screen.Width * 0.6 && rect.Height >= screen.Height * 0.6)
                 {
-                    edge = 4;
                     source = screen;
                 }
                 else
@@ -1491,52 +1759,225 @@ public sealed class ScreenPreview : Control, ICustomHitTest
 
                     if (nearest == toLeft)
                     {
-                        edge = 0;
                         source = new Rect(screen.Left, rect.Top, 2, rect.Height);
                     }
                     else if (nearest == toRight)
                     {
-                        edge = 1;
                         source = new Rect(screen.Right - 2, rect.Top, 2, rect.Height);
                     }
                     else if (nearest == toTop)
                     {
-                        edge = 2;
                         source = new Rect(rect.Left, screen.Top, rect.Width, 2);
                     }
                     else
                     {
-                        edge = 3;
                         source = new Rect(rect.Left, screen.Bottom - 2, rect.Width, 2);
                     }
                 }
 
-                // Coalesce adjacent segments on the same edge with similar colours to keep Gaussian blur passes low.
-                if (_glowEdges.Count > 0)
+                var spread = source.Inflate(GlowSpread);
+                var x0 = Math.Clamp((int)Math.Floor((spread.Left - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+                var x1 = Math.Clamp((int)Math.Ceiling((spread.Right - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+                var y0 = Math.Clamp((int)Math.Floor((spread.Top - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+                var y1 = Math.Clamp((int)Math.Ceiling((spread.Bottom - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+                if (x1 <= x0 || y1 <= y0)
                 {
-                    var prev = _glowEdges[^1];
-                    if (prev.Edge == edge && edge < 4 && IsSimilarColor(prev.Color, rgb) && AreAdjacentOnEdge(edge, prev.Source, source))
-                    {
-                        var merged = prev.Source.Union(source);
-                        var avg = new Rgb(
-                            (byte)((prev.Color.R + rgb.R) / 2),
-                            (byte)((prev.Color.G + rgb.G) / 2),
-                            (byte)((prev.Color.B + rgb.B) / 2));
-                        _glowEdges[^1] = new GlowEdge(edge, merged, avg);
-                        continue;
-                    }
+                    continue;
                 }
 
-                _glowEdges.Add(new GlowEdge(edge, source, rgb));
+                if (!anySegment)
+                {
+                    accum = _glowAccum ??= new int[GlowBufferWidth * GlowBufferHeight * 4];
+                    Array.Clear(accum);
+                    anySegment = true;
+                }
+
+                for (var y = y0; y < y1; y++)
+                {
+                    var idx = ((y * GlowBufferWidth) + x0) * 4;
+                    for (var x = x0; x < x1; x++)
+                    {
+                        accum![idx] += rgb.B;
+                        accum[idx + 1] += rgb.G;
+                        accum[idx + 2] += rgb.R;
+                        accum[idx + 3] += 1;
+                        idx += 4;
+                    }
+                }
             }
         }
 
-        for (var i = 0; i < _glowEdges.Count; i++)
+        if (!anySegment)
         {
-            var g = _glowEdges[i];
-            var colour = Color.FromArgb(235, g.Color.R, g.Color.G, g.Color.B);
-            var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-            context.DrawRectangle(_brushes.Get(235, g.Color.R, g.Color.G, g.Color.B), null, new RoundedRect(g.Source), glow);
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        const int pixelCount = GlowBufferWidth * GlowBufferHeight;
+        var blurA = _glowBlurA ??= new float[pixelCount * 4];
+        var blurB = _glowBlurB ??= new float[pixelCount * 4];
+        var pixels = _glowPixels ??= new byte[pixelCount * 4];
+
+        const float alphaScale = GlowAlpha / 255f;
+        for (var i = 0; i < pixelCount * 4; i += 4)
+        {
+            var count = accum![i + 3];
+            if (count > 0)
+            {
+                var inv = alphaScale / count;
+                blurA[i] = accum[i] * inv;
+                blurA[i + 1] = accum[i + 1] * inv;
+                blurA[i + 2] = accum[i + 2] * inv;
+                blurA[i + 3] = GlowAlpha;
+            }
+            else
+            {
+                blurA[i] = 0f;
+                blurA[i + 1] = 0f;
+                blurA[i + 2] = 0f;
+                blurA[i + 3] = 0f;
+            }
+        }
+
+        // Scale the 46px Gaussian blur sigma (~GlowBlur / 2) into low-res buffer pixels for a 3-pass separable box blur.
+        var sigmaDip = GlowBlur * 0.5;
+        var radiusX = Math.Clamp((int)Math.Round((sigmaDip * scaleX) - 0.5), 1, 16);
+        var radiusY = Math.Clamp((int)Math.Round((sigmaDip * scaleY) - 0.5), 1, 16);
+
+        for (var pass = 0; pass < GlowBlurPasses; pass++)
+        {
+            BoxBlurHorizontal(blurA, blurB, GlowBufferWidth, GlowBufferHeight, radiusX);
+            BoxBlurVertical(blurB, blurA, GlowBufferWidth, GlowBufferHeight, radiusY);
+        }
+
+        for (var i = 0; i < pixelCount * 4; i += 4)
+        {
+            var a = (byte)Math.Clamp((int)MathF.Round(blurA[i + 3]), 0, 255);
+            pixels[i] = (byte)Math.Clamp((int)MathF.Round(blurA[i]), 0, a);
+            pixels[i + 1] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 1]), 0, a);
+            pixels[i + 2] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 2]), 0, a);
+            pixels[i + 3] = a;
+        }
+
+        _glowBitmap ??= new WriteableBitmap(
+            new PixelSize(GlowBufferWidth, GlowBufferHeight),
+            new Vector(96, 96),
+            PixelFormat.Bgra8888,
+            AlphaFormat.Premul);
+
+        using (var locked = _glowBitmap.Lock())
+        {
+            const int rowBytes = GlowBufferWidth * 4;
+            for (var y = 0; y < GlowBufferHeight; y++)
+            {
+                Marshal.Copy(pixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
+            }
+        }
+
+        using var clip = context.PushClip(new Rect(Bounds.Size));
+        context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+        LastGlowDrawCallCountForTesting = 1;
+    }
+
+    private static void BoxBlurHorizontal(float[] src, float[] dst, int width, int height, int radius)
+    {
+        var invWindow = 1f / ((2 * radius) + 1);
+        var rowFloats = width * 4;
+        var initEnd = Math.Min(radius, width - 1);
+
+        for (var y = 0; y < height; y++)
+        {
+            var rowOffset = y * rowFloats;
+            float sb = 0f, sg = 0f, sr = 0f, sa = 0f;
+
+            for (var x = 0; x <= initEnd; x++)
+            {
+                var idx = rowOffset + (x * 4);
+                sb += src[idx];
+                sg += src[idx + 1];
+                sr += src[idx + 2];
+                sa += src[idx + 3];
+            }
+
+            for (var x = 0; x < width; x++)
+            {
+                var dstIdx = rowOffset + (x * 4);
+                dst[dstIdx] = sb * invWindow;
+                dst[dstIdx + 1] = sg * invWindow;
+                dst[dstIdx + 2] = sr * invWindow;
+                dst[dstIdx + 3] = sa * invWindow;
+
+                var removeX = x - radius;
+                if (removeX >= 0)
+                {
+                    var remIdx = rowOffset + (removeX * 4);
+                    sb -= src[remIdx];
+                    sg -= src[remIdx + 1];
+                    sr -= src[remIdx + 2];
+                    sa -= src[remIdx + 3];
+                }
+
+                var addX = x + radius + 1;
+                if (addX < width)
+                {
+                    var addIdx = rowOffset + (addX * 4);
+                    sb += src[addIdx];
+                    sg += src[addIdx + 1];
+                    sr += src[addIdx + 2];
+                    sa += src[addIdx + 3];
+                }
+            }
+        }
+    }
+
+    private static void BoxBlurVertical(float[] src, float[] dst, int width, int height, int radius)
+    {
+        var invWindow = 1f / ((2 * radius) + 1);
+        var rowFloats = width * 4;
+        var initEnd = Math.Min(radius, height - 1);
+
+        for (var x = 0; x < width; x++)
+        {
+            var colOffset = x * 4;
+            float sb = 0f, sg = 0f, sr = 0f, sa = 0f;
+
+            for (var y = 0; y <= initEnd; y++)
+            {
+                var idx = (y * rowFloats) + colOffset;
+                sb += src[idx];
+                sg += src[idx + 1];
+                sr += src[idx + 2];
+                sa += src[idx + 3];
+            }
+
+            for (var y = 0; y < height; y++)
+            {
+                var dstIdx = (y * rowFloats) + colOffset;
+                dst[dstIdx] = sb * invWindow;
+                dst[dstIdx + 1] = sg * invWindow;
+                dst[dstIdx + 2] = sr * invWindow;
+                dst[dstIdx + 3] = sa * invWindow;
+
+                var removeY = y - radius;
+                if (removeY >= 0)
+                {
+                    var remIdx = (removeY * rowFloats) + colOffset;
+                    sb -= src[remIdx];
+                    sg -= src[remIdx + 1];
+                    sr -= src[remIdx + 2];
+                    sa -= src[remIdx + 3];
+                }
+
+                var addY = y + radius + 1;
+                if (addY < height)
+                {
+                    var addIdx = (addY * rowFloats) + colOffset;
+                    sb += src[addIdx];
+                    sg += src[addIdx + 1];
+                    sr += src[addIdx + 2];
+                    sa += src[addIdx + 3];
+                }
+            }
         }
     }
 
@@ -1555,19 +1996,6 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         context.DrawRectangle(_brushes.Get(235, rgb.R, rgb.G, rgb.B), null, new RoundedRect(screen, 6), glow);
     }
 
-    private static bool IsSimilarColor(Rgb a, Rgb b) =>
-        Math.Abs(a.R - b.R) <= 14 && Math.Abs(a.G - b.G) <= 14 && Math.Abs(a.B - b.B) <= 14;
-
-    private static bool AreAdjacentOnEdge(int edge, Rect a, Rect b)
-    {
-        if (edge is 0 or 1)
-        {
-            return a.Top <= b.Bottom + 2 && b.Top <= a.Bottom + 2;
-        }
-
-        return a.Left <= b.Right + 2 && b.Left <= a.Right + 2;
-    }
-
     private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live, bool isHighlightedLayer)
     {
         // Over a live picture the zones are see-through, so you can see what each one is looking at.
@@ -1576,6 +2004,10 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         var zones = layer.Zones;
         var leaders = layer.Leaders;
         var buffer = _groupBuffer;
+        var labelBuffer = _labelBuffer;
+        labelBuffer.Clear();
+
+        // Pass 1: draw all zone fills and outlines before any labels so opaque idle fills never cover earlier labels.
         for (var i = 0; i < zones.Count;)
         {
             // Segments that act as one share a box, a colour and a label ("4–6").
@@ -1598,13 +2030,13 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             {
                 var rgb = layer.Colors is { } colors && i < colors.Count ? colors[i] : PlaceholderColor(i, zones.Count);
                 var brush = _brushes.Get(alpha, rgb.R, rgb.G, rgb.B);
-                var text = end - i == 1
-                    ? TextLayoutCache.Number(i + 1)
-                    : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
                 var labelRect = DrawGroup(context, buffer, brush, pen);
                 if (labels && labelRect.Width >= 16 && labelRect.Height >= 14)
                 {
-                    DrawLabel(context, text, labelRect);
+                    var text = end - i == 1
+                        ? TextLayoutCache.Number(i + 1)
+                        : string.Create(CultureInfo.InvariantCulture, $"{i + 1}–{end}");
+                    labelBuffer.Add((text, labelRect));
                 }
             }
 
@@ -1646,6 +2078,15 @@ public sealed class ScreenPreview : Control, ICustomHitTest
                 }
             }
         }
+
+        // Pass 2: draw all segment labels on top of every zone fill and outline.
+        for (var i = 0; i < labelBuffer.Count; i++)
+        {
+            var (text, labelRect) = labelBuffer[i];
+            DrawLabel(context, text, labelRect);
+        }
+
+        labelBuffer.Clear();
     }
 
     private static (Rect Union, Rect Largest, bool Tiles) MeasureGroup(List<Rect> rects)
@@ -1723,6 +2164,11 @@ public sealed class ScreenPreview : Control, ICustomHitTest
             return;
         }
 
+        if (_bitmap is not null && ReferenceEquals(_bitmapFrame, frame))
+        {
+            return;
+        }
+
         if (_bitmap is null || _bitmap.PixelSize.Width != frame.Width || _bitmap.PixelSize.Height != frame.Height)
         {
             _bitmap?.Dispose();
@@ -1735,5 +2181,8 @@ public sealed class ScreenPreview : Control, ICustomHitTest
         {
             Marshal.Copy(frame.Bgra, y * frame.Stride, buffer.Address + (y * buffer.RowBytes), rowBytes);
         }
+
+        _bitmapFrame = frame;
+        _bitmapUploadCount++;
     }
 }

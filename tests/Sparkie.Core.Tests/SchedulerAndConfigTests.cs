@@ -154,6 +154,42 @@ public class SegmentSchedulerTests
         Assert.True(darkStep > brightStep, $"expected darkStep ({darkStep}) > brightStep ({brightStep})");
     }
 
+    [Fact]
+    public void PerceptualDistance_DarkTableMatchesExactFormulaForAllDarkPairs_AndLinearMeanMatchesFastEncoding()
+    {
+        for (var peak = 0; peak < 48; peak++)
+        {
+            for (var raw = 0; raw <= peak; raw++)
+            {
+                var a = new Rgb((byte)peak, 0, 0);
+                var b = new Rgb((byte)(peak - raw), 0, 0);
+                var expected = raw == 0
+                    ? 0
+                    : (int)Math.Round(raw * (1.0 + (2.0 * (48 - peak) / 48.0)), MidpointRounding.AwayFromZero);
+                Assert.Equal(expected, SegmentScheduler.PerceptualDistance(a, b));
+                Assert.Equal(expected, SegmentScheduler.PerceptualDistance(b, a));
+            }
+        }
+
+        // At and above peak=48, PerceptualDistance returns raw sRGB distance unchanged.
+        Assert.Equal(48, SegmentScheduler.PerceptualDistance(Rgb.Black, new Rgb(48, 0, 0)));
+        Assert.Equal(10, SegmentScheduler.PerceptualDistance(new Rgb(48, 0, 0), new Rgb(38, 0, 0)));
+
+        // Verify LinearMean parity with Srgb.FromLinearFast on exact test vectors and across sample pairs.
+        var blackWhiteLinear = (Srgb.ToLinear(0) + Srgb.ToLinear(255)) * 0.5;
+        Assert.Equal(SegmentScheduler.LinearMean([Rgb.Black, Rgb.White], 0b11).R, Srgb.FromLinearFast((float)blackWhiteLinear));
+
+        for (var a = 0; a <= 255; a += 17)
+        {
+            for (var b = 0; b <= 255; b += 17)
+            {
+                var exact = SegmentScheduler.LinearMean([new Rgb((byte)a, 0, 0), new Rgb((byte)b, 0, 0)], 0b11).R;
+                var fast = Srgb.FromLinearFast((float)((Srgb.ToLinear((byte)a) + Srgb.ToLinear((byte)b)) * 0.5));
+                Assert.InRange(Math.Abs(exact - fast), 0, 1);
+            }
+        }
+    }
+
     private static void Drain(SegmentScheduler s, Rgb[] targets, double now)
     {
         var updates = new SegmentUpdate[32];
@@ -473,5 +509,114 @@ public class ConfigTests
         Assert.Equal(0.35f, nan.Color.ChromaWeight);
         Assert.Equal(0.25f, nan.Color.SpatialBlend);
         Assert.Equal(0.02f, nan.Color.EdgeInset);
+    }
+
+    [Fact]
+    public void LegacyConfig_WithoutRoomOrSortOrder_LoadsWithoutWarningsAndPreservesOrder()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sparkie-legacy-room-{Guid.NewGuid():N}.json");
+        try
+        {
+            const string legacyJson = """
+                {
+                  "schemaVersion": 1,
+                  "devices": [
+                    { "id": "first", "name": "Desk Bars", "sku": "H6056", "address": "192.168.1.10" },
+                    { "id": "second", "name": "Wall Strip", "sku": "H6199", "address": "192.168.1.11" },
+                    { "id": "third", "name": "Floor Lamp", "sku": "H6076", "address": "192.168.1.12" }
+                  ]
+                }
+                """;
+            File.WriteAllText(path, legacyJson);
+
+            var loaded = ConfigStore.Load(path, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(1, loaded.SchemaVersion);
+            Assert.Equal(["first", "second", "third"], loaded.Devices.Select(d => d.Id).ToArray());
+            Assert.All(loaded.Devices, d => Assert.Equal(string.Empty, d.Room));
+            Assert.Equal([0, 1, 2], loaded.Devices.Select(d => d.SortOrder).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_Normalize_TrimsRoomAndNormalizesSortOrderDeterministically()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "a",
+                    Name = "A",
+                    Room = "  Desk  ",
+                    SortOrder = 10,
+                    Groups = [new SegmentGroup { Members = [0, 1] }],
+                },
+                new DeviceConfig
+                {
+                    Id = "b",
+                    Name = "B",
+                    Room = null!,
+                    SortOrder = -2,
+                },
+                new DeviceConfig
+                {
+                    Id = "c",
+                    Name = "C",
+                    Room = "   ",
+                    SortOrder = 10,
+                },
+            ],
+        };
+
+        ConfigStore.Normalize(config);
+
+        Assert.Equal(["b", "a", "c"], config.Devices.Select(d => d.Id).ToArray());
+        Assert.Equal([0, 1, 2], config.Devices.Select(d => d.SortOrder).ToArray());
+        Assert.Equal(string.Empty, config.Devices[0].Room);
+        Assert.Equal("Desk", config.Devices[1].Room);
+        Assert.Equal(string.Empty, config.Devices[2].Room);
+        // DeviceConfig.Groups remains dedicated to per-device segment groups.
+        var group = Assert.Single(config.Devices[1].Groups);
+        Assert.Equal(0, group.Start);
+        Assert.Equal(2, group.Count);
+    }
+
+    [Fact]
+    public void RoomAndSortOrder_RoundTripAndClonePreserveValuesWithoutBumpingSchemaVersion()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-1",
+                    Name = "Desk Left",
+                    Room = "Desk",
+                    SortOrder = 2,
+                },
+            ],
+        };
+
+        Assert.Equal(1, config.SchemaVersion);
+        var cloned = config.Clone();
+        Assert.Equal("Desk", cloned.Devices[0].Room);
+        Assert.Equal(2, cloned.Devices[0].SortOrder);
+
+        var json = ConfigStore.Serialize(config);
+        Assert.Contains("\"room\": \"Desk\"", json);
+        Assert.Contains("\"sortOrder\": 2", json);
+
+        var loaded = ConfigStore.Deserialize(json);
+        Assert.Equal(1, loaded.SchemaVersion);
+        var device = Assert.Single(loaded.Devices);
+        Assert.Equal("Desk", device.Room);
+        Assert.Equal(2, device.SortOrder);
     }
 }

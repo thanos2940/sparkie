@@ -44,9 +44,18 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 {
     private readonly MainViewModel _main;
     private readonly Func<Task> _onDone;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly double _initialBrightness;
+    private readonly float _initialRelativeBrightness;
+    private readonly double _initialRedGain;
+    private readonly double _initialGreenGain;
+    private readonly double _initialBlueGain;
+    private readonly int _initialColorTemperatureK;
+    private readonly float _initialGamma;
     private readonly double _initialBlackThreshold;
     private readonly double _initialMinBrightnessPercent;
     private readonly double _initialSaturationPercent;
+    private bool _closed;
     private bool _disposed;
 
     public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<Task> onDone)
@@ -54,6 +63,13 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         _main = main;
         Device = device;
         _onDone = onDone;
+        _initialBrightness = device.Model.Brightness;
+        _initialRelativeBrightness = device.Model.RelativeBrightness;
+        _initialRedGain = device.Model.RedGain;
+        _initialGreenGain = device.Model.GreenGain;
+        _initialBlueGain = device.Model.BlueGain;
+        _initialColorTemperatureK = device.Model.ColorTemperatureK;
+        _initialGamma = device.Model.Gamma;
         _initialBlackThreshold = Settings.BlackThreshold;
         _initialMinBrightnessPercent = Settings.MinBrightnessPercent;
         _initialSaturationPercent = Settings.SaturationPercent;
@@ -81,6 +97,8 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         nameof(ShowRgbGainControls),
         nameof(ShowBlackLevelControls),
         nameof(ShowSaturationControl),
+        nameof(ShowPrimaryLightSliders),
+        nameof(ShowGlobalControlsSection),
         nameof(ShowMoreWarmthControl),
         nameof(ShowMoreBrightnessControl),
         nameof(ShowMoreRelativeBrightnessControl),
@@ -108,6 +126,11 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     public bool ShowSaturationControl =>
         string.Equals(CurrentStep.Id, "primaries-saturation", StringComparison.Ordinal)
         || string.Equals(CurrentStep.Id, "skin-tones-warm", StringComparison.Ordinal);
+
+    public bool ShowPrimaryLightSliders =>
+        ShowWarmthControl || ShowGammaControl || ShowBrightnessControl || ShowRgbGainControls;
+
+    public bool ShowGlobalControlsSection => ShowBlackLevelControls || ShowSaturationControl;
 
     public bool ShowMoreWarmthControl => !ShowWarmthControl;
 
@@ -148,7 +171,15 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     public string ReferenceSwatchHex => $"#{SelectedSwatch.Rgb.R:X2}{SelectedSwatch.Rgb.G:X2}{SelectedSwatch.Rgb.B:X2}";
 
-    public Task StartAsync() => _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb);
+    public Task StartAsync()
+    {
+        if (_closed || _disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        return _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb, _cts.Token);
+    }
 
     [RelayCommand]
     public Task PreviousStepAsync() => StepIndex > 0 ? GoToStepAsync(StepIndex - 1) : Task.CompletedTask;
@@ -171,13 +202,43 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     [RelayCommand]
     public Task DoneAsync() => _onDone();
 
+    [RelayCommand]
+    public Task CancelAsync()
+    {
+        Device.RestoreColorCalibration(
+            _initialBrightness,
+            _initialRelativeBrightness,
+            _initialRedGain,
+            _initialGreenGain,
+            _initialBlueGain,
+            _initialColorTemperatureK,
+            _initialGamma);
+        RestoreGlobalSettings();
+        return _onDone();
+    }
+
     public Task GoToStepAsync(int index)
     {
+        if (_closed || _disposed)
+        {
+            return Task.CompletedTask;
+        }
+
         var clamped = Math.Clamp(index, 0, CalibrationPresets.Steps.Count - 1);
         IsMoreSlidersExpanded = false;
         StepIndex = clamped;
         SelectedSwatch = BuildSwatches(clamped);
-        return _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb);
+        return _main.RunCalibrationColorAsync(Device, SelectedSwatch.Rgb, _cts.Token);
+    }
+
+    /// <summary>Stops driving the light (called by the page when calibration is closed from outside).</summary>
+    internal void Abort()
+    {
+        _closed = true;
+        if (!_disposed)
+        {
+            _cts.Cancel();
+        }
     }
 
     public void Dispose()
@@ -187,7 +248,10 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
             return;
         }
 
+        _closed = true;
         _disposed = true;
+        _cts.Cancel();
+        _cts.Dispose();
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
     }
 
@@ -220,12 +284,17 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     private void OnSwatchSelected(CalibrationSwatchViewModel swatch)
     {
+        if (_closed || _disposed)
+        {
+            return;
+        }
+
         foreach (var item in Swatches)
         {
             item.IsSelected = ReferenceEquals(item, swatch);
         }
 
         SelectedSwatch = swatch;
-        _ = _main.RunCalibrationColorAsync(Device, swatch.Rgb);
+        _ = _main.RunCalibrationColorAsync(Device, swatch.Rgb, _cts.Token);
     }
 }

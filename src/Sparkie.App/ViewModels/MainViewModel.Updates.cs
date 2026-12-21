@@ -22,6 +22,7 @@ public sealed partial class MainViewModel
     private bool _updateNeedsPermission;
     private CancellationTokenSource? _updateCts;
     private DispatcherTimer? _updateCheckTimer;
+    private Task? _activeUpdateCheckTask;
 
     /// <summary>The update is downloaded and Restart &amp; update was chosen: Sparkie closes so it can be installed.</summary>
     public event Action? RestartForUpdateRequested;
@@ -46,6 +47,8 @@ public sealed partial class MainViewModel
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowUpdateBanner))]
     public partial bool UpdateBannerDismissed { get; private set; }
+
+    partial void OnUpdateBannerDismissedChanged(bool value) => RefreshNotice();
 
     /// <summary>
     /// Shown once there's something to do: the update is downloaded, it's downloading because Restart &amp; update was
@@ -107,6 +110,8 @@ public sealed partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(HasUpdateError))]
     public partial string? UpdateError { get; private set; }
 
+    partial void OnUpdateErrorChanged(string? value) => RefreshNotice();
+
     public bool HasUpdateError => !string.IsNullOrWhiteSpace(UpdateError);
 
     /// <summary>The downloaded, verified new Sparkie.exe, waiting to be installed.</summary>
@@ -143,11 +148,28 @@ public sealed partial class MainViewModel
             return;
         }
 
+        var checkTask = CheckForUpdatesCoreAsync(silent);
+        _activeUpdateCheckTask = checkTask;
+        try
+        {
+            await checkTask;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeUpdateCheckTask, checkTask))
+            {
+                _activeUpdateCheckTask = null;
+            }
+        }
+    }
+
+    private async Task CheckForUpdatesCoreAsync(bool silent)
+    {
         IsCheckingForUpdates = true;
         if (!silent)
         {
             UpdateError = null;
-            UpdateStatusText = "Checking GitHub Releases…";
+            UpdateStatusText = "Checking for updates…";
         }
 
         try
@@ -259,22 +281,71 @@ public sealed partial class MainViewModel
     public void ShowUpdateOutcome(UpdateOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        string text;
         if (outcome.Status == UpdateInstallStatus.Installed)
         {
-            text = $"Sparkie is updated to {outcome.ToVersion}.";
             Host.Log.Info(Source, $"Updated from {outcome.FromVersion} to {outcome.ToVersion}");
         }
         else
         {
-            var retry = outcome.Status is UpdateInstallStatus.Cancelled or UpdateInstallStatus.NeedsPermission
-                ? " Choose Restart & update to try again."
-                : string.Empty;
-            text = $"Sparkie {outcome.ToVersion} wasn't installed. {outcome.Message}{retry}".Replace("  ", " ", StringComparison.Ordinal).TrimEnd();
             Host.Log.Warn(Source, $"Update to {outcome.ToVersion} wasn't installed ({outcome.Status}): {outcome.Message}");
         }
 
-        AppendGeneralNotice(text);
+        _updateOutcome = outcome;
+        _updateOutcomeDismissed = false;
+        RefreshNotice();
+    }
+
+    private static string FormatUpdateOutcomeMessage(UpdateOutcome outcome)
+    {
+        if (outcome.Status == UpdateInstallStatus.Installed)
+        {
+            return $"Sparkie is updated to {outcome.ToVersion}.";
+        }
+
+        var message = outcome.Message?.Trim();
+        return string.IsNullOrEmpty(message)
+            ? $"Sparkie {outcome.ToVersion} wasn't installed."
+            : $"Sparkie {outcome.ToVersion} wasn't installed. {message}";
+    }
+
+    private async Task RetryUpdateOutcomeAsync()
+    {
+        if (!CanInstallUpdates || _disposed)
+        {
+            return;
+        }
+
+        if (AvailableUpdate is null)
+        {
+            if (_activeUpdateCheckTask is { } inFlight)
+            {
+                await inFlight;
+            }
+            else
+            {
+                await CheckForUpdatesAsync(silent: false);
+            }
+
+            if (_disposed)
+            {
+                return;
+            }
+        }
+
+        if (AvailableUpdate is null)
+        {
+            if (!HasUpdateError)
+            {
+                _updateOutcomeDismissed = true;
+                RefreshNotice();
+            }
+
+            return;
+        }
+
+        _updateOutcomeDismissed = true;
+        RefreshNotice();
+        await InstallUpdateAsync();
     }
 
     private void OfferUpdate(UpdateRelease release, bool silent)
@@ -323,9 +394,18 @@ public sealed partial class MainViewModel
 
     private async Task DownloadUpdateAsync(UpdateRelease release)
     {
-        _updateCts?.Cancel();
-        _updateCts?.Dispose();
+        var previousCts = _updateCts;
         var cts = _updateCts = new CancellationTokenSource();
+        if (previousCts is not null)
+        {
+            await previousCts.CancelAsync();
+            previousCts.Dispose();
+        }
+
+        if (_disposed || !ReferenceEquals(_updateCts, cts))
+        {
+            return;
+        }
         var version = VersionText(release.Version);
         DownloadFailed = false;
         UpdateError = null;
@@ -399,6 +479,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(UpdateBannerTitle));
         OnPropertyChanged(nameof(UpdateBannerCaption));
         OnPropertyChanged(nameof(TrayUpdateText));
+        RefreshNotice();
     }
 
     private void OnUpdateCheckTick(object? sender, EventArgs e)
@@ -423,8 +504,10 @@ public sealed partial class MainViewModel
             _updateCheckTimer = null;
         }
 
-        _updateCts?.Cancel();
-        _updateCts?.Dispose();
+        var cts = _updateCts;
+        _updateCts = null;
+        cts?.Cancel();
+        cts?.Dispose();
     }
 
     private static string VersionText(Version version) => $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";

@@ -179,9 +179,8 @@ public sealed class LayoutStepsTests
         var layout = ui.Main.LayoutPage;
         var tv = ui.Main.Devices[1];
         layout.SelectedDevice = tv;
-        layout.CombineFirst = 5;
-        layout.CombineLast = 7;
-        layout.CombineCommand.Execute(null);
+        layout.SelectedSegments = [4, 5, 6];
+        layout.MergeSelectionCommand.Execute(null);
         Assert.True(layout.HasGroups);
 
         layout.CurrentStep = LayoutStep.Shape;
@@ -737,6 +736,58 @@ public sealed class LayoutStepsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Perimeter_count_updates_raise_all_six_property_notifications()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var notified = new List<string>();
+        layout.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+            {
+                notified.Add(e.PropertyName);
+            }
+        };
+
+        string[] expectedProps =
+        [
+            nameof(LayoutPageViewModel.PerimeterLeft),
+            nameof(LayoutPageViewModel.PerimeterTop),
+            nameof(LayoutPageViewModel.PerimeterRight),
+            nameof(LayoutPageViewModel.PerimeterBottom),
+            nameof(LayoutPageViewModel.PerimeterTotal),
+            nameof(LayoutPageViewModel.PerimeterTotalText),
+        ];
+
+        // Selecting a TV perimeter device invokes ReadPerimeterFromRuns -> SetPerimeterCounts.
+        layout.SelectedDevice = ui.Main.Devices[1];
+        foreach (var prop in expectedProps)
+        {
+            Assert.Contains(prop, notified);
+        }
+
+        // Selecting a fresh device without runs invokes SeedPerimeter -> SetPerimeterCounts.
+        notified.Clear();
+        var fresh = ui.Main.AddDevice(new DeviceConfig
+        {
+            Name = "Fresh strip",
+            Sku = "H617C",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:99",
+            SegmentCount = 12,
+        });
+        layout.SelectedDevice = fresh;
+        foreach (var prop in expectedProps)
+        {
+            Assert.Contains(prop, notified);
+        }
+
+        Assert.Equal(12, layout.PerimeterTotal);
+        AssertNoBindingErrors(ui);
+    }
+
     private static bool OnlyLit(Rgb[] frame, int index, Rgb colour)
     {
         if (frame.Length != 12 || (uint)index >= (uint)frame.Length || frame[index] != colour)
@@ -790,4 +841,385 @@ public sealed class LayoutStepsTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+    [AvaloniaFact]
+    public async Task Shared_header_undo_and_redo_work_across_all_steps_without_selection_and_hide_in_arrange_mode()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        UiHarness.Pump();
+
+        Button VisibleUndoButton() => Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.UndoCommand));
+
+        Button VisibleRedoButton() => Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.RedoCommand));
+
+        // Step 3 opens with no history yet: header Undo and Redo are visible, disabled, and match the Arrange tooltips.
+        var headerUndo = VisibleUndoButton();
+        var headerRedo = VisibleRedoButton();
+        Assert.Equal("Undo", headerUndo.Content);
+        Assert.Equal("Redo", headerRedo.Content);
+        Assert.Equal("Undo the last change (Ctrl+Z)", ToolTip.GetTip(headerUndo));
+        Assert.Equal("Make the undone change again (Ctrl+Y)", ToolTip.GetTip(headerRedo));
+        Assert.False(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+
+        // Step 3's selection-gated row has Merge, Split, and Reset area (3 columns, no Undo button).
+        var mergeButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.MergeSelectionCommand));
+        var actionRow = Assert.IsType<Grid>(mergeButton.Parent);
+        Assert.Equal(5, actionRow.ColumnDefinitions.Count);
+        Assert.Equal(3, actionRow.Children.OfType<Button>().Count());
+        Assert.DoesNotContain(actionRow.Children.OfType<Button>(), b => ReferenceEquals(b.Command, layout.UndoCommand));
+
+        // Step 3 edit followed by clearing selection keeps header Undo enabled; Undo restores layout and enables Redo.
+        layout.SelectPartCommand.Execute("Left Bar");
+        layout.MergeSelectionCommand.Execute(null);
+        Assert.Single(bars.Model.Groups);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(layout.HasSelectedSegments);
+        Assert.True(layout.CanUndo);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+        ui.Screenshot("layout-header-step3-undo-enabled");
+
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Empty(bars.Model.Groups);
+        Assert.False(headerUndo.IsEffectivelyEnabled);
+        Assert.True(headerRedo.IsEffectivelyEnabled);
+
+        headerRedo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Single(bars.Model.Groups);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+
+        // Undo back to clean state before testing Step 1 and Step 2.
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+
+        // Step 1: applying a shape preset enables header Undo; Undo restores the previous shape and enables Redo.
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.Same(headerRedo, VisibleRedoButton());
+        var originalRunCount = tv.Model.Runs.Count;
+        Assert.Equal(4, originalRunCount);
+
+        layout.ShapePreset = ShapePresetKind.WholeScreen;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Single(tv.Model.Runs);
+        Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
+        Assert.True(layout.CanUndo);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        ui.Screenshot("layout-header-step1-undo-enabled");
+
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(originalRunCount, tv.Model.Runs.Count);
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.True(headerRedo.IsEffectivelyEnabled);
+
+        // Step 2: rotating orientation updates CalibrationSummary and enables Undo; Undo/Redo keep CalibrationSummary in sync.
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.Orientation;
+        UiHarness.Pump();
+
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.Same(headerRedo, VisibleRedoButton());
+        var initialSummary = layout.CalibrationSummary;
+        var summaryNotifications = 0;
+        layout.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(LayoutPageViewModel.CalibrationSummary))
+            {
+                summaryNotifications++;
+            }
+        };
+
+        layout.Rotate90Command.Execute(null);
+        UiHarness.Pump();
+        var rotatedSummary = layout.CalibrationSummary;
+        Assert.NotEqual(initialSummary, rotatedSummary);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+        ui.Screenshot("layout-header-step2-undo-enabled");
+
+        summaryNotifications = 0;
+        headerUndo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(initialSummary, layout.CalibrationSummary);
+        Assert.True(summaryNotifications > 0);
+        Assert.True(headerRedo.IsEffectivelyEnabled);
+
+        summaryNotifications = 0;
+        headerRedo.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(rotatedSummary, layout.CalibrationSummary);
+        Assert.True(summaryNotifications > 0);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+
+        // Interactive segment calibration disables both header buttons until calibration ends.
+        layout.StartSegmentCalibrationCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsSegmentCalibrationActive);
+        Assert.False(headerUndo.IsEffectivelyEnabled);
+        Assert.False(headerRedo.IsEffectivelyEnabled);
+        layout.SegmentCalibration!.CancelCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsSegmentCalibrationActive);
+        Assert.True(headerUndo.IsEffectivelyEnabled);
+
+        // Entering Arrange mode hides the shared header buttons so only the Arrange canvas header shows Undo and Redo.
+        layout.StartArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsArrangeMode);
+        Assert.False(headerUndo.IsEffectivelyVisible);
+        Assert.False(headerRedo.IsEffectivelyVisible);
+        var arrangeUndo = VisibleUndoButton();
+        var arrangeRedo = VisibleRedoButton();
+        Assert.NotSame(headerUndo, arrangeUndo);
+        Assert.NotSame(headerRedo, arrangeRedo);
+        ui.Screenshot("layout-header-arrange-no-duplicate");
+
+        layout.FinishArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsArrangeMode);
+        Assert.Same(headerUndo, VisibleUndoButton());
+        Assert.Same(headerRedo, VisibleRedoButton());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_captures_idle_snapshot_when_sync_is_stopped_without_driving_lights()
+    {
+        var provider = new FakeSnapshotCaptureProvider(
+        [
+            CreateSolidFrame(160, 90, new Rgb(40, 120, 220), sequence: 1),
+            CreateSolidFrame(160, 100, new Rgb(220, 140, 40), sequence: 2),
+        ]);
+        await using var ui = UiHarness.Create(WalkConfig(), captureProvider: provider);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 1 }, Timeout),
+            "Expected Step 3 to capture an idle preview snapshot while sync is stopped.");
+
+        var preview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");
+        Assert.Same(layout.StageFrame, preview.Frame);
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.Equal(160.0 / 90.0, layout.StageAspectRatio, precision: 4);
+        Assert.Equal(new Rgb(40, 120, 220), layout.StageFrame!.GetPixel(0, 0));
+        Assert.Equal(1, provider.CreatedCount);
+        Assert.Equal(1, provider.DisposedCount);
+        Assert.Empty(ui.Light.RazerFrames);
+        Assert.Empty(ui.Bluetooth.Frames);
+
+        // Refresh snapshot button is visible on Step 3 while Screen Sync is inactive and captures a fresh frame.
+        var refreshButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && ReferenceEquals(b.Command, layout.RefreshPreviewSnapshotCommand));
+        Assert.Equal("Refresh snapshot", refreshButton.Content);
+
+        layout.SelectPartCommand.Execute("Left Bar");
+        UiHarness.Pump();
+        ui.Screenshot("layout-step3-idle-snapshot");
+        layout.ClearSegmentSelectionCommand.Execute(null);
+
+        layout.RefreshPreviewSnapshotCommand.Execute(null);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 2 }, Timeout),
+            "Expected RefreshPreviewSnapshotCommand to capture a new snapshot.");
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.Equal(160.0 / 100.0, layout.StageAspectRatio, precision: 4);
+        Assert.Equal(new Rgb(220, 140, 40), layout.StageFrame!.GetPixel(0, 0));
+        Assert.Equal(2, provider.CreatedCount);
+        Assert.Equal(2, provider.DisposedCount);
+
+        // Leaving Step 3, leaving Layout, or hiding the window clears the cached snapshot.
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+        Assert.Null(layout.StageFrame);
+        Assert.False(layout.ShowRefreshSnapshotButton);
+
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is not null, Timeout),
+            "Expected re-entering Step 3 to recapture the idle snapshot.");
+
+        ui.Main.IsWindowVisible = false;
+        UiHarness.Pump();
+        Assert.Null(layout.StageFrame);
+
+        ui.Main.IsWindowVisible = true;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is not null, Timeout),
+            "Expected restoring window visibility on Step 3 to recapture the idle snapshot.");
+
+        ui.ShowPage(AppPage.Lights);
+        Assert.Null(layout.StageFrame);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_captures_idle_snapshot_during_ambient_mode_and_switches_to_live_frame_during_screen_sync()
+    {
+        var provider = new FakeSnapshotCaptureProvider(
+        [
+            CreateSolidFrame(160, 90, new Rgb(60, 180, 120), sequence: 10),
+        ]);
+        await using var ui = UiHarness.Create(WalkConfig(), captureProvider: provider);
+
+        // Start Ambient mode first so IsSyncing is true while IsScreenSyncActive is false.
+        await ui.Main.AmbientPage.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.False(ui.Main.IsScreenSyncActive);
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 10 }, Timeout),
+            "Expected Step 3 to populate StageFrame while Ambient mode is active.");
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.True(layout.ShowRefreshSnapshotButton);
+
+        // Switching to Screen Sync clears the idle snapshot, hides Refresh snapshot, and binds StageFrame to Main.Preview.Frame.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        Assert.False(layout.ShowRefreshSnapshotButton);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.Preview.Frame is not null && ReferenceEquals(layout.StageFrame, ui.Main.Preview.Frame), Timeout),
+            "Expected StageFrame to follow Main.Preview.Frame while Screen Sync is active.");
+
+        await ui.Main.StopSyncAsync();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !ui.Main.IsScreenSyncActive && layout.StageFrame is { Sequence: 10 }, Timeout),
+            "Expected stopping Screen Sync on Step 3 to capture an idle snapshot again.");
+        Assert.Null(ui.Main.Preview.Frame);
+        Assert.True(layout.ShowRefreshSnapshotButton);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_idle_snapshot_retries_null_frames_and_recovers_from_capture_errors()
+    {
+        var provider = new FakeSnapshotCaptureProvider(
+            [CreateSolidFrame(160, 90, new Rgb(90, 90, 200), sequence: 5)],
+            nullsBeforeFirstFrame: 2,
+            throwOnNextCapture: false);
+        await using var ui = UiHarness.Create(WalkConfig(), captureProvider: provider);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => layout.StageFrame is { Sequence: 5 }, Timeout),
+            "Expected idle snapshot capture to retry when CaptureFrame initially returns null.");
+
+        // If a subsequent refresh fails, keep the previous snapshot rather than blanking or crashing.
+        provider.ThrowOnNextCreate = true;
+        layout.RefreshPreviewSnapshotCommand.Execute(null);
+        await Task.Delay(100);
+        UiHarness.Pump();
+
+        Assert.NotNull(layout.StageFrame);
+        Assert.Equal(5, layout.StageFrame!.Sequence);
+        AssertNoBindingErrors(ui);
+    }
+
+    private static ScreenFrame CreateSolidFrame(int width, int height, Rgb color, long sequence)
+    {
+        var bgra = new byte[width * height * 4];
+        for (var i = 0; i < bgra.Length; i += 4)
+        {
+            bgra[i] = color.B;
+            bgra[i + 1] = color.G;
+            bgra[i + 2] = color.R;
+            bgra[i + 3] = 255;
+        }
+
+        return new ScreenFrame(width, height, bgra, sequence);
+    }
+
+    private sealed class FakeSnapshotCaptureProvider : IScreenCaptureProvider
+    {
+        private readonly ScreenFrame[] _frames;
+        private readonly int _nullsBeforeFirstFrame;
+        private int _createIndex;
+        private int _disposedCount;
+
+        public FakeSnapshotCaptureProvider(ScreenFrame[] frames, int nullsBeforeFirstFrame = 0, bool throwOnNextCapture = false)
+        {
+            _frames = frames;
+            _nullsBeforeFirstFrame = nullsBeforeFirstFrame;
+            ThrowOnNextCreate = throwOnNextCapture;
+        }
+
+        public int CreatedCount => Volatile.Read(ref _createIndex);
+
+        public int DisposedCount => Volatile.Read(ref _disposedCount);
+
+        public bool ThrowOnNextCreate { get; set; }
+
+        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestEdges];
+
+        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [new MonitorDescriptor("fake", "Fake monitor", 1920, 1080, true)];
+
+        public IScreenCapture Create(CaptureSettings settings)
+        {
+            if (ThrowOnNextCreate)
+            {
+                ThrowOnNextCreate = false;
+                throw new InvalidOperationException("Transient DXGI failure");
+            }
+
+            var index = Interlocked.Increment(ref _createIndex) - 1;
+            var frame = _frames[Math.Min(index, _frames.Length - 1)];
+            return new FakeCapture(frame, index == 0 ? _nullsBeforeFirstFrame : 0, () => Interlocked.Increment(ref _disposedCount));
+        }
+
+        private sealed class FakeCapture : IScreenCapture
+        {
+            private readonly ScreenFrame _frame;
+            private readonly Action _onDispose;
+            private int _remainingNulls;
+
+            public FakeCapture(ScreenFrame frame, int nullsBeforeFrame, Action onDispose)
+            {
+                _frame = frame;
+                _remainingNulls = nullsBeforeFrame;
+                _onDispose = onDispose;
+            }
+
+            public string Description => "Fake capture";
+
+            public ScreenFrame? CaptureFrame(int timeoutMs)
+            {
+                if (_remainingNulls > 0)
+                {
+                    _remainingNulls--;
+                    return null;
+                }
+
+                return _frame;
+            }
+
+            public void Dispose() => _onDispose();
+        }
+    }
+
 }

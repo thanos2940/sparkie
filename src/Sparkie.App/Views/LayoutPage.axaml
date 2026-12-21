@@ -8,11 +8,20 @@
 
     <!-- Header and light picker -->
     <StackPanel Grid.Row="0" Spacing="12">
-      <StackPanel Spacing="4">
-        <TextBlock Classes="h1" Text="Layout" />
-        <TextBlock Classes="muted" TextWrapping="Wrap"
-                   Text="Tell Sparkie where each light sits and which part of the screen each segment follows." />
-      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Classes="h1" Text="Layout" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="Tell Sparkie where each light sits and which part of the screen each segment follows." />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0" VerticalAlignment="Center"
+                    IsVisible="{Binding ShowStepWorkspace}">
+          <Button Padding="10,5" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
+                  ToolTip.Tip="Undo the last change (Ctrl+Z)" />
+          <Button Padding="10,5" Content="Redo" IsEnabled="{Binding CanRedo}" Command="{Binding RedoCommand}"
+                  ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
+        </StackPanel>
+      </Grid>
 
       <ListBox Classes="chips" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
                IsVisible="{Binding HasDevices}" AutomationProperties.Name="Light">
@@ -94,29 +103,75 @@
       <ScrollViewer Grid.Column="0">
         <Border Classes="card" VerticalAlignment="Top">
           <StackPanel Spacing="12">
+            <StackPanel Spacing="8" IsVisible="{Binding IsStageScreen}">
+              <Grid ColumnDefinitions="Auto,*">
+                <ToggleButton Grid.Column="0" Classes="chip" IsChecked="{Binding IsRoomPlacementMode, Mode=TwoWay}"
+                              AutomationProperties.Name="Room placement"
+                              ToolTip.Tip="Drag, scale, and rotate all connected lights together around the monitor">
+                  <TextBlock Text="Room placement" VerticalAlignment="Center" />
+                </ToggleButton>
+                <TextBlock Grid.Column="1" Classes="caption" Margin="12,0,0,0" VerticalAlignment="Center"
+                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                           IsVisible="{Binding IsRoomPlacementMode}"
+                           Text="{Binding RoomTransformSummary}" />
+              </Grid>
+              <WrapPanel IsVisible="{Binding IsRoomPlacementMode}">
+                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Sync zones from position"
+                        IsEnabled="{Binding CanSyncZonesFromPosition}"
+                        Command="{Binding SyncZonesFromPositionCommand}"
+                        ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Reset position"
+                        IsEnabled="{Binding HasRoomTransform}"
+                        Command="{Binding ResetRoomTransformCommand}"
+                        ToolTip.Tip="Return this light to automatic edge placement" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Undo"
+                        IsEnabled="{Binding CanUndo}"
+                        Command="{Binding UndoCommand}"
+                        ToolTip.Tip="Undo the last change (Ctrl+Z)" />
+                <Button Margin="0,0,0,4" Padding="9,4" Content="Redo"
+                        IsEnabled="{Binding CanRedo}"
+                        Command="{Binding RedoCommand}"
+                        ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
+              </WrapPanel>
+            </StackPanel>
+
             <c:ScreenPreview x:Name="PreviewControl"
-                             MaxHeight="360"
+                             MaxHeight="380"
+                             Focusable="True"
                              IsVisible="{Binding IsStageScreen}"
                              ShowLightsAround="True"
                              ShowGlow="False"
                              ShowZones="True"
-                             ShowLabels="{Binding IsScreenAreasStep}"
-                             AllowRegionSelection="{Binding IsScreenAreasStep}"
-                             ShowSelectionBounds="{Binding IsScreenAreasStep}"
+                             ShowLabels="{Binding AllowStageRegionSelection}"
+                             AllowRegionSelection="{Binding AllowStageRegionSelection}"
+                             SelectGroupsTogether="True"
+                             ShowSelectionBounds="{Binding AllowStageRegionSelection}"
+                             IsRoomPlacementMode="{Binding IsRoomPlacementMode}"
                              HighlightSegment="{Binding WalkVisualIndex}"
-                             Frame="{Binding Main.Preview.Frame}"
+                             Frame="{Binding StageFrame}"
                              ContentArea="{Binding Main.Preview.Content}"
                              Layers="{Binding Main.Preview.Layers}"
-                             AspectRatio="{Binding Main.Preview.AspectRatio}"
+                             AspectRatio="{Binding StageAspectRatio}"
                              HighlightId="{Binding SelectedDeviceId}"
                              SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}"
                              RegionCommittedCommand="{Binding ApplyDrawnRegionCommand}"
                              ZonesEditedCommand="{Binding EditZonesCommand}"
                              LightPickedCommand="{Binding PickLightCommand}"
+                             RoomTransformCommittedCommand="{Binding CommitRoomTransformCommand}"
                              SegmentSettingsRequestedCommand="{Binding OpenSegmentSettingsCommand}" />
 
-            <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
-            <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding StepCaption}" />
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="4" VerticalAlignment="Center">
+                <TextBlock TextWrapping="Wrap" Text="{Binding MappingSummary}" Classes.warning="{Binding HasMappingWarning}" />
+                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding StepCaption}" />
+              </StackPanel>
+              <Button Grid.Column="1"
+                      Margin="12,0,0,0"
+                      VerticalAlignment="Center"
+                      Content="Refresh snapshot"
+                      IsVisible="{Binding ShowRefreshSnapshotButton}"
+                      Command="{Binding RefreshPreviewSnapshotCommand}" />
+            </Grid>
           </StackPanel>
         </Border>
       </ScrollViewer>
@@ -348,15 +403,13 @@
                         ToolTip.Tip="Drag the segments to where they really are on the light" Command="{Binding StartArrangeCommand}" />
               </Grid>
 
-              <Grid ColumnDefinitions="*,5,*,5,*,5,*" IsEnabled="{Binding HasSelectedSegments}">
+              <Grid ColumnDefinitions="*,5,*,5,*" IsEnabled="{Binding HasSelectedSegments}">
                 <Button Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Merge" IsEnabled="{Binding CanMergeSelection}"
                         ToolTip.Tip="The selected segments act as one: one colour from all of their screen areas" Command="{Binding MergeSelectionCommand}" />
                 <Button Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Split" IsEnabled="{Binding CanSplitSelection}"
                         ToolTip.Tip="Merged segments show their own colours again" Command="{Binding SplitSelectionCommand}" />
                 <Button Grid.Column="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,4" Content="Reset area"
                         ToolTip.Tip="The selected segments follow their run's area again" Command="{Binding ResetSelectedAreasCommand}" />
-                <Button Grid.Column="6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
-                        ToolTip.Tip="Undo the last change (Ctrl+Z)" />
               </Grid>
               <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding GroupStatus}" IsVisible="{Binding HasGroupStatus}" />
               <StackPanel Spacing="4" IsVisible="{Binding HasGroups}">
@@ -477,7 +530,7 @@
                 </StackPanel>
               </Expander>
 
-              <TextBlock Classes="caption" TextWrapping="Wrap" Text="Drag on the screen to draw a custom area for the selected segments." />
+              <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding ScreenDrawHint}" />
               <TextBlock Classes="caption" TextWrapping="Wrap"
                          Text="On the screen: click a segment to select it, drag the round grip to move its area or a corner square to resize it, and double-click for its exact position. Click another light around the screen to switch to it." />
             </StackPanel>
@@ -620,40 +673,7 @@
                   <!-- Idle selection toolbar -->
                   <Border Background="{StaticResource SubtleFill2Brush}" BorderBrush="{StaticResource LineBrush}"
                           BorderThickness="0,0,0,1" Padding="16,8" IsVisible="{Binding IsArrangeIdle}">
-                    <StackPanel Spacing="6">
-                      <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                          <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
-                          <Button Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
-                          <Button Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
-                        </StackPanel>
-                        <TextBox Grid.Column="1" Margin="10,0,6,0" Classes="segmentRange" Text="{Binding SegmentRangeText}"
-                                 PlaceholderText="Segment numbers, e.g. 1-6, 9" AutomationProperties.Name="Segment numbers" />
-                        <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
-                                ToolTip.Tip="Pick the segments typed on the left (Enter)" />
-                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" Margin="6,0,0,0" IsEnabled="{Binding HasSelectedSegments}">
-                          <Button Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}"
-                                  ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
-                          <Button Padding="10,4" Content="›" Command="{Binding PickNextCommand}"
-                                  ToolTip.Tip="Pick as many segments again, just after these: work through a long light a block at a time" AutomationProperties.Name="Next segments" />
-                        </StackPanel>
-                      </Grid>
-                      <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
-                      <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}">
-                        <ItemsControl.ItemsPanel>
-                          <ItemsPanelTemplate>
-                            <WrapPanel />
-                          </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate x:DataType="x:String">
-                            <Button Margin="0,0,6,2" Padding="9,4" Content="{Binding}"
-                                    Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
-                                    CommandParameter="{Binding}" />
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-                    </StackPanel>
+                    <c:SegmentPickerBar Compact="True" />
                   </Border>
 
                   <!-- Placing by lighting: one segment at a time -->
@@ -701,6 +721,7 @@
                                      HorizontalAlignment="Stretch"
                                      VerticalAlignment="Stretch"
                                      Focusable="True"
+                                     AllowZoom="True"
                                      AllowNodeDragging="True"
                                      ShowFirstSegmentMarker="True"
                                      Layout="{Binding ArrangeLayout}"

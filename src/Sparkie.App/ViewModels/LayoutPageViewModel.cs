@@ -1,9 +1,13 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Logging;
 
 namespace Sparkie.App.ViewModels;
 
@@ -29,8 +33,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 {
     private readonly MainViewModel _main;
     private bool _disposed;
-    private decimal? _combineFirst = 1;
-    private decimal? _combineLast = 2;
     private decimal? _perimeterLeft = 10;
     private decimal? _perimeterTop = 18;
     private decimal? _perimeterRight = 10;
@@ -57,6 +59,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private double _regionDepthPercent = DefaultRegionDepthPercent;
     private string? _lastEdgePreset;
+
+    private ScreenFrame? _idleSnapshot;
+    private CancellationTokenSource? _snapshotCts;
+    private bool _isCapturingSnapshot;
+    private int _snapshotRequestVersion;
 
     /// <summary>How deep the edge presets on step 3 reach into the screen by default, in percent.</summary>
     public const double DefaultRegionDepthPercent = 20;
@@ -99,8 +106,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         };
         main.VisualColorsChanged += OnVisualColorsChanged;
 
-        // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test).
-        main.SyncStateChanged += RequestSelectionLight;
+        // Sync starting or stopping changes how the selection is shown on the light (through sync, or as a test),
+        // and switches Step 3 between the live preview frame and the idle desktop snapshot.
+        main.SyncStateChanged += OnSyncStateChanged;
+        main.PropertyChanged += OnMainPropertyChanged;
+        main.Preview.PropertyChanged += OnPreviewPropertyChanged;
         main.SaveStateChanged += OnSaveStateChanged;
         SelectedDevice = main.Devices.FirstOrDefault();
     }
@@ -108,6 +118,19 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private void OnSaveStateChanged() => OnPropertyChanged(nameof(FooterSaveStatus));
 
     public MainViewModel Main => _main;
+
+    /// <summary>The frame drawn on the stage: the live preview during Screen Sync, otherwise the Step 3 idle snapshot.</summary>
+    public ScreenFrame? StageFrame => _main.IsScreenSyncActive ? _main.Preview.Frame : _idleSnapshot;
+
+    /// <summary>The stage screen's aspect ratio: tracks the live preview during Screen Sync, otherwise the idle snapshot.</summary>
+    public double StageAspectRatio => _main.IsScreenSyncActive
+        ? _main.Preview.AspectRatio
+        : _idleSnapshot is { Width: > 0, Height: > 0 }
+            ? _idleSnapshot.Width / (double)_idleSnapshot.Height
+            : _main.Preview.AspectRatio;
+
+    /// <summary>Whether the stage card shows the Refresh snapshot button (Step 3 while Screen Sync is inactive).</summary>
+    public bool ShowRefreshSnapshotButton => IsScreenAreasStep && !_main.IsScreenSyncActive && IsStageScreen;
 
     public ObservableCollection<DeviceViewModel> Devices => _main.Devices;
 
@@ -117,20 +140,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public ObservableCollection<GroupViewModel> Groups { get; } = [];
 
     public bool HasGroups => Groups.Count > 0;
-
-    /// <summary>First segment (1-based) of the range to combine.</summary>
-    public decimal? CombineFirst
-    {
-        get => _combineFirst;
-        set => SetProperty(ref _combineFirst, Math.Clamp(value ?? 1, 1, 255));
-    }
-
-    /// <summary>Last segment (1-based) of the range to combine.</summary>
-    public decimal? CombineLast
-    {
-        get => _combineLast;
-        set => SetProperty(ref _combineLast, Math.Clamp(value ?? 1, 1, 255));
-    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasGroupStatus), nameof(ArrangeFooterText))]
@@ -198,6 +207,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         SetOrientationConfirmed(value is not null && value.Model.Runs.Count > 0);
         CurrentStep = Runs.Count > 0 ? LayoutStep.ScreenAreas : LayoutStep.Shape;
         NotifySelectionTools();
+        RequestIdleSnapshot();
+        NotifyRoomPlacement();
     }
 
     public bool HasSelection => SelectedDevice is not null;
@@ -347,8 +358,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         nameof(IsSpreadAuto),
         nameof(IsSpreadHorizontal),
         nameof(IsSpreadVertical),
-        nameof(IsSpreadShared),
-        nameof(IsSameAreaMode),
         nameof(IsSpreadAlongArea),
         nameof(IsSameArea))]
     public partial RegionSpreadAxis SpreadMode { get; set; }
@@ -356,13 +365,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public bool IsSpreadAuto => SpreadMode == RegionSpreadAxis.Auto;
     public bool IsSpreadHorizontal => SpreadMode == RegionSpreadAxis.Horizontal;
     public bool IsSpreadVertical => SpreadMode == RegionSpreadAxis.Vertical;
-    public bool IsSpreadShared => SpreadMode == RegionSpreadAxis.Shared;
-
-    public bool IsSameAreaMode
-    {
-        get => SpreadMode == RegionSpreadAxis.Shared;
-        set => SpreadMode = value ? RegionSpreadAxis.Shared : RegionSpreadAxis.Auto;
-    }
 
     public bool HasCustomRegions => SelectedDevice?.Model.SegmentRegions.Count > 0;
 
@@ -479,6 +481,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         nameof(IsShapeStep),
         nameof(IsOrientationStep),
         nameof(IsScreenAreasStep),
+        nameof(ShowRefreshSnapshotButton),
+        nameof(AllowStageRegionSelection),
         nameof(StepCaption))]
     public partial LayoutStep CurrentStep { get; set; }
 
@@ -493,6 +497,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         if (IsArrangeMode)
         {
             IsArrangeMode = false;
+        }
+
+        if (newValue == LayoutStep.ScreenAreas)
+        {
+            RequestIdleSnapshot();
+        }
+        else
+        {
+            ClearIdleSnapshot();
         }
 
         RequestSelectionLight();
@@ -516,12 +529,21 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     /// <summary>What the stage on the left shows in the current step.</summary>
     public string StepCaption => IsArrangeMode
         ? "Drag each tile to where that segment really is. Selected tiles light up white on your light."
-        : CurrentStep switch
+        : IsRoomPlacementMode
+            ? "Drag any light around the monitor to place it, drag corner squares to scale, or use the top handle to rotate. Click a light to select it."
+            : CurrentStep switch
     {
         LayoutStep.Shape => "Every light is drawn around the screen. Segment 1 has a white outline and a ‘1’.",
         LayoutStep.Orientation => "While the walk plays, the highlighted block is the segment that should be lit on your light.",
-        _ => "Selected segments are outlined in amber; the dashed box is the area they sample.",
+        _ => HasSelectedSegments
+            ? "Selected segments are outlined in amber; the dashed box is the area they sample. Drag on the screen to draw a custom area."
+            : "Select one or more segments on the screen or shape first, then drag on the screen to draw a custom area.",
     };
+
+    /// <summary>Helper text in the Step 3 card reflecting whether dragging on the screen can draw a custom area.</summary>
+    public string ScreenDrawHint => HasSelectedSegments
+        ? "Drag on the screen to draw a custom area for the selected segments."
+        : "Pick one or more segments first, then drag on the screen to draw a custom area.";
 
     [RelayCommand]
     private void GoToStep(string? step)
@@ -751,7 +773,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var device = _walkDevice;
         _walkCts = null;
         _walkTask = null;
-        cts.Cancel();
+        await cts.CancelAsync();
         if (task is not null)
         {
             try
@@ -844,12 +866,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     /// <summary>Selected segments split the area between them (along its longer side unless set under Advanced).</summary>
     public bool IsSpreadAlongArea
     {
-        get => !IsSameAreaMode;
+        get => SpreadMode != RegionSpreadAxis.Shared;
         set
         {
-            if (value && IsSameAreaMode)
+            if (value && SpreadMode == RegionSpreadAxis.Shared)
             {
-                IsSameAreaMode = false;
+                SpreadMode = RegionSpreadAxis.Auto;
             }
         }
     }
@@ -857,12 +879,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     /// <summary>Every selected segment samples the whole area.</summary>
     public bool IsSameArea
     {
-        get => IsSameAreaMode;
+        get => SpreadMode == RegionSpreadAxis.Shared;
         set
         {
             if (value)
             {
-                IsSameAreaMode = true;
+                SpreadMode = RegionSpreadAxis.Shared;
             }
         }
     }
@@ -1118,8 +1140,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         _disposed = true;
         _lightCancelled = true;
         _main.VisualColorsChanged -= OnVisualColorsChanged;
-        _main.SyncStateChanged -= RequestSelectionLight;
+        _main.SyncStateChanged -= OnSyncStateChanged;
+        _main.PropertyChanged -= OnMainPropertyChanged;
+        _main.Preview.PropertyChanged -= OnPreviewPropertyChanged;
         _main.SaveStateChanged -= OnSaveStateChanged;
+
+        ClearIdleSnapshot();
 
         var walkCts = _walkCts;
         _walkCts = null;
@@ -1149,9 +1175,14 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(HasSelectedSegments))]
     private void ApplyDrawnRegion(RectN region)
     {
+        if (!HasSelectedSegments)
+        {
+            return;
+        }
+
         _lastEdgePreset = null;
         AssignRegionToSelection(region);
     }
@@ -1193,10 +1224,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         device.Model.SegmentRegions.Clear();
-        OnPropertyChanged(nameof(HasCustomRegions));
-        UpdateSummary();
-        SyncRegionSlidersFromSelection();
-        _main.NotifyDeviceChanged(device);
+        NotifyCustomRegionsChanged(device);
     }
 
     /// <summary>
@@ -1257,6 +1285,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         device.Model.SegmentRegions.Sort((a, b) => a.SegmentIndex.CompareTo(b.SegmentIndex));
+        NotifyCustomRegionsChanged(device);
+    }
+
+    private void NotifyCustomRegionsChanged(DeviceViewModel device)
+    {
         OnPropertyChanged(nameof(HasCustomRegions));
         UpdateSummary();
         SyncRegionSlidersFromSelection();
@@ -1381,38 +1414,6 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         _main.NotifyDeviceChanged(device);
     }
 
-    [RelayCommand]
-    private void Combine()
-    {
-        if (SelectedDevice is not { } device)
-        {
-            return;
-        }
-
-        var segments = device.Model.SegmentCount;
-        var first = (int)(CombineFirst ?? 1);
-        var last = (int)(CombineLast ?? 1);
-        if (last < first)
-        {
-            (first, last) = (last, first);
-        }
-
-        last = Math.Min(last, segments);
-        if (first >= last)
-        {
-            GroupStatus = segments < 2
-                ? "This light has only one segment."
-                : $"Pick two or more segments, from 1 to {segments}.";
-            return;
-        }
-
-        var replaced = SegmentGroups.Combine(device.Model.Groups, first - 1, last - first + 1);
-        GroupStatus = replaced.Count == 0
-            ? $"Segments {first}–{last} now act as one."
-            : $"Segments {first}–{last} now act as one (replacing {string.Join(", ", replaced.Select(g => $"{g.Start + 1}–{g.End}"))}).";
-        OnGroupsChanged(device);
-    }
-
     /// <summary>Re-reads the selected light's runs and physical geometry (after they were changed elsewhere).</summary>
     public void Refresh()
     {
@@ -1420,6 +1421,205 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         RebuildDeviceGeometry();
         SyncRegionSlidersFromSelection();
         DetectShapePreset();
+        RequestIdleSnapshot();
+    }
+
+    [RelayCommand]
+    private void RefreshPreviewSnapshot() => RequestIdleSnapshot(force: true);
+
+    private bool IsEligibleForIdleSnapshot() =>
+        !_disposed &&
+        _main.CurrentPage == AppPage.Layout &&
+        _main.IsWindowVisible &&
+        HasSelection &&
+        IsScreenAreasStep &&
+        IsStageScreen &&
+        !_main.IsScreenSyncActive;
+
+    internal void RequestIdleSnapshot(bool force = false)
+    {
+        if (!IsEligibleForIdleSnapshot())
+        {
+            ClearIdleSnapshot();
+            return;
+        }
+
+        if (!force && (_idleSnapshot is not null || _isCapturingSnapshot))
+        {
+            return;
+        }
+
+        CancelPendingSnapshot();
+        var version = ++_snapshotRequestVersion;
+        var cts = new CancellationTokenSource();
+        _snapshotCts = cts;
+        _isCapturingSnapshot = true;
+
+        var settings = _main.Host.Config.Capture.Clone();
+        _ = CaptureIdleSnapshotAsync(settings, version, cts);
+    }
+
+    internal void ClearIdleSnapshot()
+    {
+        _snapshotRequestVersion++;
+        CancelPendingSnapshot();
+        _isCapturingSnapshot = false;
+        if (_idleSnapshot is not null)
+        {
+            _idleSnapshot = null;
+            OnPropertyChanged(nameof(StageFrame));
+            OnPropertyChanged(nameof(StageAspectRatio));
+        }
+    }
+
+    private void CancelPendingSnapshot()
+    {
+        var previous = _snapshotCts;
+        _snapshotCts = null;
+        if (previous is not null)
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
+    }
+
+    private async Task CaptureIdleSnapshotAsync(CaptureSettings settings, int version, CancellationTokenSource cts)
+    {
+        ScreenFrame? captured = null;
+        var token = cts.Token;
+        try
+        {
+            captured = await Task.Run(() => CaptureOneFrame(settings, token));
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _main.Host.Log.Warn(Source, "Couldn't capture idle preview snapshot", ex);
+        }
+
+        void Apply()
+        {
+            if (_disposed || version != _snapshotRequestVersion)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(_snapshotCts, cts))
+            {
+                _snapshotCts = null;
+                cts.Dispose();
+            }
+
+            _isCapturingSnapshot = false;
+            if (!IsEligibleForIdleSnapshot())
+            {
+                ClearIdleSnapshot();
+                return;
+            }
+
+            if (captured is not null)
+            {
+                _idleSnapshot = captured;
+                OnPropertyChanged(nameof(StageFrame));
+                OnPropertyChanged(nameof(StageAspectRatio));
+            }
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(Apply);
+        }
+    }
+
+    private ScreenFrame? CaptureOneFrame(CaptureSettings settings, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var capture = _main.Host.Platform.Capture.Create(settings);
+
+        const int totalBudgetMs = 400;
+        const int attemptTimeoutMs = 80;
+        var deadline = Environment.TickCount64 + totalBudgetMs;
+
+        while (!ct.IsCancellationRequested)
+        {
+            var remaining = (int)(deadline - Environment.TickCount64);
+            var timeout = Math.Clamp(remaining, 1, attemptTimeoutMs);
+            var frame = capture.CaptureFrame(timeout);
+            if (frame is not null)
+            {
+                var length = checked(frame.Width * frame.Height * 4);
+                var copy = new byte[length];
+                Buffer.BlockCopy(frame.Bgra, 0, copy, 0, length);
+                return new ScreenFrame(frame.Width, frame.Height, copy, frame.Sequence);
+            }
+
+            if (Environment.TickCount64 >= deadline)
+            {
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_main.IsScreenSyncActive)
+        {
+            if (e.PropertyName == nameof(PreviewState.AspectRatio) && _idleSnapshot is null)
+            {
+                OnPropertyChanged(nameof(StageAspectRatio));
+            }
+
+            return;
+        }
+
+        if (e.PropertyName == nameof(PreviewState.Frame))
+        {
+            OnPropertyChanged(nameof(StageFrame));
+        }
+        else if (e.PropertyName == nameof(PreviewState.AspectRatio))
+        {
+            OnPropertyChanged(nameof(StageAspectRatio));
+        }
+    }
+
+    private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.IsScreenSyncActive))
+        {
+            HandleScreenSyncStateChanged();
+        }
+    }
+
+    private void OnSyncStateChanged()
+    {
+        RequestSelectionLight();
+        HandleScreenSyncStateChanged();
+    }
+
+    private void HandleScreenSyncStateChanged()
+    {
+        OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
+        if (_main.IsScreenSyncActive)
+        {
+            ClearIdleSnapshot();
+            OnPropertyChanged(nameof(StageFrame));
+            OnPropertyChanged(nameof(StageAspectRatio));
+        }
+        else
+        {
+            OnPropertyChanged(nameof(StageFrame));
+            OnPropertyChanged(nameof(StageAspectRatio));
+            RequestIdleSnapshot();
+        }
     }
 
     internal void OnDeviceModelChanged(DeviceViewModel device)
@@ -1433,6 +1633,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             UpdateSummary();
             SyncRegionSlidersFromSelection();
             OnPropertyChanged(nameof(HasCustomRegions));
+            NotifyRoomPlacement();
         }
     }
 
@@ -1696,16 +1897,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var top = Count(EdgePreset.Top);
         var right = Count(EdgePreset.Right);
         var bottom = Count(EdgePreset.Bottom);
-        _perimeterLeft = left;
-        _perimeterTop = top;
-        _perimeterRight = right;
-        _perimeterBottom = bottom;
-        OnPropertyChanged(nameof(PerimeterLeft));
-        OnPropertyChanged(nameof(PerimeterTop));
-        OnPropertyChanged(nameof(PerimeterRight));
-        OnPropertyChanged(nameof(PerimeterBottom));
-        OnPropertyChanged(nameof(PerimeterTotal));
-        OnPropertyChanged(nameof(PerimeterTotalText));
+        SetPerimeterCounts(left, top, right, bottom);
 
         foreach (var corner in Choices.Corners)
         {
@@ -1715,13 +1907,33 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 if (expected.Count == runs.Count && expected.Zip(runs).All(p =>
                         p.First.Start == p.Second.Start && p.First.Count == p.Second.Count &&
                         p.First.Edge == p.Second.Edge && p.First.Reverse == p.Second.Reverse &&
-                        p.Second.From <= 0.0001 && p.Second.To >= 0.9999))
+                        MatchesPerimeterSpan(p.Second, top > 0, bottom > 0)))
                 {
                     PerimeterStart = corner;
                     PerimeterClockwise = clockwise;
                     return true;
                 }
             }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesPerimeterSpan(SegmentRun run, bool hasTop, bool hasBottom)
+    {
+        const double tolerance = 0.0001;
+        // Legacy full-span saved runs (From = 0, To = 1) and horizontal runs.
+        if (run.From <= tolerance && run.To >= 1 - tolerance)
+        {
+            return true;
+        }
+
+        if (run.Edge is EdgePreset.Left or EdgePreset.Right)
+        {
+            var expectedFrom = hasTop ? run.Depth : 0;
+            var expectedTo = hasBottom ? 1 - run.Depth : 1;
+            return Math.Abs(run.From - expectedFrom) <= tolerance &&
+                   Math.Abs(run.To - expectedTo) <= tolerance;
         }
 
         return false;
@@ -1751,6 +1963,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             bottom = horizontal - top;
         }
 
+        SetPerimeterCounts(left, top, right, bottom);
+    }
+
+    private void SetPerimeterCounts(int left, int top, int right, int bottom)
+    {
         _perimeterLeft = left;
         _perimeterTop = top;
         _perimeterRight = right;

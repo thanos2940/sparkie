@@ -53,8 +53,6 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
     public bool IsComplete => _currentStep >= SegmentCount;
 
-    public int AssignedCount => _clicks.Count;
-
     public IReadOnlyList<int?> AssignedVisualToHardware => [.. _assigned];
 
     public string PromptText => IsComplete
@@ -253,7 +251,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         _closed = true;
         if (!_disposed)
         {
-            _lifetimeCts.Cancel();
+            await _lifetimeCts.CancelAsync();
         }
 
         CancelSweep();
@@ -271,27 +269,21 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task CancelAsync()
     {
-        if (_closed)
+        if (!TryAbortAndRestoreSnapshot())
         {
             return;
         }
 
-        _closed = true;
-        if (!_disposed)
-        {
-            _lifetimeCts.Cancel();
-        }
-
-        CancelSweep();
-        RestoreOriginalSnapshot();
         await _onClosed(false);
     }
 
-    internal void AbortAndRestoreSnapshot()
+    internal void AbortAndRestoreSnapshot() => TryAbortAndRestoreSnapshot();
+
+    private bool TryAbortAndRestoreSnapshot()
     {
         if (_closed)
         {
-            return;
+            return false;
         }
 
         _closed = true;
@@ -302,6 +294,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
         CancelSweep();
         RestoreOriginalSnapshot();
+        return true;
     }
 
     public void Dispose()
@@ -371,7 +364,6 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     {
         OnPropertyChanged(nameof(CurrentHardwareStep));
         OnPropertyChanged(nameof(IsComplete));
-        OnPropertyChanged(nameof(AssignedCount));
         OnPropertyChanged(nameof(AssignedVisualToHardware));
         OnPropertyChanged(nameof(PromptText));
         OnPropertyChanged(nameof(ProgressText));

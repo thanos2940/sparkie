@@ -27,11 +27,15 @@ public sealed class SegmentScheduler
     /// <summary>Waiting stops raising a segment's priority after this long (keeps the numbers sensible).</summary>
     private const double MaxAgeSeconds = 30;
 
+    private const int DarkPeakLimit = 48;
+    private static readonly byte[] DarkPerceptualTable = BuildDarkPerceptualTable();
+
     private readonly Rgb[] _shown;
     private readonly bool[] _known;
     private readonly double[] _lastSent;
     private readonly int[] _error;
     private readonly double[] _weight;
+    private readonly int[] _uniqueDist;
 
     public SegmentScheduler(int segmentCount)
     {
@@ -46,6 +50,7 @@ public sealed class SegmentScheduler
         _lastSent = new double[segmentCount];
         _error = new int[segmentCount];
         _weight = new double[segmentCount];
+        _uniqueDist = new int[segmentCount * segmentCount];
     }
 
     public int SegmentCount { get; }
@@ -80,64 +85,197 @@ public sealed class SegmentScheduler
         }
 
         budget = Math.Min(budget, output.Length);
-        Span<Rgb> seenColors = stackalloc Rgb[SegmentCount];
+        if (budget <= 0)
+        {
+            return 0;
+        }
+
+        var segmentCount = SegmentCount;
+        var changeThreshold = ChangeThreshold;
+        var groupTolerance = GroupTolerance;
+        var useLinearMean = UseLinearMean;
+        var canCache = budget > 1 && groupTolerance >= changeThreshold;
+
+        Span<Rgb> uniqueColors = stackalloc Rgb[segmentCount];
+        Span<uint> uniqueGroupMask = stackalloc uint[segmentCount];
+        Span<byte> segToUnique = stackalloc byte[segmentCount];
+        Span<double> linR = useLinearMean ? stackalloc double[segmentCount] : default;
+        Span<double> linG = useLinearMean ? stackalloc double[segmentCount] : default;
+        Span<double> linB = useLinearMean ? stackalloc double[segmentCount] : default;
+
+        Span<Rgb> cacheColor = canCache ? stackalloc Rgb[segmentCount] : default;
+        Span<uint> cacheMask = canCache ? stackalloc uint[segmentCount] : default;
+        Span<double> cacheGain = canCache ? stackalloc double[segmentCount] : default;
+        Span<uint> cacheDepMask = canCache ? stackalloc uint[segmentCount] : default;
+        uint cacheValidMask = 0;
+        uint cacheIsUniqueMask = 0;
+
+        uint dirtyMask = 0;
+        var uniqueCount = 0;
+        for (var i = 0; i < segmentCount; i++)
+        {
+            var t = targets[i];
+            var err = _known[i] ? Distance(t, _shown[i]) : UnknownError;
+            _error[i] = err;
+            _weight[i] = 1 + (Math.Clamp(nowSeconds - _lastSent[i], 0, MaxAgeSeconds) / AgeWeightSeconds);
+            if (err > changeThreshold)
+            {
+                dirtyMask |= 1u << i;
+            }
+
+            var u = uniqueColors[..uniqueCount].IndexOf(t);
+            if (u < 0)
+            {
+                u = uniqueCount++;
+                uniqueColors[u] = t;
+                uniqueGroupMask[u] = 0;
+            }
+
+            uniqueGroupMask[u] |= 1u << i;
+            segToUnique[i] = (byte)u;
+
+            if (useLinearMean)
+            {
+                linR[i] = Srgb.ToLinear(t.R);
+                linG[i] = Srgb.ToLinear(t.G);
+                linB[i] = Srgb.ToLinear(t.B);
+            }
+        }
+
+        var distComputed = false;
         var planned = 0;
         while (planned < budget)
         {
-            for (var i = 0; i < SegmentCount; i++)
+            if (dirtyMask != 0 && !distComputed)
             {
-                _error[i] = _known[i] ? Distance(targets[i], _shown[i]) : UnknownError;
-                _weight[i] = 1 + (Math.Clamp(nowSeconds - _lastSent[i], 0, MaxAgeSeconds) / AgeWeightSeconds);
+                FillUniqueDistances(uniqueColors[..uniqueCount]);
+                distComputed = true;
             }
 
             // Every segment that is visibly off proposes its own target; the members' average is tried as well,
-            // since it can suit a group better than any one member's colour. Identical target colours are skipped
-            // because Evaluate + Mean depend only on the colour value and the current _error/_weight snapshot.
+            // since it can suit a group better than any one member's colour. Iterating dirtyMask in ascending bit
+            // order with seenUniqueMask preserves the exact candidate order and tie-breaking of a 0..S-1 scan.
             var bestGain = 0.0;
             var bestColor = default(Rgb);
             uint bestMask = 0;
-            var seenCount = 0;
-            for (var j = 0; j < SegmentCount; j++)
+            var bestUnique = -1;
+
+            uint seenUniqueMask = 0;
+            uint lastMeanSourceMask = 0;
+            var lastMeanColor = default(Rgb);
+            uint lastMeanMask = 0;
+            var lastMeanGain = 0.0;
+            var rem = dirtyMask;
+            while (rem != 0)
             {
-                if (_error[j] <= ChangeThreshold)
+                var j = BitOperations.TrailingZeroCount(rem);
+                rem &= rem - 1;
+
+                var u = segToUnique[j];
+                var uBit = 1u << u;
+                if ((seenUniqueMask & uBit) != 0)
                 {
                     continue;
                 }
 
-                var color = targets[j];
-                if (seenColors[..seenCount].Contains(color))
-                {
-                    continue;
-                }
+                seenUniqueMask |= uBit;
 
-                seenColors[seenCount++] = color;
-                var (mask, gain) = Evaluate(targets, color);
-                var mean = UseLinearMean ? LinearMean(targets, mask) : Mean(targets, mask);
-                if (mean != color)
+                Rgb color;
+                uint mask;
+                double gain;
+                int colorUnique;
+                if (canCache && (cacheValidMask & uBit) != 0)
                 {
-                    var (meanMask, meanGain) = Evaluate(targets, mean);
-                    if (Better(meanGain, gain))
+                    color = cacheColor[u];
+                    mask = cacheMask[u];
+                    gain = cacheGain[u];
+                    colorUnique = (cacheIsUniqueMask & uBit) != 0 ? u : -1;
+                }
+                else
+                {
+                    color = uniqueColors[u];
+                    colorUnique = u;
+                    (mask, gain) = EvaluateUnique(segToUnique, u, uniqueCount);
+                    var depMask = mask;
+                    if ((mask & ~uniqueGroupMask[u]) != 0)
                     {
-                        (color, mask, gain) = (mean, meanMask, meanGain);
+                        Rgb mean;
+                        uint meanMask;
+                        double meanGain;
+                        if (mask == lastMeanSourceMask)
+                        {
+                            mean = lastMeanColor;
+                            meanMask = lastMeanMask;
+                            meanGain = lastMeanGain;
+                        }
+                        else
+                        {
+                            mean = useLinearMean
+                                ? LinearMeanFast(linR, linG, linB, mask)
+                                : Mean(targets, mask);
+                            if (mean != color)
+                            {
+                                (meanMask, meanGain) = EvaluateColor(targets, uniqueColors[..uniqueCount], segToUnique, mean);
+                            }
+                            else
+                            {
+                                (meanMask, meanGain) = (mask, gain);
+                            }
+
+                            lastMeanSourceMask = mask;
+                            lastMeanColor = mean;
+                            lastMeanMask = meanMask;
+                            lastMeanGain = meanGain;
+                        }
+
+                        if (mean != color)
+                        {
+                            depMask |= meanMask;
+                            if (Better(meanGain, gain))
+                            {
+                                (color, mask, gain) = (mean, meanMask, meanGain);
+                                colorUnique = -1;
+                            }
+                        }
+                    }
+
+                    if (canCache)
+                    {
+                        cacheColor[u] = color;
+                        cacheMask[u] = mask;
+                        cacheGain[u] = gain;
+                        cacheDepMask[u] = depMask;
+                        cacheValidMask |= uBit;
+                        if (colorUnique >= 0)
+                        {
+                            cacheIsUniqueMask |= uBit;
+                        }
+                        else
+                        {
+                            cacheIsUniqueMask &= ~uBit;
+                        }
                     }
                 }
 
                 if (Better(gain, bestGain))
                 {
-                    (bestGain, bestColor, bestMask) = (gain, color, mask);
+                    (bestGain, bestColor, bestMask, bestUnique) = (gain, color, mask, colorUnique);
                 }
             }
 
             if (bestMask == 0)
             {
                 // Nothing is visibly off. Re-send what has gone longest without a packet, in case one was lost.
-                (bestColor, bestMask) = PlanRefresh(targets, nowSeconds);
+                (bestColor, bestMask, bestUnique) = PlanRefresh(targets, segToUnique, uniqueCount, distComputed, nowSeconds);
                 if (bestMask == 0)
                 {
                     break;
                 }
             }
 
+            output[planned++] = new SegmentUpdate(bestColor, bestMask);
+
+            var hasMoreIterations = planned < budget;
             var updated = bestMask;
             while (updated != 0)
             {
@@ -146,12 +284,95 @@ public sealed class SegmentScheduler
                 _shown[i] = bestColor;
                 _known[i] = true;
                 _lastSent[i] = nowSeconds;
+
+                if (hasMoreIterations)
+                {
+                    var err = bestUnique >= 0 && distComputed
+                        ? _uniqueDist[(segToUnique[i] * uniqueCount) + bestUnique]
+                        : Distance(targets[i], bestColor);
+                    _error[i] = err;
+                    _weight[i] = 1.0;
+                    if (err > changeThreshold)
+                    {
+                        dirtyMask |= 1u << i;
+                    }
+                    else
+                    {
+                        dirtyMask &= ~(1u << i);
+                    }
+                }
             }
 
-            output[planned++] = new SegmentUpdate(bestColor, bestMask);
+            if (hasMoreIterations && canCache)
+            {
+                var cached = cacheValidMask;
+                while (cached != 0)
+                {
+                    var cu = BitOperations.TrailingZeroCount(cached);
+                    cached &= cached - 1;
+                    if ((cacheDepMask[cu] & bestMask) != 0)
+                    {
+                        cacheValidMask &= ~(1u << cu);
+                    }
+                }
+            }
         }
 
         return planned;
+    }
+
+    private void FillUniqueDistances(ReadOnlySpan<Rgb> uniqueColors)
+    {
+        var uniqueCount = uniqueColors.Length;
+        var dist = _uniqueDist;
+        var perceptual = UsePerceptualDistance;
+        for (var a = 0; a < uniqueCount; a++)
+        {
+            var rowA = a * uniqueCount;
+            dist[rowA + a] = 0;
+            var ca = uniqueColors[a];
+            for (var b = a + 1; b < uniqueCount; b++)
+            {
+                var d = perceptual ? PerceptualDistance(ca, uniqueColors[b]) : ca.DistanceTo(uniqueColors[b]);
+                dist[rowA + b] = d;
+                dist[(b * uniqueCount) + a] = d;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The segments that <paramref name="candidateUnique"/> helps, and how much visible error it removes from them
+    /// (weighted by how long each has waited). Uses precomputed pairwise distances between unique target colours.
+    /// </summary>
+    private (uint Mask, double Gain) EvaluateUnique(ReadOnlySpan<byte> segToUnique, int candidateUnique, int uniqueCount)
+    {
+        uint mask = 0;
+        var gain = 0.0;
+        var rowOffset = candidateUnique * uniqueCount;
+        var dist = _uniqueDist;
+        var error = _error;
+        var weight = _weight;
+        var changeThreshold = ChangeThreshold;
+        var groupTolerance = GroupTolerance;
+        var segmentCount = SegmentCount;
+
+        for (var i = 0; i < segmentCount; i++)
+        {
+            var before = error[i];
+            var after = dist[rowOffset + segToUnique[i]];
+            var helps = after < before
+                ? after <= groupTolerance || after * 2 <= before
+                : after <= changeThreshold;
+            if (!helps)
+            {
+                continue;
+            }
+
+            mask |= 1u << i;
+            gain += weight[i] * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
+        }
+
+        return (mask, gain);
     }
 
     /// <summary>
@@ -159,30 +380,73 @@ public sealed class SegmentScheduler
     /// by how long each has waited). A segment takes the colour when it ends up close to its target, or at least
     /// twice as close as before; one that is already right joins when it stays right, which refreshes it for free.
     /// </summary>
-    private (uint Mask, double Gain) Evaluate(ReadOnlySpan<Rgb> targets, Rgb color)
+    private (uint Mask, double Gain) EvaluateColor(
+        ReadOnlySpan<Rgb> targets,
+        ReadOnlySpan<Rgb> uniqueColors,
+        ReadOnlySpan<byte> segToUnique,
+        Rgb color)
     {
         uint mask = 0;
         var gain = 0.0;
-        for (var i = 0; i < SegmentCount; i++)
+        var error = _error;
+        var weight = _weight;
+        var changeThreshold = ChangeThreshold;
+        var groupTolerance = GroupTolerance;
+        var perceptual = UsePerceptualDistance;
+        var segmentCount = SegmentCount;
+
+        if (uniqueColors.Length < segmentCount)
         {
-            var before = _error[i];
-            var after = Distance(targets[i], color);
+            Span<int> distToUnique = stackalloc int[uniqueColors.Length];
+            for (var u = 0; u < uniqueColors.Length; u++)
+            {
+                distToUnique[u] = perceptual ? PerceptualDistance(uniqueColors[u], color) : uniqueColors[u].DistanceTo(color);
+            }
+
+            for (var i = 0; i < segmentCount; i++)
+            {
+                var before = error[i];
+                var after = distToUnique[segToUnique[i]];
+                var helps = after < before
+                    ? after <= groupTolerance || after * 2 <= before
+                    : after <= changeThreshold;
+                if (!helps)
+                {
+                    continue;
+                }
+
+                mask |= 1u << i;
+                gain += weight[i] * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
+            }
+
+            return (mask, gain);
+        }
+
+        for (var i = 0; i < segmentCount; i++)
+        {
+            var before = error[i];
+            var after = perceptual ? PerceptualDistance(targets[i], color) : targets[i].DistanceTo(color);
             var helps = after < before
-                ? after <= GroupTolerance || after * 2 <= before
-                : after <= ChangeThreshold;
+                ? after <= groupTolerance || after * 2 <= before
+                : after <= changeThreshold;
             if (!helps)
             {
                 continue;
             }
 
             mask |= 1u << i;
-            gain += _weight[i] * (Visible(before) - Visible(after));
+            gain += weight[i] * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
         }
 
         return (mask, gain);
     }
 
-    private (Rgb Color, uint Mask) PlanRefresh(ReadOnlySpan<Rgb> targets, double now)
+    private (Rgb Color, uint Mask, int UniqueIndex) PlanRefresh(
+        ReadOnlySpan<Rgb> targets,
+        ReadOnlySpan<byte> segToUnique,
+        int uniqueCount,
+        bool distComputed,
+        double now)
     {
         var stalest = -1;
         for (var i = 0; i < SegmentCount; i++)
@@ -195,23 +459,38 @@ public sealed class SegmentScheduler
 
         if (stalest < 0)
         {
-            return (default, 0);
+            return (default, 0, -1);
         }
 
         var color = targets[stalest];
+        var stalestUnique = segToUnique[stalest];
+        var changeThreshold = ChangeThreshold;
         uint mask = 0;
-        for (var i = 0; i < SegmentCount; i++)
+        if (distComputed)
         {
-            if (Distance(targets[i], color) <= ChangeThreshold)
+            var rowOffset = stalestUnique * uniqueCount;
+            var dist = _uniqueDist;
+            for (var i = 0; i < SegmentCount; i++)
             {
-                mask |= 1u << i;
+                if (dist[rowOffset + segToUnique[i]] <= changeThreshold)
+                {
+                    mask |= 1u << i;
+                }
+            }
+        }
+        else
+        {
+            for (var i = 0; i < SegmentCount; i++)
+            {
+                if (Distance(targets[i], color) <= changeThreshold)
+                {
+                    mask |= 1u << i;
+                }
             }
         }
 
-        return (color, mask);
+        return (color, mask, stalestUnique);
     }
-
-    private int Visible(int error) => error > ChangeThreshold ? error : 0;
 
     /// <summary>
     /// Whether <paramref name="gain"/> clearly beats <paramref name="than"/>. Gains are sums of floating-point terms, so
@@ -236,13 +515,23 @@ public sealed class SegmentScheduler
         }
 
         var peak = Math.Max(a.Max, b.Max);
-        if (peak >= 48)
+        return peak >= DarkPeakLimit ? raw : DarkPerceptualTable[(peak * DarkPeakLimit) + raw];
+    }
+
+    private static byte[] BuildDarkPerceptualTable()
+    {
+        var table = new byte[DarkPeakLimit * DarkPeakLimit];
+        for (var peak = 0; peak < DarkPeakLimit; peak++)
         {
-            return raw;
+            var boost = 1.0 + (2.0 * (DarkPeakLimit - peak) / DarkPeakLimit);
+            var rowOffset = peak * DarkPeakLimit;
+            for (var raw = 1; raw < DarkPeakLimit; raw++)
+            {
+                table[rowOffset + raw] = (byte)Math.Round(raw * boost, MidpointRounding.AwayFromZero);
+            }
         }
 
-        var boost = 1.0 + (2.0 * (48 - peak) / 48.0);
-        return (int)Math.Round(raw * boost, MidpointRounding.AwayFromZero);
+        return table;
     }
 
     internal static Rgb LinearMean(ReadOnlySpan<Rgb> targets, uint mask)
@@ -264,6 +553,33 @@ public sealed class SegmentScheduler
         return n == 0
             ? default
             : new Rgb(Srgb.FromLinear(r / n), Srgb.FromLinear(g / n), Srgb.FromLinear(b / n));
+    }
+
+    private static Rgb LinearMeanFast(ReadOnlySpan<double> linR, ReadOnlySpan<double> linG, ReadOnlySpan<double> linB, uint mask)
+    {
+        double r = 0, g = 0, b = 0;
+        var n = 0;
+        var m = mask;
+        while (m != 0)
+        {
+            var i = BitOperations.TrailingZeroCount(m);
+            m &= m - 1;
+            r += linR[i];
+            g += linG[i];
+            b += linB[i];
+            n++;
+        }
+
+        if (n == 0)
+        {
+            return default;
+        }
+
+        var inv = 1.0 / n;
+        return new Rgb(
+            Srgb.FromLinearFast((float)(r * inv)),
+            Srgb.FromLinearFast((float)(g * inv)),
+            Srgb.FromLinearFast((float)(b * inv)));
     }
 
     private static Rgb Mean(ReadOnlySpan<Rgb> targets, uint mask)

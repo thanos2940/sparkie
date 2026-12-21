@@ -18,6 +18,9 @@ public sealed class GoveeLanOptions
     /// <summary>How often to try again for the reply port while another app holds it.</summary>
     public TimeSpan ListenRetryInterval { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>Maximum backoff interval between reply-port retry attempts while another app holds it.</summary>
+    public TimeSpan MaxListenRetryInterval { get; init; } = TimeSpan.FromSeconds(60);
+
     public int CommandPort { get; init; } = GoveeLan.CommandPort;
 
     /// <summary>Send discovery to the multicast group on every network adapter.</summary>
@@ -51,12 +54,13 @@ public sealed class GoveeLanClient : IDisposable
     private readonly ConcurrentDictionary<long, ScanWaiter> _scanWaiters = new();
     private readonly ConcurrentDictionary<IPAddress, DatagramPacer> _pacers = new();
     private readonly CancellationTokenSource _cts = new();
-    private readonly object _startGate = new();
-    private readonly object _scanGate = new();
-    private readonly object _scanSendGate = new();
+    private readonly Lock _startGate = new();
+    private readonly Lock _scanGate = new();
+    private readonly Lock _scanSendGate = new();
     private Socket? _command;
     private volatile Socket? _listen;
     private Timer? _listenRetry;
+    private TimeSpan _nextRetryDelay;
     private long _nextWaiterId;
     private long _lastCoalescedScan;
     private int _scanCount;
@@ -76,9 +80,6 @@ public sealed class GoveeLanClient : IDisposable
     }
 
     public event Action<LanDeviceInfo>? DeviceDiscovered;
-
-    /// <summary>Every parsed message that isn't a scan reply: source address, command, data.</summary>
-    public event Action<IPAddress, string, JsonElement>? MessageReceived;
 
     /// <summary>Raised when <see cref="IsListenPortContested"/> or <see cref="ListenWarning"/> changes.</summary>
     public event Action? ListenStateChanged;
@@ -113,12 +114,19 @@ public sealed class GoveeLanClient : IDisposable
     /// <summary>Optional test seam for observing or customizing created UDP sockets.</summary>
     internal Func<Socket>? SocketFactory { get; set; }
 
-    /// <summary>Optional test seam for supplying local IPv4 interfaces during discovery scans.</summary>
+    /// <summary>Optional test seam for supplying local IPv4 interfaces during discovery scans and multicast joins.</summary>
     internal Func<IEnumerable<(IPAddress Address, IPAddress? Broadcast)>>? InterfaceProvider { get; set; }
+
+    /// <summary>Optional test seam for counting active UDP listeners bound to a local port.</summary>
+    internal Func<int, int>? UdpListenerCounter { get; set; }
+
+    /// <summary>Optional test seam invoked with the scheduled delay whenever a listen retry is armed.</summary>
+    internal Action<TimeSpan>? ListenRetryScheduled { get; set; }
 
     public void Start()
     {
         var stateChanged = false;
+        Socket? listenToJoin = null;
         lock (_startGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -135,11 +143,14 @@ public sealed class GoveeLanClient : IDisposable
 
             var prevContested = _portContested;
             var prevWarning = _listenWarning;
-            if (TryBindListenLocked(logContention: true) != ListenBindMode.Exclusive)
+            var (mode, listen) = TryBindListenLocked(logContention: true);
+            listenToJoin = listen;
+            if (mode != ListenBindMode.Exclusive)
             {
                 // Another app holds the reply port (either exclusively or via ReuseAddress). Keep trying:
                 // once it closes, Sparkie upgrades to exclusive ownership without a restart.
-                EnsureListenRetryLocked();
+                ResetBackoffLocked();
+                ScheduleListenRetryLocked();
             }
             else
             {
@@ -148,6 +159,11 @@ public sealed class GoveeLanClient : IDisposable
             }
 
             stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
+        }
+
+        if (listenToJoin is not null)
+        {
+            JoinMulticastGroupsSafe(listenToJoin);
         }
 
         if (stateChanged)
@@ -160,10 +176,13 @@ public sealed class GoveeLanClient : IDisposable
     /// Tries again for exclusive ownership of the reply port (called by the retry timer or on demand from the UI).
     /// Returns true when the listen port is held exclusively without contention.
     /// </summary>
-    public bool RetryListen()
+    public bool RetryListen() => RetryListenCore(resetBackoff: true);
+
+    private bool RetryListenCore(bool resetBackoff)
     {
         var stateChanged = false;
         var healthy = false;
+        Socket? listenToJoin = null;
         lock (_startGate)
         {
             if (_disposed || !_started)
@@ -180,22 +199,44 @@ public sealed class GoveeLanClient : IDisposable
             var prevWarning = _listenWarning;
             var previousMode = _listenBindMode;
 
-            if (_listen is not null)
+            if (resetBackoff)
             {
-                // Release the shared fallback socket under synchronized locks before probing for an exclusive bind.
-                lock (_scanSendGate)
+                ResetBackoffLocked();
+            }
+
+            // When SharedFallback is active, inspect active UDP listeners before tearing down the socket.
+            // If another listener still holds the port, keep _listen open and skip disposal + multicast re-join.
+            if (previousMode == ListenBindMode.SharedFallback && _listen is not null)
+            {
+                var listenPort = _options.ListenPort != 0
+                    ? _options.ListenPort
+                    : (_listen.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+                if (TryCountUdpListeners(listenPort, out var listenerCount) && listenerCount > 1)
                 {
-                    _listen?.Dispose();
-                    _listen = null;
-                    _listenBindMode = ListenBindMode.Unavailable;
+                    ScheduleListenRetryLocked();
+                    goto AfterLock;
                 }
             }
 
-            var mode = TryBindListenLocked(logContention: false);
+            if (_listen is not null)
+            {
+                // Release the shared fallback socket before probing for an exclusive bind.
+                Socket? previousListen;
+                lock (_scanSendGate)
+                {
+                    previousListen = _listen;
+                    _listen = null;
+                    _listenBindMode = ListenBindMode.Unavailable;
+                }
+
+                previousListen?.Dispose();
+            }
+
+            var (mode, listen) = TryBindListenLocked(logContention: false);
+            listenToJoin = listen;
             if (mode == ListenBindMode.Exclusive)
             {
-                _listenRetry?.Dispose();
-                _listenRetry = null;
+                StopListenRetryLocked();
                 _listenWarning = null;
                 _portContested = false;
                 _log.Info(Source, $"UDP port {_options.ListenPort} is free again: Sparkie hears Wi-Fi lights' replies now.");
@@ -203,16 +244,24 @@ public sealed class GoveeLanClient : IDisposable
             }
             else
             {
-                EnsureListenRetryLocked();
                 if (mode != previousMode)
                 {
+                    ResetBackoffLocked();
                     _log.Debug(Source, mode == ListenBindMode.SharedFallback
                         ? $"UDP port {_options.ListenPort} is still shared with another app; listening on shared fallback."
                         : $"UDP port {_options.ListenPort} is unavailable; will keep retrying.");
                 }
+
+                ScheduleListenRetryLocked();
             }
 
             stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
+        }
+
+    AfterLock:
+        if (listenToJoin is not null)
+        {
+            JoinMulticastGroupsSafe(listenToJoin);
         }
 
         if (stateChanged)
@@ -223,16 +272,100 @@ public sealed class GoveeLanClient : IDisposable
         return healthy;
     }
 
-    private void EnsureListenRetryLocked()
+    private TimeSpan InitialRetryInterval() =>
+        _options.ListenRetryInterval < TimeSpan.Zero ? TimeSpan.Zero : _options.ListenRetryInterval;
+
+    private TimeSpan MaxRetryInterval()
     {
-        _listenRetry ??= new Timer(_ => RetryListen(), null, _options.ListenRetryInterval, _options.ListenRetryInterval);
+        var initial = InitialRetryInterval();
+        return _options.MaxListenRetryInterval < initial ? initial : _options.MaxListenRetryInterval;
+    }
+
+    private TimeSpan NextBackoffInterval(TimeSpan current)
+    {
+        var max = MaxRetryInterval();
+        if (current <= TimeSpan.Zero || current >= max)
+        {
+            return max;
+        }
+
+        var currentTicks = current.Ticks;
+        var maxTicks = max.Ticks;
+        return currentTicks >= maxTicks / 2
+            ? max
+            : TimeSpan.FromTicks(currentTicks * 2);
+    }
+
+    private void ResetBackoffLocked() => _nextRetryDelay = InitialRetryInterval();
+
+    private void StopListenRetryLocked()
+    {
+        _listenRetry?.Dispose();
+        _listenRetry = null;
+        ResetBackoffLocked();
+    }
+
+    private void ScheduleListenRetryLocked()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var delay = _nextRetryDelay;
+        _nextRetryDelay = NextBackoffInterval(delay);
+        ListenRetryScheduled?.Invoke(delay);
+
+        if (_listenRetry is null)
+        {
+            _listenRetry = new Timer(_ => RetryListenCore(resetBackoff: false), null, delay, Timeout.InfiniteTimeSpan);
+        }
+        else
+        {
+            _listenRetry.Change(delay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private bool TryCountUdpListeners(int port, out int count)
+    {
+        try
+        {
+            if (UdpListenerCounter is { } counter)
+            {
+                count = counter(port);
+                return true;
+            }
+
+            var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners();
+            var matches = 0;
+            foreach (var endpoint in listeners)
+            {
+                if (endpoint.Port == port)
+                {
+                    matches++;
+                }
+            }
+
+            count = matches;
+            return true;
+        }
+        catch (NetworkInformationException)
+        {
+            count = 0;
+            return false;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            count = 0;
+            return false;
+        }
     }
 
     /// <summary>
     /// Binds the reply port (exclusively when possible, else shared fallback) and starts receiving on it.
-    /// Call with <c>_startGate</c> held.
+    /// Call with <c>_startGate</c> held; the caller must join multicast groups on the returned socket after releasing <c>_startGate</c>.
     /// </summary>
-    private ListenBindMode TryBindListenLocked(bool logContention)
+    private (ListenBindMode Mode, Socket? Listen) TryBindListenLocked(bool logContention)
     {
         Socket? listen = null;
         var mode = ListenBindMode.Unavailable;
@@ -284,7 +417,6 @@ public sealed class GoveeLanClient : IDisposable
             }
             catch (SocketException ex)
             {
-                shared?.Dispose();
                 if (logContention)
                 {
                     _log.Debug(Source, $"Shared fallback bind on UDP {_options.ListenPort} also failed: {ex.SocketErrorCode}");
@@ -304,7 +436,7 @@ public sealed class GoveeLanClient : IDisposable
                 _listenBindMode = ListenBindMode.Unavailable;
             }
 
-            return ListenBindMode.Unavailable;
+            return (ListenBindMode.Unavailable, null);
         }
 
         try
@@ -314,8 +446,6 @@ public sealed class GoveeLanClient : IDisposable
         catch (SocketException)
         {
         }
-
-        JoinMulticastGroups(listen);
 
         lock (_scanSendGate)
         {
@@ -330,7 +460,7 @@ public sealed class GoveeLanClient : IDisposable
             _networkSubscribed = true;
         }
 
-        return mode;
+        return (mode, listen);
     }
 
     /// <summary>Re-joins the Govee multicast group on all active adapters (e.g. after Wi-Fi reconnect or sleep/resume).</summary>
@@ -347,13 +477,7 @@ public sealed class GoveeLanClient : IDisposable
             listen = _listen;
         }
 
-        try
-        {
-            JoinMulticastGroups(listen);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        JoinMulticastGroupsSafe(listen);
     }
 
     /// <summary>
@@ -366,7 +490,7 @@ public sealed class GoveeLanClient : IDisposable
         Interlocked.Increment(ref _scanCount);
         var scan = GoveeLan.Scan();
         var interfaces = (_options.UseMulticast || _options.UseBroadcast)
-            ? (InterfaceProvider is { } provider ? provider() : LocalInterfaces()).ToArray()
+            ? GetLocalInterfaces().ToArray()
             : [];
 
         var targets = _extraScanTargets.Concat(directTargets ?? []).Distinct().ToArray();
@@ -530,12 +654,15 @@ public sealed class GoveeLanClient : IDisposable
             _listenRetry = null;
             _command?.Dispose();
             _command = null;
+            Socket? listenToDispose;
             lock (_scanSendGate)
             {
-                _listen?.Dispose();
+                listenToDispose = _listen;
                 _listen = null;
                 _listenBindMode = ListenBindMode.Unavailable;
             }
+
+            listenToDispose?.Dispose();
         }
 
         foreach (var (_, waiter) in _waiters)
@@ -800,12 +927,45 @@ public sealed class GoveeLanClient : IDisposable
         Scan();
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e) => RefreshMulticast();
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) => HandleNetworkAddressChanged();
 
-    private static void JoinMulticastGroups(Socket listen)
+    internal void HandleNetworkAddressChanged()
+    {
+        lock (_startGate)
+        {
+            if (!_disposed && _started && _listenBindMode != ListenBindMode.Exclusive && _listenRetry is not null)
+            {
+                ResetBackoffLocked();
+                ScheduleListenRetryLocked();
+            }
+        }
+
+        RefreshMulticast();
+    }
+
+    private IEnumerable<(IPAddress Address, IPAddress? Broadcast)> GetLocalInterfaces() =>
+        InterfaceProvider is { } provider ? provider() : LocalInterfaces();
+
+    private void JoinMulticastGroupsSafe(Socket listen)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            JoinMulticastGroups(listen);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void JoinMulticastGroups(Socket listen)
     {
         var joined = 0;
-        foreach (var (address, _) in LocalInterfaces())
+        foreach (var (address, _) in GetLocalInterfaces())
         {
             try
             {
@@ -959,8 +1119,6 @@ public sealed class GoveeLanClient : IDisposable
                 waiter.Completion.TrySetResult(data);
             }
         }
-
-        MessageReceived?.Invoke(from, command, data);
     }
 
     private enum ListenBindMode

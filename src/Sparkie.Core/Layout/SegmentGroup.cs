@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Sparkie.Core.Layout;
 
 /// <summary>
@@ -69,7 +71,7 @@ public sealed class SegmentGroup
     }
 }
 
-public static class SegmentGroups
+public static partial class SegmentGroups
 {
     /// <summary>
     /// For each of <paramref name="segmentCount"/> segments, the first segment of its group, or the segment itself
@@ -255,7 +257,7 @@ public static class SegmentGroups
         var normalized = text
             .Replace('–', '-').Replace('—', '-').Replace('‒', '-').Replace('−', '-')
             .Replace("..", "-", StringComparison.Ordinal);
-        normalized = System.Text.RegularExpressions.Regex.Replace(normalized, @"\s*(-|\bto\b)\s*", "-", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        normalized = RangeSeparatorPattern().Replace(normalized, "-");
         var result = new SortedSet<int>();
         foreach (var token in normalized.Split([',', ';', ' ', '\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -293,4 +295,7 @@ public static class SegmentGroups
         segments = [.. result];
         return true;
     }
+
+    [GeneratedRegex(@"\s*(-|\bto\b)\s*", RegexOptions.IgnoreCase)]
+    private static partial Regex RangeSeparatorPattern();
 }

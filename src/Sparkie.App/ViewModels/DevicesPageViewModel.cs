@@ -26,6 +26,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>How long Identify blinks a light before it stops by itself.</summary>
     internal static readonly TimeSpan IdentifyDuration = TimeSpan.FromSeconds(3);
 
+    /// <summary>Maximum number of non-Govee BLE devices retained in discovery memory.</summary>
+    internal const int MaxNonGoveeBleEntries = 200;
+
+    private const int BulkResetThreshold = 16;
+
+    /// <summary>How long the undo banner stays visible after removing a light.</summary>
+    internal static readonly TimeSpan UndoWindow = TimeSpan.FromSeconds(10);
+
     /// <summary>Detail tab indexes for <see cref="SelectedDetailTab"/>.</summary>
     public const int OverviewTab = 0;
     public const int ConnectionTab = 1;
@@ -33,9 +41,17 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     private readonly MainViewModel _main;
     private readonly Dictionary<string, DiscoveredDeviceViewModel> _found = [];
+    private readonly LinkedList<string> _nonGoveeBleOrder = new();
+    private readonly Dictionary<string, LinkedListNode<string>> _nonGoveeBleNodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DeviceViewModel>> _configuredBleByAddress = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _configuredLanIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LanIpBucket> _configuredLanFallbackByIp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LanIpBucket> _configuredLanAllByIp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DiscoveryCollection _discovered = new();
     private readonly ConcurrentQueue<BleAdvertisement> _pendingBle = new();
     private readonly DispatcherTimer _bleFlushTimer;
     private readonly DispatcherTimer _identifyTimer;
+    private readonly DispatcherTimer _undoTimer;
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly NotifyCollectionChangedEventHandler _devicesChanged;
     private int _bleFlushScheduled;
@@ -43,7 +59,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _discovery;
     private string _apiKey = string.Empty;
     private int _selectedDetailTab;
+    private DeviceViewModel? _selectedDevice;
     private DeviceViewModel? _identifyDevice;
+    private bool _isConfirmingRemove;
+    private DeviceConfig? _removedDevice;
+    private int _removedDeviceIndex;
+    private string _removedDeviceBannerText = string.Empty;
+    private string _searchQuery = string.Empty;
+    private bool _showRoomGroups;
+    private bool _updatingProjection;
+    private IReadOnlyList<string> _roomSuggestions = [];
 
     public DevicesPageViewModel(MainViewModel main)
     {
@@ -51,10 +76,19 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         SelectedDeviceVisualToHardware = [];
         DiscoveryStatus = string.Empty;
         NamesStatus = string.Empty;
+        _selectedDevice = main.Devices.FirstOrDefault();
+        if (_selectedDevice is not null)
+        {
+            _selectedDevice.IsSelected = true;
+        }
+
+        Editor = _selectedDevice is null ? null : new DeviceEditorViewModel(this, _selectedDevice);
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
         _bleFlushTimer.Tick += OnBleFlushTick;
         _identifyTimer = new DispatcherTimer { Interval = IdentifyDuration };
         _identifyTimer.Tick += OnIdentifyTick;
+        _undoTimer = new DispatcherTimer { Interval = UndoWindow };
+        _undoTimer.Tick += OnUndoTimerTick;
 
         _lanDeviceDiscovered = info => Dispatcher.UIThread.Post(() =>
         {
@@ -65,9 +99,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         });
         _devicesChanged = (_, _) =>
         {
+            RebuildConfiguredDeviceIndex();
             RefreshAdded();
+            RefreshProjection();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
+            OnPropertyChanged(nameof(ShowEmptyState));
+            OnPropertyChanged(nameof(ShowSelectPrompt));
             OnPropertyChanged(nameof(ShowGoveeNamesButton));
             OnPropertyChanged(nameof(LightsCountSummary));
         };
@@ -75,32 +113,159 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         main.Devices.CollectionChanged += _devicesChanged;
         main.VisualColorsChanged += OnVisualColorsChanged;
         main.PropertyChanged += OnMainPropertyChanged;
-        SelectedDevice = main.Devices.FirstOrDefault();
+        RebuildConfiguredDeviceIndex();
+        RefreshProjection();
         RefreshSelectedGeometry();
     }
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.TestingDevice) or nameof(MainViewModel.TestDescription))
+        if (e.PropertyName is nameof(MainViewModel.TestingDevice)
+            or nameof(MainViewModel.ActiveTestPattern)
+            or nameof(MainViewModel.TestDescription))
         {
-            OnPropertyChanged(nameof(SelectedTestDescription));
+            NotifySelectedTestState();
         }
     }
 
+    private void NotifySelectedTestState()
+    {
+        OnPropertyChanged(nameof(SelectedTestDescription));
+        OnPropertyChanged(nameof(SelectedActiveTestPattern));
+        OnPropertyChanged(nameof(IsSelectedDeviceTesting));
+        OnPropertyChanged(nameof(IsRedTestActive));
+        OnPropertyChanged(nameof(IsGreenTestActive));
+        OnPropertyChanged(nameof(IsBlueTestActive));
+        OnPropertyChanged(nameof(IsWhiteTestActive));
+        OnPropertyChanged(nameof(IsRainbowTestActive));
+        OnPropertyChanged(nameof(IsSegmentWalkTestActive));
+        OnPropertyChanged(nameof(IsIdentifyTestActive));
+    }
+
     /// <summary>What the running test shows, but only when it runs on the selected light (another light's test is
-    /// not described under this light's test buttons).</summary>
+    /// not described under this light's test buttons, and the segment counter shows its own status inside its card).</summary>
     public string? SelectedTestDescription =>
-        SelectedDevice is { } device && _main.TestingDevice == device ? _main.TestDescription : null;
+        SelectedDevice is { } device && _main.TestingDevice == device && !OwnsStaticFrame(device)
+            ? _main.TestDescription
+            : null;
+
+    /// <summary>The test pattern currently running on <see cref="SelectedDevice"/>, or null when idle or on another light.</summary>
+    public TestPattern? SelectedActiveTestPattern =>
+        SelectedDevice is { } device && _main.TestingDevice == device ? _main.ActiveTestPattern : null;
+
+    public bool IsSelectedDeviceTesting => SelectedActiveTestPattern is not null;
+
+    public bool IsRedTestActive => SelectedActiveTestPattern == TestPattern.Red;
+
+    public bool IsGreenTestActive => SelectedActiveTestPattern == TestPattern.Green;
+
+    public bool IsBlueTestActive => SelectedActiveTestPattern == TestPattern.Blue;
+
+    public bool IsWhiteTestActive => SelectedActiveTestPattern == TestPattern.White;
+
+    public bool IsRainbowTestActive => SelectedActiveTestPattern == TestPattern.Rainbow;
+
+    public bool IsSegmentWalkTestActive => SelectedActiveTestPattern == TestPattern.SegmentWalk;
+
+    public bool IsIdentifyTestActive => SelectedActiveTestPattern == TestPattern.Identify;
 
     public MainViewModel Main => _main;
 
     public ObservableCollection<DeviceViewModel> Devices => _main.Devices;
 
-    public ObservableCollection<DiscoveredDeviceViewModel> Discovered { get; } = [];
+    /// <summary>Visible lights when no light has a room tag (flat list).</summary>
+    public ObservableCollection<DeviceViewModel> FilteredDevices { get; } = [];
+
+    /// <summary>Visible room groups when at least one light has a room tag.</summary>
+    public ObservableCollection<DeviceRoomGroupViewModel> FilteredRoomGroups { get; } = [];
+
+    public ObservableCollection<DiscoveredDeviceViewModel> Discovered => _discovered;
+
+    internal int FoundCount => _found.Count;
+
+    public string SearchQuery
+    {
+        get => _searchQuery;
+        set
+        {
+            if (SetProperty(ref _searchQuery, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(HasSearchQuery));
+                RefreshProjection();
+            }
+        }
+    }
+
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
+
+    public bool ShowRoomGroups
+    {
+        get => _showRoomGroups;
+        private set
+        {
+            if (SetProperty(ref _showRoomGroups, value))
+            {
+                OnPropertyChanged(nameof(ShowFlatList));
+            }
+        }
+    }
+
+    public bool HasFilteredDevices => FilteredDevices.Count > 0 || FilteredRoomGroups.Count > 0;
+
+    public bool ShowFlatList => HasFilteredDevices && !ShowRoomGroups;
+
+    public bool ShowNoMatches => HasDevices && !HasFilteredDevices;
+
+    /// <summary>Distinct existing room names across configured lights for autocomplete suggestions.</summary>
+    public IReadOnlyList<string> RoomSuggestions
+    {
+        get => _roomSuggestions;
+        private set => SetProperty(ref _roomSuggestions, value);
+    }
+
+    public bool CanMoveSelectedUp => GetReorderTargetIndex(SelectedDevice, -1) >= 0;
+
+    public bool CanMoveSelectedDown => GetReorderTargetIndex(SelectedDevice, +1) >= 0;
+
+    [RelayCommand]
+    private void ClearSearch() => SearchQuery = string.Empty;
+
+    [RelayCommand(CanExecute = nameof(CanMoveSelectedUp))]
+    private void MoveSelectedUp()
+    {
+        if (SelectedDevice is { } device && GetReorderTargetIndex(device, -1) is >= 0 and var target)
+        {
+            _main.MoveDevice(device, target);
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanMoveSelectedDown))]
+    private void MoveSelectedDown()
+    {
+        if (SelectedDevice is { } device && GetReorderTargetIndex(device, +1) is >= 0 and var target)
+        {
+            _main.MoveDevice(device, target);
+        }
+    }
+
+    [RelayCommand]
+    private void SelectDevice(DeviceViewModel? device)
+    {
+        if (device is not null)
+        {
+            SelectedDevice = device;
+        }
+    }
 
     public bool HasDevices => Devices.Count > 0;
 
     public bool HasNoDevices => Devices.Count == 0;
+
+    /// <summary>Shows the centered onboarding card only when no lights exist and inline discovery is closed.</summary>
+    public bool ShowEmptyState => HasNoDevices && !ShowDiscovery;
+
+    /// <summary>Shows the right-pane "Select a light" prompt only when lights exist but none is selected.</summary>
+    public bool ShowSelectPrompt => HasDevices && !HasSelection;
 
     public bool ShowGoveeNamesButton => HasDevices || ShowDiscovery;
 
@@ -148,6 +313,12 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var previousTab = _selectedDetailTab;
             if (SetProperty(ref _selectedDetailTab, Math.Min(value, ColourTab)))
             {
+                if (previousTab == OverviewTab && _selectedDetailTab != OverviewTab)
+                {
+                    _ = CloseSegmentFinderAsync();
+                }
+
+                IsConfirmingRemove = false;
                 if (previousTab == ColourTab && _selectedDetailTab != ColourTab)
                 {
                     _ = CloseCalibrationAsync();
@@ -166,30 +337,53 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool IsColourTab => SelectedDetailTab == ColourTab;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(
-        nameof(HasSelection),
-        nameof(SelectedDeviceVisualColors),
-        nameof(HasSelectedDeviceVisualColors),
-        nameof(SelectedTestDescription),
-        nameof(CanFindSegments))]
-    public partial DeviceViewModel? SelectedDevice { get; set; }
-
-    partial void OnSelectedDeviceChanged(DeviceViewModel? value)
+    public DeviceViewModel? SelectedDevice
     {
-        if (Calibration is not null && Calibration.Device != value)
+        get => _selectedDevice;
+        set
         {
-            _ = CloseCalibrationAsync();
-        }
+            if (_updatingProjection && value is null && _selectedDevice is not null)
+            {
+                return;
+            }
 
-        if (SegmentFinder is not null && SegmentFinder.Device != value)
-        {
-            _ = CloseSegmentFinderAsync();
-        }
+            var previous = _selectedDevice;
+            if (SetProperty(ref _selectedDevice, value))
+            {
+                IsConfirmingRemove = false;
+                if (previous is not null)
+                {
+                    previous.IsSelected = false;
+                }
 
-        Editor = value is null ? null : new DeviceEditorViewModel(this, value);
-        OnPropertyChanged(nameof(Editor));
-        RefreshSelectedGeometry();
+                if (value is not null)
+                {
+                    value.IsSelected = true;
+                }
+
+                if (Calibration is not null && Calibration.Device != value)
+                {
+                    _ = CloseCalibrationAsync();
+                }
+
+                if (SegmentFinder is not null && SegmentFinder.Device != value)
+                {
+                    _ = CloseSegmentFinderAsync();
+                }
+
+                Editor = value is null ? null : new DeviceEditorViewModel(this, value);
+                OnPropertyChanged(nameof(Editor));
+                OnPropertyChanged(nameof(HasSelection));
+                OnPropertyChanged(nameof(ShowSelectPrompt));
+                OnPropertyChanged(nameof(RemoveConfirmMessage));
+                OnPropertyChanged(nameof(SelectedDeviceVisualColors));
+                OnPropertyChanged(nameof(HasSelectedDeviceVisualColors));
+                NotifySelectedTestState();
+                OnPropertyChanged(nameof(CanFindSegments));
+                NotifyReorderState();
+                RefreshSelectedGeometry();
+            }
+        }
     }
 
     [ObservableProperty]
@@ -218,6 +412,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsFindingSegments), nameof(CanFindSegments))]
     public partial SegmentCountFinderViewModel? SegmentFinder { get; private set; }
+
+    partial void OnSegmentFinderChanged(SegmentCountFinderViewModel? value) => NotifySelectedTestState();
 
     public bool IsFindingSegments => SegmentFinder is not null;
 
@@ -278,13 +474,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public string DiscoveryTitle => IsDiscovering ? "Looking for nearby lights…" : "Nearby lights";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowGoveeNamesButton))]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyState), nameof(ShowGoveeNamesButton))]
     public partial bool ShowDiscovery { get; set; }
 
     [ObservableProperty]
     public partial bool ShowAllBluetooth { get; set; }
 
-    partial void OnShowAllBluetoothChanged(bool value) => RebuildDiscovered();
+    partial void OnShowAllBluetoothChanged(bool value) => RebuildDiscovered(preferReset: true);
 
     [ObservableProperty]
     public partial string DiscoveryStatus { get; private set; }
@@ -307,11 +503,21 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(NamesButtonText))]
+    [NotifyPropertyChangedFor(nameof(HasNamesBanner))]
     public partial bool ShowNameImport { get; set; }
 
+    partial void OnShowNameImportChanged(bool value)
+    {
+        if (!value)
+        {
+            ApiKey = string.Empty;
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
+
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasNamesBanner))]
     public partial bool IsFetchingNames { get; private set; }
 
     [ObservableProperty]
@@ -319,14 +525,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public partial string NamesStatus { get; private set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasNamesError), nameof(HasNamesBanner))]
+    [NotifyPropertyChangedFor(nameof(HasNamesError))]
     public partial bool IsNamesError { get; private set; }
 
     public bool HasNamesStatus => NamesStatus.Length > 0;
 
     public bool HasNamesError => HasNamesStatus && IsNamesError;
 
-    public bool HasNamesBanner => HasNamesStatus && !IsNamesError && !IsFetchingNames;
+    public bool HasNamesBanner => HasNamesStatus && !ShowNameImport;
 
     public string NamesSummary => _main.Host.Config.GoveeNames.Count switch
     {
@@ -334,8 +540,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         1 => "Using 1 name from the Govee Home app.",
         var n => $"Using {n} names from the Govee Home app.",
     };
-
-    public string NamesButtonText => ShowNameImport ? "Hide" : _main.Host.Config.GoveeNames.Count == 0 ? "Get names" : "Update";
 
     [RelayCommand]
     private async Task FindLightsAsync()
@@ -348,6 +552,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         IsDiscovering = true;
+        ClearNonGoveeBleEntries();
         DiscoveryStatus = "Searching your network and Bluetooth for Govee lights...";
         using var cts = new CancellationTokenSource(DiscoveryDuration);
         _discovery = cts;
@@ -424,9 +629,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private void StopDiscovery() => _discovery?.Cancel();
 
     [RelayCommand]
-    private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
-
-    [RelayCommand]
     private void DismissNamesStatus()
     {
         IsNamesError = false;
@@ -442,20 +644,20 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var apiKey = ApiKey;
+        ApiKey = string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
         try
         {
-            var names = await _main.Host.Cloud.GetNamesAsync(ApiKey);
-            ApiKey = string.Empty;
+            var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
             var result = _main.ApplyGoveeNames(names);
-            RebuildDiscovered();
+            RebuildDiscovered(preferReset: true);
             IsNamesError = false;
             NamesStatus = Describe(names.Count, result);
             ShowNameImport = false;
             OnPropertyChanged(nameof(NamesSummary));
-            OnPropertyChanged(nameof(NamesButtonText));
         }
         catch (GoveeCloudException ex)
         {
@@ -473,6 +675,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         _discovery?.Cancel();
         ShowDiscovery = false;
+        ClearNonGoveeBleEntries();
     }
 
     [RelayCommand]
@@ -514,18 +717,109 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         SelectedDetailTab = ConnectionTab;
     }
 
+    /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
+    public bool IsConfirmingRemove
+    {
+        get => _isConfirmingRemove;
+        private set
+        {
+            if (SetProperty(ref _isConfirmingRemove, value))
+            {
+                OnPropertyChanged(nameof(RemoveConfirmMessage));
+            }
+        }
+    }
+
+    public string RemoveConfirmMessage => SelectedDevice is { } device
+        ? $"Remove \"{device.Title}\"? Its layout and colour calibration will be removed."
+        : string.Empty;
+
+    /// <summary>True while a recently removed light can be restored from the top undo banner.</summary>
+    public bool HasRemovedDeviceUndo => _removedDevice is not null;
+
+    public string RemovedDeviceBannerText
+    {
+        get => _removedDeviceBannerText;
+        private set => SetProperty(ref _removedDeviceBannerText, value);
+    }
+
+    internal void SetUndoTimeoutForTesting(TimeSpan timeout) => _undoTimer.Interval = timeout;
+
     [RelayCommand]
-    private async Task RemoveSelectedAsync()
+    private void RequestRemoveSelected()
+    {
+        if (SelectedDevice is null)
+        {
+            return;
+        }
+
+        IsConfirmingRemove = true;
+    }
+
+    [RelayCommand]
+    private void CancelRemoveSelected() => IsConfirmingRemove = false;
+
+    [RelayCommand]
+    private async Task ConfirmRemoveSelectedAsync()
     {
         if (SelectedDevice is not { } device)
         {
             return;
         }
 
+        IsConfirmingRemove = false;
         var index = Devices.IndexOf(device);
+        var snapshot = device.Model.Clone();
+        var title = device.Title;
+
         await _main.RemoveDeviceAsync(device);
+        if (_disposed)
+        {
+            return;
+        }
+
         SelectedDevice = Devices.Count == 0 ? null : Devices[Math.Clamp(index, 0, Devices.Count - 1)];
         RefreshAdded();
+
+        _removedDevice = snapshot;
+        _removedDeviceIndex = index;
+        RemovedDeviceBannerText = $"Removed \"{title}\".";
+        OnPropertyChanged(nameof(HasRemovedDeviceUndo));
+        _undoTimer.Stop();
+        _undoTimer.Start();
+    }
+
+    [RelayCommand]
+    private void UndoRemove()
+    {
+        if (_removedDevice is not { } device)
+        {
+            return;
+        }
+
+        var index = _removedDeviceIndex;
+        ClearRemovedDeviceUndo();
+        var restored = _main.RestoreDevice(device.Clone(), index);
+        SelectedDevice = restored;
+        RefreshAdded();
+    }
+
+    [RelayCommand]
+    private void DismissUndo() => ClearRemovedDeviceUndo();
+
+    private void OnUndoTimerTick(object? sender, EventArgs e) => ClearRemovedDeviceUndo();
+
+    private void ClearRemovedDeviceUndo()
+    {
+        _undoTimer.Stop();
+        var hadUndo = _removedDevice is not null;
+        _removedDevice = null;
+        _removedDeviceIndex = 0;
+        RemovedDeviceBannerText = string.Empty;
+        if (hadUndo)
+        {
+            OnPropertyChanged(nameof(HasRemovedDeviceUndo));
+        }
     }
 
     [RelayCommand]
@@ -550,9 +844,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         var before = device.Model.SegmentCount;
         ModelCatalog.ApplyDefaults(device.Model);
-        if (device.Model.SegmentCount != before && device.Model.Runs.Count == 1 && device.Model.Runs[0].Count == before)
+        var after = device.Model.SegmentCount;
+        if (after != before)
         {
-            device.Model.Runs[0].Count = device.Model.SegmentCount;
+            device.Model.SegmentCount = before;
+            device.Model.SetSegmentCount(after);
         }
 
         device.Refresh();
@@ -572,6 +868,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        await CloseSegmentFinderAsync();
+        await CloseCalibrationAsync();
+        await _main.LayoutPage.CancelSegmentCalibrationAsync();
+        if (_disposed || SelectedDevice != device || Calibration?.Device == device)
+        {
+            return;
+        }
+
         SelectedDetailTab = ColourTab;
         var session = new GuidedCalibrationViewModel(_main, device, CloseCalibrationAsync);
         Calibration = session;
@@ -586,6 +890,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         Calibration = null;
+        session.Abort();
         session.Dispose();
         await _main.StopCalibrationAsync();
     }
@@ -662,13 +967,198 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     internal void OnDeviceModelChanged(DeviceViewModel device)
     {
         device.InvalidateGeometry();
+        RebuildConfiguredDeviceIndex();
         RefreshAdded();
+        RefreshProjection();
         OnPropertyChanged(nameof(LightsCountSummary));
         if (device == SelectedDevice)
         {
             RefreshSelectedGeometry();
             OnPropertyChanged(nameof(CanFindSegments));
         }
+    }
+
+    internal void RefreshRoomGroupStates()
+    {
+        foreach (var group in FilteredRoomGroups)
+        {
+            group.RefreshState();
+        }
+    }
+
+    internal void RefreshProjection()
+    {
+        var previousSelection = _selectedDevice;
+        var matched = Devices.Where(MatchesSearch).ToList();
+
+        _updatingProjection = true;
+        try
+        {
+            if (_main.HasRoomGroups)
+            {
+                if (FilteredDevices.Count > 0)
+                {
+                    FilteredDevices.Clear();
+                }
+
+                var desired = MainViewModel.BuildRoomGroups(matched);
+                if (MatchesCurrentFilteredRoomGroups(desired))
+                {
+                    RefreshRoomGroupStates();
+                }
+                else
+                {
+                    FilteredRoomGroups.Clear();
+                    foreach (var (key, name, isUngrouped, members) in desired)
+                    {
+                        FilteredRoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => _main.SetRoomEnabled(group.Key, enabled)));
+                    }
+                }
+
+                ShowRoomGroups = FilteredRoomGroups.Count > 0;
+            }
+            else
+            {
+                if (FilteredRoomGroups.Count > 0)
+                {
+                    FilteredRoomGroups.Clear();
+                }
+
+                MainViewModel.SyncCollectionInPlace(FilteredDevices, matched);
+                ShowRoomGroups = false;
+            }
+        }
+        finally
+        {
+            _updatingProjection = false;
+        }
+
+        if (previousSelection is not null && matched.Contains(previousSelection))
+        {
+            if (_selectedDevice != previousSelection)
+            {
+                SelectedDevice = previousSelection;
+            }
+            else
+            {
+                previousSelection.IsSelected = true;
+            }
+        }
+        else if (matched.Count > 0)
+        {
+            SelectedDevice = matched[0];
+        }
+        else if (Devices.Count == 0)
+        {
+            SelectedDevice = null;
+        }
+
+        UpdateRoomSuggestions();
+        OnPropertyChanged(nameof(HasFilteredDevices));
+        OnPropertyChanged(nameof(ShowFlatList));
+        OnPropertyChanged(nameof(ShowNoMatches));
+        NotifyReorderState();
+    }
+
+    private bool MatchesSearch(DeviceViewModel device)
+    {
+        var query = _searchQuery.Trim();
+        if (query.Length == 0)
+        {
+            return true;
+        }
+
+        return device.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.Room.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.Sku.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.Address.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool MatchesCurrentFilteredRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
+    {
+        if (FilteredRoomGroups.Count != desired.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var current = FilteredRoomGroups[i];
+            var target = desired[i];
+            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
+                current.IsUngrouped != target.IsUngrouped ||
+                current.Devices.Count != target.Devices.Count)
+            {
+                return false;
+            }
+
+            for (var j = 0; j < target.Devices.Count; j++)
+            {
+                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void UpdateRoomSuggestions()
+    {
+        var suggestions = Devices
+            .Select(d => MainViewModel.NormalizeRoomKey(d.Room))
+            .Where(r => r.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(r => r, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (!suggestions.SequenceEqual(_roomSuggestions, StringComparer.Ordinal))
+        {
+            RoomSuggestions = suggestions;
+        }
+    }
+
+    private int GetReorderTargetIndex(DeviceViewModel? device, int delta)
+    {
+        if (device is null || Devices.Count < 2)
+        {
+            return -1;
+        }
+
+        ObservableCollection<DeviceViewModel>? siblings;
+        if (_main.HasRoomGroups)
+        {
+            siblings = FilteredRoomGroups.FirstOrDefault(g => g.Devices.Contains(device))?.Devices;
+        }
+        else
+        {
+            siblings = FilteredDevices;
+        }
+
+        if (siblings is null || siblings.Count < 2)
+        {
+            return -1;
+        }
+
+        var pos = siblings.IndexOf(device);
+
+        var targetPos = pos + delta;
+        if (pos < 0 || targetPos < 0 || targetPos >= siblings.Count)
+        {
+            return -1;
+        }
+
+        return Devices.IndexOf(siblings[targetPos]);
+    }
+
+    private void NotifyReorderState()
+    {
+        OnPropertyChanged(nameof(CanMoveSelectedUp));
+        OnPropertyChanged(nameof(CanMoveSelectedDown));
+        MoveSelectedUpCommand.NotifyCanExecuteChanged();
+        MoveSelectedDownCommand.NotifyCanExecuteChanged();
     }
 
     private void OnVisualColorsChanged()
@@ -699,6 +1189,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        Calibration?.Abort();
+        Calibration?.Dispose();
         SegmentFinder?.Abort();
         SegmentFinder?.Dispose();
         _discovery?.Cancel();
@@ -706,6 +1198,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         _bleFlushTimer.Tick -= OnBleFlushTick;
         _identifyTimer.Stop();
         _identifyTimer.Tick -= OnIdentifyTick;
+        _undoTimer.Stop();
+        _undoTimer.Tick -= OnUndoTimerTick;
+        _removedDevice = null;
         _main.Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         _main.Devices.CollectionChanged -= _devicesChanged;
         _main.VisualColorsChanged -= OnVisualColorsChanged;
@@ -736,9 +1231,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         var address = BleAddress.Normalize(advertisement.Address);
         var key = $"{TransportKind.Ble}:{address}";
-        var isNew = !_found.ContainsKey(key);
-        var found = GetOrAdd(TransportKind.Ble, address, address);
-        var nameChanged = !string.Equals(found.Name, advertisement.Name, StringComparison.Ordinal);
+        var isNew = !_found.TryGetValue(key, out var found);
+        if (isNew)
+        {
+            found = new DiscoveredDeviceViewModel(TransportKind.Ble, address, AddDiscovered);
+            _found[key] = found;
+        }
+
+        var nameChanged = !string.Equals(found!.Name, advertisement.Name, StringComparison.Ordinal);
         var skuChanged = advertisement.Sku is not null && !string.Equals(found.Sku, advertisement.Sku, StringComparison.OrdinalIgnoreCase);
         var goveeChanged = found.LooksLikeGovee != advertisement.LooksLikeGovee;
         found.Name = advertisement.Name;
@@ -746,16 +1246,78 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         found.Rssi = advertisement.Rssi;
         found.LooksLikeGovee = advertisement.LooksLikeGovee;
 
+        var evicted = UpdateNonGoveeBleRetention(key, found.LooksLikeGovee);
+
         // A light that is already set up shows its last measured signal on its detail card.
-        foreach (var device in Devices)
+        if (address.Length > 0 && _configuredBleByAddress.TryGetValue(address, out var configuredBle))
         {
-            if (device.IsBle && string.Equals(BleAddress.Normalize(device.Address), address, StringComparison.OrdinalIgnoreCase))
+            foreach (var device in configuredBle)
             {
                 device.SignalDbm = advertisement.Rssi;
             }
         }
 
-        return (ShowAllBluetooth || found.LooksLikeGovee) && (isNew || nameChanged || skuChanged || goveeChanged);
+        return (ShowAllBluetooth && evicted) ||
+            ((ShowAllBluetooth || found.LooksLikeGovee) && (isNew || nameChanged || skuChanged || goveeChanged));
+    }
+
+    private bool UpdateNonGoveeBleRetention(string key, bool looksLikeGovee)
+    {
+        if (looksLikeGovee)
+        {
+            if (_nonGoveeBleNodes.Remove(key, out var existing))
+            {
+                _nonGoveeBleOrder.Remove(existing);
+            }
+
+            return false;
+        }
+
+        if (_nonGoveeBleNodes.TryGetValue(key, out var node))
+        {
+            if (!ReferenceEquals(_nonGoveeBleOrder.First, node))
+            {
+                _nonGoveeBleOrder.Remove(node);
+                _nonGoveeBleOrder.AddFirst(node);
+            }
+        }
+        else
+        {
+            node = _nonGoveeBleOrder.AddFirst(key);
+            _nonGoveeBleNodes[key] = node;
+        }
+
+        var evicted = false;
+        while (_nonGoveeBleOrder.Count > MaxNonGoveeBleEntries)
+        {
+            var oldest = _nonGoveeBleOrder.Last!;
+            _nonGoveeBleOrder.RemoveLast();
+            _nonGoveeBleNodes.Remove(oldest.Value);
+            _found.Remove(oldest.Value);
+            evicted = true;
+        }
+
+        return evicted;
+    }
+
+    private void ClearNonGoveeBleEntries()
+    {
+        if (_nonGoveeBleOrder.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var key in _nonGoveeBleOrder)
+        {
+            _found.Remove(key);
+        }
+
+        _nonGoveeBleOrder.Clear();
+        _nonGoveeBleNodes.Clear();
+        if (ShowAllBluetooth)
+        {
+            RebuildDiscovered(preferReset: true);
+        }
     }
 
     private void OnBleFoundBackground(BleAdvertisement advertisement)
@@ -833,62 +1395,152 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return found;
     }
 
-    private void RebuildDiscovered()
+    private void RebuildDiscovered(bool preferReset = false)
     {
-        ApplyNames();
-        var visible = _found.Values
-            .Where(f => f.Transport == TransportKind.Lan || ShowAllBluetooth || f.LooksLikeGovee)
+        var visible = new List<DiscoveredDeviceViewModel>(_found.Count);
+        foreach (var entry in _found.Values)
+        {
+            if (entry.Transport == TransportKind.Lan || ShowAllBluetooth || entry.LooksLikeGovee)
+            {
+                visible.Add(entry);
+            }
+        }
+
+        ApplyNames(visible);
+        var ordered = visible
             .OrderBy(f => f.Transport == TransportKind.Lan ? 0 : 1)
             .ThenByDescending(f => f.SortRssi is short r ? (int)r : int.MinValue)
             .ThenBy(f => f.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        SyncDiscovered(ordered, preferReset);
+        RefreshAdded();
+    }
+
+    private void SyncDiscovered(List<DiscoveredDeviceViewModel> visible, bool preferReset)
+    {
+        if (Discovered.Count == visible.Count)
+        {
+            var identical = true;
+            for (var i = 0; i < visible.Count; i++)
+            {
+                if (!ReferenceEquals(Discovered[i], visible[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+
+            if (identical)
+            {
+                return;
+            }
+        }
+
+        if (preferReset || visible.Count == 0 || (Discovered.Count == 0 && visible.Count > 1))
+        {
+            _discovered.ReplaceAll(visible);
+            return;
+        }
+
+        var visibleSet = new HashSet<DiscoveredDeviceViewModel>(visible);
+        var removedCount = 0;
+        for (var i = 0; i < Discovered.Count; i++)
+        {
+            if (!visibleSet.Contains(Discovered[i]))
+            {
+                removedCount++;
+            }
+        }
+
+        var addedCount = visible.Count - (Discovered.Count - removedCount);
+        if (removedCount + addedCount > BulkResetThreshold)
+        {
+            _discovered.ReplaceAll(visible);
+            return;
+        }
+
         // Update in place so the list doesn't flicker while advertisements stream in.
         for (var i = Discovered.Count - 1; i >= 0; i--)
         {
-            if (!visible.Contains(Discovered[i]))
+            if (!visibleSet.Contains(Discovered[i]))
             {
                 Discovered.RemoveAt(i);
             }
         }
 
+        var positions = new Dictionary<DiscoveredDeviceViewModel, int>(Discovered.Count);
+        for (var i = 0; i < Discovered.Count; i++)
+        {
+            positions[Discovered[i]] = i;
+        }
+
         for (var i = 0; i < visible.Count; i++)
         {
-            var current = Discovered.IndexOf(visible[i]);
-            if (current < 0)
+            var target = visible[i];
+            if (i < Discovered.Count && ReferenceEquals(Discovered[i], target))
             {
-                Discovered.Insert(i, visible[i]);
+                continue;
+            }
+
+            if (!positions.TryGetValue(target, out var current))
+            {
+                Discovered.Insert(i, target);
+                for (var j = i; j < Discovered.Count; j++)
+                {
+                    positions[Discovered[j]] = j;
+                }
             }
             else if (current != i)
             {
                 Discovered.Move(current, i);
+                var lo = Math.Min(current, i);
+                var hi = Math.Max(current, i);
+                for (var j = lo; j <= hi; j++)
+                {
+                    positions[Discovered[j]] = j;
+                }
             }
         }
-
-        RefreshAdded();
     }
 
     /// <summary>
     /// Names each found light from the Govee Home app when it can, and adds a short id to lights that would otherwise
     /// look the same ("Smart LED Bulb (E14F)").
     /// </summary>
-    private void ApplyNames()
+    private void ApplyNames(List<DiscoveredDeviceViewModel> visible)
     {
-        var found = _found.Values.ToList();
-        var names = _main.Host.Config.GoveeNames;
-        var matched = names.Count == 0 ? null : GoveeNameMatcher.Match(names, found.Select(Identity).ToList());
-        for (var i = 0; i < found.Count; i++)
+        if (visible.Count == 0)
         {
-            found[i].GoveeName = matched?[i];
+            return;
         }
 
-        foreach (var same in found.GroupBy(f => f.BaseTitle, StringComparer.OrdinalIgnoreCase))
+        var names = _main.Host.Config.GoveeNames;
+        string?[]? matched = null;
+        if (names.Count > 0)
         {
-            var several = same.Skip(1).Any();
-            foreach (var light in same)
+            var identities = new LightIdentity[visible.Count];
+            for (var i = 0; i < visible.Count; i++)
             {
-                light.ShowShortId = several;
+                identities[i] = Identity(visible[i]);
             }
+
+            matched = GoveeNameMatcher.Match(names, identities);
+        }
+
+        var titleCounts = new Dictionary<string, int>(visible.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < visible.Count; i++)
+        {
+            var light = visible[i];
+            light.GoveeName = matched?[i];
+            var baseTitle = light.BaseTitle;
+            titleCounts[baseTitle] = titleCounts.TryGetValue(baseTitle, out var count) ? count + 1 : 1;
+        }
+
+        for (var i = 0; i < visible.Count; i++)
+        {
+            var light = visible[i];
+            light.ShowShortId = titleCounts[light.BaseTitle] > 1;
         }
     }
 
@@ -928,50 +1580,139 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     private static string Count(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
+    private void RebuildConfiguredDeviceIndex()
+    {
+        _configuredBleByAddress.Clear();
+        _configuredLanIds.Clear();
+        _configuredLanFallbackByIp.Clear();
+        _configuredLanAllByIp.Clear();
+
+        foreach (var device in Devices)
+        {
+            var model = device.Model;
+            if (model.Transport == TransportKind.Ble)
+            {
+                var normalized = BleAddress.Normalize(model.Address);
+                if (normalized.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!_configuredBleByAddress.TryGetValue(normalized, out var list))
+                {
+                    list = [];
+                    _configuredBleByAddress[normalized] = list;
+                }
+
+                list.Add(device);
+            }
+            else if (model.Transport == TransportKind.Lan)
+            {
+                var configuredId = model.LanDeviceId.Trim();
+                if (configuredId.Length > 0)
+                {
+                    _configuredLanIds.Add(configuredId);
+                }
+
+                var configuredIp = model.Address.Trim();
+                if (configuredIp.Length > 0)
+                {
+                    var configuredSku = model.Sku.Trim();
+                    AddToLanIpBucket(_configuredLanAllByIp, configuredIp, configuredSku);
+                    if (configuredId.Length == 0)
+                    {
+                        AddToLanIpBucket(_configuredLanFallbackByIp, configuredIp, configuredSku);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void AddToLanIpBucket(Dictionary<string, LanIpBucket> map, string ip, string sku)
+    {
+        if (!map.TryGetValue(ip, out var bucket))
+        {
+            bucket = new LanIpBucket();
+            map[ip] = bucket;
+        }
+
+        bucket.AddSku(sku);
+    }
+
     private void RefreshAdded()
     {
         foreach (var found in _found.Values)
         {
-            found.IsAdded = Devices.Any(d => IsSameDevice(d.Model, found));
+            found.IsAdded = IsConfiguredDevice(found);
         }
     }
 
-    private static bool IsSameDevice(DeviceConfig configured, DiscoveredDeviceViewModel found)
+    private bool IsConfiguredDevice(DiscoveredDeviceViewModel found)
     {
-        if (configured.Transport != found.Transport)
-        {
-            return false;
-        }
-
         if (found.Transport == TransportKind.Lan)
         {
-            var configuredId = configured.LanDeviceId.Trim();
             var foundId = found.DeviceId.Trim();
-            if (configuredId.Length > 0 && foundId.Length > 0)
+            if (foundId.Length > 0)
             {
-                return string.Equals(configuredId, foundId, StringComparison.OrdinalIgnoreCase);
+                if (_configuredLanIds.Contains(foundId))
+                {
+                    return true;
+                }
+
+                // Fall back to IP only when a manually-added light has no device id yet, and never across different SKUs
+                // (e.g. router DHCP reassigned a former IP to another Govee model).
+                var foundIp = found.Address.Trim();
+                return foundIp.Length > 0 &&
+                    _configuredLanFallbackByIp.TryGetValue(foundIp, out var fallbackBucket) &&
+                    fallbackBucket.MatchesSku((found.Sku ?? string.Empty).Trim());
             }
 
-            // Fall back to IP only when a manually-added light has no device id yet, and never across different SKUs
-            // (e.g. router DHCP reassigned a former IP to another Govee model).
-            var configuredSku = configured.Sku.Trim();
-            var foundSku = (found.Sku ?? string.Empty).Trim();
-            if (configuredSku.Length > 0 && foundSku.Length > 0 &&
-                !string.Equals(configuredSku, foundSku, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var configuredIp = configured.Address.Trim();
-            var foundIp = found.Address.Trim();
-            return configuredIp.Length > 0 && foundIp.Length > 0 &&
-                   string.Equals(configuredIp, foundIp, StringComparison.OrdinalIgnoreCase);
+            var ip = found.Address.Trim();
+            return ip.Length > 0 &&
+                _configuredLanAllByIp.TryGetValue(ip, out var allBucket) &&
+                allBucket.MatchesSku((found.Sku ?? string.Empty).Trim());
         }
 
-        var configuredBle = BleAddress.Normalize(configured.Address);
-        var foundBle = BleAddress.Normalize(found.Address);
-        return configuredBle.Length > 0 && foundBle.Length > 0 &&
-               string.Equals(configuredBle, foundBle, StringComparison.OrdinalIgnoreCase);
+        return found.Address.Length > 0 && _configuredBleByAddress.ContainsKey(found.Address);
+    }
+
+    private sealed class LanIpBucket
+    {
+        private bool _hasEmptySku;
+        private HashSet<string>? _skus;
+
+        public void AddSku(string trimmedSku)
+        {
+            if (trimmedSku.Length == 0)
+            {
+                _hasEmptySku = true;
+            }
+            else
+            {
+                _skus ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _skus.Add(trimmedSku);
+            }
+        }
+
+        public bool MatchesSku(string trimmedFoundSku) =>
+            trimmedFoundSku.Length == 0 || _hasEmptySku || (_skus is not null && _skus.Contains(trimmedFoundSku));
+    }
+
+    private sealed class DiscoveryCollection : ObservableCollection<DiscoveredDeviceViewModel>
+    {
+        public void ReplaceAll(IReadOnlyList<DiscoveredDeviceViewModel> items)
+        {
+            CheckReentrancy();
+            Items.Clear();
+            foreach (var item in items)
+            {
+                Items.Add(item);
+            }
+
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
     }
 }
 

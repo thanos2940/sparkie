@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Net;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -11,6 +14,8 @@ using Sparkie.Core.Ble;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Layout;
+using Sparkie.Core.Protocol;
 using Sparkie.Core.Tests.Fakes;
 using Xunit;
 
@@ -51,12 +56,13 @@ public sealed class LightsPageTests
         while (ui.Main.Devices.Count > 0)
         {
             page.SelectedDevice = ui.Main.Devices[0];
-            await page.RemoveSelectedCommand.ExecuteAsync(null);
+            await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
         }
 
         Assert.Equal("No lights yet", page.LightsCountSummary);
         UiHarness.Pump();
-        Assert.Contains("Select a light", ui.VisibleTexts());
+        Assert.Contains("Add your first light", ui.VisibleTexts());
+        Assert.DoesNotContain("Select a light", ui.VisibleTexts());
         AssertNoBindingErrors(ui);
     }
 
@@ -118,10 +124,13 @@ public sealed class LightsPageTests
 
         Assert.Equal(DevicesPageViewModel.OverviewTab, page.SelectedDetailTab);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Overview", "Connection", "Colour", "Test this light", "Segments", "Map to screen", "Identify & calibrate", "About this light", "Identify", "Used when syncing", "Segment 1 is outlined in white" })
+        foreach (var expected in new[] { "Overview", "Connection", "Colour", "Test this light", "Segments", "Map to screen", "Calibrate segment order", "About this light", "Blink light", "Used when syncing", "Segment 1 is outlined in white" })
         {
             Assert.Contains(expected, texts);
         }
+
+        Assert.DoesNotContain("Identify", texts);
+        Assert.DoesNotContain("Identify & calibrate", texts);
 
         Assert.DoesNotContain("Connect with", texts);
         ui.Screenshot("lights-overview");
@@ -562,7 +571,7 @@ public sealed class LightsPageTests
         page.ShowDiscovery = true;
 
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.50"), "AA:BB:CC:DD:EE:01", "H6022", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.50"), "AA:BB:CC:DD:EE:01", "H6022"));
         page.OnBleFound(new Sparkie.Core.Ble.BleAdvertisement("A4:C1:38:11:22:33", "Govee_H6054_2233", -62, "H6054", true));
         UiHarness.Pump();
 
@@ -583,7 +592,7 @@ public sealed class LightsPageTests
 
         // Remove the Wi-Fi light -> must immediately clear IsAdded so it can be re-added.
         page.SelectedDevice = ui.Main.Devices.Single(d => d.IsLan);
-        await page.RemoveSelectedCommand.ExecuteAsync(null);
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
         UiHarness.Pump();
         Assert.False(lanFound.IsAdded);
         Assert.True(lanFound.CanAdd);
@@ -628,7 +637,7 @@ public sealed class LightsPageTests
 
         // Another Wi-Fi light (H6048) answers at the same IP 192.168.1.3 with a different DeviceId.
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048"));
         UiHarness.Pump();
 
         var h6048 = Assert.Single(page.Discovered);
@@ -638,9 +647,9 @@ public sealed class LightsPageTests
         // Even if Rope had no LanDeviceId yet, mismatched SKU (H61D5 vs H6048) must not mark H6048 as Added or steal its id.
         ui.Main.Devices[0].Model.LanDeviceId = string.Empty;
         ui.Main.OnLanDeviceSeen(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048"));
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048", "1.0", "1.0", "1.0", "1.0"));
+            System.Net.IPAddress.Parse("192.168.1.3"), "11:22:33:44:55:66", "H6048"));
         UiHarness.Pump();
 
         Assert.Equal(string.Empty, ui.Main.Devices[0].Model.LanDeviceId);
@@ -797,6 +806,172 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Discovery_caps_non_govee_ble_with_lru_retains_lan_and_govee_and_clears_stale_on_close_or_rescan()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        // Add 2 LAN lights and 3 Govee BLE lights.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.10"), "AA:BB:CC:DD:EE:10", "H6056"));
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.11"), "AA:BB:CC:DD:EE:11", "H6022"));
+        for (var i = 0; i < 3; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"A4:C1:38:00:01:{i:X2}", $"ihoment_H6008_01{i:X2}", (short)(-55 - i), "H6008", true));
+        }
+
+        // Feed MaxNonGoveeBleEntries + 30 non-Govee BLE devices, refreshing the oldest one before eviction.
+        var totalNonGovee = DevicesPageViewModel.MaxNonGoveeBleEntries + 30;
+        for (var i = 0; i < DevicesPageViewModel.MaxNonGoveeBleEntries; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"DE:AD:BE:00:{(i >> 8) & 0xFF:X2}:{i & 0xFF:X2}", $"Phone {i}", -75, null, false));
+        }
+
+        // Touch device 0 so it becomes most recently seen; device 1 should be evicted first.
+        page.OnBleFound(new BleAdvertisement("DE:AD:BE:00:00:00", "Phone 0", -72, null, false));
+
+        // Promote device 2 from non-Govee to Govee; it must never be evicted.
+        page.OnBleFound(new BleAdvertisement("DE:AD:BE:00:00:02", "ihoment_H6008_0002", -68, "H6008", true));
+
+        for (var i = DevicesPageViewModel.MaxNonGoveeBleEntries; i < totalNonGovee; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"DE:AD:BE:00:{(i >> 8) & 0xFF:X2}:{i & 0xFF:X2}", $"Phone {i}", -75, null, false));
+        }
+
+        // 2 LAN + 4 Govee BLE (including promoted device 2) + 200 capped non-Govee BLE = 206 total.
+        Assert.Equal(2 + 4 + DevicesPageViewModel.MaxNonGoveeBleEntries, page.FoundCount);
+        Assert.Equal(6, page.Discovered.Count);
+
+        page.ShowAllBluetooth = true;
+        Assert.Equal(2 + 4 + DevicesPageViewModel.MaxNonGoveeBleEntries, page.Discovered.Count);
+        Assert.Contains(page.Discovered, d => d.Address == "DE:AD:BE:00:00:00");
+        Assert.Contains(page.Discovered, d => d.Address == "DE:AD:BE:00:00:02");
+        Assert.DoesNotContain(page.Discovered, d => d.Address == "DE:AD:BE:00:00:01");
+
+        // CloseDiscovery clears stale non-Govee entries while retaining LAN and Govee entries.
+        page.CloseDiscoveryCommand.Execute(null);
+        Assert.Equal(6, page.FoundCount);
+        Assert.Equal(6, page.Discovered.Count);
+
+        // Re-populate non-Govee entries and verify a new FindLightsAsync session clears them.
+        page.OnBleFound(new BleAdvertisement("DE:AD:BE:11:22:33", "Stale Headset", -80, null, false));
+        Assert.Equal(7, page.FoundCount);
+        var search = page.FindLightsCommand.ExecuteAsync(null);
+        page.StopDiscoveryCommand.Execute(null);
+        await search;
+        Assert.Equal(6, page.FoundCount);
+        Assert.DoesNotContain(page.Discovered, d => d.Address == "DE:AD:BE:11:22:33");
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Discovery_indexed_lookups_update_signal_isAdded_and_preserve_ordering()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Name = "Ble Lower", Sku = "H6008", Transport = TransportKind.Ble, Address = "a4-c1-38-11-22-33" },
+                new DeviceConfig { Name = "Lan By Id", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.20", LanDeviceId = "AA:BB:CC:DD:EE:20" },
+                new DeviceConfig { Name = "Lan Manual No Id", Sku = "H6022", Transport = TransportKind.Lan, Address = "192.168.1.21", LanDeviceId = "" },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        // BLE signal update matches normalized address regardless of formatting.
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:11:22:33", "ihoment_H6008_2233", -61, "H6008", true));
+        Assert.Equal((short)-61, ui.Main.Devices[0].SignalDbm);
+        Assert.True(page.Discovered.Single(d => d.Address == "A4:C1:38:11:22:33").IsAdded);
+
+        // LAN with matching DeviceId on a moved IP -> IsAdded = true.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.99"), "aa:bb:cc:dd:ee:20", "H6056"));
+        Assert.True(page.Discovered.Single(d => d.DeviceId == "aa:bb:cc:dd:ee:20").IsAdded);
+
+        // LAN with matching IP and SKU against manual device with empty LanDeviceId -> IsAdded = true.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.21"), "11:22:33:44:55:21", "H6022"));
+        Assert.True(page.Discovered.Single(d => d.DeviceId == "11:22:33:44:55:21").IsAdded);
+
+        // LAN with different DeviceId on Lan By Id's IP -> never falls back to IP -> IsAdded = false.
+        page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
+            IPAddress.Parse("192.168.1.20"), "FF:FF:FF:FF:FF:20", "H6056"));
+        Assert.False(page.Discovered.Single(d => d.DeviceId == "FF:FF:FF:FF:FF:20").IsAdded);
+
+        // Incremental BLE updates preserve LAN-first, SortRssi descending, Title ascending ordering.
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:00:00:AA", "ihoment_H6199_00AA", -50, "H6199", true));
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:00:00:BB", "ihoment_H6008_00BB", -70, "H6008", true));
+        // Live RSSI jitter must NOT reorder rows because SortRssi captures first observed RSSI.
+        page.OnBleFound(new BleAdvertisement("A4:C1:38:00:00:BB", "ihoment_H6008_00BB", -40, "H6008", true));
+
+        // First 3 items are LAN, followed by BLE sorted by SortRssi (-50, -61, -70).
+        Assert.Equal(6, page.Discovered.Count);
+        Assert.All(page.Discovered.Take(3), d => Assert.True(d.IsLan));
+        var bleOrder = page.Discovered.Skip(3).Select(d => d.Address).ToList();
+        Assert.Equal(["A4:C1:38:00:00:AA", "A4:C1:38:11:22:33", "A4:C1:38:00:00:BB"], bleOrder);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Discovered_list_virtualizes_rows_and_scales_with_dense_ble_and_cloud_names()
+    {
+        var config = new AppConfig();
+        for (var n = 0; n < 55; n++)
+        {
+            config.GoveeNames.Add(new GoveeName
+            {
+                DeviceId = $"11:22:A4:C1:38:00:{n:X2}:{(n * 3) & 0xFF:X2}",
+                Sku = "H6008",
+                Name = $"Room Bulb {n}",
+            });
+        }
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.ShowDiscovery = true;
+
+        var sw = Stopwatch.StartNew();
+        // 20 Govee BLE devices + 220 non-Govee BLE devices (240 total advertisements).
+        for (var i = 0; i < 20; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"A4:C1:38:00:{i:X2}:{(i * 3) & 0xFF:X2}", $"ihoment_H6008_{i:X2}{(i * 3) & 0xFF:X2}", (short)(-50 - i), "H6008", true));
+        }
+
+        for (var i = 0; i < 220; i++)
+        {
+            page.OnBleFound(new BleAdvertisement($"FA:CE:00:00:{(i >> 8) & 0xFF:X2}:{i & 0xFF:X2}", $"Nearby BLE {i}", (short)(-60 - (i % 30)), null, false));
+        }
+
+        page.ShowAllBluetooth = true;
+        sw.Stop();
+        UiHarness.Pump();
+
+        // 20 Govee + 200 capped non-Govee = 220 visible items.
+        Assert.Equal(220, page.Discovered.Count);
+        Assert.Contains(page.Discovered, d => d.Title == "Room Bulb 0");
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected 240 BLE advertisements + ShowAllBluetooth toggle to complete quickly, took {sw.ElapsedMilliseconds} ms.");
+
+        // Inspect DevicesPage.axaml visual tree: ListBox.discoveredRows with MaxHeight=200, owned ScrollViewer, VirtualizingStackPanel.
+        var discoveredList = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("discoveredRows"));
+        Assert.Equal(200, discoveredList.MaxHeight);
+        Assert.NotNull(discoveredList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault());
+        Assert.IsType<VirtualizingStackPanel>(discoveredList.ItemsPanelRoot);
+
+        // Virtualization check: materialized ListBoxItem count stays proportional to the 200px viewport, far below 220.
+        var materialized = discoveredList.GetVisualDescendants().OfType<ListBoxItem>().Count();
+        Assert.InRange(materialized, 1, 25);
+        ui.Screenshot("lights-discovery-virtualized");
+        AssertNoBindingErrors(ui);
+    }
+
     private static IEnumerable<string> ButtonTexts(UiHarness ui) =>
         ui.Window.GetVisualDescendants().OfType<Button>()
             .Where(b => b.IsEffectivelyVisible && b.Content is string)
@@ -804,4 +979,664 @@ public sealed class LightsPageTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+
+    [AvaloniaFact]
+    public async Task Govee_names_light_dismiss_surfaces_progress_and_error_in_banner_and_always_clears_api_key()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Name = "ihoment_H6008_E14F", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:12:E1:4F" },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var goveeButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "GoveeNamesButton");
+        var flyout = Assert.IsType<Flyout>(goveeButton.Flyout);
+
+        // Opening the flyout focuses the API key box; dismissing without submitting clears the typed key.
+        flyout.ShowAt(goveeButton);
+        UiHarness.Pump();
+        var flyoutContent = Assert.IsAssignableFrom<Control>(flyout.Content);
+        var apiKeyBox = flyoutContent.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "GoveeApiKeyBox");
+        Assert.True(apiKeyBox.IsFocused, "Opening the Govee names flyout should focus GoveeApiKeyBox.");
+
+        page.ApiKey = "unsent-secret-key";
+        flyout.Hide();
+        UiHarness.Pump();
+        Assert.False(page.ShowNameImport);
+        Assert.Equal(string.Empty, page.ApiKey);
+
+        // Reopen, start an in-flight request, then light-dismiss (hide) the flyout while fetching.
+        var gate = new TaskCompletionSource<(HttpStatusCode, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Cloud.RespondAsync = (_, _) => gate.Task;
+
+        flyout.ShowAt(goveeButton);
+        UiHarness.Pump();
+        page.ApiKey = "inflight-secret-key";
+        var fetchTask = page.GetNamesCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout));
+        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.False(page.HasNamesBanner);
+
+        // Dismiss the flyout while the cloud request is still in flight.
+        flyout.Hide();
+        UiHarness.Pump();
+
+        Assert.False(flyout.IsOpen);
+        Assert.False(page.ShowNameImport);
+        Assert.True(page.HasNamesBanner);
+
+        var banner = ui.Window.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Classes.Contains("notice") && b.IsEffectivelyVisible);
+        var bannerText = banner.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Text == page.NamesStatus);
+        var bannerProgress = banner.GetVisualDescendants().OfType<ProgressBar>().Single();
+        var dismissButton = banner.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Dismiss"));
+        var tryAgainButton = banner.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Try again"));
+
+        Assert.Equal(page.NamesStatus, bannerText.Text);
+        Assert.DoesNotContain("error", bannerText.Classes);
+        Assert.True(bannerProgress.IsEffectivelyVisible);
+        Assert.False(dismissButton.IsEffectivelyVisible);
+        Assert.False(tryAgainButton.IsEffectivelyVisible);
+        ui.Screenshot("lights-govee-banner-fetching");
+
+        // Fail the in-flight request while the flyout is closed: error banner stays visible with Try again and Dismiss.
+        gate.SetResult((HttpStatusCode.Unauthorized, ""));
+        await fetchTask;
+        UiHarness.Pump();
+
+        Assert.Equal((GoveeCloudClient.DevicesUri, "inflight-secret-key"), Assert.Single(ui.Cloud.Requests));
+        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.True(page.HasNamesError);
+        Assert.True(page.HasNamesBanner);
+        Assert.True(banner.IsEffectivelyVisible);
+        Assert.Contains("error", bannerText.Classes);
+        Assert.False(bannerProgress.IsEffectivelyVisible);
+        Assert.True(dismissButton.IsEffectivelyVisible);
+        Assert.True(tryAgainButton.IsEffectivelyVisible);
+        ui.Screenshot("lights-govee-banner-error");
+
+        // Clicking Try again reopens the flyout, hides the top banner, keeps the inline error, and focuses GoveeApiKeyBox.
+        tryAgainButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.True(page.ShowNameImport);
+        Assert.True(flyout.IsOpen);
+        Assert.False(page.HasNamesBanner);
+        Assert.False(banner.IsEffectivelyVisible);
+        Assert.True(page.HasNamesError);
+        Assert.True(apiKeyBox.IsFocused, "Clicking Try again should reopen the flyout and focus GoveeApiKeyBox.");
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Editing_segment_count_syncs_default_run_and_preserves_custom_runs()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        // A manually added light starts with 1 segment and a single full-screen run covering it.
+        page.AddManuallyCommand.Execute(null);
+        var manual = page.SelectedDevice!;
+        Assert.Equal(1, manual.Model.SegmentCount);
+        Assert.Equal(1, manual.Model.Runs.Single().Count);
+
+        // Raising and lowering SegmentCount stretches and shrinks the default run so no segments stay dark.
+        manual.SegmentCount = 15;
+        Assert.Equal(15, manual.Model.SegmentCount);
+        Assert.Equal(15, manual.Model.Runs.Single().Count);
+        var raisedZones = LayoutBuilder.ResolveVisualZones(manual.Model);
+        Assert.Equal(15, raisedZones.Length);
+        Assert.All(raisedZones, z => Assert.NotNull(z));
+
+        manual.SegmentCount = 8;
+        Assert.Equal(8, manual.Model.SegmentCount);
+        Assert.Equal(8, manual.Model.Runs.Single().Count);
+        var loweredZones = LayoutBuilder.ResolveVisualZones(manual.Model);
+        Assert.Equal(8, loweredZones.Length);
+        Assert.All(loweredZones, z => Assert.NotNull(z));
+
+        // ApplyModelDefaults uses the same helper to stretch a single full-coverage run.
+        manual.Sku = "H6054";
+        page.ApplyModelDefaultsCommand.Execute(null);
+        Assert.Equal(12, manual.Model.SegmentCount);
+        Assert.Equal(12, manual.Model.Runs.Single().Count);
+        var defaultZones = LayoutBuilder.ResolveVisualZones(manual.Model);
+        Assert.Equal(12, defaultZones.Length);
+        Assert.All(defaultZones, z => Assert.NotNull(z));
+
+        // A custom multi-run layout is preserved untouched when SegmentCount changes.
+        var bars = ui.Main.Devices[0];
+        Assert.Equal(2, bars.Model.Runs.Count);
+        var firstRunCount = bars.Model.Runs[0].Count;
+        var secondRunCount = bars.Model.Runs[1].Count;
+        bars.SegmentCount = 16;
+        Assert.Equal(16, bars.Model.SegmentCount);
+        Assert.Equal(2, bars.Model.Runs.Count);
+        Assert.Equal(firstRunCount, bars.Model.Runs[0].Count);
+        Assert.Equal(secondRunCount, bars.Model.Runs[1].Count);
+
+        // A single partial or offset run is also left untouched.
+        manual.Model.Runs = [new SegmentRun { Start = 2, Count = 10, Edge = EdgePreset.Top }];
+        manual.SegmentCount = 20;
+        Assert.Equal(20, manual.Model.SegmentCount);
+        Assert.Equal(2, manual.Model.Runs.Single().Start);
+        Assert.Equal(10, manual.Model.Runs.Single().Count);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Overview_segment_input_reflects_protocol_limits_and_preserves_count_across_single_colour_toggles()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var segmentInput = ui.Window.GetVisualDescendants().OfType<NumericUpDown>()
+            .Single(n => AutomationProperties.GetName(n) == "Number of segments");
+
+        // LAN Razer: multi-segment up to GoveeRazer.MaxColors (255).
+        Assert.True(bars.SupportsMultipleSegments);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(12, bars.Model.SegmentCount);
+        Assert.Equal("Sends 12 colours, one per segment.", bars.ChannelSummary);
+
+        // Switching to single-colour LAN mode disables the input without coercing Model.SegmentCount to 1.
+        var raised = new List<string?>();
+        bars.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+        bars.IsSingleColourMode = true;
+        UiHarness.Pump();
+
+        Assert.Contains(nameof(DeviceViewModel.SupportsMultipleSegments), raised);
+        Assert.Contains(nameof(DeviceViewModel.MaxSegmentCount), raised);
+        Assert.False(bars.SupportsMultipleSegments);
+        Assert.False(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(12, bars.Model.SegmentCount);
+        Assert.Contains("1 segment", bars.ChannelSummary, StringComparison.Ordinal);
+        ui.Screenshot("lights-overview-single-colour");
+
+        // Switching back to DreamView streaming re-enables editing and keeps the saved 12 segments.
+        bars.IsDreamViewMode = true;
+        UiHarness.Pump();
+        Assert.True(bars.SupportsMultipleSegments);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(12, bars.Model.SegmentCount);
+
+        // LAN PtRealSegments caps at GoveeBle.MaxMaskSegments (32) and clamps edits to that limit.
+        bars.LanMode = Choices.Find(Choices.LanModes, LanStreamMode.PtRealSegments);
+        UiHarness.Pump();
+        Assert.True(bars.SupportsMultipleSegments);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeBle.MaxMaskSegments, segmentInput.Maximum);
+        bars.SegmentCount = 50;
+        Assert.Equal(GoveeBle.MaxMaskSegments, bars.Model.SegmentCount);
+
+        // BLE Segments also caps at 32; a pre-existing higher SegmentCount reports the protocol cap in ChannelSummary.
+        raised.Clear();
+        bars.Transport = Choices.Find(Choices.Transports, TransportKind.Ble);
+        bars.BleMode = Choices.Find(Choices.BleModes, BleStreamMode.Segments);
+        UiHarness.Pump();
+        Assert.Contains(nameof(DeviceViewModel.MaxSegmentCount), raised);
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(GoveeBle.MaxMaskSegments, segmentInput.Maximum);
+
+        var cappedConfig = new DeviceConfig
+        {
+            Name = "Capped strip",
+            Transport = TransportKind.Ble,
+            BleMode = BleStreamMode.Segments,
+            SegmentCount = 132,
+        };
+        var cappedVm = new DeviceViewModel(cappedConfig, _ => { });
+        Assert.Equal(GoveeBle.MaxMaskSegments, cappedVm.MaxSegmentCount);
+        Assert.Contains($"{GoveeBle.MaxMaskSegments} segments", cappedVm.ChannelSummary, StringComparison.Ordinal);
+
+        // Switching BLE to single-colour disables the input and retains the saved count across toggling back.
+        bars.SegmentCount = 15;
+        UiHarness.Pump();
+        bars.BleMode = Choices.Find(Choices.BleModes, BleStreamMode.SingleColor);
+        UiHarness.Pump();
+        Assert.False(bars.SupportsMultipleSegments);
+        Assert.False(segmentInput.IsEnabled);
+        Assert.Equal(GoveeRazer.MaxColors, segmentInput.Maximum);
+        Assert.Equal(15, bars.Model.SegmentCount);
+        Assert.Contains("1 segment", bars.ChannelSummary, StringComparison.Ordinal);
+
+        bars.BleMode = Choices.Find(Choices.BleModes, BleStreamMode.Segments);
+        UiHarness.Pump();
+        Assert.True(segmentInput.IsEnabled);
+        Assert.Equal(15, bars.Model.SegmentCount);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Empty_state_card_has_inline_actions_hides_during_discovery_and_scopes_select_prompt()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        Assert.True(page.HasNoDevices);
+        Assert.True(page.ShowEmptyState);
+        Assert.False(page.ShowSelectPrompt);
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Add your first light", texts);
+        Assert.DoesNotContain("Select a light", texts);
+        Assert.DoesNotContain(texts, t => t.StartsWith("No lights yet. Use Find lights", StringComparison.Ordinal));
+
+        // The centered empty-state card exposes working Find lights and Add by address buttons.
+        var emptyCard = ui.Window.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Classes.Contains("card") && b.IsEffectivelyVisible
+                && b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Add your first light"));
+        var findButton = emptyCard.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Command == page.FindLightsCommand);
+        var addButton = emptyCard.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Command == page.AddManuallyCommand);
+        Assert.True(findButton.IsEffectivelyVisible);
+        Assert.True(addButton.IsEffectivelyVisible);
+
+        // Opening discovery hides the empty-state card so the discovery card stays focused.
+        var search = page.FindLightsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(page.ShowDiscovery);
+        Assert.False(page.ShowEmptyState);
+        Assert.False(emptyCard.IsEffectivelyVisible);
+        Assert.DoesNotContain("Add your first light", ui.VisibleTexts());
+        Assert.DoesNotContain("Select a light", ui.VisibleTexts());
+
+        page.CloseDiscoveryCommand.Execute(null);
+        await search;
+        UiHarness.Pump();
+        Assert.True(page.ShowEmptyState);
+        Assert.True(emptyCard.IsEffectivelyVisible);
+
+        // Clicking Add by address from the empty-state card adds a light and exits the empty state.
+        addButton.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.True(page.HasDevices);
+        Assert.False(page.ShowEmptyState);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.DoesNotContain("Add your first light", ui.VisibleTexts());
+
+        // When lights exist but none is selected, the right pane shows "Select a light".
+        page.SelectedDevice = null;
+        UiHarness.Pump();
+        Assert.True(page.ShowSelectPrompt);
+        Assert.Contains("Select a light", ui.VisibleTexts());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Overview_layout_links_show_arrow_cues_and_test_buttons_track_active_pattern()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        ui.ShowPage(AppPage.Lights);
+
+        // Both Layout navigation actions use the link style with an arrow icon cue.
+        var mapButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == page.EditLayoutCommand);
+        var calibrateButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == page.CalibrateSegmentsCommand);
+        Assert.Contains("link", mapButton.Classes);
+        Assert.Contains("link", calibrateButton.Classes);
+        Assert.Single(mapButton.GetVisualDescendants().OfType<PathIcon>());
+        Assert.Single(calibrateButton.GetVisualDescendants().OfType<PathIcon>());
+
+        var redButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Red"));
+        var greenButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Green"));
+        var blueButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Blue"));
+        var whiteButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "White"));
+        var rainbowButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Rainbow"));
+        var walkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "SegmentWalk"));
+        var stopButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Off"));
+        var blinkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == page.IdentifyCommand);
+
+        // Idle: nothing highlighted and Stop test is disabled.
+        Assert.False(page.IsSelectedDeviceTesting);
+        Assert.False(stopButton.IsEnabled);
+        Assert.DoesNotContain("selected", redButton.Classes);
+        Assert.DoesNotContain("selected", rainbowButton.Classes);
+        Assert.DoesNotContain("selected", walkButton.Classes);
+        Assert.DoesNotContain("selected", blinkButton.Classes);
+
+        // Running each swatch/pattern highlights only that button and enables Stop test.
+        foreach (var (param, active) in new (string, Button)[]
+        {
+            ("Red", redButton),
+            ("Green", greenButton),
+            ("Blue", blueButton),
+            ("White", whiteButton),
+            ("Rainbow", rainbowButton),
+            ("SegmentWalk", walkButton),
+        })
+        {
+            await page.TestCommand.ExecuteAsync(param);
+            UiHarness.Pump();
+            Assert.True(page.IsSelectedDeviceTesting);
+            Assert.True(stopButton.IsEnabled);
+            Assert.Contains("selected", active.Classes);
+            foreach (var other in new[] { redButton, greenButton, blueButton, whiteButton, rainbowButton, walkButton, blinkButton }.Where(b => b != active))
+            {
+                Assert.DoesNotContain("selected", other.Classes);
+            }
+        }
+
+        // Switching to a non-testing light clears the highlight and disables Stop test.
+        page.SelectedDevice = tv;
+        UiHarness.Pump();
+        var tvStopButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Off"));
+        var tvWalkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "SegmentWalk"));
+        Assert.False(page.IsSelectedDeviceTesting);
+        Assert.False(tvStopButton.IsEnabled);
+        Assert.DoesNotContain("selected", tvWalkButton.Classes);
+
+        // Switching back restores the highlight and Stop test, and clicking Stop test clears both.
+        page.SelectedDevice = bars;
+        UiHarness.Pump();
+        var barsStopButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Off"));
+        var barsWalkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "SegmentWalk"));
+        Assert.True(page.IsSelectedDeviceTesting);
+        Assert.True(barsStopButton.IsEnabled);
+        Assert.Contains("selected", barsWalkButton.Classes);
+
+        await page.TestCommand.ExecuteAsync("Off");
+        UiHarness.Pump();
+        Assert.False(page.IsSelectedDeviceTesting);
+        Assert.False(barsStopButton.IsEnabled);
+        Assert.DoesNotContain("selected", barsWalkButton.Classes);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Remove_light_requires_inline_confirmation_and_cancels_on_cancel_device_or_tab_switch()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        UiHarness.Pump();
+
+        Assert.False(page.IsConfirmingRemove);
+        Assert.False(ui.Main.IsSavePending);
+        var initialCount = ui.Main.Devices.Count;
+
+        // First click opens inline confirmation without deleting or triggering ConfigChanged.
+        var removeButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.RequestRemoveSelectedCommand);
+        removeButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.True(page.IsConfirmingRemove);
+        Assert.Equal(initialCount, ui.Main.Devices.Count);
+        Assert.False(ui.Main.IsSavePending);
+        Assert.False(removeButton.IsEffectivelyVisible);
+
+        var confirmButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.ConfirmRemoveSelectedCommand);
+        var cancelButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.CancelRemoveSelectedCommand);
+        Assert.Contains("danger", confirmButton.Classes);
+        Assert.Contains(bars.Title, page.RemoveConfirmMessage);
+        Assert.Contains(page.RemoveConfirmMessage, ui.VisibleTexts());
+        ScrollDetailToEnd(ui);
+        ui.Screenshot("lights-remove-confirm");
+
+        // Cancel closes the inline confirmation with no changes.
+        cancelButton.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.IsConfirmingRemove);
+        Assert.Equal(initialCount, ui.Main.Devices.Count);
+        Assert.False(ui.Main.IsSavePending);
+        Assert.True(removeButton.IsEffectivelyVisible);
+
+        // Switching to another light cancels an open confirmation.
+        page.RequestRemoveSelectedCommand.Execute(null);
+        Assert.True(page.IsConfirmingRemove);
+        page.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        Assert.False(page.IsConfirmingRemove);
+
+        // Switching to another detail tab cancels an open confirmation.
+        page.RequestRemoveSelectedCommand.Execute(null);
+        Assert.True(page.IsConfirmingRemove);
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        UiHarness.Pump();
+        Assert.False(page.IsConfirmingRemove);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Confirmed_remove_shows_undo_banner_and_restores_index_layout_and_colour_calibration()
+    {
+        var config = UiTests.DemoConfig();
+        var tvConfig = config.Devices[1];
+        tvConfig.SegmentCount = 6;
+        tvConfig.Runs =
+        [
+            new Core.Layout.SegmentRun { Edge = Core.Layout.EdgePreset.Left, Count = 2, Depth = 0.2 },
+            new Core.Layout.SegmentRun { Edge = Core.Layout.EdgePreset.Top, Count = 4, Depth = 0.25, Reverse = true },
+        ];
+        tvConfig.Groups = [new Core.Layout.SegmentGroup { Start = 0, Count = 2, Members = [0, 3] }];
+        tvConfig.Calibration = new Core.Layout.SegmentCalibration
+        {
+            Orientation = Core.Layout.DeviceOrientation.Rotated90,
+            FlipHorizontal = true,
+            Reversed = true,
+        };
+        tvConfig.SegmentRegions =
+        [
+            new Core.Layout.SegmentRegionMapping
+            {
+                SegmentIndex = 0,
+                Area = new Core.Layout.RectN(0.1, 0.2, 0.3, 0.4),
+            },
+        ];
+        tvConfig.Brightness = 0.72;
+        tvConfig.RedGain = 0.91;
+        tvConfig.GreenGain = 0.85;
+        tvConfig.BlueGain = 0.79;
+        tvConfig.ColorTemperatureK = 5200;
+        tvConfig.Gamma = 1.35f;
+        tvConfig.RelativeBrightness = 0.45f;
+        var expectedColorAdjust = tvConfig.ColorAdjust;
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.SelectedDevice = ui.Main.Devices[1];
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        UiHarness.Pump();
+
+        // Confirm removal of the middle device (index 1).
+        page.RequestRemoveSelectedCommand.Execute(null);
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Equal(2, ui.Main.Devices.Count);
+        Assert.True(page.HasRemovedDeviceUndo);
+        Assert.Contains(tvConfig.Name, page.RemovedDeviceBannerText);
+        Assert.Contains(page.RemovedDeviceBannerText, ui.VisibleTexts());
+        var undoButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.UndoRemoveCommand);
+        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && b.Command == page.DismissUndoCommand);
+        Assert.True(undoButton.IsEffectivelyVisible);
+        Assert.True(dismissButton.IsEffectivelyVisible);
+        ui.Screenshot("lights-remove-undo");
+
+        // Click Undo: restores light at index 1 with identical Runs, calibration, and ColorAdjust, and queues save.
+        undoButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(page.HasRemovedDeviceUndo);
+        Assert.Equal(3, ui.Main.Devices.Count);
+        Assert.Equal(3, ui.Host.Config.Devices.Count);
+        Assert.Same(ui.Main.Devices[1], page.SelectedDevice);
+        var restored = ui.Host.Config.Devices[1];
+        Assert.Equal(tvConfig.Id, restored.Id);
+        Assert.Equal(tvConfig.Name, restored.Name);
+        Assert.Equal(tvConfig.SegmentCount, restored.SegmentCount);
+        Assert.Equal(2, restored.Runs.Count);
+        Assert.Equal(Core.Layout.EdgePreset.Left, restored.Runs[0].Edge);
+        Assert.Equal(2, restored.Runs[0].Count);
+        Assert.Equal(Core.Layout.EdgePreset.Top, restored.Runs[1].Edge);
+        Assert.True(restored.Runs[1].Reverse);
+        Assert.Single(restored.Groups);
+        Assert.Equal([0, 3], restored.Groups[0].Members);
+        Assert.Equal(Core.Layout.DeviceOrientation.Rotated90, restored.Calibration.Orientation);
+        Assert.True(restored.Calibration.FlipHorizontal);
+        Assert.True(restored.Calibration.Reversed);
+        Assert.Single(restored.SegmentRegions);
+        Assert.Equal(0.1, restored.SegmentRegions[0].Area.X);
+        Assert.Equal(expectedColorAdjust, restored.ColorAdjust);
+        Assert.True(ui.Main.IsSavePending);
+
+        // Removing the last remaining light keeps the undo banner visible in HasNoDevices state, and Undo restores it.
+        while (ui.Main.Devices.Count > 1)
+        {
+            page.SelectedDevice = ui.Main.Devices[0];
+            await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        }
+
+        var lastTitle = ui.Main.Devices[0].Title;
+        page.SelectedDevice = ui.Main.Devices[0];
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(page.HasNoDevices);
+        Assert.True(page.HasRemovedDeviceUndo);
+        Assert.Contains(lastTitle, page.RemovedDeviceBannerText);
+        Assert.Contains(page.RemovedDeviceBannerText, ui.VisibleTexts());
+        ui.Screenshot("lights-remove-undo-empty");
+
+        page.UndoRemoveCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.HasNoDevices);
+        Assert.Single(ui.Main.Devices);
+        Assert.Equal(lastTitle, ui.Main.Devices[0].Title);
+
+        // Manual Dismiss hides the banner immediately.
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(page.HasRemovedDeviceUndo);
+        page.DismissUndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.HasRemovedDeviceUndo);
+
+        // Auto-dismiss timer hides the banner automatically.
+        page.AddManuallyCommand.Execute(null);
+        page.SetUndoTimeoutForTesting(TimeSpan.FromMilliseconds(80));
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        Assert.True(page.HasRemovedDeviceUndo);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !page.HasRemovedDeviceUndo, Timeout),
+            "Undo banner should auto-dismiss when its timer expires.");
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Connection_tab_collapses_bluetooth_options_and_uses_plain_language_copy()
+    {
+        // Choices.BleModes has no raw protocol opcodes and preserves all enum values.
+        Assert.All(Choices.BleModes, c =>
+        {
+            Assert.DoesNotContain("command 0D", c.Label, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("command 02", c.Label, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Equal(
+            Enum.GetValues<BleStreamMode>().OrderBy(v => v),
+            Choices.BleModes.Select(c => c.Value).OrderBy(v => v));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+
+        // Wi-Fi light: no packet/firmware/interpolate jargon; Start delay (ms) has helper text.
+        page.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        var wifiTexts = ui.VisibleTexts().ToList();
+        Assert.DoesNotContain(wifiTexts, t => t.Contains("packet", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(wifiTexts, t => t.Contains("firmware", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(wifiTexts, t => t.Contains("interpolate", StringComparison.OrdinalIgnoreCase));
+
+        var blendCheck = ui.Window.GetVisualDescendants().OfType<CheckBox>()
+            .Single(c => c.IsEffectivelyVisible && Equals(c.Content, "Blend smoothly between segments"));
+        var blendTip = Assert.IsType<string>(ToolTip.GetTip(blendCheck));
+        Assert.DoesNotContain("firmware", blendTip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("interpolate", blendTip, StringComparison.OrdinalIgnoreCase);
+
+        var moreWifi = ui.Window.GetVisualDescendants().OfType<Expander>()
+            .Single(e => Equals(e.Header, "More Wi-Fi options"));
+        Assert.False(moreWifi.IsExpanded);
+        moreWifi.IsExpanded = true;
+        UiHarness.Pump();
+        var expandedWifiTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Start delay (ms)", expandedWifiTexts);
+        Assert.Contains(expandedWifiTexts, t => t.Contains("Wait time after starting streaming", StringComparison.Ordinal));
+        Assert.Contains(expandedWifiTexts, t => t.Contains("Maximum colour frames per second", StringComparison.Ordinal));
+        ScrollDetailToEnd(ui);
+        ui.Screenshot("lights-connection-wifi-expanded");
+
+        // Bluetooth light: Encryption and Bluetooth messages per second are collapsed inside More Bluetooth options.
+        page.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        var moreBle = ui.Window.GetVisualDescendants().OfType<Expander>()
+            .Single(e => Equals(e.Header, "More Bluetooth options"));
+        Assert.False(moreBle.IsExpanded);
+
+        var collapsedBleTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Bluetooth mode", collapsedBleTexts);
+        Assert.Contains("More Bluetooth options", collapsedBleTexts);
+        Assert.DoesNotContain("Encryption", collapsedBleTexts);
+        Assert.DoesNotContain("Bluetooth messages per second", collapsedBleTexts);
+        ui.Screenshot("lights-connection-ble-collapsed");
+
+        moreBle.IsExpanded = true;
+        UiHarness.Pump();
+        var expandedBleTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Encryption", expandedBleTexts);
+        Assert.Contains("Bluetooth messages per second", expandedBleTexts);
+        Assert.Contains(expandedBleTexts, t => t.Contains("individual Bluetooth messages", StringComparison.Ordinal));
+        Assert.Contains(expandedBleTexts, t => t.Contains("Maximum colour frames per second", StringComparison.Ordinal));
+        ScrollDetailToEnd(ui);
+        ui.Screenshot("lights-connection-ble-expanded");
+        AssertNoBindingErrors(ui);
+    }
+
+    private static void ScrollDetailToEnd(UiHarness ui)
+    {
+        var scroller = ui.Window.GetVisualDescendants().OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.IsEffectivelyVisible && s.Extent.Height > s.Viewport.Height);
+        if (scroller is not null)
+        {
+            scroller.ScrollToEnd();
+            UiHarness.Pump();
+        }
+    }
+
 }

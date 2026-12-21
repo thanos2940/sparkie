@@ -4,43 +4,80 @@
              x:Class="Sparkie.App.Controls.SegmentPickerBar"
              x:Name="Root"
              x:DataType="vm:LayoutPageViewModel">
-  <StackPanel Spacing="6">
-    <WrapPanel>
-      <Button Margin="0,0,6,6" Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}"
-              ToolTip.Tip="Pick every segment (Ctrl+A)" />
-      <Button Margin="0,0,6,6" Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}"
-              ToolTip.Tip="Pick nothing (Esc)" />
-      <Button Margin="0,0,6,6" Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
-      <Border IsVisible="{Binding #Root.ShowUnplacedButton}">
-        <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding SelectUnplacedText}" IsVisible="{Binding HasUnplacedSegments}"
-                ToolTip.Tip="Pick the segments that have no screen area yet (dashed on the shape)"
-                Command="{Binding SelectUnplacedCommand}" />
-      </Border>
-      <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}">
+  <UserControl.Resources>
+    <DataTemplate x:Key="PartHeaderTemplate" x:DataType="x:String">
+      <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding}"
+              Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
+              CommandParameter="{Binding}" />
+    </DataTemplate>
+    <DataTemplate x:Key="CompactPartHeaderTemplate" x:DataType="x:String">
+      <Button Margin="0,0,6,2" Padding="9,4" Content="{Binding}"
+              Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
+              CommandParameter="{Binding}" />
+    </DataTemplate>
+  </UserControl.Resources>
+  <Panel>
+    <StackPanel Spacing="6" IsVisible="{Binding !#Root.Compact}">
+      <WrapPanel>
+        <Button Margin="0,0,6,6" Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}"
+                ToolTip.Tip="Pick every segment (Ctrl+A)" />
+        <Button Margin="0,0,6,6" Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}"
+                ToolTip.Tip="Pick nothing (Esc)" />
+        <Button Margin="0,0,6,6" Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
+        <Border IsVisible="{Binding #Root.ShowUnplacedButton}">
+          <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding SelectUnplacedText}" IsVisible="{Binding HasUnplacedSegments}"
+                  ToolTip.Tip="Pick the segments that have no screen area yet (dashed on the shape)"
+                  Command="{Binding SelectUnplacedCommand}" />
+        </Border>
+        <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}"
+                      ItemTemplate="{StaticResource PartHeaderTemplate}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+        </ItemsControl>
+      </WrapPanel>
+      <Grid ColumnDefinitions="*,6,Auto,4,Auto,4,Auto">
+        <TextBox Classes="segmentRange" Text="{Binding SegmentRangeText}" PlaceholderText="Segment numbers, e.g. 1-6, 9"
+                 AutomationProperties.Name="Segment numbers" />
+        <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
+                ToolTip.Tip="Pick the segments typed on the left (Enter)" />
+        <Button Grid.Column="4" Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}" IsEnabled="{Binding HasSelectedSegments}"
+                ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
+        <Button Grid.Column="6" Padding="10,4" Content="›" Command="{Binding PickNextCommand}" IsEnabled="{Binding HasSelectedSegments}"
+                ToolTip.Tip="Pick as many segments again, just after these: work through a long light a block at a time" AutomationProperties.Name="Next segments" />
+      </Grid>
+      <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
+    </StackPanel>
+
+    <StackPanel Spacing="6" IsVisible="{Binding #Root.Compact}">
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
+          <Button Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
+          <Button Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
+        </StackPanel>
+        <TextBox Grid.Column="1" Margin="10,0,6,0" Classes="segmentRange" Text="{Binding SegmentRangeText}"
+                 PlaceholderText="Segment numbers, e.g. 1-6, 9" AutomationProperties.Name="Segment numbers" />
+        <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
+                ToolTip.Tip="Pick the segments typed on the left (Enter)" />
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" Margin="6,0,0,0" IsEnabled="{Binding HasSelectedSegments}">
+          <Button Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}"
+                  ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
+          <Button Padding="10,4" Content="›" Command="{Binding PickNextCommand}"
+                  ToolTip.Tip="Pick as many segments again, just after these: work through a long light a block at a time" AutomationProperties.Name="Next segments" />
+        </StackPanel>
+      </Grid>
+      <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
+      <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}"
+                    ItemTemplate="{StaticResource CompactPartHeaderTemplate}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <WrapPanel />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="x:String">
-            <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding}"
-                    Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
-                    CommandParameter="{Binding}" />
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
       </ItemsControl>
-    </WrapPanel>
-    <Grid ColumnDefinitions="*,6,Auto,4,Auto,4,Auto">
-      <TextBox Classes="segmentRange" Text="{Binding SegmentRangeText}" PlaceholderText="Segment numbers, e.g. 1-6, 9"
-               AutomationProperties.Name="Segment numbers" />
-      <Button Grid.Column="2" Padding="9,4" Content="Select" Command="{Binding SelectRangeCommand}"
-              ToolTip.Tip="Pick the segments typed on the left (Enter)" />
-      <Button Grid.Column="4" Padding="10,4" Content="‹" Command="{Binding PickPreviousCommand}" IsEnabled="{Binding HasSelectedSegments}"
-              ToolTip.Tip="Pick as many segments again, just before these" AutomationProperties.Name="Previous segments" />
-      <Button Grid.Column="6" Padding="10,4" Content="›" Command="{Binding PickNextCommand}" IsEnabled="{Binding HasSelectedSegments}"
-              ToolTip.Tip="Pick as many segments again, just after these: work through a long light a block at a time" AutomationProperties.Name="Next segments" />
-    </Grid>
-    <TextBlock Classes="caption error" Text="{Binding RangeError}" IsVisible="{Binding HasRangeError}" />
-  </StackPanel>
+    </StackPanel>
+  </Panel>
 </UserControl>

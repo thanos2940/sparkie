@@ -5,11 +5,11 @@
              x:Class="Sparkie.App.Views.SettingsPage"
              x:DataType="vm:SettingsPageViewModel">
   <ScrollViewer>
-    <StackPanel Margin="32,20,32,28" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
+    <StackPanel Margin="32,26,32,32" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
       <TextBlock Classes="h1" Text="Settings" />
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="10">
+      <Border Classes="card">
+        <StackPanel Spacing="8">
           <TextBlock Classes="h2" Text="Screen capture" />
           <Grid ColumnDefinitions="*,16,Auto">
             <StackPanel>
@@ -30,8 +30,13 @@
             <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
           </Grid>
           <Border Classes="notice" IsVisible="{Binding IsTestPattern}">
-            <TextBlock Classes="caption warning"
-                       Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
+                         Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
+              <Button Grid.Column="1" Content="Use live screen" VerticalAlignment="Center"
+                      IsVisible="{Binding CanExitTestPattern}"
+                      Command="{Binding UseLiveScreenCommand}" />
+            </Grid>
           </Border>
           <Expander Header="Advanced capture and test patterns" HorizontalAlignment="Stretch"
                     IsExpanded="{Binding ShowAdvancedCapture, Mode=TwoWay}">
@@ -52,12 +57,9 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
+      <Border Classes="card">
         <StackPanel Spacing="10">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Classes="h2" Text="Colour" VerticalAlignment="Center" />
-            <Button Grid.Column="1" Content="Reset" Command="{Binding ResetColorCommand}" />
-          </Grid>
+          <TextBlock Classes="h2" Text="Colour" />
           <WrapPanel Orientation="Horizontal">
             <TextBlock Classes="caption" VerticalAlignment="Center" Margin="0,0,8,0"
                        Text="Brightness, saturation, and reaction speed live on the Live sync page." />
@@ -72,6 +74,22 @@
           <Expander Header="Advanced colour tuning" HorizontalAlignment="Stretch"
                     IsExpanded="{Binding ShowAdvancedColour, Mode=TwoWay}">
             <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap"
+                           Text="Fine-tune gamma, black level, sampling, and smoothing. Live sync settings stay unchanged." />
+                <Button Grid.Column="1" Content="Reset advanced defaults" VerticalAlignment="Center"
+                        Command="{Binding ResetColorCommand}"
+                        ToolTip.Tip="Restore advanced colour tuning defaults. Live sync settings stay unchanged." />
+              </Grid>
+
+              <Border Classes="notice" IsVisible="{Binding CanUndoColorReset}">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <TextBlock Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap"
+                             Text="Advanced colour tuning reset to defaults. Live sync settings were kept." />
+                  <Button Grid.Column="1" Content="Undo" VerticalAlignment="Center"
+                          Command="{Binding UndoColorResetCommand}" />
+                </Grid>
+              </Border>
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Gamma" VerticalAlignment="Center" />
@@ -143,10 +161,10 @@
               </StackPanel>
 
               <StackPanel Spacing="2">
-                <ToggleSwitch IsChecked="{Binding EyeComfortDamping}"
+                <ToggleSwitch IsEnabled="{Binding IsBlendTransition}" IsChecked="{Binding EyeComfortDamping}"
                               OnContent="Eye-comfort flash damping"
                               OffContent="Eye-comfort flash damping" />
-                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing." />
+                <TextBlock Classes="caption" Text="Softens sudden full-screen brightness spikes for more comfortable viewing. Applies when Smooth blend is on." />
               </StackPanel>
 
               <TextBlock Classes="caption" Text="If Bluetooth lights trail the screen, combine neighbouring segments on the Layout page." />
@@ -155,19 +173,28 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="8">
+      <Border Classes="card">
+        <StackPanel Spacing="4">
           <TextBlock Classes="h2" Text="Startup" />
-          <CheckBox Content="Start sync when Sparkie opens" IsChecked="{Binding StartSyncOnLaunch}" />
-          <CheckBox Content="Start hidden in the notification area" IsChecked="{Binding StartMinimized}" />
-          <CheckBox Content="Closing the window keeps Sparkie running in the notification area" IsChecked="{Binding MinimizeToTray}" />
-          <CheckBox Content="Start Sparkie when I sign in to Windows" IsChecked="{Binding StartWithWindows}" IsVisible="{Binding CanStartWithWindows}" />
+          <ToggleSwitch IsChecked="{Binding StartSyncOnLaunch}"
+                        OnContent="Start sync when Sparkie opens"
+                        OffContent="Start sync when Sparkie opens" />
+          <ToggleSwitch IsChecked="{Binding StartMinimized}"
+                        OnContent="Start hidden in the notification area"
+                        OffContent="Start hidden in the notification area" />
+          <ToggleSwitch IsChecked="{Binding MinimizeToTray}"
+                        OnContent="Closing the window keeps Sparkie running in the notification area"
+                        OffContent="Closing the window keeps Sparkie running in the notification area" />
+          <ToggleSwitch IsChecked="{Binding StartWithWindows}"
+                        IsVisible="{Binding CanStartWithWindows}"
+                        OnContent="Start Sparkie when I sign in to Windows"
+                        OffContent="Start Sparkie when I sign in to Windows" />
           <TextBlock Classes="caption warning" Text="{Binding StartupProblem}" IsVisible="{Binding StartupProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
-        <StackPanel Spacing="8">
+      <Border Classes="card">
+        <StackPanel Spacing="6">
           <TextBlock Classes="h2" Text="Network" />
           <TextBlock Classes="caption" Text="Extra light IP addresses to ask directly, one per line. Use this when Find lights misses a Wi-Fi light (for example on another subnet, or a router that blocks multicast)." />
           <TextBox AcceptsReturn="True" MinHeight="56" FontFamily="{StaticResource MonoFont}" Text="{Binding ExtraLanAddresses}" PlaceholderText="192.168.1.42"
@@ -176,12 +203,14 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="18,14">
+      <Border Classes="card">
         <StackPanel Spacing="10">
           <TextBlock Classes="h2" Text="About" />
           <TextBlock Classes="caption" Text="{Binding Version, StringFormat='Sparkie {0}. Not affiliated with Govee.'}" />
           <TextBlock Classes="caption" Text="{Binding ConfigPath, StringFormat='Settings file: {0}'}" />
-          <CheckBox Content="Check for updates automatically" IsChecked="{Binding CheckForUpdatesOnLaunch}" />
+          <ToggleSwitch IsChecked="{Binding CheckForUpdatesOnLaunch}"
+                        OnContent="Check for updates automatically"
+                        OffContent="Check for updates automatically" />
           <TextBlock Classes="caption" TextWrapping="Wrap"
                      Text="Sparkie looks for a new version when it opens and twice a day, downloads it in the background, and installs it in place when you restart or quit Sparkie." />
           <WrapPanel>
@@ -190,6 +219,10 @@
                     IsVisible="{Binding Main.ShowInstallUpdateButton}" IsEnabled="{Binding !Main.IsWaitingToInstall}"
                     Command="{Binding Main.InstallUpdateCommand}"
                     ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+            <Button Margin="0,0,8,6" Content="What's new"
+                    IsVisible="{Binding Main.HasReleaseNotes}"
+                    Command="{Binding Main.OpenReleaseNotesCommand}"
+                    ToolTip.Tip="Read about this version on its release page" />
             <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
           </WrapPanel>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />

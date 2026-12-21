@@ -34,7 +34,7 @@ public sealed class AppHost : IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly HttpClient _updateHttp;
-    private readonly object _saveGate = new();
+    private readonly Lock _saveGate = new();
 
     private AppHost(AppHostOptions options)
     {

@@ -151,7 +151,7 @@ public sealed record HandshakeReply(byte[] RxIvKey, byte[] DeviceInfo, int TagLe
 /// <summary>One encrypted connection. Counters restart on every connection, so never reuse a session.</summary>
 public sealed class GoveeBleSession : IDisposable
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly AesGcm _gcm;
     private readonly byte[] _txIvKey;
     private readonly byte[] _rxIvKey;

@@ -60,7 +60,7 @@
         </Grid>
         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
           <TextBlock Text="Part" FontWeight="SemiBold" />
-          <TextBlock Classes="caption" Text="Each segment follows the screen area beside it"
+          <TextBlock Classes="caption" Text="Each segment follows its screen area"
                      IsVisible="{Binding #Root.ShowDescriptions}" />
         </StackPanel>
       </Grid>

@@ -23,6 +23,8 @@ public partial class DevicesPage : UserControl
         }
     }
 
+    public DevicesPageViewModel? ViewModel => DataContext as DevicesPageViewModel;
+
     private FlyoutBase? GoveeNamesFlyout => GoveeNamesButton.Flyout;
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -78,6 +80,14 @@ public partial class DevicesPage : UserControl
 
     private void OnGoveeNamesFlyoutOpened(object? sender, EventArgs e)
     {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (GoveeNamesFlyout?.IsOpen == true)
+            {
+                GoveeApiKeyBox.Focus();
+            }
+        }, DispatcherPriority.Input);
+
         if (_syncingFlyout || _viewModel is null)
         {
             return;

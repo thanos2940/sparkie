@@ -116,6 +116,38 @@ public sealed class LifecycleDisposalTests
     }
 
     [AvaloniaFact]
+    public async Task DevicesPageViewModel_DisposesCalibration_OnCloseAndDispose_WithoutObjectDisposedException()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Lights);
+        var lightsPage = ui.Main.LightsPage;
+        lightsPage.SelectedDevice = ui.Main.Devices[0];
+
+        await lightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var firstSession = Assert.IsType<GuidedCalibrationViewModel>(lightsPage.Calibration);
+        await lightsPage.CloseCalibrationAsync();
+        UiHarness.Pump();
+
+        Assert.Null(lightsPage.Calibration);
+        firstSession.Abort();
+        firstSession.Dispose();
+        firstSession.Dispose();
+
+        await lightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var secondSession = Assert.IsType<GuidedCalibrationViewModel>(lightsPage.Calibration);
+        lightsPage.Dispose();
+        lightsPage.Dispose();
+        secondSession.Abort();
+        secondSession.Dispose();
+    }
+
+    [AvaloniaFact]
     public async Task LayoutPageViewModel_DisposesSegmentCalibrationAndSelectionLight_OnCancelCloseAndDispose()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -166,6 +198,50 @@ public sealed class LifecycleDisposalTests
         shutdownSession.Dispose();
     }
 
+    [AvaloniaFact]
+    public async Task MainViewModel_ConcurrentDisposeAsync_WhileSyncAndTestOperationsInFlight_DoesNotThrowObjectDisposedException()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var device = ui.Main.Devices[0];
+
+        // Kick off sync and test operations, then dispose concurrently while they may be in flight or queued.
+        var startSync = ui.Main.StartSyncAsync();
+        var runTest = ui.Main.RunTestAsync(device, TestPattern.Rainbow);
+        var stopTest = ui.Main.StopTestAsync();
+        var disposeAsync = ui.Main.DisposeAsync().AsTask();
+
+        await Task.WhenAll(startSync, runTest, stopTest, disposeAsync).WaitAsync(Timeout);
+
+        // Post-disposal calls must exit cleanly without throwing ObjectDisposedException.
+        await ui.Main.StartSyncAsync().WaitAsync(Timeout);
+        await ui.Main.StopSyncAsync().WaitAsync(Timeout);
+        await ui.Main.RunTestAsync(device, TestPattern.White).WaitAsync(Timeout);
+        await ui.Main.StopTestAsync().WaitAsync(Timeout);
+        Assert.False(await ui.Main.StopTestIfAsync(device, TestPattern.White).WaitAsync(Timeout));
+        await ui.Main.StopTestIfDeviceAsync(device).WaitAsync(Timeout);
+        await ui.Main.StopCalibrationAsync().WaitAsync(Timeout);
+    }
+
+    [AvaloniaFact]
+    public async Task MainViewModel_SyncDispose_WhileOperationsInFlight_DoesNotThrowObjectDisposedException()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var device = ui.Main.Devices[0];
+
+        var runTest = ui.Main.RunTestAsync(device, TestPattern.Rainbow);
+        var startSync = ui.Main.StartSyncAsync();
+
+        ui.Main.Dispose();
+        ui.Main.Dispose();
+
+        await Task.WhenAll(runTest, startSync).WaitAsync(Timeout);
+
+        await ui.Main.StartSyncAsync().WaitAsync(Timeout);
+        await ui.Main.StopSyncAsync().WaitAsync(Timeout);
+        await ui.Main.RunTestAsync(device, TestPattern.Rainbow).WaitAsync(Timeout);
+        await ui.Main.StopTestAsync().WaitAsync(Timeout);
+    }
+
     private sealed class StubCalibrationOutput(DeviceConfig device, Func<Task> onDisposeAsync) : ILightOutput
     {
         private int _disposeCount;
@@ -214,4 +290,25 @@ public sealed class LifecycleDisposalTests
             await onDisposeAsync().ConfigureAwait(false);
         }
     }
+    [AvaloniaFact]
+    public async Task DevicesPageViewModel_Dispose_StopsUndoTimerCleanly()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Lights);
+        var lightsPage = ui.Main.LightsPage;
+        lightsPage.SelectedDevice = ui.Main.Devices[0];
+        lightsPage.SetUndoTimeoutForTesting(TimeSpan.FromMilliseconds(50));
+
+        await lightsPage.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        Assert.True(lightsPage.HasRemovedDeviceUndo);
+
+        lightsPage.Dispose();
+        Assert.False(lightsPage.HasRemovedDeviceUndo);
+
+        // Wait past the short timer interval to confirm no callback fires or throws after Dispose.
+        await Task.Delay(120);
+        UiHarness.Pump();
+        Assert.False(lightsPage.HasRemovedDeviceUndo);
+    }
+
 }

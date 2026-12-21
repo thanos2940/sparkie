@@ -73,7 +73,9 @@ public sealed partial class LayoutPageViewModel
         // The runs, merged segments and arrangement are new objects now: rebuild everything that shows them.
         RebuildRuns();
         DetectShapePreset();
+        OnPropertyChanged(nameof(CalibrationSummary));
         OnPropertyChanged(nameof(HasCustomArrangement));
+        NotifyRoomPlacement();
         ArrangeStatus = undo ? "Undid the last change." : "Made the change again.";
         _main.NotifyDeviceChanged(device);
         NotifyHistory();
@@ -189,17 +191,30 @@ public sealed partial class LayoutPageViewModel
 
     private void ResizeGrid(bool finer)
     {
-        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        if (SelectedDevice is not { } device)
         {
             return;
         }
 
-        var rows = custom.Grid.Rows;
+        int rows;
+        if (device.Model.CustomLayout is { } existing)
+        {
+            rows = existing.Grid.Rows;
+        }
+        else if (DeviceLayout is { } layout)
+        {
+            rows = CustomSegmentLayout.AutoGridRows(layout.Nodes.Count);
+        }
+        else
+        {
+            return;
+        }
+
         var next = finer
             ? Math.Max(rows + 1, (int)Math.Round(rows * 1.25))
             : Math.Min(rows - 1, (int)Math.Round(rows / 1.25));
         next = Math.Clamp(next, CustomSegmentLayout.MinGridRows, CustomSegmentLayout.MaxGridRows);
-        if (next == rows)
+        if (next == rows || EditableArrangement() is not { } custom)
         {
             return;
         }
@@ -312,13 +327,31 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void RepeatShape()
     {
-        if (SelectedSegments.Count == 0 || EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        if (SelectedDevice is not { } device || SelectedSegments.Count == 0 || (device.Model.CustomLayout is null && DeviceLayout is null))
         {
             return;
         }
 
         var count = Math.Max(1, device.Model.EffectiveSegmentCount);
-        var source = SelectedSegments.Where(i => i < count).ToArray();
+        var source = SelectedSegments.Where(i => (uint)i < (uint)count).Distinct().Order().ToArray();
+        if (source.Length == 0)
+        {
+            ArrangeStatus = "There are no segments after these to lay out the same way.";
+            return;
+        }
+
+        var offset = source[^1] - source[0] + 1;
+        if (!source.Any(i => i + offset < count))
+        {
+            ArrangeStatus = "There are no segments after these to lay out the same way.";
+            return;
+        }
+
+        if (EditableArrangement() is not { } custom)
+        {
+            return;
+        }
+
         var targets = custom.RepeatShape(source);
         var moved = targets.Where(i => i < count).ToArray();
         if (moved.Length == 0)
