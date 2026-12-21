@@ -1064,6 +1064,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _wasTest = false;
 
             _lightingColor.Brightness = brightness;
+            var ambientAdjust = device.ColorAdjust with { RelativeBrightness = 0f };
             Interlocked.Increment(ref processLinearCount);
             if (lighting.Mode == LightingMode.SolidColor)
             {
@@ -1072,7 +1073,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     (float)Srgb.ToLinear(c.R),
                     (float)Srgb.ToLinear(c.G),
                     (float)Srgb.ToLinear(c.B));
-                _processor.ProcessUniformLinear(linear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
+                _processor.ProcessUniformLinear(linear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels));
                 _lastLightingMode = LightingMode.SolidColor;
                 _lastSolidColor = lighting.SolidColor;
                 _lastLightingBrightness = brightness;
@@ -1083,7 +1084,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 ClearLightingCache();
                 var scene = activeScene ?? LightingScenes.Find(lighting.SceneId);
                 scene.RenderLinear(_visualRawLinear.AsSpan(0, channels), sceneSeconds);
-                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels));
             }
             MapAndSubmit(config, channels);
             return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;

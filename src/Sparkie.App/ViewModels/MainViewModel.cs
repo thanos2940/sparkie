@@ -1223,16 +1223,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var colorSettings = Host.Config.Color;
-        if (LightsPage.Calibration?.StepIndex is 0 or 1 && colorSettings.RelativeBrightness > 0f)
+        var deviceAdjust = device.Model.ColorAdjust;
+        if (LightsPage.Calibration?.StepIndex is 0 or 1)
         {
-            colorSettings = colorSettings.Clone();
-            colorSettings.RelativeBrightness = 0f;
+            if (colorSettings.RelativeBrightness > 0f)
+            {
+                colorSettings = colorSettings.Clone();
+                colorSettings.RelativeBrightness = 0f;
+            }
+
+            deviceAdjust = deviceAdjust with { RelativeBrightness = 0f };
         }
 
         ReadOnlySpan<Rgb> input = [referenceColor];
         Span<Rgb> processed = stackalloc Rgb[1];
         _calibrationProcessor.Reset();
-        _calibrationProcessor.Process(input, processed, colorSettings, device.Model.ColorAdjust, 0);
+        _calibrationProcessor.Process(input, processed, colorSettings, deviceAdjust, 0);
 
         var buffer = new Rgb[device.Model.EffectiveSegmentCount];
         Array.Fill(buffer, processed[0]);
