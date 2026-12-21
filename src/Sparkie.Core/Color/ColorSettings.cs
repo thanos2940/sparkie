@@ -68,5 +68,20 @@ public sealed class ColorSettings
     /// </summary>
     public SyncMode SyncMode { get; set; } = SyncMode.Part;
 
+    /// <summary>Restores default values for the advanced colour tuning fields while keeping Live sync settings unchanged.</summary>
+    public void ResetAdvancedDefaults()
+    {
+        var defaults = new ColorSettings();
+        Gamma = defaults.Gamma;
+        BlackThreshold = defaults.BlackThreshold;
+        MinBrightness = defaults.MinBrightness;
+        FastChangeThreshold = defaults.FastChangeThreshold;
+        ChromaWeight = defaults.ChromaWeight;
+        SpatialBlend = defaults.SpatialBlend;
+        EdgeInset = defaults.EdgeInset;
+        AdaptiveSmoothing = defaults.AdaptiveSmoothing;
+        EyeComfortDamping = defaults.EyeComfortDamping;
+    }
+
     public ColorSettings Clone() => (ColorSettings)MemberwiseClone();
 }

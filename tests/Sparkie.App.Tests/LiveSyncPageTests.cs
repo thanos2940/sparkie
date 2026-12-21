@@ -127,6 +127,70 @@ public sealed class LiveSyncPageTests
     }
 
     [AvaloniaFact]
+    public async Task Light_card_brightness_slider_updates_config_without_toggling_enabled_and_disables_when_light_is_off()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Brightness = 1.0;
+        config.Devices[1].Brightness = 0.75;
+        config.Devices[2].Brightness = 0.60;
+        config.Devices[2].Enabled = false;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+
+        var lightCards = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, lightCards.Count);
+
+        for (var i = 0; i < lightCards.Count; i++)
+        {
+            var device = ui.Main.Devices[i];
+            var slider = Assert.Single(lightCards[i].GetVisualDescendants().OfType<Slider>());
+            Assert.Equal(0, slider.Minimum);
+            Assert.Equal(100, slider.Maximum);
+            Assert.Equal(device.BrightnessPercent, slider.Value);
+            Assert.Equal($"Brightness for {device.Title}", AutomationProperties.GetName(slider));
+            // The brightness slider is a sibling outside the card's ToggleButton.
+            Assert.DoesNotContain(slider.GetVisualAncestors(), a => a is ToggleButton);
+        }
+
+        var tvCard = lightCards[1];
+        var tvSlider = Assert.Single(tvCard.GetVisualDescendants().OfType<Slider>());
+        var tv = ui.Main.Devices[1];
+        var lampSlider = Assert.Single(lightCards[2].GetVisualDescendants().OfType<Slider>());
+
+        Assert.True(tvSlider.IsEffectivelyEnabled);
+        Assert.False(lampSlider.IsEffectivelyEnabled);
+        Assert.Equal(60, lampSlider.Value);
+        Assert.Contains("60%", UiHarness.VisibleTexts(lightCards[2]));
+
+        ui.Screenshot("sync-light-cards-brightness");
+
+        // Dragging the card's brightness slider updates DeviceConfig.Brightness and persists without toggling Enabled.
+        var beforeBrightness = tv.BrightnessPercent;
+        DragHorizontal(ui.Window, tvSlider, fromFraction: 0.75, toFraction: 0.35);
+
+        Assert.True(tv.Enabled);
+        Assert.True(tv.BrightnessPercent < beforeBrightness, $"Expected brightness to decrease from {beforeBrightness}, got {tv.BrightnessPercent}.");
+        Assert.Equal(tv.BrightnessPercent / 100.0, ui.Host.Config.Devices[1].Brightness, 3);
+
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.Equal(ui.Host.Config.Devices[1].Brightness, saved.Devices[1].Brightness, 3);
+        Assert.True(saved.Devices[1].Enabled);
+
+        // Turning the light off disables its inline brightness slider while preserving its saved percentage.
+        var savedPercent = tv.BrightnessPercent;
+        tv.Enabled = false;
+        UiHarness.Pump();
+        Assert.False(tvSlider.IsEffectivelyEnabled);
+        Assert.Equal(savedPercent, tvSlider.Value);
+        Assert.Equal(savedPercent / 100.0, ui.Host.Config.Devices[1].Brightness, 3);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task All_mode_swaps_the_zones_for_one_average_glow()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -225,7 +289,7 @@ public sealed class LiveSyncPageTests
         UiHarness.Pump();
 
         var texts = ui.VisibleTexts().ToList();
-        Assert.Contains("Sync off", texts);
+        Assert.Contains("Switch to sync", texts);
         Assert.Contains("Turn off", texts);
         Assert.Contains("Ambient lighting is active", texts);
         Assert.Contains(ui.Main.AmbientPreviewOverlayText, texts);
@@ -363,6 +427,159 @@ public sealed class LiveSyncPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Sync_grid_stays_symmetric_with_smooth_blend_off_and_on_at_1000_and_1280()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+
+        foreach (var width in new[] { 1280.0, 1000.0 })
+        {
+            ui.Window.Width = width;
+            foreach (var blendOn in new[] { false, true })
+            {
+                ui.Main.SettingsPage.IsBlendTransition = blendOn;
+                UiHarness.Pump();
+
+                var sliders = ui.Window.GetVisualDescendants().OfType<Slider>().ToList();
+                var reaction = sliders.Single(s => AutomationProperties.GetName(s) == "Reaction speed");
+                var brightness = sliders.Single(s => AutomationProperties.GetName(s) == "Brightness");
+                var relBrightness = sliders.Single(s => AutomationProperties.GetName(s) == "Relative brightness");
+                var saturation = sliders.Single(s => AutomationProperties.GetName(s) == "Saturation");
+
+                var reactionRect = WindowRect(ui.Window, reaction);
+                var brightnessRect = WindowRect(ui.Window, brightness);
+                var relRect = WindowRect(ui.Window, relBrightness);
+                var satRect = WindowRect(ui.Window, saturation);
+
+                // Row 0 sliders align vertically and Row 1 sliders align vertically with no gap under Brightness.
+                Assert.True(Math.Abs(reactionRect.Top - brightnessRect.Top) < 1.0,
+                    $"Width {width}, blend {blendOn}: Reaction ({reactionRect.Top}) vs Brightness ({brightnessRect.Top})");
+                Assert.True(Math.Abs(relRect.Top - satRect.Top) < 1.0,
+                    $"Width {width}, blend {blendOn}: RelBrightness ({relRect.Top}) vs Saturation ({satRect.Top})");
+                Assert.True(relRect.Top > reactionRect.Bottom && relRect.Top - reactionRect.Bottom < 65,
+                    $"Width {width}, blend {blendOn}: unexpected gap between Row 0 and Row 1 ({relRect.Top - reactionRect.Bottom:F1}px)");
+
+                var blendToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+                    .Single(t => Equals(t.OffContent, "Smooth blend"));
+                var blendRect = WindowRect(ui.Window, blendToggle);
+                Assert.True(blendRect.Top > relRect.Bottom,
+                    $"Width {width}, blend {blendOn}: Smooth blend ({blendRect.Top}) should sit below Row 1 ({relRect.Bottom})");
+
+                if (blendOn)
+                {
+                    var ignoreSlider = sliders.Single(s => AutomationProperties.GetName(s) == "Ignore small changes");
+                    var ignoreRect = WindowRect(ui.Window, ignoreSlider);
+                    Assert.True(ignoreSlider.IsEffectivelyVisible);
+                    Assert.True(ignoreRect.Top > blendRect.Bottom);
+                    ui.Screenshot($"sync-blend-on-{(int)width}");
+                }
+            }
+        }
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Light_card_list_adapts_columns_and_aligns_flush_right_on_sync_and_ambient_pages()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        foreach (var page in new[] { AppPage.Sync, AppPage.Ambient })
+        {
+            ui.ShowPage(page);
+
+            foreach (var (width, expectedColumns) in new[] { (1280.0, 3), (1000.0, 2) })
+            {
+                ui.Window.Width = width;
+                UiHarness.Pump();
+
+                var list = Assert.Single(ui.Window.GetVisualDescendants().OfType<LightCardList>());
+                var grid = Assert.Single(list.GetVisualDescendants().OfType<ResponsiveUniformGrid>());
+                Assert.Equal(expectedColumns, grid.Columns);
+
+                var cards = list.GetVisualDescendants().OfType<LightCardControl>().ToList();
+                Assert.Equal(3, cards.Count);
+
+                var listRect = WindowRect(ui.Window, list);
+                var firstRowCards = cards.Take(expectedColumns).Select(c => WindowRect(ui.Window, c)).ToList();
+
+                // Cards in the first row have equal width and align flush with the right edge of LightCardList.
+                for (var i = 1; i < firstRowCards.Count; i++)
+                {
+                    Assert.True(Math.Abs(firstRowCards[i].Width - firstRowCards[0].Width) < 1.5,
+                        $"{page} @ {width}: unequal card widths {firstRowCards[0].Width:F1} vs {firstRowCards[i].Width:F1}");
+                }
+
+                Assert.True(Math.Abs(firstRowCards[^1].Right - listRect.Right) < 2.0,
+                    $"{page} @ {width}: right edge {firstRowCards[^1].Right:F1} != list right {listRect.Right:F1}");
+            }
+        }
+
+        // Verify DetailsLine wraps up to 2 lines at 1000px with ShowDetails enabled.
+        ui.ShowPage(AppPage.Sync);
+        ui.Window.Width = 1000;
+        ui.Main.SyncPage.ShowDetails = true;
+        UiHarness.Pump();
+        ui.Screenshot("idle-sync-details-narrow");
+
+        var detailBlocks = ui.Window.GetVisualDescendants().OfType<LightCardControl>()
+            .Select(c => c.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == ((DeviceViewModel)c.DataContext!).DetailsLine))
+            .ToList();
+        Assert.Equal(3, detailBlocks.Count);
+        Assert.All(detailBlocks, tb =>
+        {
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, tb.TextWrapping);
+            Assert.Equal(2, tb.MaxLines);
+        });
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Narrow_sync_mode_captions_and_preview_overlays_fit_cleanly_at_1000px()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+
+        // Part and All captions inside SyncModeToggle should both occupy 2 balanced lines (matching heights).
+        var modeToggle = Assert.Single(ui.Window.GetVisualDescendants().OfType<SyncModeToggle>());
+        var captions = modeToggle.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Classes.Contains("caption") && t.IsEffectivelyVisible)
+            .ToList();
+        Assert.Equal(2, captions.Count);
+        Assert.True(Math.Abs(captions[0].Bounds.Height - captions[1].Bounds.Height) < 2.0,
+            $"Part caption height ({captions[0].Bounds.Height:F1}) != All caption height ({captions[1].Bounds.Height:F1})");
+
+        // Sync is off overlay fits inside the ScreenPreview screen rectangle.
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
+        Assert.True(preview.TryGetScreenRect(out var screenRect, out _));
+        var previewOrigin = preview.TranslatePoint(default, ui.Window) ?? throw new InvalidOperationException();
+        var screenInWindow = new Rect(previewOrigin + screenRect.Position, screenRect.Size);
+
+        var syncOffTitle = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == "Sync is off");
+        var syncOffOverlay = WindowRect(ui.Window, syncOffTitle.GetVisualAncestors().OfType<Border>().First());
+        Assert.True(screenInWindow.Contains(syncOffOverlay.TopLeft) && screenInWindow.Contains(syncOffOverlay.BottomRight),
+            $"Sync is off overlay {syncOffOverlay} exceeds screen rect {screenInWindow}");
+
+        // Ambient lighting is active overlay also fits inside the ScreenPreview screen rectangle at 1000px.
+        ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var ambientTitle = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == "Ambient lighting is active");
+        var ambientOverlay = WindowRect(ui.Window, ambientTitle.GetVisualAncestors().OfType<Border>().First());
+        Assert.True(screenInWindow.Contains(ambientOverlay.TopLeft) && screenInWindow.Contains(ambientOverlay.BottomRight),
+            $"Ambient overlay {ambientOverlay} exceeds screen rect {screenInWindow}");
+
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        AssertNoBindingErrors(ui);
+    }
+
     private static void Click(Window window, Control control, Point local)
     {
         control.BringIntoView();
@@ -371,6 +588,23 @@ public sealed class LiveSyncPageTests
         window.MouseDown(point, MouseButton.Left);
         UiHarness.Pump();
         window.MouseUp(point, MouseButton.Left);
+        UiHarness.Pump();
+    }
+
+    private static void DragHorizontal(Window window, Control control, double fromFraction, double toFraction)
+    {
+        control.BringIntoView();
+        UiHarness.Pump();
+        var y = control.Bounds.Height / 2;
+        var start = control.TranslatePoint(new Point(control.Bounds.Width * fromFraction, y), window)
+            ?? throw new InvalidOperationException("Failed to translate the drag start point to the window.");
+        var end = control.TranslatePoint(new Point(control.Bounds.Width * toFraction, y), window)
+            ?? throw new InvalidOperationException("Failed to translate the drag end point to the window.");
+        window.MouseDown(start, MouseButton.Left);
+        UiHarness.Pump();
+        window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+        UiHarness.Pump();
+        window.MouseUp(end, MouseButton.Left);
         UiHarness.Pump();
     }
 

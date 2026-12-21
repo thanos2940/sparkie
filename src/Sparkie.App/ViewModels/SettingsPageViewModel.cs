@@ -20,13 +20,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private string? _startupProblem;
     private bool _showAdvancedCapture;
     private bool _showAdvancedColour;
+    private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
+    private ColorSettings? _colorResetSnapshot;
 
     public SettingsPageViewModel(MainViewModel main)
     {
         _main = main;
+        _startupProblem = main.Host.Platform.Startup?.StartupProblem;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
+        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
     }
 
@@ -60,10 +64,37 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public Choice<CaptureBackendKind> Backend
     {
         get => Choices.Find(Backends, Capture.Backend);
-        set => Set(Capture.Backend, value?.Value ?? Capture.Backend, v => Capture.Backend = v, [nameof(IsTestPattern)]);
+        set
+        {
+            var next = value?.Value ?? Capture.Backend;
+            if (!IsTestPatternBackend(next))
+            {
+                _lastLiveBackend = next;
+            }
+            else if (!IsTestPatternBackend(Capture.Backend))
+            {
+                _lastLiveBackend = Capture.Backend;
+            }
+
+            Set(Capture.Backend, next, v => Capture.Backend = v, [nameof(IsTestPattern), nameof(CanExitTestPattern)]);
+        }
     }
 
-    public bool IsTestPattern => Capture.Backend is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
+    public bool IsTestPattern => IsTestPatternBackend(Capture.Backend);
+
+    public bool CanExitTestPattern => IsTestPattern && FirstLiveBackend is not null;
+
+    public bool CanUndoColorReset => _colorResetSnapshot is not null;
+
+    private Choice<CaptureBackendKind>? FirstLiveBackend =>
+        Backends.FirstOrDefault(b => b.Value == CaptureBackendKind.Auto)
+        ?? Backends.FirstOrDefault(b => !IsTestPatternBackend(b.Value));
+
+    private static bool IsTestPatternBackend(CaptureBackendKind kind) =>
+        kind is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
+
+    [RelayCommand]
+    private void ExitTestPattern() => UseLiveScreen();
 
     public double TargetFps
     {
@@ -86,7 +117,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public double Saturation
     {
         get => Color.Saturation;
-        set => Set(Color.Saturation, Math.Round(value, 2), v => Color.Saturation = v, [nameof(SaturationPercent)]);
+        set => SetColor(Color.Saturation, Math.Round(value, 2), v => Color.Saturation = v, [nameof(SaturationPercent)]);
     }
 
     /// <summary>Saturation as a percentage (50..200) for the friendly slider; the stored multiplier is unchanged.</summary>
@@ -106,7 +137,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public SyncMode SyncMode
     {
         get => Color.SyncMode;
-        set => Set(Color.SyncMode, value, v => Color.SyncMode = v, [nameof(IsPartMode), nameof(IsAllMode), nameof(SyncModeCaption)]);
+        set => SetColor(Color.SyncMode, value, v => Color.SyncMode = v, [nameof(IsPartMode), nameof(IsAllMode), nameof(SyncModeCaption)]);
     }
 
     /// <summary>For a two-way bound RadioButton: setting false is ignored so the other button decides.</summary>
@@ -142,13 +173,13 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public double Gamma
     {
         get => Color.Gamma;
-        set => Set(Color.Gamma, Math.Round(value, 2), v => Color.Gamma = v);
+        set => SetColor(Color.Gamma, Math.Round(value, 2), v => Color.Gamma = v);
     }
 
     public double BrightnessPercent
     {
         get => Math.Round(Color.Brightness * 100);
-        set => Set(Color.Brightness, Math.Clamp(Math.Round(value) / 100, 0.05, 1), v => Color.Brightness = v);
+        set => SetColor(Color.Brightness, Math.Clamp(Math.Round(value) / 100, 0.05, 1), v => Color.Brightness = v);
     }
 
     public double RelativeBrightnessPercent
@@ -157,36 +188,30 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         set
         {
             var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
-            Set(Color.RelativeBrightness, clamped, v => Color.RelativeBrightness = v);
+            SetColor(Color.RelativeBrightness, clamped, v => Color.RelativeBrightness = v);
         }
     }
 
     public double BlackThreshold
     {
         get => Color.BlackThreshold;
-        set => Set(Color.BlackThreshold, (int)Math.Round(value), v => Color.BlackThreshold = v);
+        set => SetColor(Color.BlackThreshold, (int)Math.Round(value), v => Color.BlackThreshold = v);
     }
 
     public double MinBrightnessPercent
     {
         get => Math.Round(Color.MinBrightness * 100);
-        set => Set(Color.MinBrightness, (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.25), v => Color.MinBrightness = v);
-    }
-
-    public double SmoothingMs
-    {
-        get => Color.SmoothingMs;
-        set => Set(Color.SmoothingMs, Math.Round(value / 10) * 10, v => Color.SmoothingMs = v, [nameof(ReactionSpeed), nameof(ReactionSpeedText)]);
+        set => SetColor(Color.MinBrightness, (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.25), v => Color.MinBrightness = v);
     }
 
     /// <summary>
-    /// Reaction speed, 0 (smooth) .. 100 (instant), mapped onto <see cref="SmoothingMs"/>. It writes the smoothing time
-    /// directly (to 0.1 ms) so the slider does not jump the way the 10 ms steps of <see cref="SmoothingMs"/> would.
+    /// Reaction speed, 0 (smooth) .. 100 (instant), mapped onto <see cref="ColorConfig.SmoothingMs"/>. It writes the
+    /// smoothing time directly (to 0.1 ms) so the slider moves smoothly without coarse step jumps.
     /// </summary>
     public double ReactionSpeed
     {
         get => ReactionSpeedScale.FromSmoothingMs(Color.SmoothingMs);
-        set => Set(Color.SmoothingMs, ReactionSpeedScale.ToSmoothingMs(value), v => Color.SmoothingMs = v, [nameof(SmoothingMs), nameof(ReactionSpeedText)]);
+        set => SetColor(Color.SmoothingMs, ReactionSpeedScale.ToSmoothingMs(value), v => Color.SmoothingMs = v, [nameof(ReactionSpeedText)]);
     }
 
     /// <summary>Calm, Balanced, Fast or Instant.</summary>
@@ -213,7 +238,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     private void SetTransition(TransitionStyle style) =>
-        Set(Color.Transition, style, v => Color.Transition = v, [nameof(IsBlendTransition), nameof(IsResponsiveTransition)], nameof(IsBlendTransition));
+        SetColor(Color.Transition, style, v => Color.Transition = v, [nameof(IsBlendTransition), nameof(IsResponsiveTransition)], nameof(IsBlendTransition));
 
     /// <summary>
     /// "Ignore small changes", 0 (follow every change) .. 100 (only big changes start a fade), mapped quadratically onto
@@ -226,7 +251,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         {
             var p = double.IsFinite(value) ? Math.Clamp(value, 0, 100) / 100 : 0;
             var deadband = (float)Math.Round(ColorSettings.MaxBlendDeadband * p * p, 4);
-            Set(Color.BlendDeadband, deadband, v => Color.BlendDeadband = v, [nameof(IgnoreSmallChangesText)]);
+            SetColor(Color.BlendDeadband, deadband, v => Color.BlendDeadband = v, [nameof(IgnoreSmallChangesText)]);
         }
     }
 
@@ -242,13 +267,13 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public bool AdaptiveSmoothing
     {
         get => Color.AdaptiveSmoothing;
-        set => Set(Color.AdaptiveSmoothing, value, v => Color.AdaptiveSmoothing = v);
+        set => SetColor(Color.AdaptiveSmoothing, value, v => Color.AdaptiveSmoothing = v);
     }
 
     public double FastChangeThreshold
     {
         get => Color.FastChangeThreshold;
-        set => Set(Color.FastChangeThreshold, (int)Math.Round(value), v => Color.FastChangeThreshold = v);
+        set => SetColor(Color.FastChangeThreshold, (int)Math.Round(value), v => Color.FastChangeThreshold = v);
     }
 
     public double ChromaWeightPercent
@@ -257,7 +282,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         set
         {
             var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
-            Set(Color.ChromaWeight, clamped, v => Color.ChromaWeight = v);
+            SetColor(Color.ChromaWeight, clamped, v => Color.ChromaWeight = v);
         }
     }
 
@@ -267,7 +292,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         set
         {
             var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
-            Set(Color.SpatialBlend, clamped, v => Color.SpatialBlend = v);
+            SetColor(Color.SpatialBlend, clamped, v => Color.SpatialBlend = v);
         }
     }
 
@@ -277,14 +302,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         set
         {
             var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.10) : 0f;
-            Set(Color.EdgeInset, clamped, v => Color.EdgeInset = v);
+            SetColor(Color.EdgeInset, clamped, v => Color.EdgeInset = v);
         }
     }
 
     public bool EyeComfortDamping
     {
         get => Color.EyeComfortDamping;
-        set => Set(Color.EyeComfortDamping, value, v => Color.EyeComfortDamping = v);
+        set => SetColor(Color.EyeComfortDamping, value, v => Color.EyeComfortDamping = v);
     }
 
     public SyncPresetKind ActivePreset => SyncPresets.Detect(Color);
@@ -408,6 +433,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     [RelayCommand]
     private void ApplyPreset(SyncPresetKind kind)
     {
+        _colorResetSnapshot = null;
         SyncPresets.Apply(Color, kind);
         OnPropertyChanged(string.Empty);
         _main.ConfigChanged();
@@ -416,9 +442,56 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     [RelayCommand]
     private void ResetColor()
     {
-        Config.Color = new ColorSettings();
+        _colorResetSnapshot = Color.Clone();
+        Color.ResetAdvancedDefaults();
         OnPropertyChanged(string.Empty);
         _main.ConfigChanged();
+    }
+
+    [RelayCommand]
+    private void UndoColorReset()
+    {
+        if (_colorResetSnapshot is null)
+        {
+            return;
+        }
+
+        Config.Color = _colorResetSnapshot.Clone();
+        _colorResetSnapshot = null;
+        OnPropertyChanged(string.Empty);
+        _main.ConfigChanged();
+    }
+
+    [RelayCommand]
+    private void UseLiveScreen()
+    {
+        var target = !IsTestPatternBackend(_lastLiveBackend) && Backends.Any(b => b.Value == _lastLiveBackend)
+            ? _lastLiveBackend
+            : CaptureBackendKind.Auto;
+        _lastLiveBackend = target;
+        Set(Capture.Backend, target, v => Capture.Backend = v, [nameof(IsTestPattern)], nameof(Backend));
+    }
+
+    private void SetColor<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(current, value))
+        {
+            return;
+        }
+
+        ClearColorResetSnapshot();
+        Set(current, value, assign, alsoChanged, property);
+    }
+
+    private void ClearColorResetSnapshot()
+    {
+        if (_colorResetSnapshot is null)
+        {
+            return;
+        }
+
+        _colorResetSnapshot = null;
+        OnPropertyChanged(nameof(CanUndoColorReset));
     }
 
     [RelayCommand]

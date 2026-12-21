@@ -196,8 +196,14 @@ public static class ConfigStore
                     device.CustomLayout = null;
                 }
             }
+
+            if (device.HasRoomTransform && RoomTransform.FromDevice(device) is { } roomTransform)
+            {
+                roomTransform.ApplyTo(device);
+            }
             device.Name ??= "Govee light";
             device.Sku ??= string.Empty;
+            device.Room = (device.Room ?? string.Empty).Trim();
             device.Address ??= string.Empty;
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
@@ -246,6 +252,23 @@ public static class ConfigStore
                 device.Id = Guid.NewGuid().ToString("N");
             }
         }
+
+        if (config.Devices.Count > 1)
+        {
+            var ordered = config.Devices
+                .Select((device, index) => (device, index))
+                .OrderBy(x => x.device.SortOrder)
+                .ThenBy(x => x.index)
+                .Select(x => x.device)
+                .ToList();
+            config.Devices.Clear();
+            config.Devices.AddRange(ordered);
+        }
+
+        for (var i = 0; i < config.Devices.Count; i++)
+        {
+            config.Devices[i].SortOrder = i;
+        }
     }
 
     private static void NormalizeLighting(LightingSettings lighting)
@@ -258,8 +281,25 @@ public static class ConfigStore
         lighting.Brightness = FiniteOr(lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
         lighting.SceneSpeed = FiniteOr(lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
         lighting.SceneId = LightingScenes.Find(lighting.SceneId).Id;
+        lighting.SceneDirectionDegrees = NormalizeDegrees(lighting.SceneDirectionDegrees);
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+    private static double NormalizeDegrees(double degrees)
+    {
+        if (!double.IsFinite(degrees))
+        {
+            return 0.0;
+        }
+
+        var wrapped = degrees % 360.0;
+        if (wrapped < 0.0)
+        {
+            wrapped += 360.0;
+        }
+
+        return wrapped >= 360.0 || wrapped == 0.0 ? 0.0 : wrapped;
+    }
 }

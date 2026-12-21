@@ -14,6 +14,16 @@
       <GradientStop Color="#FF00FF" Offset="0.833" />
       <GradientStop Color="#FF0000" Offset="1.000" />
     </LinearGradientBrush>
+    <DataTemplate x:Key="LightingSwatchTemplate" x:DataType="vm:LightingSwatchItemViewModel">
+      <Button Margin="0,0,8,8" Padding="10,7" Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Border Width="14" Height="14" CornerRadius="4" Background="{Binding Brush}"
+                  BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+          <TextBlock Classes="caption" Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" VerticalAlignment="Center" />
+        </StackPanel>
+      </Button>
+    </DataTemplate>
   </UserControl.Resources>
   <UserControl.Styles>
     <Style Selector="Button.selected">
@@ -97,45 +107,16 @@
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
 
       <!-- Header -->
-      <Grid ColumnDefinitions="*,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="14">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Ambient lighting" />
-          <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" />
+          <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
-        <Button Grid.Column="1" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
-                Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                ToolTip.Tip="Turn solid colour or scene lighting on or off">
-          <StackPanel Orientation="Horizontal" Spacing="10">
-            <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
-            <TextBlock Text="{Binding AmbientPowerText}" VerticalAlignment="Center" />
-          </StackPanel>
-        </Button>
-      </Grid>
-
-      <!-- Mode selector & target light picker -->
-      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
-        <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="480" HorizontalAlignment="Left">
-          <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                       IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
-            <StackPanel Spacing="2">
-              <TextBlock Text="Solid colour" FontWeight="SemiBold" />
-              <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
-            </StackPanel>
-          </RadioButton>
-          <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                       IsChecked="{Binding IsSceneMode}" AutomationProperties.Name="Scenes &amp; effects">
-            <StackPanel Spacing="2">
-              <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
-              <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
-            </StackPanel>
-          </RadioButton>
-        </Grid>
-
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <TextBlock Classes="label" Text="Apply to" Margin="0" VerticalAlignment="Center" />
           <ComboBox Name="TargetLightPicker"
-                    MinWidth="170"
-                    MaxWidth="220"
+                    MinWidth="140"
+                    MaxWidth="190"
                     ItemsSource="{Binding Targets}"
                     SelectedItem="{Binding SelectedTarget}"
                     AutomationProperties.Name="Apply to light"
@@ -145,6 +126,32 @@
                   Command="{Binding ClearSelectedTargetOverrideCommand}"
                   ToolTip.Tip="Clear this light's custom mode and follow the shared mode" />
         </StackPanel>
+        <Button Grid.Column="2" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
+                Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                ToolTip.Tip="Turn solid colour or scene lighting on or off">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
+            <TextBlock Text="{Binding AmbientPowerText}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </Grid>
+
+      <!-- Mode selector -->
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="640" HorizontalAlignment="Left">
+        <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                     IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Solid colour" FontWeight="SemiBold" />
+            <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
+          </StackPanel>
+        </RadioButton>
+        <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                     IsChecked="{Binding IsSceneMode}" AutomationProperties.Name="Scenes &amp; effects">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
+            <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
+          </StackPanel>
+        </RadioButton>
       </Grid>
 
       <!-- SOLID COLOUR -->
@@ -212,46 +219,23 @@
 
           <StackPanel Spacing="8">
             <TextBlock Classes="section" Text="White temperatures" />
-            <ItemsControl ItemsSource="{Binding WhiteSwatches}">
+            <ItemsControl ItemsSource="{Binding WhiteSwatches}" ItemTemplate="{StaticResource LightingSwatchTemplate}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                   <WrapPanel />
                 </ItemsPanelTemplate>
               </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
-                  <Button Margin="0,0,8,8" Padding="10,7" Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <Border Width="14" Height="14" CornerRadius="4" Background="{Binding Brush}"
-                              BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
-                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
-                      <TextBlock Classes="caption" Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" VerticalAlignment="Center" />
-                    </StackPanel>
-                  </Button>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
             </ItemsControl>
           </StackPanel>
 
           <StackPanel Spacing="8">
             <TextBlock Classes="section" Text="Colour presets" />
-            <ItemsControl ItemsSource="{Binding ColorSwatches}">
+            <ItemsControl ItemsSource="{Binding ColorSwatches}" ItemTemplate="{StaticResource LightingSwatchTemplate}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                   <WrapPanel />
                 </ItemsPanelTemplate>
               </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
-                  <Button Margin="0,0,8,8" Padding="10,7" Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <Border Width="14" Height="14" CornerRadius="4" Background="{Binding Brush}"
-                              BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
-                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
-                    </StackPanel>
-                  </Button>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
             </ItemsControl>
           </StackPanel>
         </StackPanel>
@@ -260,7 +244,7 @@
       <!-- SCENES & EFFECTS -->
       <Border Classes="card" IsVisible="{Binding IsSceneMode}">
         <StackPanel Spacing="16">
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="24">
+          <Grid ColumnDefinitions="*,*,Auto,*" ColumnSpacing="20">
             <StackPanel Spacing="2">
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Classes="sliderName" Text="Brightness" />
@@ -274,6 +258,32 @@
                 <TextBlock Grid.Column="1" Classes="value" Text="{Binding SceneSpeedText}" />
               </Grid>
               <Slider Minimum="25" Maximum="250" Value="{Binding SceneSpeedPercent}" AutomationProperties.Name="Effect speed" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="2" MinWidth="136">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock Classes="sliderName" Text="Spatial sync" />
+                <TextBlock Grid.Column="1" Classes="value" Text="{Binding SpatialModeText}" />
+              </Grid>
+              <ToggleSwitch Name="SpatialScenesToggle"
+                            Classes="bare"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            Margin="0,3,-12,0"
+                            IsChecked="{Binding SpatialScenes}"
+                            AutomationProperties.Name="Spatial sync"
+                            ToolTip.Tip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />
+            </StackPanel>
+            <StackPanel Grid.Column="3" Spacing="2">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sliderName" Text="Flow direction" />
+                <TextBlock Grid.Column="1" Classes="value" Text="{Binding SceneDirectionText}" />
+              </Grid>
+              <Slider Name="SceneDirectionSlider"
+                      Minimum="0" Maximum="360"
+                      IsEnabled="{Binding SpatialScenes}"
+                      Value="{Binding SceneDirectionDegrees}"
+                      AutomationProperties.Name="Flow direction"
+                      ToolTip.Tip="Wave travel angle across your room layout (0° left to right, 90° top to bottom)" />
             </StackPanel>
           </Grid>
 
@@ -296,7 +306,8 @@
                         <TextBlock Text="{Binding Category}" />
                       </Border>
                     </Grid>
-                    <TextBlock Classes="caption" Text="{Binding Description}" TextWrapping="Wrap" MaxLines="2" />
+                    <TextBlock Classes="caption" Text="{Binding Description}" TextWrapping="Wrap" MaxLines="2"
+                               TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Description}" />
                   </StackPanel>
                 </Button>
               </DataTemplate>

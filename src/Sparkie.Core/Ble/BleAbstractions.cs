@@ -29,7 +29,13 @@ public interface IBleLink : IAsyncDisposable
     /// <summary>Connects, finds the Govee service and subscribes to notifications.</summary>
     Task ConnectAsync(CancellationToken ct);
 
-    /// <summary>Reads the protocol-version characteristic (2b12); null when the light doesn't have it.</summary>
+    /// <summary>Marks any platform-cached GATT services for this link as stale so the next attempt discovers them over the air.</summary>
+    void InvalidateCachedServices() { }
+
+    /// <summary>
+    /// Reads the protocol-version characteristic (2b12). Returns <see langword="null"/> only when the light does not
+    /// expose characteristic 2b12; throws <see cref="IOException"/> if reading the characteristic fails.
+    /// </summary>
     Task<byte[]?> ReadVersionAsync(CancellationToken ct);
 
     /// <summary>Writes to the Govee write characteristic (2b11) without response.</summary>
@@ -38,9 +44,7 @@ public interface IBleLink : IAsyncDisposable
 
 public interface IBleLinkFactory
 {
-    IBleLink Create(string address);
-
-    IBleLink Create(string address, bool highThroughput) => Create(address);
+    IBleLink Create(string address, bool highThroughput);
 }
 
 public sealed record BleAdvertisement(string Address, string Name, short Rssi, string? Sku, bool LooksLikeGovee);

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Avalonia.Controls;
@@ -255,7 +256,10 @@ public sealed class UpdateUiTests
 
         ui.Main.ShowUpdateOutcome(outcome);
         UiHarness.Pump();
+        Assert.Equal(BannerSeverity.Success, ui.Main.BannerSeverity);
         Assert.Contains("Sparkie is updated to 9.9.9.", ui.VisibleTexts());
+        Assert.False(ui.Main.CanRetryNotice);
+        Assert.False(ui.Main.ShowNoticeLogAction);
 
         ui.Main.DismissNoticeCommand.Execute(null);
         ui.Main.ShowUpdateOutcome(new UpdateOutcome
@@ -265,9 +269,182 @@ public sealed class UpdateUiTests
             Message = "Windows didn't give permission to change Sparkie's folder.",
         });
         UiHarness.Pump();
-        Assert.Contains(
-            "Sparkie 9.9.9 wasn't installed. Windows didn't give permission to change Sparkie's folder. Choose Restart & update to try again.",
-            ui.VisibleTexts());
+        Assert.Equal(BannerSeverity.Warning, ui.Main.BannerSeverity);
+        Assert.True(ui.Main.CanRetryNotice);
+        Assert.Equal("Retry update", ui.Main.NoticeRetryText);
+        Assert.True(ui.Main.ShowNoticeLogAction);
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Sparkie 9.9.9 wasn't installed. Windows didn't give permission to change Sparkie's folder.", texts);
+        Assert.DoesNotContain(texts, t => t.Contains("Choose Restart & update", StringComparison.Ordinal));
+        Assert.Contains("Retry update", texts);
+        Assert.Contains("View log", texts);
+
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("banner-warning-update-retry");
+        }
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Cancelled_or_needs_permission_outcome_at_startup_retries_and_installs_immediately()
+    {
+        foreach (var status in new[] { UpdateInstallStatus.Cancelled, UpdateInstallStatus.NeedsPermission })
+        {
+            var handler = new FakeReleaseHandler();
+            await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler);
+            var restarts = 0;
+            ui.Main.RestartForUpdateRequested += () => restarts++;
+
+            // Simulate startup before automatic update checks run: AvailableUpdate is null, staged exe already exists.
+            Directory.CreateDirectory(ui.Host.Updater.UpdatesDirectory);
+            File.WriteAllBytes(ui.Host.Updater.StagedPathFor(Latest), handler.Exe);
+            Assert.Null(ui.Main.AvailableUpdate);
+
+            ui.Main.ShowUpdateOutcome(new UpdateOutcome
+            {
+                Status = status,
+                ToVersion = "9.9.9",
+                Message = "Windows didn't give permission to change Sparkie's folder.",
+            });
+            UiHarness.Pump();
+
+            Assert.Equal(BannerSeverity.Warning, ui.Main.BannerSeverity);
+            Assert.True(ui.Main.CanRetryNotice);
+            Assert.Equal("Retry update", ui.Main.NoticeRetryText);
+            Assert.True(ui.Main.ShowNoticeLogAction);
+
+            await ui.Main.RetryNoticeCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.NotNull(ui.Main.AvailableUpdate);
+            Assert.True(ui.Main.IsUpdateReadyToInstall);
+            Assert.Equal(1, restarts);
+            Assert.Equal(0, handler.ExeRequests);
+            AssertNoBindingErrors(ui);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Failed_update_outcome_renders_in_error_severity_with_view_log_action()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        ui.Main.ShowUpdateOutcome(new UpdateOutcome
+        {
+            Status = UpdateInstallStatus.Failed,
+            ToVersion = "9.9.9",
+            Message = "The file is in use by another process.",
+        });
+        UiHarness.Pump();
+
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.False(ui.Main.CanRetryNotice);
+        Assert.True(ui.Main.ShowNoticeLogAction);
+        Assert.Contains("Sparkie 9.9.9 wasn't installed. The file is in use by another process.", ui.VisibleTexts());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Update_available_and_runtime_warning_render_single_banner_with_queued_count_and_elevate_active_install()
+    {
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, 0));
+        var port = ((IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        var handler = new FakeReleaseHandler { Gate = new TaskCompletionSource() };
+        await using var ui = UiHarness.Create(
+            UiTests.DemoConfig(),
+            handler,
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+
+        // LAN warning is active; start a background update download (stays quiet while downloading).
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        UiHarness.Pump();
+        Assert.Equal(BannerSeverity.Warning, ui.Main.BannerSeverity);
+        Assert.Equal(0, ui.Main.QueuedBannerCount);
+
+        // User initiates install before download finishes: progress banner elevates above LAN warning with +1 more.
+        ui.Main.InstallUpdateCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsWaitingToInstall);
+        Assert.True(ui.Main.IsUpdateBannerActive);
+        Assert.Equal(BannerSeverity.Info, ui.Main.BannerSeverity);
+        Assert.Equal(1, ui.Main.QueuedBannerCount);
+        Assert.Equal("+1 more", ui.Main.QueuedBannersText);
+        Assert.Contains(ui.Window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsEffectivelyVisible);
+
+        // Finish download (cancelling wait-to-install first so we inspect the queued state once ready).
+        ui.Main.DismissUpdateBannerCommand.Execute(null);
+        handler.Gate.SetResult();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+
+        // Re-offer via a new harness where update is already staged alongside a LAN warning.
+        await using var ui2 = UiHarness.Create(
+            UiTests.DemoConfig(),
+            new FakeReleaseHandler(),
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+        await ui2.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui2.Main.IsUpdateReadyToInstall, Timeout));
+        UiHarness.Pump();
+
+        var visibleBanners = ui2.Window.GetVisualDescendants()
+            .OfType<Border>()
+            .Where(b => b.Classes.Contains("banner") && b.IsEffectivelyVisible)
+            .ToList();
+        Assert.Single(visibleBanners);
+        Assert.True(ui2.Main.IsNoticeBannerActive);
+        Assert.Equal(BannerSeverity.Warning, ui2.Main.BannerSeverity);
+        Assert.Equal(1, ui2.Main.QueuedBannerCount);
+        Assert.Equal("+1 more", ui2.Main.QueuedBannersText);
+
+        // Dismissing the LAN warning advances to the ready update banner.
+        ui2.Main.DismissNoticeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(ui2.Main.IsUpdateBannerActive);
+        Assert.Equal(BannerSeverity.Info, ui2.Main.BannerSeverity);
+        Assert.Equal(0, ui2.Main.QueuedBannerCount);
+        Assert.Contains("Sparkie 9.9.9 is ready to install", ui2.VisibleTexts());
+        AssertNoBindingErrors(ui);
+        AssertNoBindingErrors(ui2);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_about_shows_plain_language_check_status_and_whats_new_button()
+    {
+        var checkGate = new TaskCompletionSource();
+        var handler = new FakeReleaseHandler { ReleaseGate = checkGate };
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler, canInstallUpdates: false);
+
+        ui.ShowPage(AppPage.Settings);
+        ui.ScrollToEnd();
+        Assert.DoesNotContain("What's new", ui.VisibleTexts());
+
+        var checkTask = ui.Main.CheckForUpdatesAsync(silent: false);
+        UiHarness.Pump();
+        Assert.Equal("Checking for updates…", ui.Main.UpdateStatusText);
+        Assert.DoesNotContain("GitHub", ui.Main.UpdateStatusText, StringComparison.OrdinalIgnoreCase);
+
+        checkGate.SetResult();
+        await checkTask;
+        UiHarness.Pump();
+
+        // Dismiss the top banner; Settings About still exposes What's new.
+        ui.Main.DismissUpdateBannerCommand.Execute(null);
+        UiHarness.Pump();
+        ui.ScrollToEnd();
+
+        Assert.True(ui.Main.HasReleaseNotes);
+        Assert.Contains("What's new", ui.VisibleTexts());
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("settings-about-whats-new");
+        }
+
         AssertNoBindingErrors(ui);
     }
 
@@ -371,13 +548,16 @@ public sealed class UpdateUiTests
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
 
     /// <summary>GitHub Releases: the latest release (9.9.9), its Sparkie.exe and the exe's SHA-256.</summary>
-    private sealed class FakeReleaseHandler : HttpMessageHandler
+    internal sealed class FakeReleaseHandler : HttpMessageHandler
     {
         public static readonly byte[] Program = [(byte)'M', (byte)'Z', .. Encoding.ASCII.GetBytes(" Sparkie 9.9.9")];
 
         private int _exeRequests;
 
         public byte[] Exe { get; set; } = Program;
+
+        /// <summary>Holds the release check until released, to inspect in-progress status text.</summary>
+        public TaskCompletionSource? ReleaseGate { get; init; }
 
         /// <summary>Holds the exe download until released, to see what happens meanwhile.</summary>
         public TaskCompletionSource? Gate { get; init; }
@@ -389,6 +569,11 @@ public sealed class UpdateUiTests
             var path = request.RequestUri?.AbsolutePath ?? string.Empty;
             if (path.EndsWith("/releases/latest", StringComparison.Ordinal))
             {
+                if (ReleaseGate is { } releaseGate)
+                {
+                    await releaseGate.Task.WaitAsync(cancellationToken);
+                }
+
                 return Text(ReleaseJson(), "application/json");
             }
 

@@ -158,7 +158,13 @@ public sealed class SegmentCalibration
         return ResolveVisualToHardware(layout);
     }
 
-    public int[] ApplyFlipHorizontal(DevicePhysicalLayout layout)
+    public int[] ApplyFlipHorizontal(DevicePhysicalLayout layout) =>
+        ApplyFlip(layout, flipX: true, flipY: false);
+
+    public int[] ApplyFlipVertical(DevicePhysicalLayout layout) =>
+        ApplyFlip(layout, flipX: false, flipY: true);
+
+    private int[] ApplyFlip(DevicePhysicalLayout layout, bool flipX, bool flipY)
     {
         ArgumentNullException.ThrowIfNull(layout);
         var n = layout.Nodes.Count;
@@ -166,33 +172,23 @@ public sealed class SegmentCalibration
         if (IsValidBijection(VisualToHardware, n))
         {
             var resolved = ResolveVisualToHardware(layout);
-            var perm = PairReflection(layout, flipX: true, flipY: false);
+            var perm = PairReflection(layout, flipX, flipY);
             var next = Compose(resolved, perm);
             VisualToHardware = [.. next];
             return next;
         }
 
         VisualToHardware = null;
-        FlipHorizontal = !FlipHorizontal;
-        return ResolveVisualToHardware(layout);
-    }
-
-    public int[] ApplyFlipVertical(DevicePhysicalLayout layout)
-    {
-        ArgumentNullException.ThrowIfNull(layout);
-        var n = layout.Nodes.Count;
-
-        if (IsValidBijection(VisualToHardware, n))
+        if (flipX)
         {
-            var resolved = ResolveVisualToHardware(layout);
-            var perm = PairReflection(layout, flipX: false, flipY: true);
-            var next = Compose(resolved, perm);
-            VisualToHardware = [.. next];
-            return next;
+            FlipHorizontal = !FlipHorizontal;
         }
 
-        VisualToHardware = null;
-        FlipVertical = !FlipVertical;
+        if (flipY)
+        {
+            FlipVertical = !FlipVertical;
+        }
+
         return ResolveVisualToHardware(layout);
     }
 

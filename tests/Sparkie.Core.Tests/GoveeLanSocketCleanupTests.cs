@@ -97,9 +97,61 @@ public sealed class GoveeLanSocketCleanupTests
         }
     }
 
+    [Fact]
+    public void Start_DisposesFallbackSharedSocketExactlyOnce_WhenBothBindsFail()
+    {
+        var callIndex = 0;
+        var listenAttempts = new List<TrackingSocket>();
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            SocketFactory = () =>
+            {
+                if (callIndex++ == 0)
+                {
+                    return new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                }
+
+                var socket = new TrackingSocket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    DualMode = false,
+                };
+                listenAttempts.Add(socket);
+                return socket;
+            },
+        };
+
+        client.Start();
+
+        Assert.Equal(2, listenAttempts.Count);
+        Assert.All(listenAttempts, socket => Assert.Equal(1, socket.DisposeCount));
+    }
+
     private static int FreeUdpPort()
     {
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
+    }
+
+    private sealed class TrackingSocket(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
+        : Socket(addressFamily, socketType, protocolType)
+    {
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Interlocked.Increment(ref _disposeCount);
+            }
+
+            base.Dispose(disposing);
+        }
     }
 }

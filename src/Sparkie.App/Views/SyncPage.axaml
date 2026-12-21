@@ -105,23 +105,6 @@
                   <TextBlock Classes="caption" Text="Smooth" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Instant" HorizontalAlignment="Right" />
                 </Grid>
-                <ToggleSwitch Margin="0,4,0,0" IsChecked="{Binding Main.SettingsPage.IsBlendTransition}"
-                              OnContent="Smooth blend (like Govee)"
-                              OffContent="Smooth blend"
-                              ToolTip.Tip="Every change, scene cuts included, fades softly into the next colour, like Govee's own sync" />
-                <StackPanel Spacing="2" Margin="0,6,0,0" IsVisible="{Binding Main.SettingsPage.IsBlendTransition}">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Classes="sliderName" Text="Ignore small changes" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="1" Classes="value" Margin="6,0,0,0" Text="{Binding Main.SettingsPage.IgnoreSmallChangesText}" />
-                  </Grid>
-                  <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.IgnoreSmallChanges}"
-                          AutomationProperties.Name="Ignore small changes"
-                          ToolTip.Tip="Only start a new fade when the colour changes noticeably, so flicker and small motion don't keep the lights moving" />
-                  <Grid ColumnDefinitions="*,*">
-                    <TextBlock Classes="caption" Text="Every change" />
-                    <TextBlock Grid.Column="1" Classes="caption" Text="Big changes" HorizontalAlignment="Right" />
-                  </Grid>
-                </StackPanel>
               </StackPanel>
               <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
                 <Grid ColumnDefinitions="*,Auto">
@@ -167,8 +150,30 @@
               </StackPanel>
             </Grid>
 
-            <Button Classes="link" HorizontalAlignment="Left" Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}"
-                    ToolTip.Tip="Warmth, gamma, smoothing details, black bars, scenes and more">
+            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+              <StackPanel Spacing="8">
+                <ToggleSwitch IsChecked="{Binding Main.SettingsPage.IsBlendTransition}"
+                              OnContent="Smooth blend (like Govee)"
+                              OffContent="Smooth blend"
+                              ToolTip.Tip="Every change, scene cuts included, fades softly into the next colour, like Govee's own sync" />
+                <StackPanel Spacing="2" IsVisible="{Binding Main.SettingsPage.IsBlendTransition}">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="sliderName" Text="Ignore small changes" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Classes="value" Margin="6,0,0,0" Text="{Binding Main.SettingsPage.IgnoreSmallChangesText}" />
+                  </Grid>
+                  <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.IgnoreSmallChanges}"
+                          AutomationProperties.Name="Ignore small changes"
+                          ToolTip.Tip="Only start a new fade when the colour changes noticeably, so flicker and small motion don't keep the lights moving" />
+                  <Grid ColumnDefinitions="*,*">
+                    <TextBlock Classes="caption" Text="Every change" />
+                    <TextBlock Grid.Column="1" Classes="caption" Text="Big changes" HorizontalAlignment="Right" />
+                  </Grid>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Button Classes="link" HorizontalAlignment="Left" Command="{Binding Main.OpenAdvancedColourSettingsCommand}"
+                    ToolTip.Tip="Gamma, black level, minimum brightness, sampling, and smoothing details">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <TextBlock Text="More colour settings" VerticalAlignment="Center" />
                 <PathIcon Width="14" Height="14" Data="{StaticResource IconArrowRight}" />
@@ -190,21 +195,27 @@
                                Frame="{Binding Main.Preview.Frame}" ContentArea="{Binding Main.Preview.Content}"
                                Layers="{Binding Main.Preview.Layers}" AspectRatio="{Binding Main.Preview.AspectRatio}" />
               <Border Background="#E60E1015" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
-                      CornerRadius="10" Padding="16,10" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      CornerRadius="10" Padding="12,8" Margin="54,44" MaxWidth="184"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
                       IsVisible="{Binding !Main.IsSyncing}">
                 <StackPanel Spacing="2">
-                  <TextBlock Text="{Binding Main.SyncPreviewOverlayTitle}" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                  <TextBlock Classes="caption" Text="{Binding Main.SyncPreviewOverlayCaption}" HorizontalAlignment="Center" TextAlignment="Center" />
+                  <TextBlock Text="{Binding Main.SyncPreviewOverlayTitle}" FontWeight="SemiBold"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <TextBlock Classes="caption" Text="{Binding Main.SyncPreviewOverlayCaption}"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
               <Border Background="#F214171F" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
-                      CornerRadius="14" Padding="20,16" MaxWidth="310" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      CornerRadius="12" Padding="10,7" Margin="56,48" MaxWidth="194"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
                       IsVisible="{Binding Main.IsAmbientOnlyActive}">
-                <StackPanel Spacing="8" HorizontalAlignment="Center">
-                  <TextBlock Text="Ambient lighting is active" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                  <TextBlock Classes="caption" Text="{Binding Main.AmbientPreviewOverlayText}" HorizontalAlignment="Center" TextAlignment="Center" />
-                  <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,4,0,0"
-                          Padding="14,8" FontWeight="SemiBold"
+                <StackPanel Spacing="3" HorizontalAlignment="Center">
+                  <TextBlock Text="Ambient lighting is active" FontSize="12.5" FontWeight="SemiBold"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <TextBlock Classes="caption" FontSize="11" Text="{Binding Main.AmbientPreviewOverlayText}"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,2,0,0"
+                          Padding="10,4" FontSize="11.5" FontWeight="SemiBold"
                           Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}" />
                 </StackPanel>
               </Border>

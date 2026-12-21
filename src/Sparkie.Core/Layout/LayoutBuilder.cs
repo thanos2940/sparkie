@@ -122,11 +122,14 @@ public static class LayoutBuilder
                 continue;
             }
 
+            var isVertical = edge is EdgePreset.Left or EdgePreset.Right;
             runs.Add(new SegmentRun
             {
                 Start = next,
                 Count = count,
                 Edge = edge,
+                From = isVertical && top > 0 ? depth : 0,
+                To = isVertical && bottom > 0 ? 1 - depth : 1,
                 Depth = depth,
                 Reverse = clockwise ? reverseWhenClockwise : !reverseWhenClockwise,
             });

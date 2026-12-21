@@ -50,7 +50,10 @@ public sealed class AmbientPageTests
             var card = lightCards[i];
             var device = ui.Main.Devices[i];
             var toggle = card.GetVisualDescendants().OfType<ToggleButton>().Single(b => b.Classes.Contains("lightCard"));
-            Assert.Equal($"Use {device.Title} when syncing", AutomationProperties.GetName(toggle));
+            Assert.Equal($"Use {device.Title}", AutomationProperties.GetName(toggle));
+            var tip = ToolTip.GetTip(toggle) as string;
+            Assert.NotNull(tip);
+            Assert.DoesNotContain("syncing", tip, StringComparison.OrdinalIgnoreCase);
             var headerGrid = card.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "HeaderGrid");
             Assert.Equal(5, headerGrid.ColumnDefinitions.Count);
             var gear = card.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("cardIcon"));
@@ -84,7 +87,7 @@ public sealed class AmbientPageTests
         // Switching directly from Ambient to ScreenSync without stopping the engine.
         Assert.Equal("Ambient on", vm.AmbientPowerText);
         ui.ShowPage(AppPage.Sync);
-        Assert.Equal("Sync off", ui.Main.PowerButtonText);
+        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Main.IsScreenSyncActive);
@@ -130,14 +133,19 @@ public sealed class AmbientPageTests
 
         var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
         Assert.DoesNotContain("on", power.Classes);
-        Assert.Equal("Sync off", ui.Main.PowerButtonText);
+        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+        var ambientTip = ToolTip.GetTip(power) as string;
+        Assert.NotNull(ambientTip);
+        Assert.Contains("switch", ambientTip, StringComparison.OrdinalIgnoreCase);
 
         var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<Sparkie.App.Controls.ScreenPreview>());
         Assert.Contains("off", preview.Classes);
 
         var texts = ui.VisibleTexts().ToList();
         Assert.Contains("Ambient · 3 lights showing #2AA8F8", texts);
-        Assert.Contains("Sync off", texts);
+        Assert.Contains("Turn off", texts);
+        Assert.Contains("Switch to sync", texts);
+        Assert.DoesNotContain("Sync off", texts);
         Assert.Contains("Ambient lighting is active", texts);
         Assert.Contains("Your lights are showing a solid colour. Switch to live sync to follow your screen.", texts);
         Assert.Contains("Switch to live sync", texts);
@@ -174,7 +182,7 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
-    public async Task Ambient_page_does_not_hijack_active_screen_sync_on_tab_or_color_edits()
+    public async Task Ambient_page_colour_edits_switch_from_screen_sync_while_tab_browsing_stays_non_intrusive()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
@@ -186,6 +194,15 @@ public sealed class AmbientPageTests
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
         Assert.True(syncDot.IsVisible);
         Assert.False(ambientDot.IsVisible);
+
+        var engineStopped = false;
+        ui.Main.SyncStateChanged += () =>
+        {
+            if (!ui.Main.IsSyncing)
+            {
+                engineStopped = true;
+            }
+        };
 
         // Open AmbientPage while screen sync runs.
         ui.ShowPage(AppPage.Ambient);
@@ -212,9 +229,7 @@ public sealed class AmbientPageTests
         Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
         Assert.True(ui.Main.IsScreenSyncActive);
 
-        // Editing Hue, Saturation, Brightness, and HexColor stages settings without hijacking screen sync.
-        vm.Hue = 210;
-        vm.SaturationPercent = 80;
+        // Adjusting ambient brightness while screen sync runs stages Lighting.Brightness without hijacking sync.
         vm.BrightnessPercent = 52;
         UiHarness.Pump();
         Assert.Equal(0.52, ui.Host.Config.Lighting.Brightness, 3);
@@ -222,20 +237,61 @@ public sealed class AmbientPageTests
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.False(ui.Main.IsAmbientActive);
 
-        vm.HexColor = "#22AAFF";
-        UiHarness.Pump();
-        Assert.Equal(new Rgb(0x22, 0xAA, 0xFF), ui.Host.Config.Lighting.SolidColor);
-        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
-        Assert.True(ui.Main.IsScreenSyncActive);
-        Assert.True(syncDot.IsVisible);
-        Assert.False(ambientDot.IsVisible);
-
         // Clicking Switch to ambient switches in place without stopping the engine.
         await vm.ToggleAmbientCommand.ExecuteAsync(null);
         UiHarness.Pump();
+        Assert.False(engineStopped);
         Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
         Assert.True(ui.Main.IsAmbientActive);
         Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Contains("on", power.Classes);
+        Assert.False(syncDot.IsVisible);
+        Assert.True(ambientDot.IsVisible);
+
+        // Switch back to screen sync and verify Hue switches live to SolidColor without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        vm.Hue = 210;
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.False(syncDot.IsVisible);
+        Assert.True(ambientDot.IsVisible);
+
+        // Switch back to screen sync and verify SaturationPercent switches live to SolidColor without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        vm.SaturationPercent = 80;
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+
+        // Switch back to screen sync and verify valid HexColor switches live to SolidColor without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        vm.HexColor = "#22AAFF";
+        UiHarness.Pump();
+        Assert.False(engineStopped);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(new Rgb(0x22, 0xAA, 0xFF), ui.Host.Config.Lighting.SolidColor);
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.Equal("Ambient on", vm.AmbientPowerText);
         Assert.Contains("on", power.Classes);
@@ -277,10 +333,11 @@ public sealed class AmbientPageTests
         Assert.Equal(3, gears.Count);
 
         // Accessible names on cards and gears, and gear is a sibling overlaid on each card (no 38px blank gap).
+        Assert.Equal("Click to use or skip this light", new LightCardControl().CardToolTip);
         for (var i = 0; i < cards.Count; i++)
         {
             var title = ui.Main.Devices[i].Title;
-            Assert.Equal($"Use {title} when syncing", AutomationProperties.GetName(cards[i]));
+            Assert.Equal($"Use {title}", AutomationProperties.GetName(cards[i]));
             Assert.Equal($"Light settings for {title}", AutomationProperties.GetName(gears[i]));
             Assert.DoesNotContain(gears[i].GetVisualAncestors(), a => a is ToggleButton);
             var cardRect = WindowRect(ui.Window, cards[i]);
@@ -402,6 +459,59 @@ public sealed class AmbientPageTests
         Assert.All(narrowRects, r => Assert.True(r.Right <= 1000, $"Scene card clips past 1000px: {r}"));
         AssertNoOverlaps(narrowRects);
         Assert.All(lightCards, c => Assert.True(WindowRect(ui.Window, c).Right <= 1000, "Light card clips past 1000px."));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_scene_descriptions_have_ellipsis_tooltips_and_mode_captions_stay_single_line()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+
+        var modeCaptions = ui.Window.GetVisualDescendants()
+            .OfType<RadioButton>()
+            .Where(r => r.Classes.Contains("segment"))
+            .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
+            .ToList();
+        Assert.Equal(2, modeCaptions.Count);
+
+        var sceneButtons = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Where(b => b.Classes.Contains("sceneCard"))
+            .ToList();
+        Assert.Equal(10, sceneButtons.Count);
+
+        foreach (var width in new[] { 1280.0, 1000.0 })
+        {
+            ui.Window.Width = width;
+            UiHarness.Pump();
+
+            foreach (var caption in modeCaptions)
+            {
+                Assert.Single(caption.TextLayout.TextLines);
+            }
+
+            foreach (var button in sceneButtons)
+            {
+                var sceneVm = Assert.IsType<LightingSceneItemViewModel>(button.DataContext);
+                var descBlock = button.GetVisualDescendants()
+                    .OfType<TextBlock>()
+                    .Single(t => t.Classes.Contains("caption"));
+
+                Assert.Equal(TextTrimming.CharacterEllipsis, descBlock.TextTrimming);
+                Assert.Equal(TextWrapping.Wrap, descBlock.TextWrapping);
+                Assert.Equal(2, descBlock.MaxLines);
+                Assert.Equal(sceneVm.Description, ToolTip.GetTip(descBlock));
+                Assert.True(descBlock.TextLayout.TextLines.Count <= 2,
+                    $"Scene '{sceneVm.Name}' exceeded 2 lines at {width}px.");
+                Assert.DoesNotContain(descBlock.TextLayout.TextLines, line => line.HasCollapsed);
+            }
+        }
+
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -586,6 +696,437 @@ public sealed class AmbientPageTests
         Assert.True(ui.Main.IsAmbientOnlyActive);
         Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
         Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_hue_while_ambient_solid_active_debounces_engine_deduplicates_brushes_and_skips_tray_updates()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.SolidColor, Timeout));
+
+        // Let the initial ConfigChanged debounce settle before measuring the drag.
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var syncItem = new NativeMenuItem(ui.Main.SyncButtonText);
+        var updateItem = new NativeMenuItem(ui.Main.TrayUpdateText) { IsVisible = ui.Main.IsUpdateReadyToInstall };
+        using var tray = new TrayIcon { ToolTipText = ui.Main.TrayToolTipText };
+
+        var trayTriggers = 0;
+        var trayWrites = 0;
+        void OnTrayTrigger()
+        {
+            trayTriggers++;
+            trayWrites += App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem);
+        }
+
+        ui.Main.SyncStateChanged += OnTrayTrigger;
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (App.IsTrayProperty(e.PropertyName))
+            {
+                OnTrayTrigger();
+            }
+        };
+
+        var satTrackRebuilds = 0;
+        var hueBrushRebuilds = 0;
+        var tabNotifications = 0;
+        var headlineNotifications = 0;
+        var previewBrushNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(AmbientPageViewModel.SaturationTrackBrush):
+                    satTrackRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.HueBrush):
+                    hueBrushRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.IsSolidMode):
+                case nameof(AmbientPageViewModel.IsSceneMode):
+                    tabNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.AmbientHeadline):
+                    headlineNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.PreviewBrush):
+                    previewBrushNotifications++;
+                    break;
+            }
+        };
+
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        for (var i = 1; i <= 100; i++)
+        {
+            vm.Hue = i * 3.6;
+        }
+
+        // Synchronous drag assertions: zero tray updates, zero synchronous Engine.UpdateConfig calls, <= 100 brush rebuilds.
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(0, trayTriggers);
+        Assert.Equal(0, trayWrites);
+        Assert.Equal(0, tabNotifications);
+        Assert.InRange(satTrackRebuilds, 1, 100);
+        Assert.Equal(satTrackRebuilds, hueBrushRebuilds);
+        Assert.Equal(100, headlineNotifications);
+        Assert.Equal(100, previewBrushNotifications);
+
+        // Moving to a hue that maps to the exact same pure-hue RGB (360 -> 0 is pure red) skips reallocating brushes.
+        var rebuildsBeforeSamePureHue = satTrackRebuilds;
+        vm.Hue = 0;
+        Assert.Equal(rebuildsBeforeSamePureHue, satTrackRebuilds);
+        Assert.Equal(rebuildsBeforeSamePureHue, hueBrushRebuilds);
+
+        // Debounced 80 ms timer applies the final colour to the engine.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(0, trayWrites);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_saturation_while_ambient_solid_active_skips_hue_brushes_engine_and_tray_updates()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.SolidColor, Timeout));
+
+        vm.SaturationPercent = 0;
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var syncItem = new NativeMenuItem(ui.Main.SyncButtonText);
+        var updateItem = new NativeMenuItem(ui.Main.TrayUpdateText) { IsVisible = ui.Main.IsUpdateReadyToInstall };
+        using var tray = new TrayIcon { ToolTipText = ui.Main.TrayToolTipText };
+
+        var trayTriggers = 0;
+        var trayWrites = 0;
+        void OnTrayTrigger()
+        {
+            trayTriggers++;
+            trayWrites += App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem);
+        }
+
+        ui.Main.SyncStateChanged += OnTrayTrigger;
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (App.IsTrayProperty(e.PropertyName))
+            {
+                OnTrayTrigger();
+            }
+        };
+
+        var satTrackRebuilds = 0;
+        var hueBrushRebuilds = 0;
+        var tabNotifications = 0;
+        var headlineNotifications = 0;
+        var previewBrushNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(AmbientPageViewModel.SaturationTrackBrush):
+                    satTrackRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.HueBrush):
+                    hueBrushRebuilds++;
+                    break;
+                case nameof(AmbientPageViewModel.IsSolidMode):
+                case nameof(AmbientPageViewModel.IsSceneMode):
+                    tabNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.AmbientHeadline):
+                    headlineNotifications++;
+                    break;
+                case nameof(AmbientPageViewModel.PreviewBrush):
+                    previewBrushNotifications++;
+                    break;
+            }
+        };
+
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        for (var i = 1; i <= 100; i++)
+        {
+            vm.SaturationPercent = i;
+        }
+
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(0, trayTriggers);
+        Assert.Equal(0, trayWrites);
+        Assert.Equal(0, satTrackRebuilds);
+        Assert.Equal(0, hueBrushRebuilds);
+        Assert.Equal(0, tabNotifications);
+        Assert.Equal(100, headlineNotifications);
+        Assert.Equal(100, previewBrushNotifications);
+
+        // Debounced 80 ms timer applies the final colour to the engine.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(0, trayWrites);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Switching_from_scene_to_solid_via_sliders_hex_or_swatch_activates_immediately_and_updates_selections()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        // Start in Scene mode.
+        vm.Scenes[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Scene, Timeout));
+        Assert.True(vm.IsSceneMode);
+        Assert.True(vm.Scenes[0].IsSelected);
+        Assert.All(vm.Scenes.Skip(1), s => Assert.False(s.IsSelected));
+
+        var notifyStateCount = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AmbientPageViewModel.AmbientPowerText))
+            {
+                notifyStateCount++;
+            }
+        };
+
+        // 1. Hue slider switches immediately from Scene -> SolidColor and notifies state only once.
+        var updatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.Hue = 120;
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.False(vm.IsSceneMode);
+        Assert.Equal(updatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(1, notifyStateCount);
+
+        // 2. Switch back to another scene, then switch to SolidColor via SaturationPercent.
+        vm.Scenes[2].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(vm.Scenes[2].IsSelected);
+        Assert.False(vm.Scenes[0].IsSelected);
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+
+        updatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.SaturationPercent = 50;
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.Equal(updatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        // 3. Switch back to Scene, then switch to SolidColor via HexColor matching a white swatch.
+        vm.Scenes[1].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+
+        updatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.HexColor = vm.WhiteSwatches[0].Rgb.ToHex();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsSolidMode);
+        Assert.Equal(updatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.True(vm.WhiteSwatches[0].IsSelected);
+        Assert.All(vm.WhiteSwatches.Skip(1), s => Assert.False(s.IsSelected));
+        Assert.All(vm.ColorSwatches, s => Assert.False(s.IsSelected));
+
+        // 4. Select a colour swatch and verify IsSelected updates across both swatch lists.
+        vm.ColorSwatches[3].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(vm.ColorSwatches[3].IsSelected);
+        Assert.False(vm.WhiteSwatches[0].IsSelected);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task App_UpdateTray_skips_native_writes_when_values_are_unchanged()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var syncItem = new NativeMenuItem(ui.Main.SyncButtonText);
+        var updateItem = new NativeMenuItem(ui.Main.TrayUpdateText) { IsVisible = ui.Main.IsUpdateReadyToInstall };
+        using var tray = new TrayIcon { ToolTipText = ui.Main.TrayToolTipText };
+
+        // Already in sync -> zero native writes.
+        Assert.Equal(0, App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem));
+
+        var triggerCount = 0;
+        var writeCount = 0;
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (App.IsTrayProperty(e.PropertyName))
+            {
+                triggerCount++;
+                writeCount += App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem);
+            }
+        };
+
+        // RefreshLightingStatus raises SyncButtonText and TrayToolTipText, but values did not change -> 0 writes.
+        ui.Main.RefreshLightingStatus();
+        ui.Main.RefreshLightingStatus();
+        Assert.True(triggerCount >= 4);
+        Assert.Equal(0, writeCount);
+
+        // Activating ambient changes SyncButtonText and TrayToolTipText -> writes exactly those 2 changed properties.
+        ui.Main.AmbientPage.ColorSwatches[5].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+        Assert.Equal(ui.Main.SyncButtonText, syncItem.Header);
+        Assert.Equal(ui.Main.TrayToolTipText, tray.ToolTipText);
+        Assert.Equal(2, writeCount);
+
+        // Repeated refreshes while ambient stays active perform zero additional writes.
+        writeCount = 0;
+        ui.Main.RefreshLightingStatus();
+        Assert.Equal(0, writeCount);
+
+        // Diverging only updateItem properties writes only those 2 fields and 0 on the next call.
+        updateItem.Header = "Stale header";
+        updateItem.IsVisible = !ui.Main.IsUpdateReadyToInstall;
+        Assert.Equal(2, App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem));
+        Assert.Equal(ui.Main.TrayUpdateText, updateItem.Header);
+        Assert.Equal(ui.Main.IsUpdateReadyToInstall, updateItem.IsVisible);
+        Assert.Equal(0, App.ApplyTrayUpdates(ui.Main, tray, syncItem, updateItem));
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_scenes_spatial_toggle_and_flow_direction_update_config_live()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var spatialToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "SpatialScenesToggle");
+        var directionSlider = ui.Window.GetVisualDescendants().OfType<Slider>()
+            .Single(s => s.Name == "SceneDirectionSlider");
+
+        Assert.True(vm.SpatialScenes);
+        Assert.Equal("Room sync", vm.SpatialModeText);
+        Assert.Equal(true, spatialToggle.IsChecked);
+        Assert.True(directionSlider.IsEnabled);
+        Assert.Equal(0.0, vm.SceneDirectionDegrees);
+        Assert.Equal("0° →", vm.SceneDirectionText);
+
+        // Adjusting flow direction updates LightingSettings live without stopping sync.
+        vm.SceneDirectionDegrees = 90;
+        UiHarness.Pump();
+        Assert.Equal(90.0, ui.Host.Config.Lighting.SceneDirectionDegrees, 4);
+        Assert.Equal("90° ↓", vm.SceneDirectionText);
+        Assert.True(ui.Main.IsSyncing);
+
+        vm.SceneDirectionDegrees = 180;
+        UiHarness.Pump();
+        Assert.Equal("180° ←", vm.SceneDirectionText);
+
+        vm.SceneDirectionDegrees = 270;
+        UiHarness.Pump();
+        Assert.Equal("270° ↑", vm.SceneDirectionText);
+
+        // Toggling off SpatialScenes switches to Per device and disables Flow direction slider.
+        vm.SpatialScenes = false;
+        UiHarness.Pump();
+        Assert.False(ui.Host.Config.Lighting.SpatialScenes);
+        Assert.Equal("Per device", vm.SpatialModeText);
+        Assert.Equal(false, spatialToggle.IsChecked);
+        Assert.False(directionSlider.IsEnabled);
+        Assert.True(ui.Main.IsSyncing);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Lighting_activation_entry_points_share_consistent_behavior_from_idle_and_active_modes()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var vm = ui.Main.AmbientPage;
+        var syncStateEvents = 0;
+        ui.Main.SyncStateChanged += () => syncStateEvents++;
+
+        // 1. ToggleLightingCommand starts ScreenSync from idle and stops when active.
+        Assert.False(ui.Main.IsSyncing);
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(1, syncStateEvents);
+
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(2, syncStateEvents);
+
+        // 2. ToggleSyncCommand starts ScreenSync from idle.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(3, syncStateEvents);
+
+        // 3. ToggleAmbientCommand switches in-place from ScreenSync to SolidColor without stopping the engine.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsAmbientActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Equal(4, syncStateEvents);
+
+        // 4. ToggleSyncCommand switches in-place from Ambient to ScreenSync without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(5, syncStateEvents);
+
+        // 5. EnsureAmbientRunningAsync (via SelectScene) transitions in-place to Scene mode.
+        vm.SelectScene("aurora");
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Scene, Timeout));
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Host.Engine.IsRunning);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Equal(6, syncStateEvents);
+
+        // 6. ToggleAmbientCommand stops when ambient is active, and EnsureAmbientRunningAsync restarts from idle.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.Equal(7, syncStateEvents);
+
+        vm.SelectSwatch(vm.ColorSwatches[0].Rgb);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Equal(8, syncStateEvents);
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);

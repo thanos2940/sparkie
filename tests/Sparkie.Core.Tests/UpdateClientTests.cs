@@ -94,14 +94,11 @@ public class UpdateClientTests
             var dest = Path.Combine(tempDir, "Sparkie-0.2.0.exe");
             var release = new UpdateRelease(
                 new Version(0, 2, 0),
-                "v0.2.0",
                 "Sparkie v0.2.0",
-                "Notes",
                 "https://example.test/release",
                 "https://example.test/Sparkie.exe",
                 payload.Length,
-                "https://example.test/Sparkie.exe.sha256",
-                DateTimeOffset.UtcNow);
+                "https://example.test/Sparkie.exe.sha256");
 
             double lastProgress = 0;
             var progress = new Progress<double>(p => lastProgress = p);

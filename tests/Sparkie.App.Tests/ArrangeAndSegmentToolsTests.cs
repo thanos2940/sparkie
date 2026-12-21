@@ -685,12 +685,17 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal([2, 3, 4, 5], layout.SelectedSegments);
         Assert.Empty(bars.Model.SegmentRegions);
 
-        // The grip in the middle of the selection moves every selected area together.
+        // The grip on the inward-facing border of the selection moves every selected area together.
         layout.SelectedSegments = [2, 3];
         UiHarness.Pump();
         ui.Screenshot("layout-step3-handles");
         var union = Union(zones[2]!.Value, zones[3]!.Value);
-        var grip = At(union);
+        var unionPx = new Rect(
+            content.X + (union.X * content.Width),
+            content.Y + (union.Y * content.Height),
+            union.W * content.Width,
+            union.H * content.Height);
+        var grip = ScreenPreview.MoveGripCentre(unionPx, content);
         DragAcross(ui.Window, preview, grip, grip + new Point(content.Width * 0.30, 0));
         Assert.Equal(2, bars.Model.SegmentRegions.Count);
         var moved2 = bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 2).Area;
@@ -700,10 +705,15 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal(zones[2]!.Value.W, moved2.W, 4);
         Assert.Equal(zones[3]!.Value.H, moved3.H, 4);
 
-        // A corner handle (just outside the box) resizes them, scaling each area within the box.
+        // A corner handle (anchored on the box corner, clamped inside contentRect) resizes them, scaling each area within the box.
         UiHarness.Pump();
         var box = Union(moved2, moved3);
-        var bottomRight = new Point(content.X + (box.Right * content.Width) + 9, content.Y + (box.Bottom * content.Height) + 9);
+        var boxPx = new Rect(
+            content.X + (box.X * content.Width),
+            content.Y + (box.Y * content.Height),
+            box.W * content.Width,
+            box.H * content.Height);
+        var bottomRight = ScreenPreview.HandleCentres(boxPx, content)[2];
         DragAcross(ui.Window, preview, bottomRight, bottomRight + new Point(content.Width * box.W, 0));
         var resized2 = bars.Model.SegmentRegions.Single(r => r.SegmentIndex == 2).Area;
         Assert.Equal(moved2.X, resized2.X, 2);
@@ -734,6 +744,91 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Same(tv, layout.SelectedDevice);
         Assert.Equal([6], layout.SelectedSegments);
         Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Stage_merged_group_clicks_match_ShapeView_and_expand_when_switching_lights()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        var preview = Preview(ui);
+        var shape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+        Assert.True(preview.SelectGroupsTogether);
+        Assert.True(preview.TryGetScreenRect(out _, out var content));
+        Point At(RectN zone) => new(content.X + ((zone.X + (zone.W / 2)) * content.Width), content.Y + ((zone.Y + (zone.H / 2)) * content.Height));
+
+        // Merge a range group (3-5) and a non-contiguous group (0, 10) on Flow Pro.
+        layout.SelectedSegments = [3, 4, 5];
+        layout.MergeSelectionCommand.Execute(null);
+        layout.SelectedSegments = [0, 10];
+        layout.MergeSelectionCommand.Execute(null);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        var zones = LayoutBuilder.ResolveVisualZones(bars.Model);
+
+        // Plain-clicking a range merged zone on ScreenPreview selects the entire group, matching ShapeView.
+        Click(ui.Window, preview, At(zones[4]!.Value));
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        Click(ui.Window, shape, shape.GetNodeRenderRect(4)!.Value.Center);
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+        ui.Screenshot("step3-merged-group-selection");
+
+        // Plain-clicking an outer light block of the range merged group also selects the whole group.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        var rangeBlock = preview.GetLightBlockRect(bars.Id, 5);
+        Assert.NotNull(rangeBlock);
+        Click(ui.Window, preview, rangeBlock!.Value.Center);
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+
+        // Ctrl+click toggles only that single segment; Shift+click selects the index range from the anchor.
+        Click(ui.Window, preview, At(zones[4]!.Value), RawInputModifiers.Control);
+        Assert.Equal([3, 5], layout.SelectedSegments);
+        Click(ui.Window, preview, At(zones[4]!.Value), RawInputModifiers.Control);
+        Assert.Equal([3, 4, 5], layout.SelectedSegments);
+        Click(ui.Window, preview, At(zones[7]!.Value), RawInputModifiers.Shift);
+        Assert.Equal([4, 5, 6, 7], layout.SelectedSegments);
+
+        // Plain-clicking a non-contiguous merged zone or block selects all members of that group, matching ShapeView.
+        Click(ui.Window, preview, At(zones[10]!.Value));
+        Assert.Equal([0, 10], layout.SelectedSegments);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        var memberBlock = preview.GetLightBlockRect(bars.Id, 0);
+        Assert.NotNull(memberBlock);
+        Click(ui.Window, preview, memberBlock!.Value.Center);
+        Assert.Equal([0, 10], layout.SelectedSegments);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        Click(ui.Window, shape, shape.GetNodeRenderRect(10)!.Value.Center);
+        Assert.Equal([0, 10], layout.SelectedSegments);
+
+        // Merge a group on TV backlight, switch back to Flow Pro, then click TV's merged block around the screen.
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectedSegments = [5, 6, 7];
+        layout.MergeSelectionCommand.Execute(null);
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        UiHarness.Pump();
+
+        var tvBlock = preview.GetLightBlockRect(tv.Id, 6);
+        Assert.NotNull(tvBlock);
+        Click(ui.Window, preview, tvBlock!.Value.Center);
+        Assert.Same(tv, layout.SelectedDevice);
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+        Assert.Equal([5, 6, 7], layout.SelectedSegments);
 
         AssertNoBindingErrors(ui);
     }
@@ -791,8 +886,15 @@ public sealed class ArrangeAndSegmentToolsTests
         await lights.FindSegmentCountCommand.ExecuteAsync(null);
         var finder = Assert.IsType<SegmentCountFinderViewModel>(lights.SegmentFinder);
         Assert.Same(bars, ui.Main.TestingDevice);
+        Assert.Null(lights.SelectedTestDescription);
+        Assert.False(lights.IsSelectedDeviceTesting);
+        Assert.DoesNotContain("Between 1 and 255 segments", finder.ProgressText);
+        Assert.StartsWith("Question 1", finder.ProgressText);
         UiHarness.Pump();
-        Assert.Contains("Find the number of segments", ui.VisibleTexts());
+        var finderTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Find the number of segments", finderTexts);
+        Assert.DoesNotContain("Finding the number of segments.", finderTexts);
+        Assert.DoesNotContain(finderTexts, t => t.Contains("Between 1 and 255 segments", StringComparison.Ordinal));
         ui.Screenshot("lights-segment-counter");
 
         // Answer as the user would: is the lit segment there on a light with 12 segments?
@@ -1403,6 +1505,477 @@ public sealed class ArrangeAndSegmentToolsTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Zooming_away_from_segment_1_hides_badge_and_clamps_visible_overlays_to_viewport()
+    {
+        await using var ui = UiHarness.Create(StripConfig(100));
+        var (layout, _, view) = await ArrangeAsync(ui);
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        var viewport = view.GetViewportRect()!.Value;
+        Assert.True(viewport.Width > 0 && viewport.Height > 0);
+        Assert.NotNull(view.FirstSegmentBadgeRect);
+        Assert.True(viewport.Inflate(1e-6).Contains(view.FirstSegmentBadgeRect!.Value), "Unzoomed segment 1 badge fell outside viewport.");
+
+        // Zoom in on the far right side (segments 76..80), well away from segment 1 on the left.
+        layout.SelectedSegments = [75, 76, 77, 78, 79];
+        layout.ZoomToPickedCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsZoomedIn);
+        viewport = view.GetViewportRect()!.Value;
+        Assert.False(view.GetNodeRenderRect(0)!.Value.Intersects(viewport), "Segment 1 should be off-screen.");
+        Assert.Null(view.FirstSegmentBadgeRect);
+        ui.Screenshot("layout-arrange-zoomed-away-from-seg1");
+
+        // Zoom in where segment 1 is visible near the edge: the badge appears and stays inside the viewport.
+        layout.SelectedSegments = [0, 1, 2];
+        layout.ZoomToPickedCommand.Execute(null);
+        UiHarness.Pump();
+        viewport = view.GetViewportRect()!.Value;
+        Assert.True(view.GetNodeRenderRect(0)!.Value.Intersects(viewport), "Segment 1 should be visible.");
+        Assert.NotNull(view.FirstSegmentBadgeRect);
+        Assert.True(viewport.Inflate(1e-6).Contains(view.FirstSegmentBadgeRect!.Value),
+            $"Zoomed segment 1 badge {view.FirstSegmentBadgeRect} escaped viewport {viewport}.");
+        ui.Screenshot("layout-arrange-zoomed-seg1-visible");
+
+        // Moderate zoom on a dense strip still uses number tags: off-screen nodes are skipped and visible tags clamp to viewport.
+        layout.SelectedSegments = [];
+        layout.ArrangeZoom = 1.6;
+        layout.ArrangeViewCenter = new CanvasPoint(0.85, 0.2);
+        UiHarness.Pump();
+        viewport = view.GetViewportRect()!.Value;
+        Assert.NotEmpty(view.NumberTags);
+        Assert.Equal(view.NumberTags.Count, view.NumberTagRects.Count);
+        Assert.All(view.NumberTags, idx => Assert.True(
+            view.GetNodeRenderRect(idx)!.Value.Intersects(viewport),
+            $"Off-screen segment {idx + 1} placed a number tag while zoomed."));
+        Assert.All(view.NumberTagRects, tag => Assert.True(
+            viewport.Inflate(1e-6).Contains(tag),
+            $"Number tag {tag} escaped viewport {viewport}."));
+
+        // Path draft endpoint tags also render cleanly when zoomed and clamped to viewport.
+        layout.SelectedSegments = [.. Enumerable.Range(25, 50)];
+        layout.StartPathCommand.Execute(null);
+        UiHarness.Pump();
+        Click(ui.Window, view, view.GetCanvasPoint(0.75, 0.1)!.Value);
+        Click(ui.Window, view, view.GetCanvasPoint(0.98, 0.1)!.Value);
+        UiHarness.Pump();
+        layout.CancelPathCommand.Execute(null);
+
+        // Tiny viewports narrower/shorter than a badge or tag render without throwing.
+        var tinyView = new DeviceShapeView
+        {
+            Layout = layout.ArrangeLayout,
+            ShowFirstSegmentMarker = true,
+            AllowZoom = true,
+            Zoom = 2.0,
+            ViewCenter = new CanvasPoint(0.05, 0.95),
+        };
+        var tinyWindow = new Window { Content = tinyView, Width = 30, Height = 30 };
+        tinyWindow.Show();
+        UiHarness.Pump();
+        using var tinyFrame = tinyWindow.CaptureRenderedFrame();
+        Assert.NotNull(tinyFrame);
+        tinyWindow.Close();
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Zoom_is_opt_in_for_arrange_view_and_blocked_on_step_2_and_step_3_views()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        Point OnWindow(Control c, Point p) => c.TranslatePoint(p, ui.Window)!.Value;
+
+        // Step 3 ShapeView does not opt in to zoom: Ctrl+wheel and Ctrl++ are ignored.
+        var shape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+        Assert.False(shape.AllowZoom);
+        Assert.Equal(1.0, shape.Zoom);
+        var shapeCenter = new Point(shape.Bounds.Width * 0.5, shape.Bounds.Height * 0.5);
+        ui.Window.MouseWheel(OnWindow(shape, shapeCenter), new Vector(0, 3), RawInputModifiers.Control);
+        shape.Focus();
+        ui.Window.KeyPress(Key.OemPlus, RawInputModifiers.Control, PhysicalKey.Equal, null);
+        UiHarness.Pump();
+        Assert.Equal(1.0, shape.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), shape.ViewCenter);
+
+        // Step 2 calibration DeviceShapeView also blocks zoom.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = bars;
+        await ui.Main.LightsPage.CalibrateSegmentsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var calShape = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.IsCalibrationTargetMode);
+        Assert.False(calShape.AllowZoom);
+        var calCenter = new Point(calShape.Bounds.Width * 0.5, calShape.Bounds.Height * 0.5);
+        ui.Window.MouseWheel(OnWindow(calShape, calCenter), new Vector(0, 3), RawInputModifiers.Control);
+        calShape.Focus();
+        ui.Window.KeyPress(Key.OemPlus, RawInputModifiers.Control, PhysicalKey.Equal, null);
+        UiHarness.Pump();
+        Assert.Equal(1.0, calShape.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), calShape.ViewCenter);
+        await layout.CancelSegmentCalibrationAsync();
+
+        // ArrangeView opts in to zoom, and dragging a tile (replacing ArrangeLayout) preserves zoom and view center.
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var arrange = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
+        Assert.True(arrange.AllowZoom);
+        var tile = arrange.GetNodeRenderRect(4)!.Value;
+        ui.Window.MouseWheel(OnWindow(arrange, tile.Center), new Vector(0, 3), RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.True(arrange.Zoom > 1.5, $"ArrangeView did not zoom in: {arrange.Zoom}");
+        var zoomBeforeDrag = arrange.Zoom;
+        var centerBeforeDrag = arrange.ViewCenter;
+
+        var zoomedTile = arrange.GetNodeRenderRect(4)!.Value;
+        DragAcross(ui.Window, arrange, zoomedTile.Center, zoomedTile.Center + new Point(30, 20));
+        UiHarness.Pump();
+        Assert.Equal(zoomBeforeDrag, arrange.Zoom, 6);
+        Assert.Equal(centerBeforeDrag.X, arrange.ViewCenter.X, 6);
+        Assert.Equal(centerBeforeDrag.Y, arrange.ViewCenter.Y, 6);
+
+        // Disabling AllowZoom or clearing Layout resets Zoom and ViewCenter back to (1.0, (0.5, 0.5)).
+        arrange.AllowZoom = false;
+        UiHarness.Pump();
+        Assert.Equal(1.0, arrange.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), arrange.ViewCenter);
+
+        arrange.AllowZoom = true;
+        ui.Window.MouseWheel(OnWindow(arrange, tile.Center), new Vector(0, 3), RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.True(arrange.Zoom > 1.5);
+        arrange.Layout = null;
+        UiHarness.Pump();
+        Assert.Equal(1.0, arrange.Zoom);
+        Assert.Equal(new CanvasPoint(0.5, 0.5), arrange.ViewCenter);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task No_op_arrange_commands_leave_preset_layout_and_undo_history_untouched()
+    {
+        var config = BarsConfig();
+        config.Devices[0].Calibration = new SegmentCalibration { FlipHorizontal = true };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.ShowSelectionOnLight = false;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        void AssertStillPreset()
+        {
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.False(layout.CanUndo);
+            Assert.Null(bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+        }
+
+        AssertStillPreset();
+
+        // NamePart with no selected segments must not materialize CustomLayout or clear PartName.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.PartName = "Top";
+        layout.NamePartCommand.Execute(null);
+        Assert.Equal("Top", layout.PartName);
+        AssertStillPreset();
+
+        // RepeatShape when no following segments exist must report status without materializing CustomLayout.
+        layout.SelectedSegments = [11];
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        AssertStillPreset();
+
+        layout.SelectedSegments = [6, 7, 8, 9, 10, 11];
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        AssertStillPreset();
+
+        // MakeParts with no valid target segments must not materialize CustomLayout.
+        layout.SelectedSegments = [10, 11];
+        bars.Model.SegmentCount = 6;
+        layout.MakePartsCommand.Execute(null);
+        bars.Model.SegmentCount = 12;
+        AssertStillPreset();
+
+        // ResizeGrid and MakeParts with no selected device must be safe no-ops.
+        layout.SelectedDevice = null;
+        layout.MakePartsCommand.Execute(null);
+        layout.FinerGridCommand.Execute(null);
+        layout.CoarserGridCommand.Execute(null);
+        layout.SelectedDevice = bars;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        AssertStillPreset();
+
+        // ResizeGrid at MinGridRows / MaxGridRows must return early without adding extra undo steps.
+        var resizeSteps = 0;
+        while (layout.ArrangeGridRows > CustomSegmentLayout.MinGridRows)
+        {
+            layout.CoarserGridCommand.Execute(null);
+            resizeSteps++;
+        }
+
+        Assert.Equal(CustomSegmentLayout.MinGridRows, layout.ArrangeGridRows);
+        var statusAtMin = layout.ArrangeStatus;
+        layout.CoarserGridCommand.Execute(null);
+        Assert.Equal(CustomSegmentLayout.MinGridRows, layout.ArrangeGridRows);
+        Assert.Equal(statusAtMin, layout.ArrangeStatus);
+
+        while (layout.ArrangeGridRows < CustomSegmentLayout.MaxGridRows)
+        {
+            layout.FinerGridCommand.Execute(null);
+            resizeSteps++;
+        }
+
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.ArrangeGridRows);
+        var statusAtMax = layout.ArrangeStatus;
+        layout.FinerGridCommand.Execute(null);
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.ArrangeGridRows);
+        Assert.Equal(statusAtMax, layout.ArrangeStatus);
+
+        var undone = 0;
+        while (layout.CanUndo)
+        {
+            layout.UndoCommand.Execute(null);
+            undone++;
+        }
+
+        Assert.Equal(resizeSteps, undone);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.HasCustomArrangement);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Reset_arrangement_refreshes_status_and_restores_redundant_wiring_while_preserving_custom_wiring()
+    {
+        // Preset transform flags: ResetArrangement clears the redundant VisualToHardware snapshot while keeping wiring.
+        var flippedConfig = BarsConfig();
+        flippedConfig.Devices[0].Calibration = new SegmentCalibration { FlipHorizontal = true };
+        await using (var ui = UiHarness.Create(flippedConfig))
+        {
+            ui.ShowPage(AppPage.Layout);
+            var layout = ui.Main.LayoutPage;
+            var bars = ui.Main.Devices[0];
+            layout.SelectedDevice = bars;
+            layout.ShowSelectionOnLight = false;
+            var wiring = layout.VisualToHardware.ToArray();
+
+            await layout.StartArrangeCommand.ExecuteAsync(null);
+            layout.SelectedSegments = [0, 1, 2];
+            layout.ArrangeInLineCommand.Execute("LeftToRight");
+            Assert.NotNull(bars.Model.CustomLayout);
+            Assert.Equal(wiring, bars.Model.Calibration.VisualToHardware);
+            Assert.StartsWith("Segments 1–3", layout.ArrangeStatus);
+
+            layout.ResetArrangementCommand.Execute(null);
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.Null(bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(wiring, layout.VisualToHardware);
+            Assert.Equal("Back to the model's shape.", layout.ArrangeStatus);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+
+            // Undo restores the custom arrangement.
+            Assert.True(layout.CanUndo);
+            layout.UndoCommand.Execute(null);
+            Assert.NotNull(bars.Model.CustomLayout);
+            Assert.True(layout.HasCustomArrangement);
+
+            AssertNoBindingErrors(ui);
+        }
+
+        // Custom interactive wiring: ResetArrangement preserves Calibration.VisualToHardware.
+        int[] customWiring = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        var customConfig = BarsConfig();
+        customConfig.Devices[0].Calibration = new SegmentCalibration { VisualToHardware = [.. customWiring] };
+        await using (var ui = UiHarness.Create(customConfig))
+        {
+            ui.ShowPage(AppPage.Layout);
+            var layout = ui.Main.LayoutPage;
+            var bars = ui.Main.Devices[0];
+            layout.SelectedDevice = bars;
+            layout.ShowSelectionOnLight = false;
+
+            await layout.StartArrangeCommand.ExecuteAsync(null);
+            layout.SelectedSegments = [0, 1, 2];
+            layout.ArrangeInLineCommand.Execute("LeftToRight");
+            Assert.NotNull(bars.Model.CustomLayout);
+
+            layout.ResetArrangementCommand.Execute(null);
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.Equal(customWiring, bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(customWiring, layout.VisualToHardware);
+            Assert.Equal("Back to the model's shape.", layout.ArrangeStatus);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+
+            AssertNoBindingErrors(ui);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Perimeter_preset_matches_inset_and_legacy_configs_and_preview_handles_stay_clamped()
+    {
+        // Legacy full-span saved perimeter config (From = 0, To = 1 on all 4 edges).
+        var legacyDevice = new DeviceConfig
+        {
+            Name = "Legacy Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:11",
+            SegmentCount = 15,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left, From = 0, To = 1, Depth = 0.15, Reverse = true },
+                new SegmentRun { Start = 3, Count = 5, Edge = EdgePreset.Top, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 8, Count = 3, Edge = EdgePreset.Right, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 11, Count = 4, Edge = EdgePreset.Bottom, From = 0, To = 1, Depth = 0.15, Reverse = true },
+            ],
+        };
+
+        // New inset perimeter config with non-default depth.
+        var insetDevice = new DeviceConfig
+        {
+            Name = "Inset Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:12",
+            SegmentCount = 15,
+            Runs = LayoutBuilder.Perimeter(3, 5, 3, 4, StartCorner.BottomLeft, clockwise: true, depth: 0.12),
+        };
+
+        // Custom partial edge runs should still be treated as custom.
+        var customDevice = new DeviceConfig
+        {
+            Name = "Custom Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:13",
+            SegmentCount = 15,
+            Runs =
+            [
+                new SegmentRun { Start = 0, Count = 3, Edge = EdgePreset.Left, From = 0.3, To = 0.7, Depth = 0.15, Reverse = true },
+                new SegmentRun { Start = 3, Count = 5, Edge = EdgePreset.Top, From = 0, To = 1, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 8, Count = 3, Edge = EdgePreset.Right, From = 0.3, To = 0.7, Depth = 0.15, Reverse = false },
+                new SegmentRun { Start = 11, Count = 4, Edge = EdgePreset.Bottom, From = 0, To = 1, Depth = 0.15, Reverse = true },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(new AppConfig
+        {
+            Capture = { Backend = CaptureBackendKind.TestEdges },
+            Devices = [legacyDevice, insetDevice, customDevice],
+        });
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+
+        layout.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        layout.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        Assert.Equal(ShapePresetKind.StripAround, layout.ShapePreset);
+        Assert.False(layout.IsCustomShape);
+        Assert.Equal(StartCorner.BottomLeft, layout.PerimeterStart.Value);
+        Assert.True(layout.PerimeterClockwise);
+
+        layout.SelectedDevice = ui.Main.Devices[2];
+        UiHarness.Pump();
+        Assert.True(layout.IsCustomShape);
+
+        // Select a single edge segment on the inset perimeter in Step 3 and capture a screenshot.
+        layout.SelectedDevice = ui.Main.Devices[1];
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.ShowSelectionOnLight = false;
+        layout.SelectedSegments = [0];
+        UiHarness.Pump();
+        ui.Screenshot("layout-step3-perimeter-single-segment");
+
+        // Verify geometric invariants of HandleCentres, HitCorner, MoveGripCentre, and HitGrip.
+        var content = new Rect(40, 40, 560, 315);
+        var halfHandle = ScreenPreview.HandleSize * 0.5;
+        var edgeSelections = new[]
+        {
+            new Rect(content.Left, content.Top, 112, 47),                     // top-left
+            new Rect(content.Right - 112, content.Top, 112, 47),              // top-right
+            new Rect(content.Left, content.Bottom - 47, 140, 47),             // bottom-left
+            new Rect(content.Right - 140, content.Bottom - 47, 140, 47),      // bottom-right
+            new Rect(content.Left, content.Top + 47, 84, 73),                 // left edge
+            new Rect(content.Right - 84, content.Top + 47, 84, 73),           // right edge
+            content,                                                           // full screen
+        };
+
+        foreach (var sel in edgeSelections)
+        {
+            var centres = ScreenPreview.HandleCentres(sel, content);
+            Assert.Equal(4, centres.Length);
+            foreach (var c in centres)
+            {
+                Assert.True(c.X - halfHandle >= content.Left, $"Handle {c} extends past left edge of {content}.");
+                Assert.True(c.X + halfHandle <= content.Right, $"Handle {c} extends past right edge of {content}.");
+                Assert.True(c.Y - halfHandle >= content.Top, $"Handle {c} extends past top edge of {content}.");
+                Assert.True(c.Y + halfHandle <= content.Bottom, $"Handle {c} extends past bottom edge of {content}.");
+            }
+
+            // Move grip stays strictly inside contentRect and away from the centered single-segment label.
+            var grip = ScreenPreview.MoveGripCentre(sel, content);
+            Assert.True(grip.X - ScreenPreview.GripRadius >= content.Left);
+            Assert.True(grip.X + ScreenPreview.GripRadius <= content.Right);
+            Assert.True(grip.Y - ScreenPreview.GripRadius >= content.Top);
+            Assert.True(grip.Y + ScreenPreview.GripRadius <= content.Bottom);
+            var distFromCenter = double.Hypot(grip.X - sel.Center.X, grip.Y - sel.Center.Y);
+            Assert.True(distFromCenter > ScreenPreview.GripRadius, $"Grip {grip} covers label center {sel.Center} for {sel}.");
+
+            // >= 22x22 px hit box around the move grip.
+            Assert.True(ScreenPreview.HitGrip(sel, content, grip + new Point(11, 11)));
+            Assert.True(ScreenPreview.HitGrip(sel, content, grip + new Point(-11, -11)));
+            Assert.False(ScreenPreview.HitGrip(sel, content, grip + new Point(12, 0)));
+        }
+
+        // Normal selection: >= 22x22 px hit box around each corner handle.
+        var normal = new Rect(content.Left + 100, content.Top + 80, 120, 90);
+        var normalCentres = ScreenPreview.HandleCentres(normal, content);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(i, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(11, 11)));
+            Assert.Equal(i, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(-11, -11)));
+            Assert.Equal(-1, ScreenPreview.HitCorner(normal, content, normalCentres[i] + new Point(12, 0)));
+        }
+
+        // Tiny selection: effective hit radius shrinks so adjacent corners do not overlap.
+        var tiny = new Rect(content.Left + 100, content.Top + 80, 14, 14);
+        var tinyCentres = ScreenPreview.HandleCentres(tiny, content);
+        Assert.Equal(0, ScreenPreview.HitCorner(tiny, content, tinyCentres[0]));
+        Assert.Equal(1, ScreenPreview.HitCorner(tiny, content, tinyCentres[1]));
+        Assert.Equal(2, ScreenPreview.HitCorner(tiny, content, tinyCentres[2]));
+        Assert.Equal(3, ScreenPreview.HitCorner(tiny, content, tinyCentres[3]));
+        // Midpoint between corner 0 and corner 1 is outside both shrunk hit targets.
+        var midTop = new Point((tinyCentres[0].X + tinyCentres[1].X) * 0.5, tinyCentres[0].Y);
+        Assert.Equal(-1, ScreenPreview.HitCorner(tiny, content, midTop));
+
+        AssertNoBindingErrors(ui);
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------
 
     private static AppConfig BarsConfig()
@@ -1551,6 +2124,59 @@ public sealed class ArrangeAndSegmentToolsTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
+
+    [AvaloniaFact]
+    public async Task Custom_region_edits_sort_mappings_and_raise_notifications_across_all_paths()
+    {
+        await using var ui = UiHarness.Create(BarsConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+
+        var hasCustomRegionNotifications = 0;
+        layout.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(LayoutPageViewModel.HasCustomRegions))
+            {
+                hasCustomRegionNotifications++;
+            }
+        };
+
+        // AssignRegionToSelection sorts SegmentRegions and notifies HasCustomRegions.
+        layout.SelectedSegments = [5, 1];
+        hasCustomRegionNotifications = 0;
+        layout.AssignRegionToSelection(new RectN(0.1, 0.2, 0.3, 0.4));
+        Assert.True(layout.HasCustomRegions);
+        Assert.Equal([1, 5], bars.Model.SegmentRegions.Select(r => r.SegmentIndex));
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        // EditZones inserts out-of-order segment, sorts SegmentRegions, and notifies HasCustomRegions.
+        var originalZone = LayoutBuilder.ResolveVisualZones(bars.Model)[3]!.Value;
+        var movedZone = new RectN(0.2, 0.3, originalZone.W, originalZone.H);
+        hasCustomRegionNotifications = 0;
+        layout.EditZonesCommand.Execute(new ZoneEdit([3], originalZone, movedZone));
+        Assert.Equal([1, 3, 5], bars.Model.SegmentRegions.Select(r => r.SegmentIndex));
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        // ResetSelectedAreas removes selected custom regions and notifies HasCustomRegions.
+        layout.SelectedSegments = [3];
+        hasCustomRegionNotifications = 0;
+        layout.ResetSelectedAreasCommand.Execute(null);
+        Assert.Equal([1, 5], bars.Model.SegmentRegions.Select(r => r.SegmentIndex));
+        Assert.True(layout.HasCustomRegions);
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        // ClearCustomRegions clears all custom regions and notifies HasCustomRegions.
+        hasCustomRegionNotifications = 0;
+        layout.ClearCustomRegionsCommand.Execute(null);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.False(layout.HasCustomRegions);
+        Assert.True(hasCustomRegionNotifications >= 1);
+
+        AssertNoBindingErrors(ui);
+    }
 }
 
 /// <summary>The Smooth blend choice on Live sync and Settings.</summary>

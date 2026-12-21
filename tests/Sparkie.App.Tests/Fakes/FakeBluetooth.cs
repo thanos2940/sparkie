@@ -20,7 +20,7 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
 
     public IBleLinkFactory Links => this;
 
-    public IBleLink Create(string address) => new Link(this, address);
+    public IBleLink Create(string address, bool highThroughput) => new Link(this, address);
 
     public IBleScanner CreateScanner() => new Scanner(this);
 

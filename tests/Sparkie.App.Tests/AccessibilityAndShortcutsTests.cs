@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
+using Sparkie.Core.Logging;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -26,16 +27,25 @@ public sealed class AccessibilityAndShortcutsTests
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
 
-        Assert.True(Application.Current!.TryFindResource("FocusRingBrush", out var resource));
+        var app = Application.Current!;
+        Assert.True(app.TryFindResource("FocusRingBrush", out var resource));
         var focusRingBrush = Assert.IsType<SolidColorBrush>(resource);
+        Assert.True(app.TryFindResource("FocusRingShadow", out var shadowResource));
+        var focusRingShadow = Assert.IsType<BoxShadows>(shadowResource);
+        var outerFocusRingShadow = BoxShadows.Parse("0 0 0 2 #0E1015, 0 0 0 4 #FFFFC278");
 
-        // SyncPage: RadioButton.segment, Button.power, ToggleButton.chip, ToggleButton.lightCard, Button.cardIcon, Button.link
+        // SyncPage: RadioButton.segment (checked and unchecked), Button.power, ToggleButton.chip, ToggleButton.lightCard, Button.cardIcon, Button.link
         ui.ShowPage(AppPage.Sync);
 
         var partRadio = ui.Window.GetVisualDescendants().OfType<RadioButton>()
             .Single(r => r.Classes.Contains("segment") && AutomationProperties.GetName(r) == "Part");
-        AssertFocusVisibleOnSegmentRadio(partRadio, focusRingBrush);
+        var allRadio = ui.Window.GetVisualDescendants().OfType<RadioButton>()
+            .Single(r => r.Classes.Contains("segment") && AutomationProperties.GetName(r) == "All");
+        Assert.True(partRadio.IsChecked);
+        Assert.False(allRadio.IsChecked);
+        AssertFocusVisibleOnSegmentRadio(partRadio, focusRingBrush, outerFocusRingShadow);
         ui.Screenshot("a11y-focus-sync-part-card");
+        AssertFocusVisibleOnSegmentRadio(allRadio, focusRingBrush, focusRingShadow);
 
         var powerButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
         AssertFocusVisibleOnTemplatedControl(powerButton, focusRingBrush, expectBorderBrush: true);
@@ -58,7 +68,7 @@ public sealed class AccessibilityAndShortcutsTests
         var navItem = navList.GetVisualDescendants().OfType<ListBoxItem>().First();
         AssertFocusVisibleOnTemplatedControl(navItem, focusRingBrush, expectBorderBrush: true);
 
-        // DevicesPage: ListBox.lightRows ListBoxItem and ListBox.tabs ListBoxItem
+        // DevicesPage: ListBox.lightRows ListBoxItem, ListBox.tabs ListBoxItem, Button.swatch, and Button.danger
         ui.ShowPage(AppPage.Lights);
         var lightRows = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("lightRows"));
         var lightRowItem = lightRows.GetVisualDescendants().OfType<ListBoxItem>().First();
@@ -67,6 +77,16 @@ public sealed class AccessibilityAndShortcutsTests
         var tabsList = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("tabs"));
         var tabItem = tabsList.GetVisualDescendants().OfType<ListBoxItem>().First();
         AssertFocusVisibleOnTemplatedControl(tabItem, focusRingBrush, expectBorderBrush: false);
+
+        ui.Main.LightsPage.SelectedDetailTab = 0;
+        UiHarness.Pump();
+        var swatchButton = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("swatch"));
+        AssertFocusVisibleOnTemplatedControl(swatchButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+
+        ui.Main.LightsPage.SelectedDetailTab = 1;
+        UiHarness.Pump();
+        var dangerButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("danger") && b.IsEffectivelyVisible);
+        AssertFocusVisibleOnTemplatedControl(dangerButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
 
         // LayoutPage: ListBox.chips ListBoxItem, Button.step, and Button.regionPreset
         ui.ShowPage(AppPage.Layout);
@@ -82,6 +102,59 @@ public sealed class AccessibilityAndShortcutsTests
         UiHarness.Pump();
         var regionPreset = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("regionPreset"));
         AssertFocusVisibleOnTemplatedControl(regionPreset, focusRingBrush, expectBorderBrush: true);
+
+        // SettingsPage: plain Button
+        ui.ShowPage(AppPage.Settings);
+        var plainButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => string.Equals(b.Content as string, "Refresh", StringComparison.Ordinal));
+        AssertFocusVisibleOnTemplatedControl(plainButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+        ui.Screenshot("a11y-focus-settings-plain-button");
+
+        // LogPage: ListBox.log ListBoxItem
+        ui.Host.Log.Info("Test", "Focus ring verification entry");
+        ui.ShowPage(AppPage.Log);
+        var logList = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("log"));
+        Assert.Null(logList.FocusAdorner);
+        var logItem = logList.GetVisualDescendants().OfType<ListBoxItem>().First();
+        AssertFocusVisibleOnTemplatedControl(logItem, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+
+        // TrayFlyoutView: Button.traySwatch (unselected & selected) and Button.trayPill (unselected & selected)
+        var flyoutVm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
+        var flyoutWindow = new TrayFlyoutWindow { Content = flyoutView };
+        flyoutWindow.Show();
+        try
+        {
+            flyoutVm.IsSolidColorMode = true;
+            UiHarness.Pump();
+            var traySwatches = flyoutView.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("traySwatch"))
+                .ToList();
+            Assert.True(traySwatches.Count >= 2);
+            flyoutVm.QuickSwatches[0].SelectCommand.Execute(null);
+            UiHarness.Pump();
+            var selectedSwatch = traySwatches.First(b => b.Classes.Contains("selected"));
+            var unselectedSwatch = traySwatches.First(b => !b.Classes.Contains("selected"));
+            AssertFocusVisibleOnTemplatedControl(unselectedSwatch, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+            AssertFocusVisibleOnTemplatedControl(selectedSwatch, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
+
+            flyoutVm.IsSceneMode = true;
+            UiHarness.Pump();
+            var trayPills = flyoutView.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("trayPill"))
+                .ToList();
+            Assert.True(trayPills.Count >= 2);
+            flyoutVm.QuickScenes[0].SelectCommand.Execute(null);
+            UiHarness.Pump();
+            var selectedPill = trayPills.First(b => b.Classes.Contains("selected"));
+            var unselectedPill = trayPills.First(b => !b.Classes.Contains("selected"));
+            AssertFocusVisibleOnTemplatedControl(unselectedPill, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+            AssertFocusVisibleOnTemplatedControl(selectedPill, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
+        }
+        finally
+        {
+            flyoutWindow.Close();
+        }
 
         Assert.Empty(ui.BindingErrors);
     }
@@ -286,8 +359,9 @@ public sealed class AccessibilityAndShortcutsTests
         UiHarness.Pump();
     }
 
-    private static void AssertFocusVisibleOnSegmentRadio(RadioButton radio, SolidColorBrush focusRingBrush)
+    private static void AssertFocusVisibleOnSegmentRadio(RadioButton radio, SolidColorBrush focusRingBrush, BoxShadows expectedShadow)
     {
+        Assert.Null(radio.FocusAdorner);
         var boundsBefore = radio.Bounds;
 
         // Pointer focus must NOT trigger :focus-visible
@@ -305,11 +379,16 @@ public sealed class AccessibilityAndShortcutsTests
 
         var border = radio.GetTemplateDescendants().OfType<Border>().Single(b => b.Name == "SegmentBorder");
         Assert.Equal(focusRingBrush.Color, Assert.IsType<SolidColorBrush>(border.BorderBrush).Color);
-        Assert.NotEqual(default, border.BoxShadow);
+        Assert.Equal(expectedShadow, border.BoxShadow);
     }
 
-    private static void AssertFocusVisibleOnTemplatedControl(TemplatedControl control, SolidColorBrush focusRingBrush, bool expectBorderBrush)
+    private static void AssertFocusVisibleOnTemplatedControl(
+        TemplatedControl control,
+        SolidColorBrush focusRingBrush,
+        bool expectBorderBrush,
+        BoxShadows? expectedShadow = null)
     {
+        Assert.Null(control.FocusAdorner);
         var boundsBefore = control.Bounds;
 
         // Pointer focus must NOT trigger :focus-visible
@@ -327,7 +406,14 @@ public sealed class AccessibilityAndShortcutsTests
 
         var presenter = control.GetTemplateDescendants().OfType<ContentPresenter>()
             .Single(p => p.Name == "PART_ContentPresenter");
-        Assert.NotEqual(default, presenter.BoxShadow);
+        if (expectedShadow.HasValue)
+        {
+            Assert.Equal(expectedShadow.Value, presenter.BoxShadow);
+        }
+        else
+        {
+            Assert.NotEqual(default, presenter.BoxShadow);
+        }
         if (expectBorderBrush)
         {
             Assert.Equal(focusRingBrush.Color, Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color);

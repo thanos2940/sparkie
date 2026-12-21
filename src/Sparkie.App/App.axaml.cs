@@ -41,6 +41,7 @@ public partial class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             _host = AppHost.Create();
+            _host.Platform.Startup?.Reconcile();
 
             // Left by the installer when an update started this Sparkie: say how it went, and carry on as the old one was.
             // A success note is only for the version it installed (not another copy of Sparkie opened later).
@@ -156,21 +157,60 @@ public partial class App : Application
             return;
         }
 
-        _syncItem.Header = _main.SyncButtonText;
-        _tray.ToolTipText = TrayToolTip();
-        if (_updateItem is not null)
-        {
-            _updateItem.Header = _main.TrayUpdateText;
-            _updateItem.IsVisible = _main.IsUpdateReadyToInstall;
-        }
+        ApplyTrayUpdates(_main, _tray, _syncItem, _updateItem);
     }
+
+    internal static int ApplyTrayUpdates(
+        MainViewModel main,
+        TrayIcon tray,
+        NativeMenuItem syncItem,
+        NativeMenuItem? updateItem)
+    {
+        var writes = 0;
+
+        var syncHeader = main.SyncButtonText;
+        if (!string.Equals(syncItem.Header, syncHeader, StringComparison.Ordinal))
+        {
+            syncItem.Header = syncHeader;
+            writes++;
+        }
+
+        var toolTip = main.TrayToolTipText;
+        if (!string.Equals(tray.ToolTipText, toolTip, StringComparison.Ordinal))
+        {
+            tray.ToolTipText = toolTip;
+            writes++;
+        }
+
+        if (updateItem is not null)
+        {
+            var updateHeader = main.TrayUpdateText;
+            if (!string.Equals(updateItem.Header, updateHeader, StringComparison.Ordinal))
+            {
+                updateItem.Header = updateHeader;
+                writes++;
+            }
+
+            var updateVisible = main.IsUpdateReadyToInstall;
+            if (updateItem.IsVisible != updateVisible)
+            {
+                updateItem.IsVisible = updateVisible;
+                writes++;
+            }
+        }
+
+        return writes;
+    }
+
+    internal static bool IsTrayProperty(string? propertyName) =>
+        propertyName is nameof(MainViewModel.IsUpdateReadyToInstall)
+            or nameof(MainViewModel.TrayUpdateText)
+            or nameof(MainViewModel.SyncButtonText)
+            or nameof(MainViewModel.TrayToolTipText);
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsUpdateReadyToInstall)
-            or nameof(MainViewModel.TrayUpdateText)
-            or nameof(MainViewModel.SyncButtonText)
-            or nameof(MainViewModel.TrayToolTipText))
+        if (IsTrayProperty(e.PropertyName))
         {
             UpdateTray();
         }
@@ -203,18 +243,21 @@ public partial class App : Application
             var screen = (cursor is { } point ? _flyout.Screens.ScreenFromPoint(point) : null) ?? _flyout.Screens.Primary;
             if (screen is null)
             {
+                _flyout.SetAnchor(null);
                 _flyout.Show();
                 _flyout.Activate();
                 return;
             }
 
             var scaling = screen.Scaling;
+            var marginPx = (int)Math.Round(12 * scaling);
+            _flyout.SetAnchor(new TrayFlyoutAnchor(screen.Bounds, screen.WorkingArea, scaling, cursor, marginPx));
             _flyout.MaxHeight = Math.Max(200, (screen.WorkingArea.Height / scaling) - 24);
 
             // Place it before it becomes visible, with the best size known so far, so it never flashes elsewhere.
-            PlaceFlyout(screen, cursor, TrayFlyoutPlacement.EstimateSize(_flyout.FrameSize, _flyout.MaxHeight));
+            PlaceFlyout(TrayFlyoutPlacement.EstimateSize(_flyout.FrameSize, _flyout.MaxHeight));
             _flyout.Show();
-            PlaceFlyout(screen, cursor);
+            PlaceFlyout();
             _flyout.Activate();
 
             // SizeToContent settles after the first layout pass: place it again with the final size.
@@ -222,7 +265,7 @@ public partial class App : Application
             {
                 if (_flyout is { IsVisible: true } flyout)
                 {
-                    PlaceFlyout(screen, cursor);
+                    PlaceFlyout();
                     flyout.Activate();
                 }
             }, DispatcherPriority.Loaded);
@@ -235,17 +278,7 @@ public partial class App : Application
         }
     }
 
-    private void PlaceFlyout(Avalonia.Platform.Screen screen, PixelPoint? cursor, Size? size = null)
-    {
-        if (_flyout is null)
-        {
-            return;
-        }
-
-        var scaling = screen.Scaling;
-        var flyoutPx = TrayFlyoutPlacement.ToPixels(size ?? _flyout.FrameSize ?? _flyout.Bounds.Size, scaling);
-        _flyout.Position = TrayFlyoutPlacement.Compute(screen.Bounds, screen.WorkingArea, flyoutPx, cursor, (int)Math.Round(12 * scaling));
-    }
+    private void PlaceFlyout(Size? size = null) => _flyout?.Place(size);
 
     private void CloseFlyout()
     {
@@ -360,6 +393,8 @@ public partial class App : Application
             CloseFlyout();
             _tray?.Dispose();
             _tray = null;
+            Instance?.Dispose();
+            Instance = null;
         }
     }
 

@@ -160,6 +160,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     private bool _selectedOnPress;
     private int _pressClicks = 1;
     private (Rect Canvas, int Columns, int Rows, Geometry? Lines) _gridLines;
+    private Rect? _firstSegmentBadgeRect;
 
     static DeviceShapeView()
     {
@@ -318,6 +319,9 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         get => GetValue(ShowLabelsProperty);
         set => SetValue(ShowLabelsProperty, value);
     }
+
+    /// <summary>The rendered bounding rectangle of the segment 1 badge when last drawn, or null if not drawn.</summary>
+    internal Rect? FirstSegmentBadgeRect => _firstSegmentBadgeRect;
 
     public ICommand? NodeClickedCommand
     {
@@ -861,14 +865,17 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     public override void Render(DrawingContext context)
     {
         _numberTags.Clear();
+        _numberTagRects.Clear();
+        _firstSegmentBadgeRect = null;
         var bounds = new Rect(Bounds.Size);
         if (bounds.Width < 16 || bounds.Height < 16 || Layout is not { Nodes.Count: > 0 } layout)
         {
             return;
         }
 
+        var viewport = Viewport(layout);
         var canvas = ComputeCanvasRect(bounds.Size, layout.AspectRatio);
-        using var zoomClip = IsZoomed ? context.PushClip(Viewport(layout).Inflate(3)) : (DrawingContext.PushedState?)null;
+        using var zoomClip = IsZoomed ? context.PushClip(viewport.Inflate(3)) : (DrawingContext.PushedState?)null;
         DrawShapeBackdrop(context, layout, canvas);
 
         var selectedSet = SelectedSegments is { Count: > 0 } sel ? new HashSet<int>(sel) : null;
@@ -946,12 +953,12 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
 
         if (small is not null)
         {
-            DrawNumberTags(context, layout, small, selectedSet);
+            DrawNumberTags(context, layout, small, selectedSet, viewport);
         }
 
         if (ShowFirstSegmentMarker)
         {
-            DrawFirstSegmentMarker(context, layout, canvas, bounds);
+            DrawFirstSegmentMarker(context, layout, canvas, viewport);
         }
 
         if (IsPlacing && PlacementGhost is RectN ghost)
@@ -962,7 +969,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
 
         if (IsPlacing && PathDraft is { } draft)
         {
-            DrawPathDraft(context, layout, canvas, draft);
+            DrawPathDraft(context, layout, canvas, draft, viewport);
         }
 
         if (_isDragging && _isMovingNodes && selectedSet is not null)
@@ -1184,8 +1191,13 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     }
 
     /// <summary>White outline and a "1" badge at the outer corner of segment 1 (visual index 0).</summary>
-    private void DrawFirstSegmentMarker(DrawingContext context, DevicePhysicalLayout layout, Rect canvas, Rect bounds)
+    private void DrawFirstSegmentMarker(DrawingContext context, DevicePhysicalLayout layout, Rect canvas, Rect viewport)
     {
+        if (viewport.Width <= 0 || viewport.Height <= 0)
+        {
+            return;
+        }
+
         SegmentNode? first = null;
         foreach (var node in layout.Nodes)
         {
@@ -1202,19 +1214,29 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         }
 
         var rect = MapNodeRect(marked.Bounds, canvas);
+        if (!rect.Intersects(viewport))
+        {
+            return;
+        }
+
         DrawNode(context, marked, rect.Inflate(1.5), null, FirstSegmentPen);
 
         var diameter = Compact ? 10.0 : 14.0;
-        diameter = Math.Max(8.0, Math.Min(diameter, Math.Min(bounds.Width, bounds.Height) / 3));
+        diameter = Math.Max(8.0, Math.Min(diameter, Math.Min(viewport.Width, viewport.Height) / 3));
         var radius = diameter * 0.5;
 
-        // The corner of the segment that points away from the middle of the light, kept inside the control.
+        // The corner of the segment that points away from the middle of the light, kept inside the viewport.
         var middle = canvas.Center;
         var cx = rect.Center.X >= middle.X ? rect.Right : rect.Left;
         var cy = rect.Center.Y >= middle.Y ? rect.Bottom : rect.Top;
-        cx = Math.Clamp(cx, bounds.Left + radius, Math.Max(bounds.Left + radius, bounds.Right - radius));
-        cy = Math.Clamp(cy, bounds.Top + radius, Math.Max(bounds.Top + radius, bounds.Bottom - radius));
+        cx = viewport.Width >= diameter
+            ? Math.Clamp(cx, viewport.Left + radius, viewport.Right - radius)
+            : viewport.Center.X;
+        cy = viewport.Height >= diameter
+            ? Math.Clamp(cy, viewport.Top + radius, viewport.Bottom - radius)
+            : viewport.Center.Y;
         var badge = new Rect(cx - radius, cy - radius, diameter, diameter);
+        _firstSegmentBadgeRect = badge;
         context.DrawEllipse(Brushes.White, FirstSegmentBadgePen, badge);
 
         var ft = _text.Get("1", diameter * 0.68, FirstSegmentBadgeTextBrush);

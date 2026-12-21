@@ -81,22 +81,6 @@ public sealed class SegmentRun
         };
     }
 
-    /// <summary>Zone for the <paramref name="index"/>-th segment of this run (0 = first segment, at <see cref="Start"/>).</summary>
-    public RectN ZoneAt(int index)
-    {
-        var (area, axis) = Resolve();
-        var count = Math.Max(1, Count);
-        var slot = Reverse ? count - 1 - index : index;
-        if (axis == RunAxis.Horizontal)
-        {
-            var w = area.W / count;
-            return new RectN(area.X + (slot * w), area.Y, w, area.H);
-        }
-
-        var h = area.H / count;
-        return new RectN(area.X, area.Y + (slot * h), area.W, h);
-    }
-
     /// <summary>
     /// Zone for the <paramref name="index"/>-th segment of this run with optional screen-border
     /// <paramref name="edgeInset"/> and inter-segment <paramref name="overlap"/>.
@@ -107,20 +91,8 @@ public sealed class SegmentRun
         var inset = Math.Clamp(edgeInset, 0, 0.15);
         if (inset > 0)
         {
-            var x0 = area.X == 0 ? inset : area.X;
-            var y0 = area.Y == 0 ? inset : area.Y;
-            var x1 = area.Right == 1 ? 1 - inset : area.Right;
-            var y1 = area.Bottom == 1 ? 1 - inset : area.Bottom;
-            if (x1 <= x0)
-            {
-                x1 = Math.Min(1, x0 + 0.001);
-            }
-
-            if (y1 <= y0)
-            {
-                y1 = Math.Min(1, y0 + 0.001);
-            }
-
+            var (x0, x1) = InsetAxis(area.X, area.Right, inset);
+            var (y0, y1) = InsetAxis(area.Y, area.Bottom, inset);
             area = new RectN(x0, y0, x1 - x0, y1 - y0);
         }
 
@@ -141,5 +113,34 @@ public sealed class SegmentRun
         var vStart = Math.Max(area.Y, area.Y + (slot * vStep) - vPad);
         var vEnd = Math.Min(area.Bottom, area.Y + ((slot + 1) * vStep) + vPad);
         return new RectN(area.X, vStart, area.W, vEnd - vStart);
+    }
+
+    private static (double Start, double End) InsetAxis(double start, double end, double inset)
+    {
+        var touchesStart = start <= 0;
+        var touchesEnd = end >= 1;
+        var span = Math.Max(end - start, 0.001);
+
+        if (touchesStart && touchesEnd)
+        {
+            return (inset, 1 - inset);
+        }
+
+        if (touchesStart)
+        {
+            return (inset, Math.Min(1 - inset, inset + span));
+        }
+
+        if (touchesEnd)
+        {
+            return (Math.Max(inset, 1 - inset - span), 1 - inset);
+        }
+
+        if (end <= start)
+        {
+            return (start, Math.Min(1, start + 0.001));
+        }
+
+        return (start, end);
     }
 }

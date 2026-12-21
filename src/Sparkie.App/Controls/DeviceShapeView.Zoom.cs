@@ -15,6 +15,10 @@ public sealed partial class DeviceShapeView
     /// <summary>Most the drawing can be magnified.</summary>
     public const double MaxZoom = 8.0;
 
+    /// <summary>Whether the user can zoom and pan this drawing (opt-in: views with zoom controls set this).</summary>
+    public static readonly StyledProperty<bool> AllowZoomProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(AllowZoom));
+
     /// <summary>How much the drawing is magnified: 1 shows all of it, up to <see cref="MaxZoom"/>.</summary>
     public static readonly StyledProperty<double> ZoomProperty =
         AvaloniaProperty.Register<DeviceShapeView, double>(nameof(Zoom), 1.0, defaultBindingMode: BindingMode.TwoWay, coerce: (_, z) => ClampZoom(z));
@@ -31,6 +35,12 @@ public sealed partial class DeviceShapeView
     private Point _panStart;
     private CanvasPoint _panStartCentre = new(0.5, 0.5);
 
+    public bool AllowZoom
+    {
+        get => GetValue(AllowZoomProperty);
+        set => SetValue(AllowZoomProperty, value);
+    }
+
     public double Zoom
     {
         get => GetValue(ZoomProperty);
@@ -45,8 +55,19 @@ public sealed partial class DeviceShapeView
 
     private bool IsZoomed => Zoom > 1.0001;
 
-    /// <summary>Zoom is offered on full-size interactive drawings (not on the small previews).</summary>
-    private bool CanZoom => Interactive && !Compact;
+    /// <summary>Zoom is offered only on full-size interactive drawings that explicitly opt in.</summary>
+    private bool CanZoom => AllowZoom && Interactive && !Compact;
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if ((change.Property == AllowZoomProperty && !AllowZoom) ||
+            (change.Property == LayoutProperty && Layout is null))
+        {
+            _isPanning = false;
+            SetView(1.0, 0.5, 0.5);
+        }
+    }
 
     private static double ClampZoom(double zoom) => double.IsFinite(zoom) ? Math.Clamp(zoom, 1.0, MaxZoom) : 1.0;
 
@@ -87,6 +108,9 @@ public sealed partial class DeviceShapeView
 
     /// <summary>The part of the control the canvas shows through (all of the drawing when not zoomed in).</summary>
     private Rect Viewport(DevicePhysicalLayout layout) => FitCanvasRect(Bounds.Size, layout.AspectRatio);
+
+    /// <summary>The visible viewport rectangle for the current layout in control coordinates, or null.</summary>
+    internal Rect? GetViewportRect() => Layout is { } layout ? Viewport(layout) : null;
 
     /// <summary>Sets the zoom and the middle of the view, kept where the canvas still fills the window.</summary>
     private void SetView(double zoom, double centreX, double centreY)

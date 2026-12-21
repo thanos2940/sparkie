@@ -380,12 +380,12 @@ public sealed class LayoutVisualizationAndCalibrationTests
             Assert.Equal(0.20, m.Area.H, 2);
         }
 
-        // Tall region (H > W) with SpreadMode == Auto -> splits vertically
+        // Tall region (H > W) with SpreadMode == Auto -> splits vertically (start on empty screen space, not the active top-left resize handle)
         DragAcross(
             ui.Window,
             layoutPreview,
-            new Point(content.X + (content.Width * 0.10), content.Y + (content.Height * 0.10)),
-            new Point(content.X + (content.Width * 0.20), content.Y + (content.Height * 0.90)));
+            new Point(content.X + (content.Width * 0.20), content.Y + (content.Height * 0.90)),
+            new Point(content.X + (content.Width * 0.10), content.Y + (content.Height * 0.10)));
         for (var i = 0; i < 4; i++)
         {
             var m = barsVm.Model.SegmentRegions[i];
@@ -396,7 +396,7 @@ public sealed class LayoutVisualizationAndCalibrationTests
         }
 
         // Same Area (Shared) mode assigns exact RectN to every selected segment
-        layoutVm.IsSameAreaMode = true;
+        layoutVm.IsSameArea = true;
         Assert.Equal(RegionSpreadAxis.Shared, layoutVm.SpreadMode);
         layoutVm.ApplyRegionPresetCommand.Execute("Center");
         Assert.All(barsVm.Model.SegmentRegions, m => Assert.Equal(new RectN(0.25, 0.25, 0.5, 0.5), m.Area));
@@ -431,6 +431,97 @@ public sealed class LayoutVisualizationAndCalibrationTests
         Assert.Equal(2, barsVm.Model.SegmentRegions.Count);
         layoutVm.ClearCustomRegionsCommand.Execute(null);
         Assert.Empty(barsVm.Model.SegmentRegions);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ScreenPreview_gates_drawing_when_selection_is_empty_and_updates_guidance_and_cursor()
+    {
+        var config = MultiDeviceConfig();
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Layout);
+
+        var layoutVm = ui.Main.LayoutPage;
+        var barsVm = ui.Main.Devices[0];
+        layoutVm.SelectedDevice = barsVm;
+        layoutVm.CurrentStep = LayoutStep.ScreenAreas;
+        layoutVm.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<ScreenPreview>().Single(p => p.Name == "PreviewControl");
+        Assert.True(preview.AllowRegionSelection);
+        Assert.True(preview.SelectGroupsTogether);
+        Assert.False(new ScreenPreview().SelectGroupsTogether);
+        Assert.True(preview.TryGetScreenRect(out _, out var content));
+        Assert.Empty(layoutVm.SelectedSegments);
+
+        // StepCaption and Step 3 helper hint reflect empty selection and ApplyDrawnRegionCommand cannot execute.
+        Assert.Contains("first", layoutVm.StepCaption, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("first", layoutVm.ScreenDrawHint, StringComparison.OrdinalIgnoreCase);
+        Assert.False(layoutVm.ApplyDrawnRegionCommand.CanExecute(RectN.Full));
+        Assert.Contains(layoutVm.StepCaption, ui.VisibleTexts());
+        Assert.Contains(layoutVm.ScreenDrawHint, ui.VisibleTexts());
+        ui.Screenshot("step3-empty-selection-guidance");
+
+        // Hovering empty screen keeps default cursor; hovering a segment zone shows Hand cursor.
+        var zones = LayoutBuilder.ResolveVisualZones(barsVm.Model);
+        Point At(RectN zone) => new(content.X + ((zone.X + (zone.W / 2)) * content.Width), content.Y + ((zone.Y + (zone.H / 2)) * content.Height));
+        var emptyPt = preview.TranslatePoint(content.Center, ui.Window)!.Value;
+        ui.Window.MouseMove(emptyPt);
+        UiHarness.Pump();
+        Assert.Null(preview.Cursor);
+
+        var zonePt = preview.TranslatePoint(At(zones[2]!.Value), ui.Window)!.Value;
+        ui.Window.MouseMove(zonePt);
+        UiHarness.Pump();
+        Assert.Equal("Hand", preview.Cursor?.ToString());
+
+        // Spy on RegionCommittedCommand to verify empty-selection drag never executes it.
+        var originalCommand = preview.RegionCommittedCommand;
+        var commitCount = 0;
+        var spy = new CommunityToolkit.Mvvm.Input.RelayCommand<RectN>(r =>
+        {
+            commitCount++;
+            if (originalCommand?.CanExecute(r) == true)
+            {
+                originalCommand.Execute(r);
+            }
+        });
+        preview.RegionCommittedCommand = spy;
+
+        // Dragging across the screen while SelectedSegments is empty must not enter draw mode or commit a region.
+        var startPt = new Point(content.X + (content.Width * 0.20), content.Y + (content.Height * 0.25));
+        var endPt = new Point(content.X + (content.Width * 0.65), content.Y + (content.Height * 0.75));
+        DragAcross(ui.Window, preview, startPt, endPt);
+        Assert.Equal(0, commitCount);
+        Assert.Empty(barsVm.Model.SegmentRegions);
+
+        // Restore real command binding and click a segment to select it.
+        preview.RegionCommittedCommand = originalCommand;
+        ui.Window.MouseDown(zonePt, MouseButton.Left);
+        UiHarness.Pump();
+        ui.Window.MouseUp(zonePt, MouseButton.Left);
+        UiHarness.Pump();
+
+        Assert.Equal([2], layoutVm.SelectedSegments);
+        Assert.True(layoutVm.ApplyDrawnRegionCommand.CanExecute(RectN.Full));
+        Assert.Contains("amber", layoutVm.StepCaption, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Drag on the screen to draw a custom area for the selected segments.", layoutVm.ScreenDrawHint);
+
+        // Hovering over the screen with a selection shows a non-null (Cross) cursor and dragging commits immediately.
+        ui.Window.MouseMove(emptyPt);
+        UiHarness.Pump();
+        Assert.NotNull(preview.Cursor);
+
+        DragAcross(ui.Window, preview, startPt, endPt);
+        var committed = Assert.Single(barsVm.Model.SegmentRegions);
+        Assert.Equal(2, committed.SegmentIndex);
+        Assert.Equal(0.20, committed.Area.X, 2);
+        Assert.Equal(0.25, committed.Area.Y, 2);
+        Assert.Equal(0.45, committed.Area.W, 2);
+        Assert.Equal(0.50, committed.Area.H, 2);
+        ui.Screenshot("step3-selected-drawn-region");
 
         AssertNoBindingErrors(ui);
     }

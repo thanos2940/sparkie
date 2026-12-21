@@ -5,7 +5,7 @@
              x:DataType="vm:MainViewModel">
   <Button Classes="power" Classes.on="{Binding IsScreenSyncActive}" HorizontalAlignment="Stretch"
           Command="{Binding ToggleSyncCommand}" IsEnabled="{Binding !IsBusy}"
-          ToolTip.Tip="Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)">
+          ToolTip.Tip="{Binding PowerButtonToolTip}">
     <StackPanel Orientation="Horizontal" Spacing="10">
       <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
       <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />

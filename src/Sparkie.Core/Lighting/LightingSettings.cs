@@ -34,5 +34,11 @@ public sealed class LightingSettings
     /// <summary>Animation speed multiplier for scenes, 0.25..2.5.</summary>
     public double SceneSpeed { get; set; } = 1.0;
 
+    /// <summary>When true, animated scenes project across each light's 2D screen-region layout.</summary>
+    public bool SpatialScenes { get; set; } = true;
+
+    /// <summary>Wave flow direction in degrees (0..360, where 0 is left-to-right).</summary>
+    public double SceneDirectionDegrees { get; set; }
+
     public LightingSettings Clone() => (LightingSettings)MemberwiseClone();
 }

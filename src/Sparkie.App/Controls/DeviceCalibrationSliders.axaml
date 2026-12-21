@@ -3,36 +3,64 @@
              xmlns:vm="using:Sparkie.App.ViewModels"
              xmlns:c="using:Sparkie.App.Controls"
              x:Class="Sparkie.App.Controls.DeviceCalibrationSliders"
-             x:DataType="vm:DeviceViewModel">
-  <Grid ColumnDefinitions="150,*,130" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-    <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" />
-    <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding ColorTemperatureK}" AutomationProperties.Name="Warmth" />
-    <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding ColorTemperatureText}" />
+             x:Name="Root"
+             x:DataType="c:DeviceCalibrationSliders">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.sliderLabel">
+      <Setter Property="Width" Value="150" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.value">
+      <Setter Property="Width" Value="130" />
+      <Setter Property="TextAlignment" Value="Right" />
+    </Style>
+    <Style Selector="c|DeviceCalibrationSliders.compact TextBlock.sliderLabel">
+      <Setter Property="Width" Value="NaN" />
+    </Style>
+    <Style Selector="c|DeviceCalibrationSliders.compact TextBlock.value">
+      <Setter Property="Width" Value="130" />
+    </Style>
+    <Style Selector="c|DeviceCalibrationSliders.compact Slider">
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Margin" Value="0,-2" />
+    </Style>
+  </UserControl.Styles>
+  <Grid DataContext="{Binding #Root.Device}" x:DataType="vm:DeviceViewModel"
+        ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" SharedSizeGroup="CalLabel" MinWidth="128" />
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
+    </Grid.ColumnDefinitions>
+    <TextBlock Grid.Row="0" Classes="sliderLabel" Text="Warmth" IsVisible="{Binding #Root.ShowWarmth}" />
+    <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding ColorTemperatureK}" IsVisible="{Binding #Root.ShowWarmth}" AutomationProperties.Name="Warmth" />
+    <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding ColorTemperatureText}" IsVisible="{Binding #Root.ShowWarmth}" />
 
-    <TextBlock Grid.Row="1" Text="Brightness" VerticalAlignment="Center" />
-    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Brightness" />
-    <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+    <TextBlock Grid.Row="1" Classes="sliderLabel" Text="Brightness" IsVisible="{Binding #Root.ShowBrightness}" />
+    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BrightnessPercent}" IsVisible="{Binding #Root.ShowBrightness}" AutomationProperties.Name="Brightness" />
+    <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowBrightness}" />
 
-    <TextBlock Grid.Row="2" Text="Relative brightness" VerticalAlignment="Center" />
+    <TextBlock Grid.Row="2" Classes="sliderLabel" Text="Relative brightness" IsVisible="{Binding #Root.ShowRelativeBrightness}" />
     <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RelativeBrightnessPercent}"
+            IsVisible="{Binding #Root.ShowRelativeBrightness}"
             AutomationProperties.Name="Relative brightness"
             ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
-    <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+    <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRelativeBrightness}" />
 
-    <TextBlock Grid.Row="3" Text="Gamma" VerticalAlignment="Center" />
-    <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Gamma}" AutomationProperties.Name="Gamma" />
-    <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
+    <TextBlock Grid.Row="3" Classes="sliderLabel" Text="Gamma" IsVisible="{Binding #Root.ShowGamma}" />
+    <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Gamma}" IsVisible="{Binding #Root.ShowGamma}" AutomationProperties.Name="Gamma" />
+    <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding #Root.ShowGamma}" />
 
-    <TextBlock Grid.Row="4" Text="Red" VerticalAlignment="Center" />
-    <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RedGainPercent}" AutomationProperties.Name="Red" />
-    <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding RedGainPercent, Converter={x:Static c:Converters.Percent}}" />
+    <TextBlock Grid.Row="4" Classes="sliderLabel" Text="Red" IsVisible="{Binding #Root.ShowRgbGains}" />
+    <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RedGainPercent}" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Red" />
+    <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRgbGains}" />
 
-    <TextBlock Grid.Row="5" Text="Green" VerticalAlignment="Center" />
-    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding GreenGainPercent}" AutomationProperties.Name="Green" />
-    <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding GreenGainPercent, Converter={x:Static c:Converters.Percent}}" />
+    <TextBlock Grid.Row="5" Classes="sliderLabel" Text="Green" IsVisible="{Binding #Root.ShowRgbGains}" />
+    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding GreenGainPercent}" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Green" />
+    <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRgbGains}" />
 
-    <TextBlock Grid.Row="6" Text="Blue" VerticalAlignment="Center" />
-    <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BlueGainPercent}" AutomationProperties.Name="Blue" />
-    <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding BlueGainPercent, Converter={x:Static c:Converters.Percent}}" />
+    <TextBlock Grid.Row="6" Classes="sliderLabel" Text="Blue" IsVisible="{Binding #Root.ShowRgbGains}" />
+    <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BlueGainPercent}" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Blue" />
+    <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRgbGains}" />
   </Grid>
 </UserControl>

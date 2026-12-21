@@ -339,14 +339,21 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void MakeParts()
     {
-        if (EditableArrangement() is not { } custom || SelectedDevice is not { } device)
+        if (SelectedDevice is not { } device || _partSize < 1)
         {
             return;
         }
 
         var count = Math.Max(1, device.Model.EffectiveSegmentCount);
-        var picked = SelectedSegments.Where(i => i < count).ToList();
-        var names = custom.SplitIntoParts(picked.Count > 0 ? picked : Enumerable.Range(0, count), _partSize);
+        var targets = SelectedSegments.Count > 0
+            ? SelectedSegments.Where(i => (uint)i < (uint)count).Distinct().ToList()
+            : Enumerable.Range(0, count).ToList();
+        if (targets.Count == 0 || EditableArrangement() is not { } custom)
+        {
+            return;
+        }
+
+        var names = custom.SplitIntoParts(targets, _partSize);
         if (names.Count == 0)
         {
             return;

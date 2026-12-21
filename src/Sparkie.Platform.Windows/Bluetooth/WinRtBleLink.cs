@@ -51,7 +51,7 @@ internal sealed class WinRtBleLink : IBleLink
     /// </summary>
     private static readonly ConcurrentDictionary<ulong, byte> NeedsAdvertisementCheck = new();
 
-    private static readonly object ActiveLinksGate = new();
+    private static readonly Lock ActiveLinksGate = new();
     private static readonly HashSet<WinRtBleLink> ActiveLinks = [];
     private static long s_rebalanceGeneration;
     private static int s_connectingLinks;
@@ -59,7 +59,7 @@ internal sealed class WinRtBleLink : IBleLink
     private readonly ILog _log;
     private readonly bool _preferHighThroughput;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly object _paramGate = new();
+    private readonly Lock _paramGate = new();
     private BluetoothLEDevice? _device;
     private GattSession? _session;
     private GattDeviceService? _service;
@@ -76,7 +76,9 @@ internal sealed class WinRtBleLink : IBleLink
     private bool _reachedWithCachedServices;
     private volatile bool _connected;
     private int _disconnectRaised;
-    private bool _disposed;
+    private int _disposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public WinRtBleLink(string address, ILog log, bool preferHighThroughput = false)
     {
@@ -96,7 +98,7 @@ internal sealed class WinRtBleLink : IBleLink
         get
         {
             var session = _session;
-            if (session is null || _disposed)
+            if (session is null || IsDisposed)
             {
                 return 20;
             }
@@ -184,6 +186,15 @@ internal sealed class WinRtBleLink : IBleLink
             }
 
             throw;
+        }
+    }
+
+    public void InvalidateCachedServices()
+    {
+        if (_reachedWithCachedServices && _address != 0)
+        {
+            NeedsFreshServices[_address] = 0;
+            _log.Debug(Source, $"{Address}: connect timed out using cached GATT services; will refresh over the air on next retry.");
         }
     }
 
@@ -277,7 +288,23 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         var result = await _version.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
-        return result.Status == GattCommunicationStatus.Success && result.Value is not null ? result.Value.ToArray() : null;
+        if (result.Status != GattCommunicationStatus.Success)
+        {
+            if (result.Status == GattCommunicationStatus.ProtocolError)
+            {
+                // e.g. an invalid handle from stale cached services.
+                NeedsFreshServices[_address] = 0;
+            }
+
+            throw new IOException(DescribeFailure("Version read", result.Status, result.ProtocolError));
+        }
+
+        if (result.Value is null)
+        {
+            throw new IOException("Version read failed: the light returned no version payload.");
+        }
+
+        return result.Value.ToArray();
     }
 
     public async Task WriteAsync(byte[] data, CancellationToken ct)
@@ -320,54 +347,121 @@ internal sealed class WinRtBleLink : IBleLink
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (IsDisposed)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        // _writeLock is left undisposed: a write abandoned after its timeout may still finish and release it.
+        return DisposeCoreAsync(
+            tryBeginDispose: () => Interlocked.Exchange(ref _disposed, 1) == 0,
+            markDisconnected: () => _connected = false,
+            detachValueChanged: _notify is { } notify ? () => notify.ValueChanged -= OnValueChanged : null,
+            isDeviceConnected: _device is { } deviceForStatus ? () => deviceForStatus.ConnectionStatus == BluetoothConnectionStatus.Connected : null,
+            unsubscribeNotificationsAsync: _notify is { } notifyForCccd
+                ? ct => notifyForCccd.WriteClientCharacteristicConfigurationDescriptorAsync(
+                    GattClientCharacteristicConfigurationDescriptorValue.None).AsTask(ct)
+                : null,
+            detachConnectionStatusChanged: _device is { } deviceForStatusEvent ? () => deviceForStatusEvent.ConnectionStatusChanged -= OnConnectionStatusChanged : null,
+            detachConnectionParametersChanged: _device is { } deviceForParamsEvent
+                ? () =>
+                {
+                    if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+                    {
+                        deviceForParamsEvent.ConnectionParametersChanged -= OnConnectionParametersChanged;
+                    }
+                }
+                : null,
+            detachSessionStatusChanged: _session is { } sessionForEvent ? () => sessionForEvent.SessionStatusChanged -= OnSessionStatusChanged : null,
+            releaseSessionConnection: _session is { } sessionForMaintain ? () => sessionForMaintain.MaintainConnection = false : null,
+            disposeSession: _session is { } sessionForDispose ? sessionForDispose.Dispose : null,
+            unregisterActiveLinkAndRebalance: UnregisterActiveLinkAndRebalance,
+            disposeService: _service is { } service ? service.Dispose : null,
+            disposeDevice: _device is { } deviceForDispose ? deviceForDispose.Dispose : null);
+    }
+
+    internal static async ValueTask DisposeCoreAsync(
+        Func<bool> tryBeginDispose,
+        Action? markDisconnected,
+        Action? detachValueChanged,
+        Func<bool>? isDeviceConnected,
+        Func<CancellationToken, Task>? unsubscribeNotificationsAsync,
+        Action? detachConnectionStatusChanged,
+        Action? detachConnectionParametersChanged,
+        Action? detachSessionStatusChanged,
+        Action? releaseSessionConnection,
+        Action? disposeSession,
+        Action unregisterActiveLinkAndRebalance,
+        Action? disposeService,
+        Action? disposeDevice,
+        TimeSpan? unsubscribeTimeout = null)
+    {
+        if (!tryBeginDispose())
         {
             return;
         }
 
-        _disposed = true;
-        _connected = false;
-        if (_notify is not null)
+        markDisconnected?.Invoke();
+        try
         {
-            _notify.ValueChanged -= OnValueChanged;
-            if (_device?.ConnectionStatus == BluetoothConnectionStatus.Connected)
+            if (detachValueChanged is not null)
+            {
+                TryRun(detachValueChanged);
+            }
+
+            if (unsubscribeNotificationsAsync is not null && isDeviceConnected is not null && TryRun(isDeviceConnected, fallback: false))
             {
                 try
                 {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-                    await _notify.WriteClientCharacteristicConfigurationDescriptorAsync(
-                        GattClientCharacteristicConfigurationDescriptorValue.None).AsTask(timeout.Token).ConfigureAwait(false);
+                    using var timeout = new CancellationTokenSource(unsubscribeTimeout ?? TimeSpan.FromMilliseconds(500));
+                    await unsubscribeNotificationsAsync(timeout.Token).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is OperationCanceledException or IOException or COMException or ObjectDisposedException)
+                catch (Exception ex) when (ex is OperationCanceledException or IOException or COMException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException)
                 {
                 }
             }
-        }
 
-        if (_device is not null)
-        {
-            _device.ConnectionStatusChanged -= OnConnectionStatusChanged;
-            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            if (detachConnectionStatusChanged is not null)
             {
-                _device.ConnectionParametersChanged -= OnConnectionParametersChanged;
+                TryRun(detachConnectionStatusChanged);
+            }
+
+            if (detachConnectionParametersChanged is not null)
+            {
+                TryRunConnectionParameters(detachConnectionParametersChanged);
             }
         }
-
-        if (_session is not null)
+        finally
         {
-            _session.SessionStatusChanged -= OnSessionStatusChanged;
-            TryRun(() => _session.MaintainConnection = false);
-            TryRun(_session.Dispose);
+            if (detachSessionStatusChanged is not null)
+            {
+                TryRun(detachSessionStatusChanged);
+            }
+
+            if (releaseSessionConnection is not null)
+            {
+                TryRun(releaseSessionConnection);
+            }
+
+            if (disposeSession is not null)
+            {
+                TryRun(disposeSession);
+            }
+
+            unregisterActiveLinkAndRebalance();
+
+            if (disposeService is not null)
+            {
+                TryRun(disposeService);
+            }
+
+            if (disposeDevice is not null)
+            {
+                TryRun(disposeDevice);
+            }
         }
-
-        UnregisterActiveLinkAndRebalance();
-
-        TryRun(() => _service?.Dispose());
-        TryRun(() => _device?.Dispose());
-
-        // _writeLock is left undisposed: a write abandoned after its timeout may still finish and release it.
     }
 
     /// <summary>
@@ -377,7 +471,7 @@ internal sealed class WinRtBleLink : IBleLink
     /// </summary>
     private static class SharedAdvertisementWatcher
     {
-        private static readonly object Gate = new();
+        private static readonly Lock Gate = new();
         private static readonly List<Waiter> Waiters = [];
         private static BluetoothLEAdvertisementWatcher? s_watcher;
 
@@ -680,7 +774,7 @@ internal sealed class WinRtBleLink : IBleLink
 
         lock (_paramGate)
         {
-            if (_disposed || _device is null || generation < _appliedGeneration)
+            if (IsDisposed || _device is null || generation < _appliedGeneration)
             {
                 return;
             }
@@ -751,7 +845,7 @@ internal sealed class WinRtBleLink : IBleLink
 
     private void RefreshConnectionParameters(BluetoothLEDevice sender, bool logAlways)
     {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || _disposed)
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || IsDisposed)
         {
             return;
         }
@@ -827,7 +921,30 @@ internal sealed class WinRtBleLink : IBleLink
         {
             action();
         }
-        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException)
+        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static T TryRun<T>(Func<T> func, T fallback)
+    {
+        try
+        {
+            return func();
+        }
+        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return fallback;
+        }
+    }
+
+    private static void TryRunConnectionParameters(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException or TypeLoadException or MissingMethodException)
         {
         }
     }

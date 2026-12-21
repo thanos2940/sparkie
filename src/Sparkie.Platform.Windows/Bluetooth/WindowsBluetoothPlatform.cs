@@ -10,8 +10,6 @@ public sealed class WindowsBluetoothPlatform(ILog log) : IBluetoothPlatform, IBl
 {
     public IBleLinkFactory Links => this;
 
-    public IBleLink Create(string address) => new WinRtBleLink(address, log, preferHighThroughput: false);
-
     public IBleLink Create(string address, bool highThroughput) => new WinRtBleLink(address, log, preferHighThroughput: highThroughput);
 
     public IBleScanner CreateScanner() => new WinRtBleScanner();

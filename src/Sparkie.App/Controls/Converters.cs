@@ -27,6 +27,4 @@ public static class Converters
     public static readonly IValueConverter Decimal2 = new FuncValueConverter<double, string>(v => v.ToString("0.00", CultureInfo.InvariantCulture));
 
     public static readonly IValueConverter Whole = new FuncValueConverter<double, string>(v => v.ToString("0", CultureInfo.InvariantCulture));
-
-    public static readonly IValueConverter Milliseconds = new FuncValueConverter<double, string>(v => string.Create(CultureInfo.InvariantCulture, $"{v:0} ms"));
 }

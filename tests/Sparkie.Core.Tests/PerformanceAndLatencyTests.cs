@@ -232,6 +232,104 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task BleLightOutput_EchoFenceTimeout_BacksOffPpsAndTolerance_IgnoresLateEcho_AndRecoversOnFastEchoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new VirtualTimeProvider();
+        var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(2));
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:10:00:07",
+            SegmentCount = 2,
+            BleMode = BleStreamMode.Segments,
+            BlePacketsPerSecond = 20, // 50 ms nominal slot
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var ble = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            TimeProvider = time,
+            KeepAliveInterval = TimeSpan.FromMilliseconds(800),
+            EchoFenceDelay = TimeSpan.FromMilliseconds(100),
+            EchoFenceMaxWait = TimeSpan.FromMilliseconds(350),
+            EchoDrainThreshold = TimeSpan.FromMilliseconds(120),
+            EchoRecoveryThreshold = TimeSpan.FromMilliseconds(70),
+        };
+        ble.Start();
+        await WaitUntilAsync(() => ble.State == OutputState.Running, time, ct);
+
+        async Task<double> MeasurePairSpacingMsAsync(Rgb seg0, Rgb seg1)
+        {
+            var before = link.WriteSpans.Count;
+            ble.Submit([seg0, seg1]);
+            await StepUntilAsync(time, () => link.WriteSpans.Count >= before + 2, TimeSpan.FromMilliseconds(250), ct, stepMs: 2);
+            var spans = link.WriteSpans.ToArray();
+            return (spans[^1].StartTicks - spans[^2].StartTicks) / (double)TimeSpan.TicksPerMillisecond;
+        }
+
+        // Prime hasKeepAliveEcho with a fast echo (< 70 ms) so echo fence enforcement is active at factor 1.0.
+        var ka0 = link.KeepAliveCount;
+        await StepUntilAsync(time, () => link.KeepAliveCount > ka0, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 2);
+        link.RaiseKeepAliveEcho();
+
+        // Baseline spacing at factor 1.0 (20 pps -> 50 ms slot).
+        var baselineSpacingMs = await MeasurePairSpacingMsAsync(new Rgb(220, 20, 20), new Rgb(20, 20, 220));
+        Assert.InRange(baselineSpacingMs, 48.0, 54.0);
+
+        // 1st echo fence timeout: drop echo past EchoFenceMaxWait (350 ms) -> factor 1.0 -> 0.85 (17 pps -> ~58.8 ms slot).
+        var ka1 = link.KeepAliveCount;
+        await StepUntilAsync(time, () => link.KeepAliveCount > ka1, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(380), ct, stepMs: 5);
+
+        // A late echo arriving after the fence cleared pendingKeepAlives must be ignored (no extra backoff, no drain stall).
+        link.RaiseKeepAliveEcho();
+        var afterFirstTimeoutMs = await MeasurePairSpacingMsAsync(new Rgb(20, 220, 20), new Rgb(220, 220, 20));
+        Assert.InRange(afterFirstTimeoutMs, 57.0, 63.0);
+
+        // 2nd echo fence timeout: factor 0.85 -> 0.7225 (< 0.85 -> 14.45 pps -> ~69.2 ms slot).
+        var ka2 = link.KeepAliveCount;
+        await StepUntilAsync(time, () => link.KeepAliveCount > ka2, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(380), ct, stepMs: 5);
+
+        // Late echo after 2nd timeout must also be ignored without pushing factor further down (would be ~81.4 ms).
+        link.RaiseKeepAliveEcho();
+        var afterSecondTimeoutMs = await MeasurePairSpacingMsAsync(new Rgb(220, 20, 220), new Rgb(20, 220, 220));
+        Assert.InRange(afterSecondTimeoutMs, 67.0, 74.0);
+        Assert.True(afterSecondTimeoutMs > afterFirstTimeoutMs + 5.0, $"expected further slowdown after 2nd timeout, got {afterFirstTimeoutMs:0.1} ms -> {afterSecondTimeoutMs:0.1} ms");
+
+        // Settle both segments to [100, 100, 100] and verify SegmentScheduler ChangeThreshold widened from 3 to 4 (< 0.85).
+        var beforeSettle = link.ColorFrameCount;
+        ble.Submit([new Rgb(100, 100, 100), new Rgb(100, 100, 100)]);
+        await StepUntilAsync(time, () => link.ColorFrameCount > beforeSettle, TimeSpan.FromMilliseconds(200), ct, stepMs: 5);
+
+        var countBeforeSmallDelta = link.ColorFrameCount;
+        ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(100), ct, stepMs: 5);
+        Assert.Equal(countBeforeSmallDelta, link.ColorFrameCount);
+
+        // Recover via 6 fast echoes (< 70 ms): 0.7225 + 6 * 0.05 -> clamped to 1.0.
+        for (var k = 0; k < 6; k++)
+        {
+            var kaBefore = link.KeepAliveCount;
+            await StepUntilAsync(time, () => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+            await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 2);
+            link.RaiseKeepAliveEcho();
+        }
+
+        // Default ChangeThreshold=3 is restored, so the 4-LSB delta now emits a colour packet.
+        ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
+        await StepUntilAsync(time, () => link.ColorFrameCount > countBeforeSmallDelta, TimeSpan.FromMilliseconds(200), ct, stepMs: 5);
+        Assert.True(link.ColorFrameCount > countBeforeSmallDelta, "expected default ChangeThreshold=3 to restore after fast echo recovery");
+
+        // Packet spacing returns to nominal 50 ms slot (factor 1.0).
+        var recoveredSpacingMs = await MeasurePairSpacingMsAsync(new Rgb(240, 10, 10), new Rgb(10, 10, 240));
+        Assert.InRange(recoveredSpacingMs, 48.0, 54.0);
+    }
+
+    [Fact]
     public async Task BleLightOutput_DisconnectDuringWaitOrWrite_ThrowsAndReconnectsImmediately()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -378,6 +476,49 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         sw32.Stop();
         Assert.Equal(0, alloc32After - alloc32Before);
         output.WriteLine($"SegmentScheduler 32-seg x 10,000 Plan() calls: {sw32.Elapsed.TotalMilliseconds:0.2} ms, {alloc32After - alloc32Before} bytes allocated.");
+
+        // 32-segment Wi-Fi gradient (budget = 16)
+        var wifiScheduler = new SegmentScheduler(32);
+        var wifiUpdates = new SegmentUpdate[16];
+        wifiScheduler.Plan(targets32, 16, 0, wifiUpdates);
+        wifiScheduler.Reset();
+
+        var swWifi = Stopwatch.StartNew();
+        var allocWifiBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1_000; i++)
+        {
+            wifiScheduler.Reset();
+            wifiScheduler.Plan(targets32, 16, i * 0.025, wifiUpdates);
+        }
+
+        var allocWifiAfter = GC.GetAllocatedBytesForCurrentThread();
+        swWifi.Stop();
+        Assert.Equal(0, allocWifiAfter - allocWifiBefore);
+        output.WriteLine($"SegmentScheduler 32-seg Wi-Fi (budget=16) x 1,000 Plan() calls: {swWifi.Elapsed.TotalMilliseconds:0.2} ms, {allocWifiAfter - allocWifiBefore} bytes allocated.");
+
+        // Dark 32-segment BLE gradient (budget = 1, perceptual + linear mean)
+        var bleScheduler = new SegmentScheduler(32)
+        {
+            UsePerceptualDistance = true,
+            UseLinearMean = true,
+        };
+        var bleUpdates = new SegmentUpdate[1];
+        var darkTargets32 = Enumerable.Range(0, 32).Select(i => new Rgb((byte)(i + 1), (byte)(35 - i), (byte)(10 + (i / 2)))).ToArray();
+        bleScheduler.Plan(darkTargets32, 1, 0, bleUpdates);
+        bleScheduler.Reset();
+
+        var swBle = Stopwatch.StartNew();
+        var allocBleBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1_000; i++)
+        {
+            bleScheduler.Reset();
+            bleScheduler.Plan(darkTargets32, 1, i * 0.025, bleUpdates);
+        }
+
+        var allocBleAfter = GC.GetAllocatedBytesForCurrentThread();
+        swBle.Stop();
+        Assert.Equal(0, allocBleAfter - allocBleBefore);
+        output.WriteLine($"SegmentScheduler 32-seg dark BLE (budget=1, perc+lin) x 1,000 Plan() calls: {swBle.Elapsed.TotalMilliseconds:0.2} ms, {allocBleAfter - allocBleBefore} bytes allocated.");
     }
 
     [Fact]
@@ -1014,6 +1155,9 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     [Fact]
     public void SyncEngine_ResolveAmbientFps_UsesHighestEffectiveDeviceRate_WithColorWcCapAndFallback()
     {
+        static int Resolve(ReadOnlySpan<DeviceConfig> devices, int fallbackTargetFps) =>
+            SyncEngine.ResolveAmbientFps(devices, SyncEngine.EffectiveMaxFps, fallbackTargetFps);
+
         // Multi-segment LAN Razer light (e.g. H6022 Table Lamp 2) gets MaxFps = 60 from ModelCatalog.
         var h6022 = new DeviceConfig
         {
@@ -1023,33 +1167,147 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         };
         ModelCatalog.ApplyDefaults(h6022);
         Assert.Equal(60, h6022.MaxFps);
-        Assert.Equal(60, SyncEngine.ResolveAmbientFps([h6022], fallbackTargetFps: 30));
+        Assert.Equal(60, Resolve([h6022], fallbackTargetFps: 30));
 
         // LAN ColorWc is capped at 15 FPS even when MaxFps is higher, while lower MaxFps is respected.
         var colorWcHigh = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.ColorWc, MaxFps = 60 };
         var colorWcLow = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.ColorWc, MaxFps = 10 };
-        Assert.Equal(15, SyncEngine.ResolveAmbientFps([colorWcHigh], fallbackTargetFps: 30));
-        Assert.Equal(10, SyncEngine.ResolveAmbientFps([colorWcLow], fallbackTargetFps: 30));
+        Assert.Equal(15, Resolve([colorWcHigh], fallbackTargetFps: 30));
+        Assert.Equal(10, Resolve([colorWcLow], fallbackTargetFps: 30));
 
         // BLE devices are not capped by LanMode.ColorWc.
         var bleDevice = new DeviceConfig { Transport = TransportKind.Ble, LanMode = LanStreamMode.ColorWc, MaxFps = 30 };
-        Assert.Equal(30, SyncEngine.ResolveAmbientFps([bleDevice], fallbackTargetFps: 30));
+        Assert.Equal(30, Resolve([bleDevice], fallbackTargetFps: 30));
 
         // Mixed active devices pick the highest effective rate.
-        Assert.Equal(60, SyncEngine.ResolveAmbientFps([colorWcHigh, bleDevice, h6022], fallbackTargetFps: 30));
-        Assert.Equal(30, SyncEngine.ResolveAmbientFps([colorWcHigh, bleDevice], fallbackTargetFps: 30));
+        Assert.Equal(60, Resolve([colorWcHigh, bleDevice, h6022], fallbackTargetFps: 30));
+        Assert.Equal(30, Resolve([colorWcHigh, bleDevice], fallbackTargetFps: 30));
 
         // Extreme device MaxFps values are clamped to [5, 120].
         var verySlow = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, MaxFps = 1 };
         var veryFast = new DeviceConfig { Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, MaxFps = 240 };
-        Assert.Equal(5, SyncEngine.ResolveAmbientFps([verySlow], fallbackTargetFps: 30));
-        Assert.Equal(120, SyncEngine.ResolveAmbientFps([veryFast], fallbackTargetFps: 30));
+        Assert.Equal(5, Resolve([verySlow], fallbackTargetFps: 30));
+        Assert.Equal(120, Resolve([veryFast], fallbackTargetFps: 30));
 
         // No active slots falls back to Capture.TargetFps clamped between 5 and 120.
-        Assert.Equal(30, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 30));
-        Assert.Equal(60, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 60));
-        Assert.Equal(5, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 1));
-        Assert.Equal(120, SyncEngine.ResolveAmbientFps([], fallbackTargetFps: 240));
+        Assert.Equal(30, Resolve([], fallbackTargetFps: 30));
+        Assert.Equal(60, Resolve([], fallbackTargetFps: 60));
+        Assert.Equal(5, Resolve([], fallbackTargetFps: 1));
+        Assert.Equal(120, Resolve([], fallbackTargetFps: 240));
+    }
+
+    [Fact]
+    public void DxgiStagingRing_SlowGpuReadback_PipelinesWithoutBlocking_AndDrainsFinalFrameOnStaticDesktop()
+    {
+        var ring = new DxgiStagingRing();
+        var slotFrameId = new int[ring.Capacity];
+        var slotReadyTick = new int[ring.Capacity];
+        var delivered = new List<int>();
+        var stillDrawingCount = 0;
+        var acquireSkippedBackpressure = 0;
+        var acquireTimeoutDuringInFlight = new List<int>();
+
+        // Local helper mirroring DxgiScreenCapture.CaptureFrame's non-blocking ring loop.
+        int? Tick(int currentTick, int? incomingFrameId, int gpuLatencyTicks, int budgetMs = 16)
+        {
+            if (ring.HasFreeSlot)
+            {
+                var acquireTimeout = ring.GetAcquireTimeoutMs(budgetMs);
+                if (ring.HasInFlight)
+                {
+                    acquireTimeoutDuringInFlight.Add(acquireTimeout);
+                }
+
+                if (incomingFrameId is int frameId)
+                {
+                    Assert.True(ring.TryReserveWriteSlot(protectedContent: false, out var writeSlot));
+                    slotFrameId[writeSlot] = frameId;
+                    slotReadyTick[writeSlot] = currentTick + gpuLatencyTicks;
+                }
+            }
+            else if (incomingFrameId is not null)
+            {
+                acquireSkippedBackpressure++;
+            }
+
+            if (!ring.TryPeekInFlight(out var readSlot))
+            {
+                return null;
+            }
+
+            // Simulate MapFlags.DoNotWait: if GPU has not reached slotReadyTick, return null without blocking.
+            if (currentTick < slotReadyTick[readSlot.Index])
+            {
+                stillDrawingCount++;
+                return null;
+            }
+
+            Assert.True(currentTick >= slotReadyTick[readSlot.Index], "Readback must not block waiting for an unfinished GPU slot.");
+            var frame = slotFrameId[readSlot.Index];
+            ring.CompleteReadback();
+            delivered.Add(frame);
+            return frame;
+        }
+
+        // Phase 1: Steady-state 1-tick GPU latency across 8 frames -> 1-frame pipelining with zero blocking.
+        // Tick 0 queues frame 1 (ready at tick 1) -> returns null (WasStillDrawing).
+        // Ticks 1..7 queue frames 2..8 and immediately read back frames 1..7 without stalling.
+        var tick = 0;
+        for (var frameId = 1; frameId <= 8; frameId++, tick++)
+        {
+            var result = Tick(tick, incomingFrameId: frameId, gpuLatencyTicks: 1);
+            if (frameId == 1)
+            {
+                Assert.Null(result);
+            }
+            else
+            {
+                Assert.Equal(frameId - 1, result);
+            }
+        }
+
+        // Phase 2: Desktop goes static after frame 8.
+        // Next tick (tick 8) has no new frame, uses 0 ms acquire timeout, and drains final frame 8 immediately.
+        var drained = Tick(tick++, incomingFrameId: null, gpuLatencyTicks: 1);
+        Assert.Equal(8, drained);
+        Assert.False(ring.HasInFlight);
+        Assert.Equal(16, ring.GetAcquireTimeoutMs(16));
+
+        // Phase 3: Heavy GPU load (3-tick latency) fills both slots and triggers non-blocking backpressure.
+        Assert.Null(Tick(tick++, incomingFrameId: 9, gpuLatencyTicks: 3));  // slot 0: frame 9 ready at tick+3
+        Assert.Null(Tick(tick++, incomingFrameId: 10, gpuLatencyTicks: 3)); // slot 1: frame 10 ready at tick+3
+        Assert.False(ring.HasFreeSlot);
+
+        // Ring is full: incoming frame 11 is skipped (backpressure) and Map returns WasStillDrawing without blocking.
+        Assert.Null(Tick(tick++, incomingFrameId: 11, gpuLatencyTicks: 3));
+        Assert.Equal(1, acquireSkippedBackpressure);
+
+        // Next two ticks drain frames 9 and 10 on a static desktop without dropping the final frame.
+        Assert.Equal(9, Tick(tick++, incomingFrameId: null, gpuLatencyTicks: 3));
+        Assert.Equal(10, Tick(tick++, incomingFrameId: null, gpuLatencyTicks: 3));
+        Assert.False(ring.HasInFlight);
+
+        Assert.True(stillDrawingCount >= 4, $"Expected non-blocking WasStillDrawing retries, got {stillDrawingCount}");
+        Assert.All(acquireTimeoutDuringInFlight, t => Assert.Equal(0, t));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], delivered);
+
+        // Phase 4: Zero-allocation check for steady-state ring operations after JIT warmup.
+        var allocRing = new DxgiStagingRing();
+        allocRing.TryReserveWriteSlot(false, out _);
+        allocRing.TryPeekInFlight(out _);
+        allocRing.CompleteReadback();
+
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10_000; i++)
+        {
+            _ = allocRing.GetAcquireTimeoutMs(16);
+            allocRing.TryReserveWriteSlot((i & 1) == 0, out _);
+            allocRing.TryPeekInFlight(out _);
+            allocRing.CompleteReadback();
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+        output.WriteLine($"DxgiStagingRing pipelined {delivered.Count} frames with 0 blocking waits, {stillDrawingCount} WasStillDrawing retries, and 0 bytes allocated.");
     }
 
     private static async Task StepVirtualTimeAsync(VirtualTimeProvider time, TimeSpan duration, CancellationToken ct, int stepMs = 2)
@@ -1222,7 +1480,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             remove { }
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1273,7 +1531,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         public event Action? Disconnected;
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
@@ -1301,8 +1559,6 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     private sealed class DelegatePlatform(Func<string, bool, IBleLink> create) : IBluetoothPlatform, IBleLinkFactory
     {
         public IBleLinkFactory Links => this;
-
-        public IBleLink Create(string address) => create(address, false);
 
         public IBleLink Create(string address, bool highThroughput) => create(address, highThroughput);
 

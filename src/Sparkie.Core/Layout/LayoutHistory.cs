@@ -134,6 +134,10 @@ public sealed class LayoutHistory
         Calibration = device.Calibration ?? new SegmentCalibration(),
         SegmentRegions = device.SegmentRegions ?? [],
         CustomLayout = device.CustomLayout,
+        CanvasX = device.CanvasX,
+        CanvasY = device.CanvasY,
+        CanvasScale = device.CanvasScale,
+        CanvasRotationDeg = device.CanvasRotationDeg,
     }, ConfigStore.JsonOptions);
 
     private static void Restore(DeviceConfig device, string json)
@@ -144,6 +148,10 @@ public sealed class LayoutHistory
         device.Calibration = state.Calibration ?? new SegmentCalibration();
         device.SegmentRegions = state.SegmentRegions ?? [];
         device.CustomLayout = state.CustomLayout;
+        device.CanvasX = state.CanvasX;
+        device.CanvasY = state.CanvasY;
+        device.CanvasScale = state.CanvasScale;
+        device.CanvasRotationDeg = state.CanvasRotationDeg;
     }
 
     private sealed class State
@@ -157,5 +165,13 @@ public sealed class LayoutHistory
         public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
 
         public CustomSegmentLayout? CustomLayout { get; set; }
+
+        public double? CanvasX { get; set; }
+
+        public double? CanvasY { get; set; }
+
+        public double? CanvasScale { get; set; }
+
+        public double? CanvasRotationDeg { get; set; }
     }
 }
