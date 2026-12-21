@@ -151,7 +151,7 @@ public sealed class BleLightOutput : LightOutputBase
             var mode = Device.BleMode;
             var nextSlot = Now();
 
-            var echoGate = new object();
+            var echoGate = new Lock();
             var pendingKeepAlives = new Queue<TimeSpan>(4);
             var hasKeepAliveEcho = false;
             var awaitingKeepAliveEcho = false;
@@ -798,7 +798,7 @@ public sealed class BleLightOutput : LightOutputBase
             var completed = await Task.WhenAny(timer, signal).ConfigureAwait(false);
             if (completed == signal)
             {
-                delayCts.Cancel();
+                await delayCts.CancelAsync().ConfigureAwait(false);
                 break;
             }
 

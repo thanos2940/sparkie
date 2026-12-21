@@ -19,7 +19,7 @@ public sealed partial class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
     private const uint PowerThrottlingExecutionSpeed = 0x1;
     private const uint PowerThrottlingIgnoreTimerResolution = 0x4;
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private int _periods;
     private bool _resolutionRaised;
     private bool _throttlingChanged;

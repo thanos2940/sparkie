@@ -50,7 +50,7 @@ public interface ILightOutput : IAsyncDisposable
 /// <summary>Counts events and reports a per-second rate.</summary>
 public sealed class RateCounter
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private long _windowStart = Stopwatch.GetTimestamp();
     private int _count;
     private double _rate;
@@ -98,8 +98,8 @@ public abstract class LightOutputBase : ILightOutput
     private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
 
-    private readonly object _lifecycleGate = new();
-    private readonly object _frameGate = new();
+    private readonly Lock _lifecycleGate = new();
+    private readonly Lock _frameGate = new();
     private readonly SemaphoreSlim _frameSignal = new(0, 1);
     private readonly RateCounter _frames = new();
     private readonly RateCounter _packets = new();
@@ -209,7 +209,7 @@ public abstract class LightOutputBase : ILightOutput
             return;
         }
 
-        cts!.Cancel();
+        await cts!.CancelAsync().ConfigureAwait(false);
         try
         {
             await run.WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(false);

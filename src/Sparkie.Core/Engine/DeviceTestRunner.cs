@@ -8,7 +8,7 @@ namespace Sparkie.Core.Engine;
 public sealed class DeviceTestRunner : IAsyncDisposable
 {
     private readonly LightOutputFactory _factory;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Stopwatch _clock = new();
     private ILightOutput? _output;
     private string? _key;
@@ -51,11 +51,12 @@ public sealed class DeviceTestRunner : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         var output = _factory.Create(device.Clone());
         ILightOutput? replaced = null;
+        Timer? replacedTimer = null;
         lock (_gate)
         {
             if (_output is not null)
             {
-                _timer?.Dispose();
+                replacedTimer = _timer;
                 _timer = null;
                 replaced = _output;
             }
@@ -68,6 +69,11 @@ public sealed class DeviceTestRunner : IAsyncDisposable
             _clock.Restart();
             output.Start();
             _timer = new Timer(_ => Tick(), null, 0, 50);
+        }
+
+        if (replacedTimer is not null)
+        {
+            await replacedTimer.DisposeAsync().ConfigureAwait(false);
         }
 
         if (replaced is not null)
@@ -105,11 +111,12 @@ public sealed class DeviceTestRunner : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         var output = _factory.Create(device.Clone());
         ILightOutput? replaced = null;
+        Timer? replacedTimer = null;
         lock (_gate)
         {
             if (_output is not null)
             {
-                _timer?.Dispose();
+                replacedTimer = _timer;
                 _timer = null;
                 replaced = _output;
             }
@@ -125,6 +132,11 @@ public sealed class DeviceTestRunner : IAsyncDisposable
             _timer = new Timer(_ => Tick(), null, 0, 50);
         }
 
+        if (replacedTimer is not null)
+        {
+            await replacedTimer.DisposeAsync().ConfigureAwait(false);
+        }
+
         if (replaced is not null)
         {
             await replaced.DisposeAsync().ConfigureAwait(false);
@@ -133,15 +145,21 @@ public sealed class DeviceTestRunner : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        Timer? timer;
         ILightOutput? output;
         lock (_gate)
         {
-            _timer?.Dispose();
+            timer = _timer;
             _timer = null;
             output = _output;
             _output = null;
             _key = null;
             _isStaticFrame = false;
+        }
+
+        if (timer is not null)
+        {
+            await timer.DisposeAsync().ConfigureAwait(false);
         }
 
         if (output is not null)
