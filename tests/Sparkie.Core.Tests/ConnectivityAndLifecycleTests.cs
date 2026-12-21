@@ -387,6 +387,118 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public async Task BleLightOutput_ReadVersionIOException_RetriesWithoutPlaintextFallbackOrNoReplyMessage()
+    {
+        var link = new TransientVersionReadErrorBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:33",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColor,
+            BleEncryption = BleEncryptionMode.Auto,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        var transitions = new ConcurrentQueue<(OutputState State, string Status)>();
+        var sawRetrying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.StatusChanged += (_, _) =>
+        {
+            var entry = (output.State, output.Status);
+            transitions.Enqueue(entry);
+            if (entry.State == OutputState.Retrying)
+            {
+                sawRetrying.TrySetResult();
+            }
+        };
+
+        output.Start();
+        await sawRetrying.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+        var beforeRetry = transitions.ToArray();
+        Assert.DoesNotContain(beforeRetry, t => t.State == OutputState.Running);
+        Assert.DoesNotContain(beforeRetry, t => t.Status == BleLightOutput.NoReplyMessage);
+        Assert.Equal(0, link.WritesDuringFailedAttempt);
+
+        // On retry, ReadVersionAsync succeeds with v2 and encrypted streaming runs normally.
+        var color = new Rgb(120, 45, 200);
+        var expectedFrame = GoveeBle.ManualColor(color, GoveeBle.ModeManual);
+        Assert.True(
+            await LanTransportTests.PumpUntil(
+                output,
+                [color],
+                () => link.Inner.Frames.Any(f => f.SequenceEqual(expectedFrame)),
+                TimeSpan.FromSeconds(5)),
+            $"expected encrypted recovery after version read retry (status: {output.Status})");
+        Assert.Equal(OutputState.Running, output.State);
+        Assert.True(link.Inner.Connects >= 2);
+        Assert.DoesNotContain(transitions, t => t.Status == BleLightOutput.NoReplyMessage);
+    }
+
+    [Fact]
+    public async Task BleLightOutput_ReadVersionNull_ConnectsInPlaintextMode()
+    {
+        var link = new FakeBleLink { Encrypted = false };
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:34",
+            SegmentCount = 1,
+            BleMode = BleStreamMode.SingleColor,
+            BleEncryption = BleEncryptionMode.Auto,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+
+        var color = new Rgb(12, 34, 56);
+        var expectedFrame = GoveeBle.ManualColor(color, GoveeBle.ModeManual);
+        Assert.True(
+            await LanTransportTests.PumpUntil(
+                output,
+                [color],
+                () => link.Frames.Any(f => f.SequenceEqual(expectedFrame)),
+                TimeSpan.FromSeconds(5)),
+            $"expected plaintext colour frame when 2b12 is absent (status: {output.Status})");
+        Assert.Equal(OutputState.Running, output.State);
+        Assert.Equal(1, link.Connects);
+    }
+
+    [Fact]
+    public async Task BleLightOutput_NegotiateAsync_FailsFastOnDisconnectDuringVersionRead()
+    {
+        var link = new DisconnectDuringVersionReadBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:35",
+            SegmentCount = 1,
+            BleEncryption = BleEncryptionMode.Auto,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        var sawRunning = false;
+        var sw = Stopwatch.StartNew();
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.StatusChanged += (_, _) =>
+        {
+            if (output.State == OutputState.Running)
+            {
+                sawRunning = true;
+            }
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Retrying, 2000), output.Status);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"version read disconnect took {sw.Elapsed.TotalSeconds:0.0} s");
+        Assert.False(sawRunning);
+        Assert.Equal(0, link.Writes);
+        Assert.NotEqual(BleLightOutput.NoReplyMessage, output.Status);
+    }
+
+    [Fact]
     public async Task BleLightOutput_RazerExperimentalEncrypted_RespectsAttMtuWithEncryptionOverhead()
     {
         // 40-byte ATT write MTU minus 20-byte AES-GCM overhead (4 counter + 16 tag) = 20 plain bytes -> 4 colours (19 plain bytes, 39 sealed).
@@ -1063,6 +1175,108 @@ public class ConnectivityAndLifecycleTests
                 await Task.Delay(30);
                 Disconnected?.Invoke();
             });
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class TransientVersionReadErrorBleLink : IBleLink, IBleLinkFactory
+    {
+        private int _readAttempts;
+        private int _writesDuringFailedAttempt;
+
+        public FakeBleLink Inner { get; } = new() { Encrypted = true, AcceptTagLength = 16, Sku = "H1270" };
+
+        public int WritesDuringFailedAttempt => Volatile.Read(ref _writesDuringFailedAttempt);
+
+        public string Address => Inner.Address;
+
+        public int MaxWriteLength => Inner.MaxWriteLength;
+
+        public event Action<byte[]>? Notification
+        {
+            add => Inner.Notification += value;
+            remove => Inner.Notification -= value;
+        }
+
+        public event Action? Disconnected
+        {
+            add => Inner.Disconnected += value;
+            remove => Inner.Disconnected -= value;
+        }
+
+        public IBleLink Create(string address)
+        {
+            Inner.Create(address);
+            return this;
+        }
+
+        public Task ConnectAsync(CancellationToken ct) => Inner.ConnectAsync(ct);
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref _readAttempts) == 1)
+            {
+                throw new IOException("Version read failed: the light returned GATT error 0x01.");
+            }
+
+            return Inner.ReadVersionAsync(ct);
+        }
+
+        public Task WriteAsync(byte[] data, CancellationToken ct)
+        {
+            if (Volatile.Read(ref _readAttempts) <= 1)
+            {
+                Interlocked.Increment(ref _writesDuringFailedAttempt);
+            }
+
+            return Inner.WriteAsync(data, ct);
+        }
+
+        public ValueTask DisposeAsync() => Inner.DisposeAsync();
+    }
+
+    private sealed class DisconnectDuringVersionReadBleLink : IBleLink, IBleLinkFactory
+    {
+        private int _writes;
+
+        public string Address { get; private set; } = string.Empty;
+
+        public int MaxWriteLength => 244;
+
+        public int Writes => Volatile.Read(ref _writes);
+
+        public event Action<byte[]>? Notification
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? Disconnected;
+
+        public IBleLink Create(string address)
+        {
+            Address = address;
+            return this;
+        }
+
+        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        {
+            var never = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(30);
+                Disconnected?.Invoke();
+            });
+            return never.Task;
+        }
+
+        public Task WriteAsync(byte[] data, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _writes);
             return Task.CompletedTask;
         }
 
