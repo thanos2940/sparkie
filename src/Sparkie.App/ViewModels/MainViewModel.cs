@@ -1759,6 +1759,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                       string.Equals(model.Sku.Trim(), info.Sku.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
                 model.LanDeviceId = info.DeviceId;
+                LightsPage.OnDeviceModelChanged(device);
                 ConfigChanged();
             }
         }

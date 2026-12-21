@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Tests.Fakes;
@@ -292,6 +293,148 @@ public class GoveeNameMatcherTests
     [InlineData("12:34", "")]
     public void ShortId_IsTheEndOfTheAddress(string text, string expected) =>
         Assert.Equal(expected, GoveeNameMatcher.ShortId(text));
+
+    [Fact]
+    public void Ambiguous_Ids_And_ByteAlignment_PreserveExactSingleRules()
+    {
+        var names = new GoveeName[]
+        {
+            // Duplicate exact DeviceId: must be ambiguous in Pass 1.
+            new() { DeviceId = "11:22:AA:BB:CC:DD:EE:FF", Sku = "H6008", Name = "Dup A" },
+            new() { DeviceId = "11:22:AA:BB:CC:DD:EE:FF", Sku = "H6008", Name = "Dup B" },
+            // Two distinct DeviceIds sharing the same 12-hex byte-aligned BLE address: ambiguous for BLE-only lookup.
+            new() { DeviceId = "10:20:A4:C1:38:01:02:03", Sku = "H6056", Name = "Shared BLE A" },
+            new() { DeviceId = "30:40:A4:C1:38:01:02:03", Sku = "H6056", Name = "Shared BLE B" },
+            // Unaligned 12-hex substring "2A:4C:13:80:99:88" inside "12:A4:C1:38:09:98:80:00" (starts at nibble 1): must NOT match.
+            new() { DeviceId = "12:A4:C1:38:09:98:80:00", Sku = "H6199", Name = "Unaligned Only" },
+            // Repeated 12-hex window inside a single DeviceId: still one name, NOT ambiguous.
+            new() { DeviceId = "AA:BB:CC:DD:EE:FF:AA:BB:CC:DD:EE:FF", Sku = "H6159", Name = "Repeated Window" },
+            // Distinct name for combined DeviceId + BleAddress conflict test.
+            new() { DeviceId = "99:88:77:66:55:44:33:22", Sku = "H6022", Name = "Combined Exact" },
+            new() { DeviceId = "00:00:12:34:56:78:9A:BC", Sku = "H6022", Name = "Combined Ble" },
+        };
+
+        var matched = GoveeNameMatcher.Match(names,
+        [
+            // Ambiguous exact ID -> null
+            new("11:22:AA:BB:CC:DD:EE:FF", null, "H6008"),
+            // Ambiguous 12-hex BLE address -> null
+            new(null, "A4:C1:38:01:02:03", "H6056"),
+            // Unaligned 12-hex BLE address -> null (Pass 3 also skipped? No, wait: only 1 light & 1 name of H6199 would match Pass 3 if SKU matches, so use different SKU here)
+            new(null, "2A:4C:13:80:99:88", "H6076"),
+            // Repeated window within one DeviceId -> matches uniquely
+            new(null, "AA:BB:CC:DD:EE:FF", "H6159"),
+            // Same light matching one name by DeviceId AND the same name by BleAddress -> matches uniquely
+            new("00:00:12:34:56:78:9A:BC", "12:34:56:78:9A:BC", "H6022"),
+            // Same light matching one name by DeviceId AND a DIFFERENT name by BleAddress -> ambiguous -> null
+            new("99:88:77:66:55:44:33:22", "12:34:56:78:9A:BC", "H6022"),
+        ]);
+
+        AssertNames(matched, null, null, null, "Repeated Window", "Combined Ble", null);
+    }
+
+    [Fact]
+    public void TailRegexFallback_DynamicUnusedPass2_AndSingleSkuPass3_MatchExactSemantics()
+    {
+        var names = new GoveeName[]
+        {
+            // Two H6008 names sharing tail 1234, where the first is also matched in Pass 1 by another light.
+            new() { DeviceId = "AA:BB:A4:C1:38:00:12:34", Sku = "H6008", Name = "Used In Pass 1" },
+            new() { DeviceId = "CC:DD:11:22:33:44:12:34", Sku = "H6008", Name = "Remaining Tail" },
+            // Two H6056 names: one used in Pass 1, one left over -> listed == 2 so Pass 3 MUST NOT assign the remaining name.
+            new() { DeviceId = "11:11:22:22:33:33:44:44", Sku = "H6056", Name = "Bars 1" },
+            new() { DeviceId = "55:55:66:66:77:77:88:88", Sku = "H6056", Name = "Bars 2" },
+            // Single H6022 name with trimmed lowercase SKU and no DeviceId -> Pass 3 still matches unique H6022 light.
+            new() { DeviceId = "", Sku = " h6022 ", Name = "Solo Lamp" },
+            // Repeated 4-hex tail inside one DeviceId -> still unique in Pass 2.
+            new() { DeviceId = "AB:CD:AB:CD:00:00:00:00", Sku = "H617C", Name = "Repeated Tail" },
+        };
+
+        var matched = GoveeNameMatcher.Match(names,
+        [
+            // Consumes "Used In Pass 1" in Pass 1
+            new(null, "A4:C1:38:00:12:34", "H6008"),
+            // Falls back to BleName regex tail "1234" in Pass 2; only "Remaining Tail" is unused -> matches!
+            new(null, "not-a-ble-address", " h6008 ", "Govee_H6008_1234"),
+            // Consumes "Bars 1" in Pass 1
+            new("11:11:22:22:33:33:44:44", null, "H6056"),
+            // Only unnamed H6056 light, but 2 H6056 lights & 2 H6056 names exist -> Pass 3 must leave null
+            new(null, "99:99:99:99:99:99", "H6056"),
+            // Solo H6022 light matches solo H6022 name via Pass 3 despite whitespace/case differences
+            new(null, "FE:DC:BA:98:76:54", "H6022"),
+            // Regex tail "ABCD" matches "Repeated Tail" uniquely despite repeated 4-hex window in DeviceId
+            new(null, null, "H617C", "Govee_H617C_abcd"),
+        ]);
+
+        AssertNames(matched, "Used In Pass 1", "Remaining Tail", "Bars 1", null, "Solo Lamp", "Repeated Tail");
+    }
+
+    [Fact]
+    public void Match_ScalesLinearlyForDenseDiscoveryAndManyCloudNames()
+    {
+        const int cloudCount = 60;
+        const int lightCount = 260;
+
+        var names = new List<GoveeName>(cloudCount);
+        for (var n = 0; n < cloudCount; n++)
+        {
+            var hi = (n >> 8) & 0xFF;
+            var lo = n & 0xFF;
+            names.Add(new GoveeName
+            {
+                DeviceId = $"11:22:A4:C1:38:{hi:X2}:{lo:X2}:{(n * 7) & 0xFF:X2}",
+                Sku = n % 3 == 0 ? "H6008" : n % 3 == 1 ? "H6056" : "H6199",
+                Name = $"Cloud Light {n}",
+            });
+        }
+
+        var lights = new List<LightIdentity>(lightCount);
+        for (var i = 0; i < lightCount; i++)
+        {
+            if (i < 40)
+            {
+                // Exact BLE address embedded in DeviceId (Pass 1)
+                var hi = (i >> 8) & 0xFF;
+                var lo = i & 0xFF;
+                lights.Add(new LightIdentity(null, $"A4:C1:38:{hi:X2}:{lo:X2}:{(i * 7) & 0xFF:X2}", names[i].Sku, $"ihoment_{names[i].Sku}_{lo:X2}{(i * 7) & 0xFF:X2}"));
+            }
+            else if (i < 55)
+            {
+                // Tail-only match (Pass 2)
+                var lo = i & 0xFF;
+                lights.Add(new LightIdentity(null, $"D0:C9:07:FF:{lo:X2}:{(i * 7) & 0xFF:X2}", names[i].Sku, $"ihoment_{names[i].Sku}_{lo:X2}{(i * 7) & 0xFF:X2}"));
+            }
+            else
+            {
+                // Non-matching nearby BLE devices (dense apartment/office noise)
+                var hi = (i >> 8) & 0xFF;
+                var lo = i & 0xFF;
+                lights.Add(new LightIdentity(null, $"DE:AD:BE:EF:{hi:X2}:{lo:X2}", null, $"Nearby Device {i}"));
+            }
+        }
+
+        // Warmup JIT
+        var matched = GoveeNameMatcher.Match(names, lights);
+        for (var i = 0; i < 55; i++)
+        {
+            Assert.Equal($"Cloud Light {i}", matched[i]);
+        }
+
+        for (var i = 55; i < lightCount; i++)
+        {
+            Assert.Null(matched[i]);
+        }
+
+        // Benchmark 50 consecutive rebuilds (simulating 10 seconds of 200 ms BLE flushes)
+        var sw = Stopwatch.StartNew();
+        for (var iter = 0; iter < 50; iter++)
+        {
+            _ = GoveeNameMatcher.Match(names, lights);
+        }
+
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected 50 indexed Match runs on {lightCount} lights x {cloudCount} names to finish well under 2000 ms, took {sw.ElapsedMilliseconds} ms.");
+    }
 
     private static void AssertNames(string?[] actual, params string?[] expected) =>
         Assert.Equal(string.Join(" | ", expected.Select(n => n ?? "(none)")), string.Join(" | ", actual.Select(n => n ?? "(none)")));

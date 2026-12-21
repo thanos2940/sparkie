@@ -26,6 +26,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>How long Identify blinks a light before it stops by itself.</summary>
     internal static readonly TimeSpan IdentifyDuration = TimeSpan.FromSeconds(3);
 
+    /// <summary>Maximum number of non-Govee BLE devices retained in discovery memory.</summary>
+    internal const int MaxNonGoveeBleEntries = 200;
+
+    private const int BulkResetThreshold = 16;
+
     /// <summary>Detail tab indexes for <see cref="SelectedDetailTab"/>.</summary>
     public const int OverviewTab = 0;
     public const int ConnectionTab = 1;
@@ -33,6 +38,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     private readonly MainViewModel _main;
     private readonly Dictionary<string, DiscoveredDeviceViewModel> _found = [];
+    private readonly LinkedList<string> _nonGoveeBleOrder = new();
+    private readonly Dictionary<string, LinkedListNode<string>> _nonGoveeBleNodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DeviceViewModel>> _configuredBleByAddress = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _configuredLanIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LanIpBucket> _configuredLanFallbackByIp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LanIpBucket> _configuredLanAllByIp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DiscoveryCollection _discovered = new();
     private readonly ConcurrentQueue<BleAdvertisement> _pendingBle = new();
     private readonly DispatcherTimer _bleFlushTimer;
     private readonly DispatcherTimer _identifyTimer;
@@ -78,6 +90,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         });
         _devicesChanged = (_, _) =>
         {
+            RebuildConfiguredDeviceIndex();
             RefreshAdded();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
@@ -88,6 +101,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         main.Devices.CollectionChanged += _devicesChanged;
         main.VisualColorsChanged += OnVisualColorsChanged;
         main.PropertyChanged += OnMainPropertyChanged;
+        RebuildConfiguredDeviceIndex();
         RefreshSelectedGeometry();
     }
 
@@ -108,7 +122,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<DeviceViewModel> Devices => _main.Devices;
 
-    public ObservableCollection<DiscoveredDeviceViewModel> Discovered { get; } = [];
+    public ObservableCollection<DiscoveredDeviceViewModel> Discovered => _discovered;
+
+    internal int FoundCount => _found.Count;
 
     public bool HasDevices => Devices.Count > 0;
 
@@ -342,7 +358,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _showAllBluetooth, value))
             {
-                RebuildDiscovered();
+                RebuildDiscovered(preferReset: true);
             }
         }
     }
@@ -455,6 +471,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         IsDiscovering = true;
+        ClearNonGoveeBleEntries();
         DiscoveryStatus = "Searching your network and Bluetooth for Govee lights...";
         using var cts = new CancellationTokenSource(DiscoveryDuration);
         _discovery = cts;
@@ -557,7 +574,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var names = await _main.Host.Cloud.GetNamesAsync(ApiKey);
             ApiKey = string.Empty;
             var result = _main.ApplyGoveeNames(names);
-            RebuildDiscovered();
+            RebuildDiscovered(preferReset: true);
             IsNamesError = false;
             NamesStatus = Describe(names.Count, result);
             ShowNameImport = false;
@@ -580,6 +597,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         _discovery?.Cancel();
         ShowDiscovery = false;
+        ClearNonGoveeBleEntries();
     }
 
     [RelayCommand]
@@ -769,6 +787,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     internal void OnDeviceModelChanged(DeviceViewModel device)
     {
         device.InvalidateGeometry();
+        RebuildConfiguredDeviceIndex();
         RefreshAdded();
         OnPropertyChanged(nameof(LightsCountSummary));
         if (device == SelectedDevice)
@@ -843,9 +862,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         var address = BleAddress.Normalize(advertisement.Address);
         var key = $"{TransportKind.Ble}:{address}";
-        var isNew = !_found.ContainsKey(key);
-        var found = GetOrAdd(TransportKind.Ble, address, address);
-        var nameChanged = !string.Equals(found.Name, advertisement.Name, StringComparison.Ordinal);
+        var isNew = !_found.TryGetValue(key, out var found);
+        if (isNew)
+        {
+            found = new DiscoveredDeviceViewModel(TransportKind.Ble, address, AddDiscovered);
+            _found[key] = found;
+        }
+
+        var nameChanged = !string.Equals(found!.Name, advertisement.Name, StringComparison.Ordinal);
         var skuChanged = advertisement.Sku is not null && !string.Equals(found.Sku, advertisement.Sku, StringComparison.OrdinalIgnoreCase);
         var goveeChanged = found.LooksLikeGovee != advertisement.LooksLikeGovee;
         found.Name = advertisement.Name;
@@ -853,16 +877,78 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         found.Rssi = advertisement.Rssi;
         found.LooksLikeGovee = advertisement.LooksLikeGovee;
 
+        var evicted = UpdateNonGoveeBleRetention(key, found.LooksLikeGovee);
+
         // A light that is already set up shows its last measured signal on its detail card.
-        foreach (var device in Devices)
+        if (address.Length > 0 && _configuredBleByAddress.TryGetValue(address, out var configuredBle))
         {
-            if (device.IsBle && string.Equals(BleAddress.Normalize(device.Address), address, StringComparison.OrdinalIgnoreCase))
+            foreach (var device in configuredBle)
             {
                 device.SignalDbm = advertisement.Rssi;
             }
         }
 
-        return (ShowAllBluetooth || found.LooksLikeGovee) && (isNew || nameChanged || skuChanged || goveeChanged);
+        return (ShowAllBluetooth && evicted) ||
+            ((ShowAllBluetooth || found.LooksLikeGovee) && (isNew || nameChanged || skuChanged || goveeChanged));
+    }
+
+    private bool UpdateNonGoveeBleRetention(string key, bool looksLikeGovee)
+    {
+        if (looksLikeGovee)
+        {
+            if (_nonGoveeBleNodes.Remove(key, out var existing))
+            {
+                _nonGoveeBleOrder.Remove(existing);
+            }
+
+            return false;
+        }
+
+        if (_nonGoveeBleNodes.TryGetValue(key, out var node))
+        {
+            if (!ReferenceEquals(_nonGoveeBleOrder.First, node))
+            {
+                _nonGoveeBleOrder.Remove(node);
+                _nonGoveeBleOrder.AddFirst(node);
+            }
+        }
+        else
+        {
+            node = _nonGoveeBleOrder.AddFirst(key);
+            _nonGoveeBleNodes[key] = node;
+        }
+
+        var evicted = false;
+        while (_nonGoveeBleOrder.Count > MaxNonGoveeBleEntries)
+        {
+            var oldest = _nonGoveeBleOrder.Last!;
+            _nonGoveeBleOrder.RemoveLast();
+            _nonGoveeBleNodes.Remove(oldest.Value);
+            _found.Remove(oldest.Value);
+            evicted = true;
+        }
+
+        return evicted;
+    }
+
+    private void ClearNonGoveeBleEntries()
+    {
+        if (_nonGoveeBleOrder.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var key in _nonGoveeBleOrder)
+        {
+            _found.Remove(key);
+        }
+
+        _nonGoveeBleOrder.Clear();
+        _nonGoveeBleNodes.Clear();
+        if (ShowAllBluetooth)
+        {
+            RebuildDiscovered(preferReset: true);
+        }
     }
 
     private void OnBleFoundBackground(BleAdvertisement advertisement)
@@ -940,62 +1026,152 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return found;
     }
 
-    private void RebuildDiscovered()
+    private void RebuildDiscovered(bool preferReset = false)
     {
-        ApplyNames();
-        var visible = _found.Values
-            .Where(f => f.Transport == TransportKind.Lan || ShowAllBluetooth || f.LooksLikeGovee)
+        var visible = new List<DiscoveredDeviceViewModel>(_found.Count);
+        foreach (var entry in _found.Values)
+        {
+            if (entry.Transport == TransportKind.Lan || ShowAllBluetooth || entry.LooksLikeGovee)
+            {
+                visible.Add(entry);
+            }
+        }
+
+        ApplyNames(visible);
+        var ordered = visible
             .OrderBy(f => f.Transport == TransportKind.Lan ? 0 : 1)
             .ThenByDescending(f => f.SortRssi is short r ? (int)r : int.MinValue)
             .ThenBy(f => f.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        SyncDiscovered(ordered, preferReset);
+        RefreshAdded();
+    }
+
+    private void SyncDiscovered(List<DiscoveredDeviceViewModel> visible, bool preferReset)
+    {
+        if (Discovered.Count == visible.Count)
+        {
+            var identical = true;
+            for (var i = 0; i < visible.Count; i++)
+            {
+                if (!ReferenceEquals(Discovered[i], visible[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+
+            if (identical)
+            {
+                return;
+            }
+        }
+
+        if (preferReset || visible.Count == 0 || (Discovered.Count == 0 && visible.Count > 1))
+        {
+            _discovered.ReplaceAll(visible);
+            return;
+        }
+
+        var visibleSet = new HashSet<DiscoveredDeviceViewModel>(visible);
+        var removedCount = 0;
+        for (var i = 0; i < Discovered.Count; i++)
+        {
+            if (!visibleSet.Contains(Discovered[i]))
+            {
+                removedCount++;
+            }
+        }
+
+        var addedCount = visible.Count - (Discovered.Count - removedCount);
+        if (removedCount + addedCount > BulkResetThreshold)
+        {
+            _discovered.ReplaceAll(visible);
+            return;
+        }
+
         // Update in place so the list doesn't flicker while advertisements stream in.
         for (var i = Discovered.Count - 1; i >= 0; i--)
         {
-            if (!visible.Contains(Discovered[i]))
+            if (!visibleSet.Contains(Discovered[i]))
             {
                 Discovered.RemoveAt(i);
             }
         }
 
+        var positions = new Dictionary<DiscoveredDeviceViewModel, int>(Discovered.Count);
+        for (var i = 0; i < Discovered.Count; i++)
+        {
+            positions[Discovered[i]] = i;
+        }
+
         for (var i = 0; i < visible.Count; i++)
         {
-            var current = Discovered.IndexOf(visible[i]);
-            if (current < 0)
+            var target = visible[i];
+            if (i < Discovered.Count && ReferenceEquals(Discovered[i], target))
             {
-                Discovered.Insert(i, visible[i]);
+                continue;
+            }
+
+            if (!positions.TryGetValue(target, out var current))
+            {
+                Discovered.Insert(i, target);
+                for (var j = i; j < Discovered.Count; j++)
+                {
+                    positions[Discovered[j]] = j;
+                }
             }
             else if (current != i)
             {
                 Discovered.Move(current, i);
+                var lo = Math.Min(current, i);
+                var hi = Math.Max(current, i);
+                for (var j = lo; j <= hi; j++)
+                {
+                    positions[Discovered[j]] = j;
+                }
             }
         }
-
-        RefreshAdded();
     }
 
     /// <summary>
     /// Names each found light from the Govee Home app when it can, and adds a short id to lights that would otherwise
     /// look the same ("Smart LED Bulb (E14F)").
     /// </summary>
-    private void ApplyNames()
+    private void ApplyNames(List<DiscoveredDeviceViewModel> visible)
     {
-        var found = _found.Values.ToList();
-        var names = _main.Host.Config.GoveeNames;
-        var matched = names.Count == 0 ? null : GoveeNameMatcher.Match(names, found.Select(Identity).ToList());
-        for (var i = 0; i < found.Count; i++)
+        if (visible.Count == 0)
         {
-            found[i].GoveeName = matched?[i];
+            return;
         }
 
-        foreach (var same in found.GroupBy(f => f.BaseTitle, StringComparer.OrdinalIgnoreCase))
+        var names = _main.Host.Config.GoveeNames;
+        string?[]? matched = null;
+        if (names.Count > 0)
         {
-            var several = same.Skip(1).Any();
-            foreach (var light in same)
+            var identities = new LightIdentity[visible.Count];
+            for (var i = 0; i < visible.Count; i++)
             {
-                light.ShowShortId = several;
+                identities[i] = Identity(visible[i]);
             }
+
+            matched = GoveeNameMatcher.Match(names, identities);
+        }
+
+        var titleCounts = new Dictionary<string, int>(visible.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < visible.Count; i++)
+        {
+            var light = visible[i];
+            light.GoveeName = matched?[i];
+            var baseTitle = light.BaseTitle;
+            titleCounts[baseTitle] = titleCounts.TryGetValue(baseTitle, out var count) ? count + 1 : 1;
+        }
+
+        for (var i = 0; i < visible.Count; i++)
+        {
+            var light = visible[i];
+            light.ShowShortId = titleCounts[light.BaseTitle] > 1;
         }
     }
 
@@ -1035,50 +1211,139 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     private static string Count(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
+    private void RebuildConfiguredDeviceIndex()
+    {
+        _configuredBleByAddress.Clear();
+        _configuredLanIds.Clear();
+        _configuredLanFallbackByIp.Clear();
+        _configuredLanAllByIp.Clear();
+
+        foreach (var device in Devices)
+        {
+            var model = device.Model;
+            if (model.Transport == TransportKind.Ble)
+            {
+                var normalized = BleAddress.Normalize(model.Address);
+                if (normalized.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!_configuredBleByAddress.TryGetValue(normalized, out var list))
+                {
+                    list = [];
+                    _configuredBleByAddress[normalized] = list;
+                }
+
+                list.Add(device);
+            }
+            else if (model.Transport == TransportKind.Lan)
+            {
+                var configuredId = model.LanDeviceId.Trim();
+                if (configuredId.Length > 0)
+                {
+                    _configuredLanIds.Add(configuredId);
+                }
+
+                var configuredIp = model.Address.Trim();
+                if (configuredIp.Length > 0)
+                {
+                    var configuredSku = model.Sku.Trim();
+                    AddToLanIpBucket(_configuredLanAllByIp, configuredIp, configuredSku);
+                    if (configuredId.Length == 0)
+                    {
+                        AddToLanIpBucket(_configuredLanFallbackByIp, configuredIp, configuredSku);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void AddToLanIpBucket(Dictionary<string, LanIpBucket> map, string ip, string sku)
+    {
+        if (!map.TryGetValue(ip, out var bucket))
+        {
+            bucket = new LanIpBucket();
+            map[ip] = bucket;
+        }
+
+        bucket.AddSku(sku);
+    }
+
     private void RefreshAdded()
     {
         foreach (var found in _found.Values)
         {
-            found.IsAdded = Devices.Any(d => IsSameDevice(d.Model, found));
+            found.IsAdded = IsConfiguredDevice(found);
         }
     }
 
-    private static bool IsSameDevice(DeviceConfig configured, DiscoveredDeviceViewModel found)
+    private bool IsConfiguredDevice(DiscoveredDeviceViewModel found)
     {
-        if (configured.Transport != found.Transport)
-        {
-            return false;
-        }
-
         if (found.Transport == TransportKind.Lan)
         {
-            var configuredId = configured.LanDeviceId.Trim();
             var foundId = found.DeviceId.Trim();
-            if (configuredId.Length > 0 && foundId.Length > 0)
+            if (foundId.Length > 0)
             {
-                return string.Equals(configuredId, foundId, StringComparison.OrdinalIgnoreCase);
+                if (_configuredLanIds.Contains(foundId))
+                {
+                    return true;
+                }
+
+                // Fall back to IP only when a manually-added light has no device id yet, and never across different SKUs
+                // (e.g. router DHCP reassigned a former IP to another Govee model).
+                var foundIp = found.Address.Trim();
+                return foundIp.Length > 0 &&
+                    _configuredLanFallbackByIp.TryGetValue(foundIp, out var fallbackBucket) &&
+                    fallbackBucket.MatchesSku((found.Sku ?? string.Empty).Trim());
             }
 
-            // Fall back to IP only when a manually-added light has no device id yet, and never across different SKUs
-            // (e.g. router DHCP reassigned a former IP to another Govee model).
-            var configuredSku = configured.Sku.Trim();
-            var foundSku = (found.Sku ?? string.Empty).Trim();
-            if (configuredSku.Length > 0 && foundSku.Length > 0 &&
-                !string.Equals(configuredSku, foundSku, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var configuredIp = configured.Address.Trim();
-            var foundIp = found.Address.Trim();
-            return configuredIp.Length > 0 && foundIp.Length > 0 &&
-                   string.Equals(configuredIp, foundIp, StringComparison.OrdinalIgnoreCase);
+            var ip = found.Address.Trim();
+            return ip.Length > 0 &&
+                _configuredLanAllByIp.TryGetValue(ip, out var allBucket) &&
+                allBucket.MatchesSku((found.Sku ?? string.Empty).Trim());
         }
 
-        var configuredBle = BleAddress.Normalize(configured.Address);
-        var foundBle = BleAddress.Normalize(found.Address);
-        return configuredBle.Length > 0 && foundBle.Length > 0 &&
-               string.Equals(configuredBle, foundBle, StringComparison.OrdinalIgnoreCase);
+        return found.Address.Length > 0 && _configuredBleByAddress.ContainsKey(found.Address);
+    }
+
+    private sealed class LanIpBucket
+    {
+        private bool _hasEmptySku;
+        private HashSet<string>? _skus;
+
+        public void AddSku(string trimmedSku)
+        {
+            if (trimmedSku.Length == 0)
+            {
+                _hasEmptySku = true;
+            }
+            else
+            {
+                _skus ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _skus.Add(trimmedSku);
+            }
+        }
+
+        public bool MatchesSku(string trimmedFoundSku) =>
+            trimmedFoundSku.Length == 0 || _hasEmptySku || (_skus is not null && _skus.Contains(trimmedFoundSku));
+    }
+
+    private sealed class DiscoveryCollection : ObservableCollection<DiscoveredDeviceViewModel>
+    {
+        public void ReplaceAll(IReadOnlyList<DiscoveredDeviceViewModel> items)
+        {
+            CheckReentrancy();
+            Items.Clear();
+            foreach (var item in items)
+            {
+                Items.Add(item);
+            }
+
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
     }
 }
 
