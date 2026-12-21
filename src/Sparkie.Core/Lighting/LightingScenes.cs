@@ -77,7 +77,7 @@ public static class LightingScenes
             (dst, t) => RenderPaletteWave(dst, AuroraLab, t * 0.12, spatialCycles: 1.15),
             (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, AuroraLab, t * 0.12, spatialCycles: 1.15, angle)),
 
-        new("sunset", "Sunset", "Calm", "Golden peach melting into coral, rose, and twilight indigo.", SunsetPalette,
+        new("sunset", "Sunset", "Calm", "Warm peach melting into coral, rose, and indigo.", SunsetPalette,
             (dst, t) => RenderPaletteWave(dst, SunsetLab, t * 0.08, spatialCycles: 0.85),
             (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, SunsetLab, t * 0.08, spatialCycles: 0.85, angle)),
 
@@ -109,7 +109,7 @@ public static class LightingScenes
             RenderEmber,
             RenderEmberSpatial),
 
-        new("rainbow", "Rainbow Flow", "Vibrant", "Perceptually even OKLab spectrum glide across all lights.", RainbowPalette,
+        new("rainbow", "Rainbow Flow", "Vibrant", "Smooth spectrum wave gliding across all lights.", RainbowPalette,
             (dst, t) => RenderPaletteWave(dst, RainbowLab, t * 0.14, spatialCycles: 1.0),
             (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, RainbowLab, t * 0.14, spatialCycles: 1.0, angle)),
     ];

@@ -60,6 +60,19 @@ public class LightingTests
     }
 
     [Fact]
+    public void AllScenes_Descriptions_UsePlainLanguageWithoutColorSpaceJargon()
+    {
+        string[] forbiddenTerms = ["OKLab", "sRGB", "CIELAB", "Rec.709", "linear RGB"];
+        foreach (var scene in LightingScenes.All)
+        {
+            foreach (var term in forbiddenTerms)
+            {
+                Assert.DoesNotContain(term, scene.Description, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    [Fact]
     public void ConfigStore_NormalizesAndRoundTripsLightingSettings_WithLegacyBackwardsCompat()
     {
         var legacy = ConfigStore.Deserialize("{\"schemaVersion\":1}");

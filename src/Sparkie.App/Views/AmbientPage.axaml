@@ -113,7 +113,7 @@
       </Grid>
 
       <!-- Mode selector -->
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="520" HorizontalAlignment="Left">
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="640" HorizontalAlignment="Left">
         <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                      IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
           <StackPanel Spacing="2">
@@ -305,7 +305,8 @@
                         <TextBlock Text="{Binding Category}" />
                       </Border>
                     </Grid>
-                    <TextBlock Classes="caption" Text="{Binding Description}" TextWrapping="Wrap" MaxLines="2" />
+                    <TextBlock Classes="caption" Text="{Binding Description}" TextWrapping="Wrap" MaxLines="2"
+                               TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Description}" />
                   </StackPanel>
                 </Button>
               </DataTemplate>

@@ -453,6 +453,59 @@ public sealed class AmbientPageTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Ambient_scene_descriptions_have_ellipsis_tooltips_and_mode_captions_stay_single_line()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+
+        var modeCaptions = ui.Window.GetVisualDescendants()
+            .OfType<RadioButton>()
+            .Where(r => r.Classes.Contains("segment"))
+            .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
+            .ToList();
+        Assert.Equal(2, modeCaptions.Count);
+
+        var sceneButtons = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Where(b => b.Classes.Contains("sceneCard"))
+            .ToList();
+        Assert.Equal(10, sceneButtons.Count);
+
+        foreach (var width in new[] { 1280.0, 1000.0 })
+        {
+            ui.Window.Width = width;
+            UiHarness.Pump();
+
+            foreach (var caption in modeCaptions)
+            {
+                Assert.Single(caption.TextLayout.TextLines);
+            }
+
+            foreach (var button in sceneButtons)
+            {
+                var sceneVm = Assert.IsType<LightingSceneItemViewModel>(button.DataContext);
+                var descBlock = button.GetVisualDescendants()
+                    .OfType<TextBlock>()
+                    .Single(t => t.Classes.Contains("caption"));
+
+                Assert.Equal(TextTrimming.CharacterEllipsis, descBlock.TextTrimming);
+                Assert.Equal(TextWrapping.Wrap, descBlock.TextWrapping);
+                Assert.Equal(2, descBlock.MaxLines);
+                Assert.Equal(sceneVm.Description, ToolTip.GetTip(descBlock));
+                Assert.True(descBlock.TextLayout.TextLines.Count <= 2,
+                    $"Scene '{sceneVm.Name}' exceeded 2 lines at {width}px.");
+                Assert.DoesNotContain(descBlock.TextLayout.TextLines, line => line.HasCollapsed);
+            }
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static Rect WindowRect(Window window, Visual visual) =>
         new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
 
