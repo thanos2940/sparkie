@@ -12,21 +12,14 @@ using Sparkie.Core.Protocol;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>One configured light: edits write straight through to its <see cref="DeviceConfig"/>.</summary>
-public sealed class DeviceViewModel : ViewModelBase
+public sealed partial class DeviceViewModel : ViewModelBase
 {
     private static readonly LightingSettings DefaultLighting = new();
     private readonly Action<DeviceViewModel> _changed;
     private readonly Func<LightingSettings>? _getGlobalLighting;
-    private OutputState? _state;
-    private string _statusText = "Not syncing";
-    private IReadOnlyList<Rgb> _colors = [];
-    private IReadOnlyList<Rgb> _visualColors = [];
-    private double _framesPerSecond;
     private bool _wasRunning;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
-    private short? _signalDbm;
-    private bool _isSelected;
 
     public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed, Func<LightingSettings>? getGlobalLighting = null)
     {
@@ -35,6 +28,10 @@ public sealed class DeviceViewModel : ViewModelBase
         _getGlobalLighting = getGlobalLighting;
         SetLightingModeCommand = new RelayCommand<LightingMode>(SetLightingModeOverride);
         ClearLightingOverrideCommand = new RelayCommand(() => ClearLightingOverride());
+        StatusText = "Not syncing";
+        RateText = string.Empty;
+        Colors = [];
+        VisualColors = [];
     }
 
     public DeviceConfig Model { get; }
@@ -147,11 +144,8 @@ public sealed class DeviceViewModel : ViewModelBase
     }
 
     /// <summary>UI selection state for grouped rows on the Lights page.</summary>
-    public bool IsSelected
-    {
-        get => _isSelected;
-        internal set => SetProperty(ref _isSelected, value);
-    }
+    [ObservableProperty]
+    public partial bool IsSelected { get; internal set; }
 
     /// <summary>Updates <see cref="Enabled"/> without invoking the per-device change callback (used for batch room toggles).</summary>
     internal bool SetEnabledSilent(bool value)
@@ -539,64 +533,41 @@ public sealed class DeviceViewModel : ViewModelBase
     /// <summary>The model's catalogue name, or its SKU when Sparkie doesn't know it.</summary>
     public string ModelName => ModelCatalog.Find(Model.Sku)?.Name ?? (string.IsNullOrWhiteSpace(Model.Sku) ? "Unknown model" : Model.Sku);
 
-    public OutputState? State
-    {
-        get => _state;
-        private set
-        {
-            if (value == OutputState.Running)
-            {
-                _wasRunning = true;
-            }
+    [ObservableProperty]
+    public partial OutputState? State { get; private set; }
 
-            if (SetProperty(ref _state, value))
-            {
-                RaiseRuntimeDerived();
-            }
+    partial void OnStateChanging(OutputState? value)
+    {
+        if (value == OutputState.Running)
+        {
+            _wasRunning = true;
         }
     }
 
-    public string StatusText
-    {
-        get => _statusText;
-        private set
-        {
-            if (SetProperty(ref _statusText, value))
-            {
-                RaiseRuntimeDerived();
-            }
-        }
-    }
+    partial void OnStateChanged(OutputState? value) => RaiseRuntimeDerived();
 
+    [ObservableProperty]
+    public partial string StatusText { get; private set; }
+
+    partial void OnStatusTextChanged(string value) => RaiseRuntimeDerived();
+
+    [ObservableProperty]
+    public partial string RateText { get; private set; }
+
+    partial void OnRateTextChanged(string value) => RaiseRuntimeDerived();
     /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
-    public double FramesPerSecond
-    {
-        get => _framesPerSecond;
-        private set
-        {
-            if (SetProperty(ref _framesPerSecond, value))
-            {
-                RaiseRuntimeDerived();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial double FramesPerSecond { get; private set; }
+
+    partial void OnFramesPerSecondChanged(double value) => RaiseRuntimeDerived();
 
     /// <summary>
     /// The Bluetooth signal strength last measured for this light (its advertisements seen by a Find lights scan), or
     /// null when it hasn't been measured. Sparkie can't read it over a connection, so it is the last known value.
     /// </summary>
-    public short? SignalDbm
-    {
-        get => _signalDbm;
-        set
-        {
-            if (SetProperty(ref _signalDbm, value))
-            {
-                OnPropertyChanged(nameof(HasSignal));
-                OnPropertyChanged(nameof(SignalText));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSignal), nameof(SignalText))]
+    public partial short? SignalDbm { get; set; }
 
     /// <summary>A Bluetooth light whose signal has been measured (Wi-Fi lights have no signal to show).</summary>
     public bool HasSignal => IsBle && SignalDbm is not null;
@@ -634,18 +605,12 @@ public sealed class DeviceViewModel : ViewModelBase
     /// <summary>Model · transport · updates per second (or the status while not running), for the Details view.</summary>
     public string DetailsLine => $"{ModelName} · {TransportBadge} · {(State == OutputState.Running ? UpdatesText : StatusText)}";
 
-    public IReadOnlyList<Rgb> Colors
-    {
-        get => _colors;
-        private set => SetProperty(ref _colors, value);
-    }
+    [ObservableProperty]
+    public partial IReadOnlyList<Rgb> Colors { get; private set; }
 
     /// <summary>The light's colours in visual (physical) order, segment 1 first, for drawings of the light.</summary>
-    public IReadOnlyList<Rgb> VisualColors
-    {
-        get => _visualColors;
-        private set => SetProperty(ref _visualColors, value);
-    }
+    [ObservableProperty]
+    public partial IReadOnlyList<Rgb> VisualColors { get; private set; }
 
     /// <summary>Re-reads every property (after the model was changed in code, e.g. model defaults applied).</summary>
     public void Refresh()

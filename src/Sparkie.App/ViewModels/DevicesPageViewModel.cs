@@ -56,22 +56,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private readonly NotifyCollectionChangedEventHandler _devicesChanged;
     private int _bleFlushScheduled;
     private bool _disposed;
-    private DeviceViewModel? _selectedDevice;
-    private GuidedCalibrationViewModel? _calibration;
-    private SegmentCountFinderViewModel? _segmentFinder;
-    private bool _isDiscovering;
-    private bool _showDiscovery;
-    private bool _showAllBluetooth;
-    private string _discoveryStatus = string.Empty;
-    private string? _bluetoothProblem;
     private CancellationTokenSource? _discovery;
     private string _apiKey = string.Empty;
-    private string _namesStatus = string.Empty;
-    private bool _isNamesError;
-    private bool _showNameImport;
-    private bool _isFetchingNames;
-    private DevicePhysicalLayout? _selectedDeviceLayout;
-    private int[] _selectedDeviceVisualToHardware = [];
     private int _selectedDetailTab;
     private DeviceViewModel? _identifyDevice;
     private bool _isConfirmingRemove;
@@ -80,19 +66,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private string _removedDeviceBannerText = string.Empty;
     private string _searchQuery = string.Empty;
     private bool _showRoomGroups;
+    private DeviceViewModel? _selectedDevice;
     private bool _updatingProjection;
     private IReadOnlyList<string> _roomSuggestions = [];
 
     public DevicesPageViewModel(MainViewModel main)
     {
         _main = main;
-        _selectedDevice = main.Devices.FirstOrDefault();
-        if (_selectedDevice is not null)
-        {
-            _selectedDevice.IsSelected = true;
-        }
-
-        Editor = _selectedDevice is null ? null : new DeviceEditorViewModel(this, _selectedDevice);
+        SelectedDeviceVisualToHardware = [];
+        DiscoveryStatus = string.Empty;
+        NamesStatus = string.Empty;
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
         _bleFlushTimer.Tick += OnBleFlushTick;
         _identifyTimer = new DispatcherTimer { Interval = IdentifyDuration };
@@ -125,6 +108,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         main.PropertyChanged += OnMainPropertyChanged;
         RebuildConfiguredDeviceIndex();
         RefreshProjection();
+        SelectedDevice = main.Devices.FirstOrDefault();
         RefreshSelectedGeometry();
     }
 
@@ -370,6 +354,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 {
                     value.IsSelected = true;
                 }
+
                 if (Calibration is not null && Calibration.Device != value)
                 {
                     _ = CloseCalibrationAsync();
@@ -395,17 +380,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
     }
 
-    public DevicePhysicalLayout? SelectedDeviceLayout
-    {
-        get => _selectedDeviceLayout;
-        private set => SetProperty(ref _selectedDeviceLayout, value);
-    }
+    [ObservableProperty]
+    public partial DevicePhysicalLayout? SelectedDeviceLayout { get; private set; }
 
-    public int[] SelectedDeviceVisualToHardware
-    {
-        get => _selectedDeviceVisualToHardware;
-        private set => SetProperty(ref _selectedDeviceVisualToHardware, value);
-    }
+    [ObservableProperty]
+    public partial int[] SelectedDeviceVisualToHardware { get; private set; }
 
     public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
 
@@ -417,34 +396,18 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public DeviceEditorViewModel? Editor { get; private set; }
 
     /// <summary>Active guided colour calibration session for the selected light, or null when closed.</summary>
-    public GuidedCalibrationViewModel? Calibration
-    {
-        get => _calibration;
-        private set
-        {
-            if (SetProperty(ref _calibration, value))
-            {
-                OnPropertyChanged(nameof(IsCalibrating));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCalibrating))]
+    public partial GuidedCalibrationViewModel? Calibration { get; private set; }
 
     public bool IsCalibrating => Calibration is not null;
 
     /// <summary>The "find the number of segments" questions for the selected light, or null when closed.</summary>
-    public SegmentCountFinderViewModel? SegmentFinder
-    {
-        get => _segmentFinder;
-        private set
-        {
-            if (SetProperty(ref _segmentFinder, value))
-            {
-                OnPropertyChanged(nameof(IsFindingSegments));
-                OnPropertyChanged(nameof(CanFindSegments));
-                NotifySelectedTestState();
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFindingSegments), nameof(CanFindSegments))]
+    public partial SegmentCountFinderViewModel? SegmentFinder { get; private set; }
+
+    partial void OnSegmentFinderChanged(SegmentCountFinderViewModel? value) => NotifySelectedTestState();
 
     public bool IsFindingSegments => SegmentFinder is not null;
 
@@ -498,62 +461,27 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         finder.Dispose();
     }
 
-    public bool IsDiscovering
-    {
-        get => _isDiscovering;
-        private set
-        {
-            if (SetProperty(ref _isDiscovering, value))
-            {
-                OnPropertyChanged(nameof(DiscoveryTitle));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DiscoveryTitle))]
+    public partial bool IsDiscovering { get; private set; }
 
     public string DiscoveryTitle => IsDiscovering ? "Looking for nearby lights…" : "Nearby lights";
 
-    public bool ShowDiscovery
-    {
-        get => _showDiscovery;
-        set
-        {
-            if (SetProperty(ref _showDiscovery, value))
-            {
-                OnPropertyChanged(nameof(ShowEmptyState));
-                OnPropertyChanged(nameof(ShowGoveeNamesButton));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyState), nameof(ShowGoveeNamesButton))]
+    public partial bool ShowDiscovery { get; set; }
 
-    public bool ShowAllBluetooth
-    {
-        get => _showAllBluetooth;
-        set
-        {
-            if (SetProperty(ref _showAllBluetooth, value))
-            {
-                RebuildDiscovered(preferReset: true);
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool ShowAllBluetooth { get; set; }
 
-    public string DiscoveryStatus
-    {
-        get => _discoveryStatus;
-        private set => SetProperty(ref _discoveryStatus, value);
-    }
+    partial void OnShowAllBluetoothChanged(bool value) => RebuildDiscovered(preferReset: true);
 
-    public string? BluetoothProblem
-    {
-        get => _bluetoothProblem;
-        private set
-        {
-            if (SetProperty(ref _bluetoothProblem, value))
-            {
-                OnPropertyChanged(nameof(HasBluetoothProblem));
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial string DiscoveryStatus { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBluetoothProblem))]
+    public partial string? BluetoothProblem { get; private set; }
 
     public bool HasBluetoothProblem => !string.IsNullOrEmpty(BluetoothProblem);
 
@@ -568,57 +496,31 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _apiKey, value ?? string.Empty);
     }
 
-    public bool ShowNameImport
-    {
-        get => _showNameImport;
-        set
-        {
-            if (SetProperty(ref _showNameImport, value))
-            {
-                if (!value)
-                {
-                    ApiKey = string.Empty;
-                }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNamesBanner))]
+    public partial bool ShowNameImport { get; set; }
 
-                OnPropertyChanged(nameof(HasNamesBanner));
-            }
+    partial void OnShowNameImportChanged(bool value)
+    {
+        if (!value)
+        {
+            ApiKey = string.Empty;
         }
     }
 
     [RelayCommand]
     private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
 
-    public bool IsFetchingNames
-    {
-        get => _isFetchingNames;
-        private set => SetProperty(ref _isFetchingNames, value);
-    }
+    [ObservableProperty]
+    public partial bool IsFetchingNames { get; private set; }
 
-    public string NamesStatus
-    {
-        get => _namesStatus;
-        private set
-        {
-            if (SetProperty(ref _namesStatus, value))
-            {
-                OnPropertyChanged(nameof(HasNamesStatus));
-                OnPropertyChanged(nameof(HasNamesError));
-                OnPropertyChanged(nameof(HasNamesBanner));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNamesStatus), nameof(HasNamesError), nameof(HasNamesBanner))]
+    public partial string NamesStatus { get; private set; }
 
-    public bool IsNamesError
-    {
-        get => _isNamesError;
-        private set
-        {
-            if (SetProperty(ref _isNamesError, value))
-            {
-                OnPropertyChanged(nameof(HasNamesError));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNamesError))]
+    public partial bool IsNamesError { get; private set; }
 
     public bool HasNamesStatus => NamesStatus.Length > 0;
 
@@ -1809,7 +1711,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 }
 
 /// <summary>Pairs the selected light with the page's commands for the editor panel.</summary>
-public sealed class DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
+public sealed partial class DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
 {
     public DevicesPageViewModel Page { get; } = page;
 

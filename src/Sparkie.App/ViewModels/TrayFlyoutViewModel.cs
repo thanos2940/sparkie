@@ -83,12 +83,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Ambient on/off" in ambient modes, "Lights on/off" in mixed mode.</summary>
-    public string PowerButtonText => IsMixedMode
-        ? (Main.IsSyncing ? "Lights on" : "Lights off")
-        : IsScreenSyncMode
-            ? (Main.IsSyncing ? "Sync on" : "Sync off")
-            : (Main.IsSyncing ? "Ambient on" : "Ambient off");
+    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Ambient on/off" in ambient or mixed modes.</summary>
+    public string PowerButtonText => IsScreenSyncMode
+        ? (Main.IsSyncing ? "Sync on" : "Sync off")
+        : (Main.IsSyncing ? "Ambient on" : "Ambient off");
 
     public string PowerButtonToolTip => IsMixedMode
         ? "Turn mixed lighting on or off. When it is off your lights go back to normal."

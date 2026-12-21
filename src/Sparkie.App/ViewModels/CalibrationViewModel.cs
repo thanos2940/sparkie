@@ -9,15 +9,15 @@ using Sparkie.Core.Color;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>One clickable reference colour swatch pill within a guided calibration step.</summary>
-public sealed class CalibrationSwatchViewModel : ObservableObject
+public sealed partial class CalibrationSwatchViewModel : ObservableObject
 {
-    private bool _isSelected;
+    private readonly Action<CalibrationSwatchViewModel> _select;
 
     public CalibrationSwatchViewModel(CalibrationSwatch model, Action<CalibrationSwatchViewModel> select)
     {
         Model = model;
+        _select = select;
         SwatchBrush = new ImmutableSolidColorBrush(Color.FromRgb(model.Color.R, model.Color.G, model.Color.B));
-        SelectCommand = new RelayCommand(() => select(this));
     }
 
     public CalibrationSwatch Model { get; }
@@ -28,13 +28,11 @@ public sealed class CalibrationSwatchViewModel : ObservableObject
 
     public IBrush SwatchBrush { get; }
 
-    public IRelayCommand SelectCommand { get; }
+    [RelayCommand]
+    private void Select() => _select(this);
 
-    public bool IsSelected
-    {
-        get => _isSelected;
-        set => SetProperty(ref _isSelected, value);
-    }
+    [ObservableProperty]
+    public partial bool IsSelected { get; set; }
 }
 
 /// <summary>
@@ -57,11 +55,8 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     private readonly double _initialBlackThreshold;
     private readonly double _initialMinBrightnessPercent;
     private readonly double _initialSaturationPercent;
-    private int _stepIndex;
-    private bool _isMoreSlidersExpanded;
     private bool _closed;
     private bool _disposed;
-    private CalibrationSwatchViewModel _selectedSwatch;
 
     public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<Task> onDone)
     {
@@ -79,7 +74,7 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         _initialMinBrightnessPercent = Settings.MinBrightnessPercent;
         _initialSaturationPercent = Settings.SaturationPercent;
         Settings.PropertyChanged += OnSettingsPropertyChanged;
-        _selectedSwatch = BuildSwatches(0);
+        SelectedSwatch = BuildSwatches(0);
     }
 
     public DeviceViewModel Device { get; }
@@ -88,41 +83,31 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     public ObservableCollection<CalibrationSwatchViewModel> Swatches { get; } = [];
 
-    public int StepIndex
-    {
-        get => _stepIndex;
-        private set
-        {
-            if (SetProperty(ref _stepIndex, value))
-            {
-                OnPropertyChanged(nameof(CurrentStep));
-                OnPropertyChanged(nameof(StepHeader));
-                OnPropertyChanged(nameof(Guidance));
-                OnPropertyChanged(nameof(TargetControlHint));
-                OnPropertyChanged(nameof(CanGoPrevious));
-                OnPropertyChanged(nameof(CanGoNext));
-                OnPropertyChanged(nameof(ShowWarmthControl));
-                OnPropertyChanged(nameof(ShowGammaControl));
-                OnPropertyChanged(nameof(ShowBrightnessControl));
-                OnPropertyChanged(nameof(ShowRgbGainControls));
-                OnPropertyChanged(nameof(ShowBlackLevelControls));
-                OnPropertyChanged(nameof(ShowSaturationControl));
-                OnPropertyChanged(nameof(ShowPrimaryLightSliders));
-                OnPropertyChanged(nameof(ShowGlobalControlsSection));
-                OnPropertyChanged(nameof(ShowMoreWarmthControl));
-                OnPropertyChanged(nameof(ShowMoreBrightnessControl));
-                OnPropertyChanged(nameof(ShowMoreRelativeBrightnessControl));
-                OnPropertyChanged(nameof(ShowMoreGammaControl));
-                OnPropertyChanged(nameof(ShowMoreRgbGainControls));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(CurrentStep),
+        nameof(StepHeader),
+        nameof(Guidance),
+        nameof(TargetControlHint),
+        nameof(CanGoPrevious),
+        nameof(CanGoNext),
+        nameof(ShowWarmthControl),
+        nameof(ShowGammaControl),
+        nameof(ShowBrightnessControl),
+        nameof(ShowRgbGainControls),
+        nameof(ShowBlackLevelControls),
+        nameof(ShowSaturationControl),
+        nameof(ShowPrimaryLightSliders),
+        nameof(ShowGlobalControlsSection),
+        nameof(ShowMoreWarmthControl),
+        nameof(ShowMoreBrightnessControl),
+        nameof(ShowMoreRelativeBrightnessControl),
+        nameof(ShowMoreGammaControl),
+        nameof(ShowMoreRgbGainControls))]
+    public partial int StepIndex { get; private set; }
 
-    public bool IsMoreSlidersExpanded
-    {
-        get => _isMoreSlidersExpanded;
-        set => SetProperty(ref _isMoreSlidersExpanded, value);
-    }
+    [ObservableProperty]
+    public partial bool IsMoreSlidersExpanded { get; set; }
 
     public bool ShowWarmthControl =>
         string.Equals(CurrentStep.Id, "white-balance", StringComparison.Ordinal)
@@ -176,19 +161,9 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     public bool CanGoNext => StepIndex < CalibrationPresets.Steps.Count - 1;
 
-    public CalibrationSwatchViewModel SelectedSwatch
-    {
-        get => _selectedSwatch;
-        private set
-        {
-            if (SetProperty(ref _selectedSwatch, value))
-            {
-                OnPropertyChanged(nameof(ReferenceSwatchBrush));
-                OnPropertyChanged(nameof(ReferenceSwatchLabel));
-                OnPropertyChanged(nameof(ReferenceSwatchHex));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ReferenceSwatchBrush), nameof(ReferenceSwatchLabel), nameof(ReferenceSwatchHex))]
+    public partial CalibrationSwatchViewModel SelectedSwatch { get; private set; }
 
     public IBrush ReferenceSwatchBrush => SelectedSwatch.SwatchBrush;
 

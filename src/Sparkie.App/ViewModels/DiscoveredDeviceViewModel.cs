@@ -6,33 +6,30 @@ using Sparkie.Core.Devices;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>A light found on the network or over Bluetooth that can be added with one click.</summary>
-public sealed class DiscoveredDeviceViewModel(TransportKind transport, string address, Action<DiscoveredDeviceViewModel> add) : ObservableObject
+public sealed partial class DiscoveredDeviceViewModel : ObservableObject
 {
-    private string? _sku;
-    private string _name = string.Empty;
+    private readonly Action<DiscoveredDeviceViewModel> _add;
     private string _deviceId = string.Empty;
     private string? _goveeName;
     private short? _rssi;
     private short? _sortRssi;
-    private bool _isAdded;
-    private bool _showShortId;
 
-    public TransportKind Transport { get; } = transport;
-
-    public IRelayCommand AddCommand => field ??= new RelayCommand(() => add(this));
-
-    public string Address
+    public DiscoveredDeviceViewModel(TransportKind transport, string address, Action<DiscoveredDeviceViewModel> add)
     {
-        get => address;
-        set
-        {
-            if (SetProperty(ref address, value))
-            {
-                OnPropertyChanged(nameof(Detail));
-                OnPropertyChanged(nameof(Title));
-            }
-        }
+        Transport = transport;
+        _add = add;
+        Address = address;
+        Name = string.Empty;
     }
+
+    public TransportKind Transport { get; }
+
+    [RelayCommand]
+    private void Add() => _add(this);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Detail), nameof(Title))]
+    public partial string Address { get; set; }
 
     /// <summary>Govee device id of a Wi-Fi light (empty for Bluetooth).</summary>
     public string DeviceId
@@ -69,46 +66,19 @@ public sealed class DiscoveredDeviceViewModel(TransportKind transport, string ad
     public string ShortId => GoveeNameMatcher.ShortId(Transport == TransportKind.Lan ? DeviceId : Address);
 
     /// <summary>Set when another light in the list would have the same title.</summary>
-    public bool ShowShortId
-    {
-        get => _showShortId;
-        set
-        {
-            if (SetProperty(ref _showShortId, value))
-            {
-                OnPropertyChanged(nameof(Title));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Title))]
+    public partial bool ShowShortId { get; set; }
 
     public bool LooksLikeGovee { get; set; } = true;
 
-    public string? Sku
-    {
-        get => _sku;
-        set
-        {
-            if (SetProperty(ref _sku, value))
-            {
-                OnPropertyChanged(nameof(BaseTitle));
-                OnPropertyChanged(nameof(Title));
-                OnPropertyChanged(nameof(Detail));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BaseTitle), nameof(Title), nameof(Detail))]
+    public partial string? Sku { get; set; }
 
-    public string Name
-    {
-        get => _name;
-        set
-        {
-            if (SetProperty(ref _name, value))
-            {
-                OnPropertyChanged(nameof(BaseTitle));
-                OnPropertyChanged(nameof(Title));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BaseTitle), nameof(Title))]
+    public partial string Name { get; set; }
 
     public short? Rssi
     {
@@ -130,17 +100,9 @@ public sealed class DiscoveredDeviceViewModel(TransportKind transport, string ad
     /// <summary>First RSSI observed during discovery, used for stable sorting so live RSSI jitter never moves rows under the cursor.</summary>
     internal short? SortRssi => _sortRssi;
 
-    public bool IsAdded
-    {
-        get => _isAdded;
-        set
-        {
-            if (SetProperty(ref _isAdded, value))
-            {
-                OnPropertyChanged(nameof(CanAdd));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanAdd))]
+    public partial bool IsAdded { get; set; }
 
     public bool CanAdd => !IsAdded;
 

@@ -7,48 +7,36 @@ using Sparkie.Core.Layout;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>What the screen previews draw: the latest captured frame and every light's zones and colours.</summary>
-public sealed class PreviewState : ObservableObject
+public sealed partial class PreviewState : ObservableObject
 {
-    private ScreenFrame? _frame;
-    private RectN _content = RectN.Full;
-    private IReadOnlyList<PreviewLayer> _layers = [];
-    private double _aspectRatio = 16.0 / 9.0;
-    private Rgb? _screenAverage;
-
-    public ScreenFrame? Frame
+    public PreviewState()
     {
-        get => _frame;
-        set
-        {
-            if (SetProperty(ref _frame, value) && value is { Width: > 0, Height: > 0 })
-            {
-                AspectRatio = value.Width / (double)value.Height;
-            }
-        }
+        Content = RectN.Full;
+        Layers = [];
+        AspectRatio = 16.0 / 9.0;
     }
 
-    public RectN Content
-    {
-        get => _content;
-        set => SetProperty(ref _content, value);
-    }
+    [ObservableProperty]
+    public partial ScreenFrame? Frame { get; set; }
 
-    public IReadOnlyList<PreviewLayer> Layers
-    {
-        get => _layers;
-        set => SetProperty(ref _layers, value);
-    }
+    [ObservableProperty]
+    public partial RectN Content { get; set; }
+
+    [ObservableProperty]
+    public partial IReadOnlyList<PreviewLayer> Layers { get; set; }
 
     /// <summary>The average colour of the whole screen (black bars trimmed), or null when sync is off.</summary>
-    public Rgb? ScreenAverage
-    {
-        get => _screenAverage;
-        set => SetProperty(ref _screenAverage, value);
-    }
+    [ObservableProperty]
+    public partial Rgb? ScreenAverage { get; set; }
 
-    public double AspectRatio
+    [ObservableProperty]
+    public partial double AspectRatio { get; set; }
+
+    partial void OnFrameChanged(ScreenFrame? value)
     {
-        get => _aspectRatio;
-        set => SetProperty(ref _aspectRatio, value);
+        if (value is { Width: > 0, Height: > 0 })
+        {
+            AspectRatio = value.Width / (double)value.Height;
+        }
     }
 }

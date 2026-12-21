@@ -135,11 +135,6 @@ public sealed class DeviceConfig
     public CustomSegmentLayout? CustomLayout { get; set; }
 
     /// <summary>
-    /// Optional per-light lighting mode override (null: follows the global <see cref="Config.AppConfig.Lighting"/>).
-    /// </summary>
-    public LightingSettings? LightingOverride { get; set; }
-
-    /// <summary>
     /// Optional 2D room-canvas horizontal center in monitor-normalized coordinates (0.5 = monitor center; null = legacy auto-slotting).
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -162,6 +157,11 @@ public sealed class DeviceConfig
     [JsonIgnore]
     public bool HasRoomTransform => CanvasX.HasValue || CanvasY.HasValue || CanvasScale.HasValue || CanvasRotationDeg.HasValue;
 
+    /// <summary>
+    /// Optional per-light lighting mode override (null: follows the global <see cref="Config.AppConfig.Lighting"/>).
+    /// </summary>
+    public LightingSettings? LightingOverride { get; set; }
+
     public DeviceColorAdjust ColorAdjust => new(Brightness, RedGain, GreenGain, BlueGain, ColorTemperatureK, Gamma, RelativeBrightness);
 
     public DeviceConfig Clone()
@@ -172,11 +172,11 @@ public sealed class DeviceConfig
         copy.Calibration = Calibration?.Clone() ?? new SegmentCalibration();
         copy.SegmentRegions = SegmentRegions?.Select(r => r.Clone()).ToList() ?? [];
         copy.CustomLayout = CustomLayout?.Clone();
-        copy.LightingOverride = LightingOverride?.Clone();
         copy.CanvasX = CanvasX;
         copy.CanvasY = CanvasY;
         copy.CanvasScale = CanvasScale;
         copy.CanvasRotationDeg = CanvasRotationDeg;
+        copy.LightingOverride = LightingOverride?.Clone();
         return copy;
     }
 

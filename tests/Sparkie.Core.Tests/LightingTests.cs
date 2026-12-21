@@ -769,302 +769,6 @@ public class LightingTests
     }
 
     [Fact]
-    public void DeviceConfig_LightingOverride_NormalizesClonesAndRoundTrips_WithLegacyCompat()
-    {
-        // Legacy JSON without lightingOverride must deserialize as null.
-        const string legacyJson = """
-            {
-              "schemaVersion": 1,
-              "devices": [
-                {
-                  "id": "legacy-dev",
-                  "name": "Monitor Bars",
-                  "transport": "Lan",
-                  "address": "192.168.1.50"
-                }
-              ]
-            }
-            """;
-        var legacy = ConfigStore.Deserialize(legacyJson);
-        Assert.Single(legacy.Devices);
-        Assert.Null(legacy.Devices[0].LightingOverride);
-
-        // Clone deep-copies LightingOverride and preserves null.
-        var withoutOverride = new DeviceConfig { Id = "d1", Name = "Bars" };
-        Assert.Null(withoutOverride.Clone().LightingOverride);
-
-        var withOverride = new DeviceConfig
-        {
-            Id = "d2",
-            Name = "Desk Lamp",
-            LightingOverride = new LightingSettings
-            {
-                Mode = LightingMode.SolidColor,
-                SolidColor = new Rgb(255, 160, 80),
-                Brightness = 0.75,
-                SceneId = "sunset",
-                SceneSpeed = 1.4,
-            },
-        };
-        var cloned = withOverride.Clone();
-        Assert.NotNull(cloned.LightingOverride);
-        Assert.NotSame(withOverride.LightingOverride, cloned.LightingOverride);
-        Assert.Equal(LightingMode.SolidColor, cloned.LightingOverride!.Mode);
-        Assert.Equal(new Rgb(255, 160, 80), cloned.LightingOverride.SolidColor);
-
-        cloned.LightingOverride.Mode = LightingMode.Scene;
-        cloned.LightingOverride.SolidColor = new Rgb(10, 20, 30);
-        Assert.Equal(LightingMode.SolidColor, withOverride.LightingOverride.Mode);
-        Assert.Equal(new Rgb(255, 160, 80), withOverride.LightingOverride.SolidColor);
-
-        // ConnectionKey must ignore LightingOverride so mode switches never reconnect outputs.
-        var keyBefore = LightOutputFactory.ConnectionKey(withoutOverride);
-        withoutOverride.LightingOverride = new LightingSettings { Mode = LightingMode.Scene, SceneId = "ocean" };
-        Assert.Equal(keyBefore, LightOutputFactory.ConnectionKey(withoutOverride));
-
-        // ConfigStore.Normalize clamps out-of-range override fields and leaves null overrides null.
-        var cfg = new AppConfig
-        {
-            Devices =
-            [
-                new DeviceConfig { Id = "shared", Name = "Shared Bars" },
-                new DeviceConfig
-                {
-                    Id = "overridden",
-                    Name = "Desk Lamp",
-                    LightingOverride = new LightingSettings
-                    {
-                        Mode = (LightingMode)999,
-                        SolidColor = new Rgb(240, 120, 40),
-                        Brightness = 5.0,
-                        SceneId = "does-not-exist",
-                        SceneSpeed = -2.0,
-                    },
-                },
-            ],
-        };
-
-        ConfigStore.Normalize(cfg);
-        Assert.Null(cfg.Devices[0].LightingOverride);
-        var norm = cfg.Devices[1].LightingOverride!;
-        Assert.Equal(LightingMode.ScreenSync, norm.Mode);
-        Assert.Equal(LightingSettings.MaxBrightness, norm.Brightness, 4);
-        Assert.Equal(LightingSettings.MinSceneSpeed, norm.SceneSpeed, 4);
-        Assert.Equal("aurora", norm.SceneId);
-
-        // JSON serialization round-trips LightingOverride.
-        norm.Mode = LightingMode.SolidColor;
-        var roundTripped = ConfigStore.Deserialize(ConfigStore.Serialize(cfg));
-        Assert.Null(roundTripped.Devices[0].LightingOverride);
-        Assert.NotNull(roundTripped.Devices[1].LightingOverride);
-        Assert.Equal(LightingMode.SolidColor, roundTripped.Devices[1].LightingOverride!.Mode);
-        Assert.Equal(new Rgb(240, 120, 40), roundTripped.Devices[1].LightingOverride!.SolidColor);
-    }
-
-    [Fact]
-    public async Task SyncEngine_MixedMode_DrivesScreenSyncAndAmbientIndependently_AndDisposesCaptureWithoutReconnects()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var replyPort = LanTransportTests.FreeUdpPort();
-        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
-        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
-        {
-            CommandPort = device.CommandPort,
-            ScanPort = device.ScanPort,
-            ListenPort = replyPort,
-            UseMulticast = false,
-            UseBroadcast = false,
-            CommandSpacing = TimeSpan.Zero,
-        });
-        client.Start();
-
-        var screenGreen = new Rgb(0, 240, 0);
-        var lampWarm = new Rgb(255, 100, 20);
-        var capture = new CountingCaptureProvider(screenGreen);
-        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
-
-        var config = new AppConfig
-        {
-            Lighting = new LightingSettings { Mode = LightingMode.ScreenSync },
-            Color = new ColorSettings
-            {
-                Brightness = 1.0,
-                Saturation = 1.0,
-                Gamma = 1.0,
-                BlackThreshold = 0,
-                MinBrightness = 0f,
-                RelativeBrightness = 0f,
-                SmoothingMs = 0,
-            },
-            Devices =
-            [
-                new DeviceConfig
-                {
-                    Id = "sync-bars",
-                    Name = "Monitor Bars",
-                    Transport = TransportKind.Lan,
-                    LanMode = LanStreamMode.Razer,
-                    Address = "127.0.0.1",
-                    SegmentCount = 4,
-                    RazerStartDelayMs = 0,
-                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
-                },
-                new DeviceConfig
-                {
-                    Id = "ambient-lamp",
-                    Name = "Desk Lamp",
-                    Transport = TransportKind.Lan,
-                    LanMode = LanStreamMode.Razer,
-                    Address = "127.0.0.1",
-                    SegmentCount = 6,
-                    RazerStartDelayMs = 0,
-                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }],
-                    LightingOverride = new LightingSettings
-                    {
-                        Mode = LightingMode.SolidColor,
-                        SolidColor = lampWarm,
-                        Brightness = 1.0,
-                    },
-                },
-            ],
-        };
-
-        engine.Start(config);
-
-        // Light A (4 segments) gets ScreenSync green while Light B (6 segments) gets SolidColor warm orange.
-        var syncFrame = await device.WaitForRazerFrameAsync(
-            f => f.Length == 4 && f.All(c => c.DistanceTo(screenGreen) <= 6),
-            TimeSpan.FromSeconds(5));
-        var solidFrame = await device.WaitForRazerFrameAsync(
-            f => f.Length == 6 && f.All(c => c.DistanceTo(lampWarm) <= 6),
-            TimeSpan.FromSeconds(5));
-        Assert.Equal(4, syncFrame.Length);
-        Assert.Equal(6, solidFrame.Length);
-        Assert.Equal(1, capture.CreateCount);
-        Assert.Equal(0, capture.DisposeCount);
-
-        var enablesBefore = Volatile.Read(ref device.RazerEnables);
-        Assert.True(enablesBefore >= 2);
-
-        // Switch Light B live to Scene mode while Light A stays in ScreenSync — no reconnects.
-        config.Devices[1].LightingOverride = new LightingSettings
-        {
-            Mode = LightingMode.Scene,
-            SceneId = "ocean",
-            Brightness = 1.0,
-            SceneSpeed = 1.5,
-        };
-        engine.UpdateConfig(config);
-        await device.WaitForRazerFrameAsync(
-            f => f.Length == 6 && f.Any(c => c.DistanceTo(lampWarm) > 25),
-            TimeSpan.FromSeconds(5));
-        Assert.Equal(enablesBefore, Volatile.Read(ref device.RazerEnables));
-
-        // Switch Light A to SolidColor too — now zero slots use ScreenSync, so capture must be disposed without reconnecting outputs.
-        var lampBlue = new Rgb(20, 90, 255);
-        config.Devices[0].LightingOverride = new LightingSettings
-        {
-            Mode = LightingMode.SolidColor,
-            SolidColor = lampBlue,
-            Brightness = 1.0,
-        };
-        engine.UpdateConfig(config);
-
-        await device.WaitForRazerFrameAsync(
-            f => f.Length == 4 && f.All(c => c.DistanceTo(lampBlue) <= 6),
-            TimeSpan.FromSeconds(5));
-
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline && capture.DisposeCount == 0)
-        {
-            await Task.Delay(20, ct);
-        }
-
-        Assert.Equal(1, capture.DisposeCount);
-        Assert.Equal(enablesBefore, Volatile.Read(ref device.RazerEnables));
-
-        await engine.StopAsync();
-    }
-
-    [Fact]
-    public async Task SyncEngine_MixedMode_CaptureFailure_DoesNotFreezeAmbientSlot()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var replyPort = LanTransportTests.FreeUdpPort();
-        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
-        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
-        {
-            CommandPort = device.CommandPort,
-            ScanPort = device.ScanPort,
-            ListenPort = replyPort,
-            UseMulticast = false,
-            UseBroadcast = false,
-            CommandSpacing = TimeSpan.Zero,
-        });
-        client.Start();
-
-        var failingCapture = new FailingCaptureProvider();
-        await using var engine = new SyncEngine(failingCapture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
-
-        var lampColor = new Rgb(255, 80, 30);
-        var config = new AppConfig
-        {
-            Lighting = new LightingSettings { Mode = LightingMode.ScreenSync },
-            Devices =
-            [
-                new DeviceConfig
-                {
-                    Id = "sync-bars",
-                    Name = "Monitor Bars",
-                    Transport = TransportKind.Lan,
-                    LanMode = LanStreamMode.Razer,
-                    Address = "127.0.0.1",
-                    SegmentCount = 4,
-                    RazerStartDelayMs = 0,
-                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
-                },
-                new DeviceConfig
-                {
-                    Id = "ambient-lamp",
-                    Name = "Desk Lamp",
-                    Transport = TransportKind.Lan,
-                    LanMode = LanStreamMode.Razer,
-                    Address = "127.0.0.1",
-                    SegmentCount = 6,
-                    RazerStartDelayMs = 0,
-                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }],
-                    LightingOverride = new LightingSettings
-                    {
-                        Mode = LightingMode.SolidColor,
-                        SolidColor = lampColor,
-                        Brightness = 1.0,
-                    },
-                },
-            ],
-        };
-
-        engine.Start(config);
-
-        // Even though capture throws on Create (and enters retry backoff), the ambient slot must still receive frames promptly.
-        await device.WaitForRazerFrameAsync(
-            f => f.Length == 6 && f.All(c => c.DistanceTo(lampColor) <= 6),
-            TimeSpan.FromSeconds(3));
-        Assert.True(failingCapture.CreateAttempts >= 1);
-
-        // Updating the ambient colour during capture backoff must apply immediately without waiting for backoff to expire.
-        var updatedColor = new Rgb(40, 120, 255);
-        config.Devices[1].LightingOverride!.SolidColor = updatedColor;
-        engine.UpdateConfig(config);
-
-        await device.WaitForRazerFrameAsync(
-            f => f.Length == 6 && f.All(c => c.DistanceTo(updatedColor) <= 6),
-            TimeSpan.FromSeconds(1));
-
-        await Task.Delay(50, ct);
-        await engine.StopAsync();
-    }
-
-    [Fact]
     public async Task SyncEngine_SolidColorSettled_ParksLoop_ReleasesPrecisionTiming_AndWakesImmediatelyOnChanges()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -1564,6 +1268,303 @@ public class LightingTests
             z.Colors.All(c => c == expectedSolid) &&
             b.Colors.All(c => c.R > z.Colors[0].R + 20 && c.G > z.Colors[0].G + 20 && c.B > z.Colors[0].B + 20));
         Assert.True(syncBoosted.Colors[0].R > syncZero.Colors[0].R + 20);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public void DeviceConfig_LightingOverride_NormalizesClonesAndRoundTrips_WithLegacyCompat()
+    {
+        // Legacy JSON without lightingOverride must deserialize as null.
+        const string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "devices": [
+                {
+                  "id": "legacy-dev",
+                  "name": "Monitor Bars",
+                  "transport": "Lan",
+                  "address": "192.168.1.50"
+                }
+              ]
+            }
+            """;
+        var legacy = ConfigStore.Deserialize(legacyJson);
+        Assert.Single(legacy.Devices);
+        Assert.Null(legacy.Devices[0].LightingOverride);
+
+        // Clone deep-copies LightingOverride and preserves null.
+        var withoutOverride = new DeviceConfig { Id = "d1", Name = "Bars" };
+        Assert.Null(withoutOverride.Clone().LightingOverride);
+
+        var withOverride = new DeviceConfig
+        {
+            Id = "d2",
+            Name = "Desk Lamp",
+            LightingOverride = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 160, 80),
+                Brightness = 0.75,
+                SceneId = "sunset",
+                SceneSpeed = 1.4,
+            },
+        };
+        var cloned = withOverride.Clone();
+        Assert.NotNull(cloned.LightingOverride);
+        Assert.NotSame(withOverride.LightingOverride, cloned.LightingOverride);
+        Assert.Equal(LightingMode.SolidColor, cloned.LightingOverride!.Mode);
+        Assert.Equal(new Rgb(255, 160, 80), cloned.LightingOverride.SolidColor);
+
+        cloned.LightingOverride.Mode = LightingMode.Scene;
+        cloned.LightingOverride.SolidColor = new Rgb(10, 20, 30);
+        Assert.Equal(LightingMode.SolidColor, withOverride.LightingOverride.Mode);
+        Assert.Equal(new Rgb(255, 160, 80), withOverride.LightingOverride.SolidColor);
+
+        // ConnectionKey must ignore LightingOverride so mode switches never reconnect outputs.
+        var keyBefore = LightOutputFactory.ConnectionKey(withoutOverride);
+        withoutOverride.LightingOverride = new LightingSettings { Mode = LightingMode.Scene, SceneId = "ocean" };
+        Assert.Equal(keyBefore, LightOutputFactory.ConnectionKey(withoutOverride));
+
+        // ConfigStore.Normalize clamps out-of-range override fields and leaves null overrides null.
+        var cfg = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "shared", Name = "Shared Bars" },
+                new DeviceConfig
+                {
+                    Id = "overridden",
+                    Name = "Desk Lamp",
+                    LightingOverride = new LightingSettings
+                    {
+                        Mode = (LightingMode)999,
+                        SolidColor = new Rgb(240, 120, 40),
+                        Brightness = 5.0,
+                        SceneId = "does-not-exist",
+                        SceneSpeed = -2.0,
+                    },
+                },
+            ],
+        };
+
+        ConfigStore.Normalize(cfg);
+        Assert.Null(cfg.Devices[0].LightingOverride);
+        var norm = cfg.Devices[1].LightingOverride!;
+        Assert.Equal(LightingMode.ScreenSync, norm.Mode);
+        Assert.Equal(LightingSettings.MaxBrightness, norm.Brightness, 4);
+        Assert.Equal(LightingSettings.MinSceneSpeed, norm.SceneSpeed, 4);
+        Assert.Equal("aurora", norm.SceneId);
+
+        // JSON serialization round-trips LightingOverride.
+        norm.Mode = LightingMode.SolidColor;
+        var roundTripped = ConfigStore.Deserialize(ConfigStore.Serialize(cfg));
+        Assert.Null(roundTripped.Devices[0].LightingOverride);
+        Assert.NotNull(roundTripped.Devices[1].LightingOverride);
+        Assert.Equal(LightingMode.SolidColor, roundTripped.Devices[1].LightingOverride!.Mode);
+        Assert.Equal(new Rgb(240, 120, 40), roundTripped.Devices[1].LightingOverride!.SolidColor);
+    }
+
+    [Fact]
+    public async Task SyncEngine_MixedMode_DrivesScreenSyncAndAmbientIndependently_AndDisposesCaptureWithoutReconnects()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var screenGreen = new Rgb(0, 240, 0);
+        var lampWarm = new Rgb(255, 100, 20);
+        var capture = new CountingCaptureProvider(screenGreen);
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings { Mode = LightingMode.ScreenSync },
+            Color = new ColorSettings
+            {
+                Brightness = 1.0,
+                Saturation = 1.0,
+                Gamma = 1.0,
+                BlackThreshold = 0,
+                MinBrightness = 0f,
+                RelativeBrightness = 0f,
+                SmoothingMs = 0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "sync-bars",
+                    Name = "Monitor Bars",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+                },
+                new DeviceConfig
+                {
+                    Id = "ambient-lamp",
+                    Name = "Desk Lamp",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }],
+                    LightingOverride = new LightingSettings
+                    {
+                        Mode = LightingMode.SolidColor,
+                        SolidColor = lampWarm,
+                        Brightness = 1.0,
+                    },
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Light A (4 segments) gets ScreenSync green while Light B (6 segments) gets SolidColor warm orange.
+        var syncFrame = await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.All(c => c.DistanceTo(screenGreen) <= 6),
+            TimeSpan.FromSeconds(5));
+        var solidFrame = await device.WaitForRazerFrameAsync(
+            f => f.Length == 6 && f.All(c => c.DistanceTo(lampWarm) <= 6),
+            TimeSpan.FromSeconds(5));
+        Assert.Equal(4, syncFrame.Length);
+        Assert.Equal(6, solidFrame.Length);
+        Assert.Equal(1, capture.CreateCount);
+        Assert.Equal(0, capture.DisposeCount);
+
+        var enablesBefore = Volatile.Read(ref device.RazerEnables);
+        Assert.True(enablesBefore >= 2);
+
+        // Switch Light B live to Scene mode while Light A stays in ScreenSync — no reconnects.
+        config.Devices[1].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "ocean",
+            Brightness = 1.0,
+            SceneSpeed = 1.5,
+        };
+        engine.UpdateConfig(config);
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 6 && f.Any(c => c.DistanceTo(lampWarm) > 25),
+            TimeSpan.FromSeconds(5));
+        Assert.Equal(enablesBefore, Volatile.Read(ref device.RazerEnables));
+
+        // Switch Light A to SolidColor too — now zero slots use ScreenSync, so capture must be disposed without reconnecting outputs.
+        var lampBlue = new Rgb(20, 90, 255);
+        config.Devices[0].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = lampBlue,
+            Brightness = 1.0,
+        };
+        engine.UpdateConfig(config);
+
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 4 && f.All(c => c.DistanceTo(lampBlue) <= 6),
+            TimeSpan.FromSeconds(5));
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && capture.DisposeCount == 0)
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Equal(1, capture.DisposeCount);
+        Assert.Equal(enablesBefore, Volatile.Read(ref device.RazerEnables));
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_MixedMode_CaptureFailure_DoesNotFreezeAmbientSlot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var failingCapture = new FailingCaptureProvider();
+        await using var engine = new SyncEngine(failingCapture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var lampColor = new Rgb(255, 80, 30);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings { Mode = LightingMode.ScreenSync },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "sync-bars",
+                    Name = "Monitor Bars",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+                },
+                new DeviceConfig
+                {
+                    Id = "ambient-lamp",
+                    Name = "Desk Lamp",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }],
+                    LightingOverride = new LightingSettings
+                    {
+                        Mode = LightingMode.SolidColor,
+                        SolidColor = lampColor,
+                        Brightness = 1.0,
+                    },
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Even though capture throws on Create (and enters retry backoff), the ambient slot must still receive frames promptly.
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 6 && f.All(c => c.DistanceTo(lampColor) <= 6),
+            TimeSpan.FromSeconds(3));
+        Assert.True(failingCapture.CreateAttempts >= 1);
+
+        // Updating the ambient colour during capture backoff must apply immediately without waiting for backoff to expire.
+        var updatedColor = new Rgb(40, 120, 255);
+        config.Devices[1].LightingOverride!.SolidColor = updatedColor;
+        engine.UpdateConfig(config);
+
+        await device.WaitForRazerFrameAsync(
+            f => f.Length == 6 && f.All(c => c.DistanceTo(updatedColor) <= 6),
+            TimeSpan.FromSeconds(1));
+
+        await Task.Delay(50, ct);
         await engine.StopAsync();
     }
 

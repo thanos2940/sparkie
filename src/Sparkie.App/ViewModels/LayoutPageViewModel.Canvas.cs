@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Controls;
 using Sparkie.Core.Color;
@@ -14,11 +15,8 @@ public sealed partial class LayoutPageViewModel
 {
     private const string Source = "Layout";
 
-    private bool _isArrangeMode;
     private LayoutStep? _arrangeOriginStep;
     private DevicePhysicalLayout? _arrangeLayout;
-    private bool _showSelectionOnLight = true;
-    private bool _showAreaDetails;
     private string _partName = string.Empty;
 
     // Selection light: what is lit right now, and the pump that brings it in line with what should be lit.
@@ -38,17 +36,10 @@ public sealed partial class LayoutPageViewModel
     /// the rest of that light goes dark, so you can see which ones you are placing. Through the running sync when the
     /// light is syncing (the other lights keep following the screen), otherwise as a test.
     /// </summary>
-    public bool ShowSelectionOnLight
-    {
-        get => _showSelectionOnLight;
-        set
-        {
-            if (SetProperty(ref _showSelectionOnLight, value))
-            {
-                RequestSelectionLight();
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial bool ShowSelectionOnLight { get; set; }
+
+    partial void OnShowSelectionOnLightChanged(bool value) => RequestSelectionLight();
 
     /// <summary>The selected segments are lit on the real light right now.</summary>
     public bool IsSelectionLit => _litDevice is not null;
@@ -227,46 +218,42 @@ public sealed partial class LayoutPageViewModel
     /// The stage shows the light's segments as tiles to drag to where they really are (step 2). Selecting a tile
     /// lights that segment on the real light, so you can see where it is.
     /// </summary>
-    public bool IsArrangeMode
+    [ObservableProperty]
+    public partial bool IsArrangeMode { get; private set; }
+
+    partial void OnIsArrangeModeChanged(bool value)
     {
-        get => _isArrangeMode;
-        private set
+        if (value)
         {
-            if (SetProperty(ref _isArrangeMode, value))
-            {
-                if (value)
-                {
-                    IsRoomPlacementMode = false;
-                }
-                else
-                {
-                    _arrangeOriginStep = null;
-                    StopPlacing();
-                    StopDrawingPath(restoreSelection: false);
-                }
+            IsRoomPlacementMode = false;
+        }
+        else
+        {
+            _arrangeOriginStep = null;
+            StopPlacing();
+            StopDrawingPath(restoreSelection: false);
+        }
 
-                ZoomToFit();
-                RefreshArrangeLayout();
-                NotifyArrangeGrid();
+        ZoomToFit();
+        RefreshArrangeLayout();
+        NotifyArrangeGrid();
 
-                OnPropertyChanged(nameof(IsStageScreen));
-                OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
-                OnPropertyChanged(nameof(ShowStepWorkspace));
-                OnPropertyChanged(nameof(ArrangeHost));
-                OnPropertyChanged(nameof(ArrangeOriginText));
-                OnPropertyChanged(nameof(ArrangeFooterText));
-                OnPropertyChanged(nameof(IsWalkPanelVisible));
-                OnPropertyChanged(nameof(StepCaption));
-                RequestSelectionLight();
-                if (value)
-                {
-                    ClearIdleSnapshot();
-                }
-                else
-                {
-                    RequestIdleSnapshot();
-                }
-            }
+        OnPropertyChanged(nameof(IsStageScreen));
+        OnPropertyChanged(nameof(ShowRefreshSnapshotButton));
+        OnPropertyChanged(nameof(ShowStepWorkspace));
+        OnPropertyChanged(nameof(ArrangeHost));
+        OnPropertyChanged(nameof(ArrangeOriginText));
+        OnPropertyChanged(nameof(ArrangeFooterText));
+        OnPropertyChanged(nameof(IsWalkPanelVisible));
+        OnPropertyChanged(nameof(StepCaption));
+        RequestSelectionLight();
+        if (value)
+        {
+            ClearIdleSnapshot();
+        }
+        else
+        {
+            RequestIdleSnapshot();
         }
     }
 
@@ -577,11 +564,8 @@ public sealed partial class LayoutPageViewModel
     // ---- Editing screen areas on the stage ----------------------------------------------------------------------
 
     /// <summary>Shows the exact position and size of the selected segments' area (opened by double-clicking one).</summary>
-    public bool ShowAreaDetails
-    {
-        get => _showAreaDetails;
-        set => SetProperty(ref _showAreaDetails, value);
-    }
+    [ObservableProperty]
+    public partial bool ShowAreaDetails { get; set; }
 
     /// <summary>Moves or resizes the selected segments' areas, as dragged on the stage.</summary>
     [RelayCommand]

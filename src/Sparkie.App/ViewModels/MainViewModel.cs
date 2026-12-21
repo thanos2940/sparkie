@@ -89,11 +89,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
     private long _lastUiExceptionTimestamp = long.MinValue;
-    private AppPage _currentPage;
-    private bool _isSyncing;
-    private bool _isBusy;
     private bool _stopPending;
-    private bool _isSavePending;
     private int _disposeStarted;
     private volatile bool _disposed;
     private string? _notice;
@@ -111,25 +107,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private UpdateOutcome? _updateOutcome;
     private bool _updateOutcomeDismissed;
     private string? _generalNotice;
-    private bool _isRetryingNotice;
-    private IReadOnlyList<string> _detailFacts = [];
-    private string? _captureError;
-    private string? _captureNotice;
-    private string _syncHeadline = OffHeadline;
-    private string _trayHeadline = TrayOffHeadline;
     private long _lastStatusUpdate = -StatusIntervalMs;
-    private bool _showZones = true;
-    private DeviceViewModel? _testingDevice;
-    private TestPattern? _activeTestPattern;
-    private string? _testDescription;
     private DeviceViewModel? _calibrationDevice;
     private ILightOutput? _calibrationOutput;
     private string? _calibrationKey;
     private Rgb? _calibrationReferenceColor;
-    private bool _isWindowVisible = true;
-    private bool _isTrayFlyoutVisible;
     private bool _hasRoomGroups;
-    private IReadOnlyList<Rgb> _screenStripColors = [];
 
     /// <summary>The tray strip's colours alternate between two reused arrays: no churn at 30 updates a second, and the
     /// reference still changes each time so the bound ColorStrip redraws.</summary>
@@ -142,6 +125,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public MainViewModel(AppHost host)
     {
         Host = host;
+        DetailFacts = [];
+        SyncHeadline = OffHeadline;
+        TrayHeadline = TrayOffHeadline;
+        ShowZones = true;
+        ScreenStripColors = [];
         if (host.Config.Devices.Count > 1)
         {
             var ordered = host.Config.Devices
@@ -242,6 +230,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _configLoadWarning = host.ConfigProblem;
         _lanWarning = host.LanProblem ?? host.Lan.ListenWarning;
         RefreshNotice();
+        IsWindowVisible = true;
         CurrentPage = Devices.Count == 0 ? AppPage.Lights : AppPage.Sync;
         RebuildLayers();
         UpdatePreviewDemand();
@@ -285,40 +274,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public LogPageViewModel LogPage { get; }
 
-    public AppPage CurrentPage
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CurrentPageIndex), nameof(CurrentPageViewModel))]
+    public partial AppPage CurrentPage { get; set; }
+
+    partial void OnCurrentPageChanged(AppPage oldValue, AppPage newValue)
     {
-        get => _currentPage;
-        set
+        if (oldValue == AppPage.Layout && newValue != AppPage.Layout)
         {
-            var previous = _currentPage;
-            if (SetProperty(ref _currentPage, value))
-            {
-                if (previous == AppPage.Layout && value != AppPage.Layout)
-                {
-                    LayoutPage.ClearIdleSnapshot();
-                    _ = LayoutPage.CancelSegmentCalibrationAsync();
-                }
+            LayoutPage.ClearIdleSnapshot();
+            _ = LayoutPage.CancelSegmentCalibrationAsync();
+        }
 
-                if (previous == AppPage.Lights && value != AppPage.Lights)
-                {
-                    _ = LightsPage.CloseSegmentFinderAsync();
-                    _ = LightsPage.CloseCalibrationAsync();
-                }
+        if (oldValue == AppPage.Lights && newValue != AppPage.Lights)
+        {
+            _ = LightsPage.CloseSegmentFinderAsync();
+            _ = LightsPage.CloseCalibrationAsync();
+        }
 
-                if (value == AppPage.Layout)
-                {
-                    // Segment counts or runs may have been changed on the Lights page.
-                    LayoutPage.Refresh();
-                }
+        if (newValue == AppPage.Layout)
+        {
+            // Segment counts or runs may have been changed on the Lights page.
+            LayoutPage.Refresh();
+        }
 
-                OnPropertyChanged(nameof(CurrentPageIndex));
-                OnPropertyChanged(nameof(CurrentPageViewModel));
-                UpdatePreviewDemand();
-                if (IsPreviewPageVisible)
-                {
-                    RebuildLayers();
-                }
-            }
+        UpdatePreviewDemand();
+        if (IsPreviewPageVisible)
+        {
+            RebuildLayers();
         }
     }
 
@@ -345,17 +328,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _ => LogPage,
     };
 
-    public bool IsSyncing
+    [ObservableProperty]
+    public partial bool IsSyncing { get; private set; }
+
+    partial void OnIsSyncingChanged(bool value)
     {
-        get => _isSyncing;
-        private set
-        {
-            if (SetProperty(ref _isSyncing, value))
-            {
-                NotifyModeStateChanged();
-                UpdateSyncSummary();
-            }
-        }
+        NotifyModeStateChanged();
+        UpdateSyncSummary();
     }
 
     private (int ScreenSyncCount, int AmbientCount) CountEffectiveModes()
@@ -435,11 +414,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>True when the engine is running with ambient lighting only (no active light in screen sync).</summary>
     public bool IsAmbientOnlyActive => IsSyncing && HasAmbientLights && !HasScreenSyncLights;
 
-    public bool IsBusy
-    {
-        get => _isBusy;
-        private set => SetProperty(ref _isBusy, value);
-    }
+    [ObservableProperty]
+    public partial bool IsBusy { get; private set; }
 
     /// <summary>Native tray menu action label reflecting the active lighting mode.</summary>
     public string SyncButtonText => !IsSyncing ? "Start sync"
@@ -458,9 +434,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : "Sync off";
 
     /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting screen sync toggle vs. switching from ambient.</summary>
-    public string PowerButtonToolTip => IsAmbientOnlyActive
+    public string PowerButtonToolTip => IsAmbientActive
         ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
         : "Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)";
+
+    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Mixed on", "Ambient on", or "Sync off").</summary>
+    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
+        : IsMixedMode ? "Mixed on"
+        : IsScreenSyncActive ? "Sync on"
+        : "Ambient on";
+
+    public string TrayPowerButtonToolTip => IsAmbientOnlyActive
+        ? "Turn ambient lighting off and return your lights to normal."
+        : "Turn screen sync on or off. When it is off your lights go back to normal.";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -480,6 +466,27 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public string AmbientPreviewOverlayText => ActiveLightingMode == LightingMode.Scene
         ? "Your lights are playing an ambient scene. Switch to live sync to follow your screen."
         : "Your lights are showing a solid colour. Switch to live sync to follow your screen.";
+
+    /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
+    public double ActiveBrightnessPercent
+    {
+        get => IsAmbientOnlyActive ? AmbientPage.BrightnessPercent : SettingsPage.BrightnessPercent;
+        set
+        {
+            if (IsAmbientOnlyActive)
+            {
+                AmbientPage.BrightnessPercent = value;
+            }
+            else
+            {
+                SettingsPage.BrightnessPercent = value;
+            }
+        }
+    }
+
+    public string ActiveBrightnessToolTip => IsAmbientOnlyActive
+        ? "How bright the ambient lighting is"
+        : "How bright the synced colours are";
 
     /// <summary>The global lighting mode (Live sync, Solid colour, or Scenes).</summary>
     public LightingMode LightingMode => Host.Config.Lighting.Mode;
@@ -510,34 +517,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
-    public string SyncHeadline
-    {
-        get => _syncHeadline;
-        private set => SetProperty(ref _syncHeadline, value);
-    }
-
-    /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
-    public double ActiveBrightnessPercent
-    {
-        get => IsAmbientOnlyActive ? AmbientPage.BrightnessPercent : SettingsPage.BrightnessPercent;
-        set
-        {
-            if (IsAmbientOnlyActive)
-            {
-                AmbientPage.BrightnessPercent = value;
-            }
-            else
-            {
-                SettingsPage.BrightnessPercent = value;
-            }
-        }
-    }
+    [ObservableProperty]
+    public partial string SyncHeadline { get; private set; }
     /// <summary>The tray flyout's status line: "On · 3 lights following your screen" or the off wording.</summary>
-    public string TrayHeadline
-    {
-        get => _trayHeadline;
-        private set => SetProperty(ref _trayHeadline, value);
-    }
+    [ObservableProperty]
+    public partial string TrayHeadline { get; private set; }
 
     /// <summary>Highest-priority active warning or notice shown at the top of the window.</summary>
     public string? Notice
@@ -597,11 +581,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     };
 
     /// <summary>True while a banner retry action is running in the background.</summary>
-    public bool IsRetryingNotice
-    {
-        get => _isRetryingNotice;
-        private set => SetProperty(ref _isRetryingNotice, value);
-    }
+    [ObservableProperty]
+    public partial bool IsRetryingNotice { get; private set; }
 
     /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
     public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave
@@ -664,121 +645,80 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// colour work time and the black-bar state. Only measured values: no delay is shown because none is measured.
     /// Empty when not syncing.
     /// </summary>
-    public IReadOnlyList<string> DetailFacts
-    {
-        get => _detailFacts;
-        private set => SetProperty(ref _detailFacts, value);
-    }
+    [ObservableProperty]
+    public partial IReadOnlyList<string> DetailFacts { get; private set; }
 
     /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
-    public string? CaptureNotice
-    {
-        get => _captureNotice;
-        private set
-        {
-            if (SetProperty(ref _captureNotice, value))
-            {
-                OnPropertyChanged(nameof(HasCaptureNotice));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCaptureNotice))]
+    public partial string? CaptureNotice { get; private set; }
 
     public bool HasCaptureNotice => !string.IsNullOrEmpty(CaptureNotice);
 
     /// <summary>Draw each light's zones over the live preview (off shows the captured picture alone).</summary>
-    public bool ShowZones
-    {
-        get => _showZones;
-        set => SetProperty(ref _showZones, value);
-    }
+    [ObservableProperty]
+    public partial bool ShowZones { get; set; }
 
-    public string? CaptureError
-    {
-        get => _captureError;
-        private set
-        {
-            if (SetProperty(ref _captureError, value))
-            {
-                OnPropertyChanged(nameof(HasCaptureError));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCaptureError))]
+    public partial string? CaptureError { get; private set; }
 
     public bool HasCaptureError => !string.IsNullOrEmpty(CaptureError);
 
-    public DeviceViewModel? TestingDevice
-    {
-        get => _testingDevice;
-        private set => SetProperty(ref _testingDevice, value);
-    }
+    [ObservableProperty]
+    public partial DeviceViewModel? TestingDevice { get; private set; }
 
     /// <summary>The pattern <see cref="TestingDevice"/> is showing, or null (also while a static frame is driven).</summary>
-    public TestPattern? ActiveTestPattern
-    {
-        get => _activeTestPattern;
-        private set => SetProperty(ref _activeTestPattern, value);
-    }
+    [ObservableProperty]
+    public partial TestPattern? ActiveTestPattern { get; private set; }
 
-    public string? TestDescription
-    {
-        get => _testDescription;
-        private set => SetProperty(ref _testDescription, value);
-    }
+    [ObservableProperty]
+    public partial string? TestDescription { get; private set; }
 
     /// <summary>Set by the window: previews aren't updated while it is hidden in the tray.</summary>
-    public bool IsWindowVisible
+    [ObservableProperty]
+    public partial bool IsWindowVisible { get; set; }
+
+    partial void OnIsWindowVisibleChanged(bool value)
     {
-        get => _isWindowVisible;
-        set
+        UpdatePreviewDemand();
+        if (!value)
         {
-            if (SetProperty(ref _isWindowVisible, value))
-            {
-                UpdatePreviewDemand();
-                if (!value)
-                {
-                    // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
-                    // minimising it) is an exit path too, so nothing keeps walking out of sight.
-                    LayoutPage.ClearIdleSnapshot();
-                    _ = LayoutPage.StopWalkAsync();
-                    _ = LayoutPage.StopSelectionLightAsync();
-                    _ = LightsPage.CloseSegmentFinderAsync();
-                    _ = LightsPage.CloseCalibrationAsync();
-                }
-                else
-                {
-                    LayoutPage.RequestSelectionLight();
-                    LayoutPage.RequestIdleSnapshot();
-                }
-            }
+            // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
+            // minimising it) is an exit path too, so nothing keeps walking out of sight.
+            LayoutPage.ClearIdleSnapshot();
+            _ = LayoutPage.StopWalkAsync();
+            _ = LayoutPage.StopSelectionLightAsync();
+            _ = LightsPage.CloseSegmentFinderAsync();
+            _ = LightsPage.CloseCalibrationAsync();
+        }
+        else
+        {
+            LayoutPage.RequestSelectionLight();
+            LayoutPage.RequestIdleSnapshot();
         }
     }
 
     /// <summary>Set by the tray flyout while it is open: keeps its colour strip and light rows current even with the
     /// main window hidden. It never asks the engine for screen copies (Engine.PreviewFrames).</summary>
-    public bool IsTrayFlyoutVisible
+    [ObservableProperty]
+    public partial bool IsTrayFlyoutVisible { get; set; }
+
+    partial void OnIsTrayFlyoutVisibleChanged(bool value)
     {
-        get => _isTrayFlyoutVisible;
-        set
+        if (value)
         {
-            if (SetProperty(ref _isTrayFlyoutVisible, value) && value)
-            {
-                // Refresh the status and colours on the very next snapshot rather than up to 250 ms later.
-                _lastStatusUpdate = -StatusIntervalMs;
-            }
+            // Refresh the status and colours on the very next snapshot rather than up to 250 ms later.
+            _lastStatusUpdate = -StatusIntervalMs;
         }
     }
 
     /// <summary>The tray flyout's live strip: the screen's average in All mode, otherwise every used light's segment
     /// colours in order (at most <see cref="MaxScreenStripColors"/>). Empty while sync is off.</summary>
-    public IReadOnlyList<Rgb> ScreenStripColors
-    {
-        get => _screenStripColors;
-        private set => SetProperty(ref _screenStripColors, value);
-    }
+    [ObservableProperty]
+    public partial IReadOnlyList<Rgb> ScreenStripColors { get; private set; }
 
     public event Action? SyncStateChanged;
-
-    internal void NotifySyncStateChanged() => SyncStateChanged?.Invoke();
 
     public event Action? VisualColorsChanged;
 
@@ -794,7 +734,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var cleared = ClearAllLightingOverrides(notify: false);
-        var modeChanged = Host.Config.Lighting.Mode != mode || cleared;
+        var modeChanged = cleared || Host.Config.Lighting.Mode != mode;
         if (!modeChanged && !startIfStopped)
         {
             return Task.CompletedTask;
@@ -820,6 +760,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public Task ActivateLightingModeAsync(LightingMode mode) =>
         SetLightingModeAsync(mode, startIfStopped: true);
+
+    internal void NotifySyncStateChanged() => SyncStateChanged?.Invoke();
 
     [RelayCommand]
     private Task ToggleSyncAsync()
@@ -1582,9 +1524,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Host.Config.Devices.Add(device);
         var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting);
         Devices.Add(vm);
-        AmbientPage.RefreshTargets();
         SyncRoomGroups();
         LightsPage?.RefreshProjection();
+        AmbientPage.RefreshTargets();
         ConfigChanged();
         RefreshLightingStatus();
         return vm;
@@ -1597,9 +1539,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting);
         var listIndex = Math.Clamp(index, 0, Devices.Count);
         Devices.Insert(listIndex, vm);
-        AmbientPage.RefreshTargets();
         SyncRoomGroups();
         LightsPage?.RefreshProjection();
+        AmbientPage.RefreshTargets();
         ConfigChanged();
         RefreshLightingStatus();
         return vm;
@@ -1636,10 +1578,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _visualColors.Remove(device.Id);
         Host.Config.Devices.Remove(device.Model);
         Devices.Remove(device);
-        AmbientPage.RefreshTargets();
         NormalizeDeviceSortOrders();
         SyncRoomGroups();
         LightsPage?.RefreshProjection();
+        AmbientPage.RefreshTargets();
         ConfigChanged();
         RefreshLightingStatus();
     }
@@ -1846,7 +1788,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     /// <summary>True while a debounced auto-save is queued on the 1-second timer.</summary>
-    public bool IsSavePending => _isSavePending;
+    [ObservableProperty]
+    public partial bool IsSavePending { get; private set; }
+
+    partial void OnIsSavePendingChanged(bool value) => SaveStateChanged?.Invoke();
 
     /// <summary>Raised when <see cref="IsSavePending"/> changes (an edit queued a save or a save flushed to disk).</summary>
     public event Action? SaveStateChanged;
@@ -1882,13 +1827,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SetSavePending(false);
     }
 
-    private void SetSavePending(bool pending)
-    {
-        if (SetProperty(ref _isSavePending, pending, nameof(IsSavePending)))
-        {
-            SaveStateChanged?.Invoke();
-        }
-    }
+    private void SetSavePending(bool pending) => IsSavePending = pending;
 
     public void Dispose()
     {
@@ -2705,7 +2644,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Returns whichever of the two strip buffers isn't on screen, resized only when the length changes.</summary>
     private Rgb[] NextStripBuffer(int length)
     {
-        var useA = !ReferenceEquals(_screenStripColors, _stripBufferA);
+        var useA = !ReferenceEquals(ScreenStripColors, _stripBufferA);
         ref var buffer = ref useA ? ref _stripBufferA : ref _stripBufferB;
         if (buffer is null || buffer.Length != length)
         {
