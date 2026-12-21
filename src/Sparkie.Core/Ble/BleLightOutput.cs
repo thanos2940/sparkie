@@ -875,6 +875,7 @@ public sealed class BleLightOutput : LightOutputBase
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                link.InvalidateCachedServices();
                 throw new TimeoutException(
                     $"Connecting took longer than {ConnectTimeout.TotalSeconds:0} s. The light may be out of range or connected to a phone.");
             }

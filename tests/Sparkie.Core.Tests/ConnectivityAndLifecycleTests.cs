@@ -232,6 +232,60 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public async Task BleConnectTimeout_InvalidatesCachedServices()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var invalidated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var link = new FakeBleLink
+        {
+            ConnectDelay = TimeSpan.FromSeconds(10),
+            OnInvalidateCachedServices = () => invalidated.TrySetResult(),
+        };
+
+        await using var output = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:21", TurnOnWhenSyncStarts = false },
+            link,
+            NullLog.Instance)
+        {
+            ConnectTimeout = TimeSpan.FromMilliseconds(100),
+        };
+
+        output.Start();
+
+        await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(Volatile.Read(ref link.InvalidateCachedServicesCalls) >= 1);
+        Assert.Equal(0, Volatile.Read(ref link.Connects));
+    }
+
+    [Fact]
+    public async Task BleConnectCallerCancellation_DoesNotInvalidateCachedServices()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var link = new FakeBleLink
+        {
+            ConnectDelay = TimeSpan.FromSeconds(10),
+            OnConnectStarted = () => connectStarted.TrySetResult(),
+        };
+
+        var output = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:22", TurnOnWhenSyncStarts = false },
+            link,
+            NullLog.Instance)
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+        };
+
+        output.Start();
+        await connectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        await output.DisposeAsync();
+
+        Assert.Equal(0, Volatile.Read(ref link.InvalidateCachedServicesCalls));
+        Assert.Equal(0, Volatile.Read(ref link.Connects));
+    }
+
+    [Fact]
     public async Task BleConnectGate_PrepareAsyncRunsOutsideGate_SoOfflineLightNeverBlocksHealthyLight()
     {
         var ct = TestContext.Current.CancellationToken;

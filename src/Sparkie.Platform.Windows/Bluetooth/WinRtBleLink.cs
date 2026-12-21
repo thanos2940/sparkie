@@ -189,6 +189,15 @@ internal sealed class WinRtBleLink : IBleLink
         }
     }
 
+    public void InvalidateCachedServices()
+    {
+        if (_reachedWithCachedServices && _address != 0)
+        {
+            NeedsFreshServices[_address] = 0;
+            _log.Debug(Source, $"{Address}: connect timed out using cached GATT services; will refresh over the air on next retry.");
+        }
+    }
+
     private async Task ConnectCoreAsync(ulong address, CancellationToken ct)
     {
         var device = _device ?? throw new IOException(
