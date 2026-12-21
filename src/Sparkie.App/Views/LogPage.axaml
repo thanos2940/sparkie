@@ -4,33 +4,120 @@
              x:Class="Sparkie.App.Views.LogPage"
              x:DataType="vm:LogPageViewModel">
   <DockPanel Margin="32,26,32,24">
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
       <StackPanel Spacing="4">
         <TextBlock Classes="h1" Text="Log" />
         <TextBlock Classes="muted" Text="Connection attempts, errors and other details. Include this when reporting a problem." />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
-        <CheckBox Content="Show details" IsChecked="{Binding ShowDebug}" />
-        <Button x:Name="CopyButton" Content="Copy" Click="OnCopy" />
-        <Button Content="Clear" Command="{Binding ClearCommand}" />
-        <Button Content="Open folder" Command="{Binding OpenFolderCommand}" />
+        <Button x:Name="CopyButton" Content="Copy" Click="OnCopy" IsEnabled="{Binding HasVisibleLines}" />
+        <Button x:Name="ClearButton" Content="Clear" Command="{Binding ClearCommand}" IsEnabled="{Binding HasVisibleLines}" />
+        <Button x:Name="OpenFolderButton" Content="Open folder" Command="{Binding OpenFolderCommand}" />
       </StackPanel>
     </Grid>
+
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10" Margin="0,0,0,12">
+      <TextBox x:Name="SearchBox"
+               Text="{Binding SearchText}"
+               PlaceholderText="Search source or message..."
+               MinWidth="180"
+               AutomationProperties.Name="Search log entries" />
+      <ComboBox x:Name="SeverityFilterBox"
+                Grid.Column="1"
+                MinWidth="175"
+                ItemsSource="{Binding SeverityFilters}"
+                SelectedItem="{Binding SelectedSeverityFilter}"
+                AutomationProperties.Name="Filter by severity" />
+      <CheckBox x:Name="ShowDetailsCheckBox"
+                Grid.Column="2"
+                Content="Show details"
+                IsChecked="{Binding ShowDebug}"
+                VerticalAlignment="Center" />
+      <CheckBox x:Name="FollowLatestCheckBox"
+                Grid.Column="3"
+                Content="Follow latest"
+                IsChecked="{Binding FollowLatest}"
+                VerticalAlignment="Center" />
+    </Grid>
+
+    <Border x:Name="FolderErrorBanner"
+            DockPanel.Dock="Top"
+            Classes="notice"
+            Margin="0,0,0,12"
+            IsVisible="{Binding HasFolderError}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+        <TextBlock x:Name="FolderErrorText"
+                   Text="{Binding FolderError}"
+                   TextWrapping="Wrap"
+                   VerticalAlignment="Center" />
+        <Button Grid.Column="1"
+                Content="Dismiss"
+                VerticalAlignment="Center"
+                Command="{Binding DismissFolderErrorCommand}" />
+      </Grid>
+    </Border>
+
     <Border Classes="card" Padding="4">
-      <ListBox x:Name="Entries" Classes="log" ItemsSource="{Binding Lines}" Background="Transparent"
-               AutomationProperties.Name="Log entries">
-        <ListBox.ItemTemplate>
-          <DataTemplate x:DataType="vm:LogLine">
-            <Grid ColumnDefinitions="70,58,110,*">
-              <TextBlock Text="{Binding Time}" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource MutedBrush}" />
-              <TextBlock Grid.Column="1" Text="{Binding Level}" FontFamily="{StaticResource MonoFont}" FontSize="12"
-                         Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
-              <TextBlock Grid.Column="2" Text="{Binding Source}" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
-              <TextBlock Grid.Column="3" Text="{Binding Message}" FontFamily="{StaticResource MonoFont}" FontSize="12" TextWrapping="Wrap" />
-            </Grid>
-          </DataTemplate>
-        </ListBox.ItemTemplate>
-      </ListBox>
+      <Grid>
+        <ListBox x:Name="Entries"
+                 Classes="log"
+                 ItemsSource="{Binding Lines}"
+                 SelectedItem="{Binding SelectedLine}"
+                 Background="Transparent"
+                 KeyDown="OnEntriesKeyDown"
+                 AutomationProperties.Name="Log entries">
+          <ListBox.ContextMenu>
+            <ContextMenu>
+              <MenuItem Header="Copy selected row" Click="OnCopySelectedRow" IsEnabled="{Binding HasSelectedLine}" />
+              <MenuItem Header="Copy all visible with diagnostics" Click="OnCopy" IsEnabled="{Binding HasVisibleLines}" />
+            </ContextMenu>
+          </ListBox.ContextMenu>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:LogLine">
+              <Grid ColumnDefinitions="70,58,110,*">
+                <TextBlock Text="{Binding Time}" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource MutedBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding Level}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                           Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+                <TextBlock Grid.Column="2" Text="{Binding Source}" ToolTip.Tip="{Binding Source}"
+                           FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                           TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                <SelectableTextBlock Grid.Column="3" Text="{Binding Message}" FontFamily="{StaticResource MonoFont}" FontSize="12" TextWrapping="Wrap" />
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <StackPanel x:Name="EmptyLogState"
+                    IsVisible="{Binding IsEmptyLog}"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="6"
+                    Margin="24">
+          <TextBlock Classes="h2" Text="No log entries yet" HorizontalAlignment="Center" />
+          <TextBlock Classes="muted"
+                     Text="Connection attempts, warnings, and diagnostic events will appear here as Sparkie runs."
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center" />
+        </StackPanel>
+
+        <StackPanel x:Name="ZeroMatchesState"
+                    IsVisible="{Binding IsZeroFilterMatches}"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="8"
+                    Margin="24">
+          <TextBlock Classes="h2" Text="No matching log entries" HorizontalAlignment="Center" />
+          <TextBlock Classes="muted"
+                     Text="No buffered entries match the current search or severity filter."
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center" />
+          <Button x:Name="ResetFiltersButton"
+                  Content="Reset filters"
+                  Command="{Binding ResetFiltersCommand}"
+                  HorizontalAlignment="Center"
+                  Margin="0,4,0,0" />
+        </StackPanel>
+      </Grid>
     </Border>
   </DockPanel>
 </UserControl>
