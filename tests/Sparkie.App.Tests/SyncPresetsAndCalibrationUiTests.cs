@@ -291,16 +291,30 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     $"Step {step + 1} slider clipped horizontally at 1280x800: {rect} vs width {ui.Window.Bounds.Width}");
             }
 
-            var footerButtons = new[] { "Reset this light", "Restore global", "Previous", step < 4 ? "Next" : "Done" };
+            var footerButtons = new[] { "Reset to factory", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
             foreach (var buttonText in footerButtons)
             {
                 var button = card.GetVisualDescendants().OfType<Button>()
-                    .Last(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
+                    .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
                 var rect = WindowRect(ui.Window, button);
                 Assert.True(rect.Top >= 0 && rect.Bottom <= ui.Window.Bounds.Height,
                     $"Step {step + 1} button '{buttonText}' clipped vertically at 1280x800: {rect} vs height {ui.Window.Bounds.Height}");
                 Assert.True(rect.Left >= 0 && rect.Right <= ui.Window.Bounds.Width,
                     $"Step {step + 1} button '{buttonText}' clipped horizontally at 1280x800: {rect} vs width {ui.Window.Bounds.Width}");
+            }
+
+            if (expectBadge)
+            {
+                Assert.Contains("Shared across all synced lights", cardTexts);
+                var restoreGlobal = card.GetVisualDescendants().OfType<Button>()
+                    .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Restore global"));
+                var restoreRect = WindowRect(ui.Window, restoreGlobal);
+                Assert.True(restoreRect.Top >= 0 && restoreRect.Bottom <= ui.Window.Bounds.Height,
+                    $"Step {step + 1} Restore global clipped vertically at 1280x800: {restoreRect}");
+            }
+            else
+            {
+                Assert.DoesNotContain("Shared across all synced lights", cardTexts);
             }
 
             // Expand "More light sliders" and verify Relative brightness is hidden on Steps 1-2 and shown on Steps 3-5.
@@ -387,14 +401,13 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     {
                         var labelBlock = card.GetVisualDescendants().OfType<TextBlock>()
                             .Single(t => t.IsEffectivelyVisible && t.Text == labelText);
-                        var labelPanel = Assert.IsType<StackPanel>(labelBlock.Parent);
-                        Assert.True(labelPanel.DesiredSize.Width <= 170.5,
-                            $"{width}x{height} step {step + 1} '{labelText}' label+badge exceeded 170px column: {labelPanel.DesiredSize.Width:F1}");
+                        Assert.True(labelBlock.DesiredSize.Width <= 170.5,
+                            $"{width}x{height} step {step + 1} '{labelText}' label exceeded 170px column: {labelBlock.DesiredSize.Width:F1}");
 
-                        var row = Grid.GetRow(labelPanel);
+                        var row = Grid.GetRow(labelBlock);
                         var rowSlider = card.GetVisualDescendants().OfType<Slider>()
-                            .Single(s => s.IsEffectivelyVisible && ReferenceEquals(s.Parent, labelPanel.Parent) && Grid.GetRow(s) == row);
-                        var labelRect = WindowRect(ui.Window, labelPanel);
+                            .Single(s => s.IsEffectivelyVisible && ReferenceEquals(s.Parent, labelBlock.Parent) && Grid.GetRow(s) == row);
+                        var labelRect = WindowRect(ui.Window, labelBlock);
                         var sliderRect = WindowRect(ui.Window, rowSlider);
                         Assert.True(labelRect.Right <= sliderRect.Left + 0.5,
                             $"{width}x{height} step {step + 1} '{labelText}' overlapped slider: {labelRect} vs {sliderRect}");
@@ -453,7 +466,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     // At 1280x800 with More light sliders collapsed, verify the full card including footer fits vertically.
                     if (width == 1280 && height == 800 && !expanded)
                     {
-                        var footerButtons = new[] { "Reset this light", "Restore global", "Previous", step < 4 ? "Next" : "Done" };
+                        var footerButtons = new[] { "Reset to factory", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
                         foreach (var buttonText in footerButtons)
                         {
                             var button = card.GetVisualDescendants().OfType<Button>()

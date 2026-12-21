@@ -61,7 +61,8 @@ public sealed class LightsPageTests
 
         Assert.Equal("No lights yet", page.LightsCountSummary);
         UiHarness.Pump();
-        Assert.Contains("Select a light", ui.VisibleTexts());
+        Assert.Contains("Add your first light", ui.VisibleTexts());
+        Assert.DoesNotContain("Select a light", ui.VisibleTexts());
         AssertNoBindingErrors(ui);
     }
 
@@ -123,10 +124,13 @@ public sealed class LightsPageTests
 
         Assert.Equal(DevicesPageViewModel.OverviewTab, page.SelectedDetailTab);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Overview", "Connection", "Colour", "Test this light", "Segments", "Map to screen", "Identify & calibrate", "About this light", "Identify", "Used when syncing", "Segment 1 is outlined in white" })
+        foreach (var expected in new[] { "Overview", "Connection", "Colour", "Test this light", "Segments", "Map to screen", "Calibrate segment order", "About this light", "Blink light", "Used when syncing", "Segment 1 is outlined in white" })
         {
             Assert.Contains(expected, texts);
         }
+
+        Assert.DoesNotContain("Identify", texts);
+        Assert.DoesNotContain("Identify & calibrate", texts);
 
         Assert.DoesNotContain("Connect with", texts);
         ui.Screenshot("lights-overview");
