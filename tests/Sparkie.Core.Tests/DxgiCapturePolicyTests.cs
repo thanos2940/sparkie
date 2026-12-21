@@ -112,14 +112,30 @@ public class DxgiCapturePolicyTests
     }
 
     [Theory]
+    [InlineData(-5, true, 500)]
+    [InlineData(0, true, 500)]
     [InlineData(1, true, 500)]
     [InlineData(2, true, 1000)]
-    [InlineData(3, true, 1500)]
-    [InlineData(4, true, 2000)]
-    [InlineData(10, true, 2000)]
+    [InlineData(3, true, 2000)]
+    [InlineData(4, true, 4000)]
+    [InlineData(5, true, 8000)]
+    [InlineData(6, true, 16000)]
+    [InlineData(7, true, 30000)]
+    [InlineData(20, true, 30000)]
+    [InlineData(int.MaxValue, true, 30000)]
+    [InlineData(-5, false, 200)]
+    [InlineData(0, false, 200)]
     [InlineData(1, false, 200)]
-    [InlineData(5, false, 1000)]
-    [InlineData(20, false, 2000)]
+    [InlineData(2, false, 400)]
+    [InlineData(3, false, 800)]
+    [InlineData(4, false, 1600)]
+    [InlineData(5, false, 3200)]
+    [InlineData(6, false, 6400)]
+    [InlineData(7, false, 12800)]
+    [InlineData(8, false, 25600)]
+    [InlineData(9, false, 30000)]
+    [InlineData(20, false, 30000)]
+    [InlineData(int.MaxValue, false, 30000)]
     public void GetCaptureRecreateDelay_UsesSettleDelayForInterruptions(int failures, bool interrupted, int expectedMs)
     {
         Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), DxgiCapturePolicy.GetCaptureRecreateDelay(failures, interrupted));
@@ -269,6 +285,124 @@ public class DxgiCapturePolicyTests
     }
 
     [Fact]
+    public void AutoUpgradeCapture_StartingOnFallback_UpgradesToDxgiAndRevertsToGdiOnRuntimeNotSupportedException()
+    {
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var initialFallback = new FakeCapture("GDI fallback #1");
+        var secondFallback = new FakeCapture("GDI fallback #2");
+        var unsupportedDxgi = new ThrowingCapture("Desktop Duplication · Unsupported", () => new NotSupportedException("Unsupported desktop pixel format"));
+        var healthyDxgi = new FakeCapture("Desktop Duplication · Healthy");
+        var preferredAttempts = 0;
+        var fallbackCreates = 0;
+
+        using var capture = new AutoUpgradeCapture(
+            () =>
+            {
+                preferredAttempts++;
+                return preferredAttempts == 1 ? unsupportedDxgi : healthyDxgi;
+            },
+            _ => true,
+            initialFallback,
+            log,
+            time,
+            createFallback: () =>
+            {
+                fallbackCreates++;
+                return secondFallback;
+            },
+            initialUsingFallback: true);
+
+        Assert.True(capture.IsUsingFallback);
+
+        // First upgrade attempt succeeds to unsupportedDxgi, whose CaptureFrame throws NotSupportedException.
+        // AutoUpgradeCapture must revert cleanly to GDI without escaping NotSupportedException.
+        time.Advance(TimeSpan.FromSeconds(1));
+        var fallbackFrame = capture.CaptureFrame(16);
+
+        Assert.NotNull(fallbackFrame);
+        Assert.Equal(1, preferredAttempts);
+        Assert.Equal(1, fallbackCreates);
+        Assert.True(initialFallback.Disposed);
+        Assert.True(unsupportedDxgi.Disposed);
+        Assert.False(secondFallback.Disposed);
+        Assert.True(capture.IsUsingFallback);
+        Assert.Equal(1, capture.FailedUpgradeAttempts);
+        Assert.Equal("GDI fallback #2", capture.Description);
+        Assert.Equal(1, secondFallback.FramesCaptured);
+
+        // Next upgrade retry waits for backoff (2 s for FailedUpgradeAttempts == 1), then recovers to healthyDxgi.
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        capture.CaptureFrame(16);
+        Assert.Equal(1, preferredAttempts);
+        Assert.True(capture.IsUsingFallback);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        var recoveredFrame = capture.CaptureFrame(16);
+        Assert.NotNull(recoveredFrame);
+        Assert.Equal(2, preferredAttempts);
+        Assert.False(capture.IsUsingFallback);
+        Assert.Equal(0, capture.FailedUpgradeAttempts);
+        Assert.True(secondFallback.Disposed);
+        Assert.Equal("Desktop Duplication · Healthy", capture.Description);
+        Assert.Equal(1, healthyDxgi.FramesCaptured);
+    }
+
+    [Fact]
+    public void CaptureFallbackLogState_LogsOnlyOnTransitionsAndResetsAfterRecovery()
+    {
+        var state = new CaptureFallbackLogState();
+
+        Assert.True(state.ShouldLog("m1", "Desktop Duplication temporarily unavailable (E_ACCESSDENIED); using GDI until it recovers."));
+        Assert.False(state.ShouldLog("m1", "Desktop Duplication temporarily unavailable (E_ACCESSDENIED); using GDI until it recovers."));
+        Assert.True(state.ShouldLog("m1", "Desktop Duplication unavailable (E_FAIL); using GDI and retrying periodically."));
+        Assert.False(state.ShouldLog("m1", "Desktop Duplication unavailable (E_FAIL); using GDI and retrying periodically."));
+        Assert.True(state.ShouldLog("m2", "Desktop Duplication unavailable (E_FAIL); using GDI and retrying periodically."));
+
+        state.Reset();
+        Assert.True(state.ShouldLog("m2", "Desktop Duplication unavailable (E_FAIL); using GDI and retrying periodically."));
+    }
+
+    [Fact]
+    public async Task SyncEngine_RepeatedCreateAndCaptureFrameFailures_DoNotEmitRepeatedCaptureOrDxgiUnavailableInfoLogs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var log = new RecordingLog();
+        var provider = new LockScreenThenRecoverCaptureProvider(log, failuresBeforeRecovery: 3);
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, null, NullLog.Instance), log);
+
+        var recovered = new TaskCompletionSource<EngineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.SnapshotReady += snapshot =>
+        {
+            if (snapshot.CaptureDescription == "DXGI · Recovered" && snapshot.CaptureError is null && snapshot.Frame is not null)
+            {
+                recovered.TrySetResult(snapshot);
+            }
+        };
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        config.Capture.TargetFps = 60;
+
+        engine.Start(config);
+
+        var snapshot = await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await engine.StopAsync();
+
+        Assert.Equal("DXGI · Recovered", snapshot.CaptureDescription);
+        Assert.True(provider.CreateCount >= 4);
+
+        var messages = log.Messages.ToArray();
+        var dxgiUnavailableInfos = messages.Where(m => m.StartsWith("Info:Capture:Desktop Duplication temporarily unavailable", StringComparison.Ordinal)).ToArray();
+        var capturingInfos = messages.Where(m => m.StartsWith("Info:Sync:Capturing:", StringComparison.Ordinal)).ToArray();
+
+        Assert.Single(dxgiUnavailableInfos);
+        Assert.Single(capturingInfos);
+        Assert.Equal("Info:Sync:Capturing: DXGI · Recovered", capturingInfos[0]);
+    }
+
+    [Fact]
     public async Task SyncEngine_WaitsAtLeast500MsBeforeRecreateAfterAccessLostAndRecoversCleanly()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -347,6 +481,65 @@ public class DxgiCapturePolicyTests
 
         public void Write(LogLevel level, string source, string message, Exception? exception = null) =>
             Messages.Enqueue($"{level}:{source}:{message}");
+    }
+
+    private sealed class ThrowingCapture(string description, Func<Exception> createException) : IScreenCapture
+    {
+        public string Description => description;
+
+        public bool Disposed { get; private set; }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs) => throw createException();
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class LockScreenThenRecoverCaptureProvider(ILog log, int failuresBeforeRecovery) : IScreenCaptureProvider
+    {
+        private readonly CaptureFallbackLogState _fallbackLog = new();
+        private int _createCount;
+
+        public int CreateCount => Volatile.Read(ref _createCount);
+
+        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.Auto];
+
+        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [new MonitorDescriptor("m1", "Monitor 1", 1920, 1080, true)];
+
+        public IScreenCapture Create(CaptureSettings settings)
+        {
+            var attempt = Interlocked.Increment(ref _createCount);
+            if (attempt <= failuresBeforeRecovery)
+            {
+                const string message = "Desktop Duplication temporarily unavailable (Access denied); using GDI until it recovers.";
+                if (_fallbackLog.ShouldLog(settings.MonitorId, message))
+                {
+                    log.Info("Capture", message);
+                }
+
+                return new ThrowingCapture("GDI · Locked", () => new InvalidOperationException("StretchBlt failed on locked desktop."));
+            }
+
+            _fallbackLog.Reset();
+            return new NullFirstFrameCapture("DXGI · Recovered");
+        }
+
+        private sealed class NullFirstFrameCapture(string description) : IScreenCapture
+        {
+            private readonly byte[] _pixels = new byte[4 * 4 * 4];
+            private int _calls;
+
+            public string Description => description;
+
+            public ScreenFrame? CaptureFrame(int timeoutMs)
+            {
+                var call = Interlocked.Increment(ref _calls);
+                return call == 1 ? null : new ScreenFrame(4, 4, _pixels, call);
+            }
+
+            public void Dispose()
+            {
+            }
+        }
     }
 
     private sealed class InterruptThenRecoverCaptureProvider : IScreenCaptureProvider

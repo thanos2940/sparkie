@@ -326,6 +326,8 @@ public sealed class SyncEngine : IAsyncDisposable
         TimeSpan? nextTick = null;
         bool? lastScreenSync = null;
         var failures = 0;
+        string? loggedCaptureDescription = null;
+        var hadCaptureFailure = false;
 
         while (!_stopRequested)
         {
@@ -364,6 +366,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
 
                 failures = 0;
+                hadCaptureFailure = false;
+                loggedCaptureDescription = null;
                 _captureError = null;
                 _captureNotice = null;
                 _captureDescription = pipeline.AmbientDescription;
@@ -426,7 +430,6 @@ public sealed class SyncEngine : IAsyncDisposable
                     lastLetterboxSeq = -1;
                     last = null;
                     _captureDescription = capture.Description;
-                    _log.Info(Source, $"Capturing: {capture.Description}");
                 }
 
                 var frame = capture.CaptureFrame(Math.Max(1, (int)interval.TotalMilliseconds));
@@ -440,12 +443,24 @@ public sealed class SyncEngine : IAsyncDisposable
                 _captureError = null;
                 _captureDescription = capture.Description;
                 _captureNotice = capture.Notice;
+
+                var descriptionChanged = !string.Equals(loggedCaptureDescription, _captureDescription, StringComparison.Ordinal);
+                if (frame is not null ? (hadCaptureFailure || descriptionChanged) : (!hadCaptureFailure && descriptionChanged))
+                {
+                    _log.Info(Source, $"Capturing: {_captureDescription}");
+                    loggedCaptureDescription = _captureDescription;
+                    if (frame is not null)
+                    {
+                        hadCaptureFailure = false;
+                    }
+                }
             }
             catch (Exception ex)
             {
                 capture?.Dispose();
                 capture = null;
                 failures++;
+                hadCaptureFailure = true;
                 _captureError = ex.Message;
                 if (_throttle.ShouldLog("capture" + ex.GetType().Name))
                 {
