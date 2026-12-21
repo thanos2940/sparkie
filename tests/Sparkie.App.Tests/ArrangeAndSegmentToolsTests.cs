@@ -263,12 +263,12 @@ public sealed class ArrangeAndSegmentToolsTests
         var view = Assert.IsType<DeviceShapeView>(ArrangeView(ui));
         Assert.Equal((grid.Columns, grid.Rows), (layout.ArrangeGridColumns, layout.ArrangeGridRows));
         Assert.Equal((grid.Columns, grid.Rows), (view.GridColumns, view.GridRows));
-        Assert.Equal($"{grid.Columns} × {grid.Rows}", layout.GridSizeText);
+        Assert.Equal($"{grid.Columns} Ã— {grid.Rows}", layout.GridSizeText);
         Assert.True(view.SnapToGrid);
         Assert.False(layout.CanUndo);
         Assert.Null(bars.Model.CustomLayout);
         var texts = ui.VisibleTexts().ToList();
-        foreach (var expected in new[] { "Arrange tools", "Place by lighting…", "Draw where they run…", "Number order", "Shape selection", "Merge and name", "Undo", "Redo" })
+        foreach (var expected in new[] { "Arrange tools", "Place by lightingâ€¦", "Draw where they runâ€¦", "Number order", "Shape selection", "Merge and name", "Undo", "Redo" })
         {
             Assert.Contains(expected, texts);
         }
@@ -284,7 +284,7 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.False(layout.HasRangeError);
         layout.SelectRangeCommand.Execute(null);
         Assert.Equal([0, 1, 2, 3, 4, 5], layout.SelectedSegments);
-        Assert.Equal("1–6", layout.SegmentRangeText);
+        Assert.Equal("1â€“6", layout.SegmentRangeText);
 
         // In number order: a grid cell each, left to right, from where they were.
         var before = Bounds(bars);
@@ -298,7 +298,7 @@ public sealed class ArrangeAndSegmentToolsTests
         }
 
         Assert.Equal(before.Skip(6), row.Skip(6));
-        Assert.StartsWith("Segments 1–6 run left to right", layout.ArrangeStatus);
+        Assert.StartsWith("Segments 1â€“6 run left to right", layout.ArrangeStatus);
 
         // Ctrl+Z undoes it and Ctrl+Y does it again.
         view.Focus();
@@ -332,7 +332,7 @@ public sealed class ArrangeAndSegmentToolsTests
             Assert.Equal(mirrored[i].Y + dy, repeated[i + 6].Y, 6);
         }
 
-        Assert.StartsWith("Segments 7–12 are laid out like 1–6 now.", layout.ArrangeStatus);
+        Assert.StartsWith("Segments 7â€“12 are laid out like 1â€“6 now.", layout.ArrangeStatus);
         layout.RepeatShapeCommand.Execute(null);
         Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
         Assert.Equal(repeated, Bounds(bars));
@@ -569,7 +569,7 @@ public sealed class ArrangeAndSegmentToolsTests
         ui.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
         UiHarness.Pump();
         Assert.Equal([1, 3, 4], layout.SelectedSegments);
-        Assert.Equal("2, 4–5", box.Text);
+        Assert.Equal("2, 4â€“5", box.Text);
 
         // Screen areas uses the same "Clear" label and tooltip as Arrange mode, and clears the selection.
         Assert.DoesNotContain(ui.Window.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "None"));
@@ -749,7 +749,7 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.CurrentStep = LayoutStep.ScreenAreas;
         layout.ShowSelectionOnLight = false;
 
-        // The TV backlight's left side is counted bottom to top (segments 1–3): spread down the left edge, segment 1
+        // The TV backlight's left side is counted bottom to top (segments 1â€“3): spread down the left edge, segment 1
         // (the lowest) takes the lowest slice.
         layout.SelectedSegments = [0, 1, 2];
         layout.ApplyRegionPresetCommand.Execute("LeftEdge");
@@ -1092,7 +1092,7 @@ public sealed class ArrangeAndSegmentToolsTests
         ClickAt(0.8, 0.88);
         Assert.False(layout.IsDrawingPath);
         Assert.True(layout.IsArrangeIdle);
-        Assert.Equal("Segments 26–75 run along the line now.", layout.ArrangeStatus);
+        Assert.Equal("Segments 26â€“75 run along the line now.", layout.ArrangeStatus);
         Assert.Equal(top, layout.SelectedSegments);
 
         // In number order and evenly spaced along the line (measured with the canvas's width as wide as it looks).
@@ -1131,7 +1131,7 @@ public sealed class ArrangeAndSegmentToolsTests
         ClickAt(0.95, 0.52);
         Press(Key.Enter, PhysicalKey.Enter);
         Assert.False(layout.IsDrawingPath);
-        Assert.Equal("Segments 1–100 run along the line now.", layout.ArrangeStatus);
+        Assert.Equal("Segments 1â€“100 run along the line now.", layout.ArrangeStatus);
         laid = Bounds(strip);
         Assert.All(laid, b => Assert.Equal(laid[0].Y, b.Y, 9));
         Assert.All(Enumerable.Range(1, 99), i => Assert.True(laid[i].X > laid[i - 1].X, $"Segment {i + 1} is out of order."));
@@ -1159,11 +1159,11 @@ public sealed class ArrangeAndSegmentToolsTests
         var (layout, strip, _) = await ArrangeAsync(ui);
         static int[] Block(int from, int count) => [.. Enumerable.Range(from, count)];
 
-        // ‹ and › pick as many segments again just before or after the picked ones.
+        // â€¹ and â€º pick as many segments again just before or after the picked ones.
         layout.SelectedSegments = Block(0, 10);
         layout.PickNextCommand.Execute(null);
         Assert.Equal(Block(10, 10), layout.SelectedSegments);
-        var next = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "›"));
+        var next = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "â€º"));
         Click(ui.Window, next, new Point(next.Bounds.Width / 2, next.Bounds.Height / 2));
         Assert.Equal(Block(20, 10), layout.SelectedSegments);
         layout.PickPreviousCommand.Execute(null);
@@ -1181,11 +1181,11 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.PartSize = 10;
         layout.MakePartsCommand.Execute(null);
         Assert.Equal("Made 10 parts of up to 10 segments. Pick one with its button, or double-click any of its tiles.", layout.ArrangeStatus);
-        string[] names = [.. Enumerable.Range(0, 10).Select(p => $"{(p * 10) + 1}–{(p * 10) + 10}")];
+        string[] names = [.. Enumerable.Range(0, 10).Select(p => $"{(p * 10) + 1}â€“{(p * 10) + 10}")];
         Assert.Equal(names, layout.PartHeaders);
         UiHarness.Pump();
-        Assert.Contains("41–50", ui.VisibleTexts());
-        layout.SelectPartCommand.Execute("41–50");
+        Assert.Contains("41â€“50", ui.VisibleTexts());
+        layout.SelectPartCommand.Execute("41â€“50");
         Assert.Equal(Block(40, 10), layout.SelectedSegments);
         ui.Screenshot("layout-arrange-many-parts");
 
@@ -1193,8 +1193,8 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.SelectedSegments = Block(0, 25);
         layout.PartSize = 25;
         layout.MakePartsCommand.Execute(null);
-        Assert.Equal("Segments 1–25 are one part now.", layout.ArrangeStatus);
-        Assert.Equal("1–25", layout.PartHeaders[0]);
+        Assert.Equal("Segments 1â€“25 are one part now.", layout.ArrangeStatus);
+        Assert.Equal("1â€“25", layout.PartHeaders[0]);
         layout.UndoCommand.Execute(null);
         Assert.Equal(names, layout.PartHeaders);
         Assert.Equal(100, strip.Model.CustomLayout!.Nodes.Count);
@@ -1222,8 +1222,8 @@ public sealed class ArrangeAndSegmentToolsTests
         layout.TidyToGridCommand.Execute(null);
         UiHarness.Pump();
         var grid = strip.Model.CustomLayout!.Grid;
-        Assert.True(grid.Rows > rows, $"The grid stayed {grid.Columns} × {grid.Rows}.");
-        Assert.Equal($"Every segment sits in a grid cell of its own now. The grid got finer ({grid.Columns} × {grid.Rows}) to keep them in line.", layout.ArrangeStatus);
+        Assert.True(grid.Rows > rows, $"The grid stayed {grid.Columns} Ã— {grid.Rows}.");
+        Assert.Equal($"Every segment sits in a grid cell of its own now. The grid got finer ({grid.Columns} Ã— {grid.Rows}) to keep them in line.", layout.ArrangeStatus);
         Assert.Equal(grid.Rows, layout.ArrangeGridRows);
         Assert.Equal(grid.Rows, view.GridRows);
 
@@ -1254,7 +1254,7 @@ public sealed class ArrangeAndSegmentToolsTests
         UiHarness.Pump();
 
         Assert.True(layout.ShowStepWorkspace);
-        Assert.Contains("3 · Screen areas", ui.VisibleTexts());
+        Assert.Contains("3 Â· Screen areas", ui.VisibleTexts());
 
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
@@ -1262,13 +1262,13 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.True(layout.IsArrangeMode);
         Assert.False(layout.ShowStepWorkspace);
         Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
-        Assert.Equal("Opened from Step 3 · Screen areas", layout.ArrangeOriginText);
+        Assert.Equal("Opened from Step 3 Â· Screen areas", layout.ArrangeOriginText);
         var texts = ui.VisibleTexts().ToList();
         Assert.Contains("Arrange segments", texts);
-        Assert.Contains("Opened from Step 3 · Screen areas", texts);
+        Assert.Contains("Opened from Step 3 Â· Screen areas", texts);
         Assert.Contains("Arrange tools", texts);
-        Assert.DoesNotContain("2 · Orientation", texts);
-        Assert.DoesNotContain("3 · Screen areas", texts);
+        Assert.DoesNotContain("2 Â· Orientation", texts);
+        Assert.DoesNotContain("3 Â· Screen areas", texts);
 
         layout.FinishArrangeCommand.Execute(null);
         UiHarness.Pump();
@@ -1276,14 +1276,14 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.False(layout.IsArrangeMode);
         Assert.True(layout.ShowStepWorkspace);
         Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
-        Assert.Contains("3 · Screen areas", ui.VisibleTexts());
+        Assert.Contains("3 Â· Screen areas", ui.VisibleTexts());
 
         // Opening from Step 2 returns to Step 2 as well.
         layout.CurrentStep = LayoutStep.Orientation;
         UiHarness.Pump();
         await layout.StartArrangeCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.Equal("Opened from Step 2 · Orientation", layout.ArrangeOriginText);
+        Assert.Equal("Opened from Step 2 Â· Orientation", layout.ArrangeOriginText);
         layout.FinishArrangeCommand.Execute(null);
         UiHarness.Pump();
         Assert.Equal(LayoutStep.Orientation, layout.CurrentStep);
@@ -1368,7 +1368,7 @@ public sealed class ArrangeAndSegmentToolsTests
             UiHarness.Pump();
             var windowRect = new Rect(0, 0, ui.Window.Bounds.Width, ui.Window.Bounds.Height);
             Assert.True(view.Bounds.Height > 150, $"Canvas collapsed in {state}: {view.Bounds.Height}px.");
-            foreach (var label in new[] { "Undo", "Redo", "Done arranging", "−", "+", "Picked", "Whole light" })
+            foreach (var label in new[] { "Undo", "Redo", "Done arranging", "âˆ’", "+", "Picked", "Whole light" })
             {
                 var button = ui.Window.GetVisualDescendants().OfType<Button>()
                     .FirstOrDefault(b => b.IsEffectivelyVisible && Equals(b.Content, label));
@@ -1557,6 +1557,173 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal(new CanvasPoint(0.5, 0.5), arrange.ViewCenter);
 
         AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task No_op_arrange_commands_leave_preset_layout_and_undo_history_untouched()
+    {
+        var config = BarsConfig();
+        config.Devices[0].Calibration = new SegmentCalibration { FlipHorizontal = true };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var bars = ui.Main.Devices[0];
+        layout.SelectedDevice = bars;
+        layout.ShowSelectionOnLight = false;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        void AssertStillPreset()
+        {
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.False(layout.CanUndo);
+            Assert.Null(bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+        }
+
+        AssertStillPreset();
+
+        // NamePart with no selected segments must not materialize CustomLayout or clear PartName.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.PartName = "Top";
+        layout.NamePartCommand.Execute(null);
+        Assert.Equal("Top", layout.PartName);
+        AssertStillPreset();
+
+        // RepeatShape when no following segments exist must report status without materializing CustomLayout.
+        layout.SelectedSegments = [11];
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        AssertStillPreset();
+
+        layout.SelectedSegments = [6, 7, 8, 9, 10, 11];
+        layout.RepeatShapeCommand.Execute(null);
+        Assert.Equal("There are no segments after these to lay out the same way.", layout.ArrangeStatus);
+        AssertStillPreset();
+
+        // MakeParts with no valid target segments must not materialize CustomLayout.
+        layout.SelectedSegments = [10, 11];
+        bars.Model.SegmentCount = 6;
+        layout.MakePartsCommand.Execute(null);
+        bars.Model.SegmentCount = 12;
+        AssertStillPreset();
+
+        // ResizeGrid and MakeParts with no selected device must be safe no-ops.
+        layout.SelectedDevice = null;
+        layout.MakePartsCommand.Execute(null);
+        layout.FinerGridCommand.Execute(null);
+        layout.CoarserGridCommand.Execute(null);
+        layout.SelectedDevice = bars;
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        AssertStillPreset();
+
+        // ResizeGrid at MinGridRows / MaxGridRows must return early without adding extra undo steps.
+        var resizeSteps = 0;
+        while (layout.ArrangeGridRows > CustomSegmentLayout.MinGridRows)
+        {
+            layout.CoarserGridCommand.Execute(null);
+            resizeSteps++;
+        }
+
+        Assert.Equal(CustomSegmentLayout.MinGridRows, layout.ArrangeGridRows);
+        var statusAtMin = layout.ArrangeStatus;
+        layout.CoarserGridCommand.Execute(null);
+        Assert.Equal(CustomSegmentLayout.MinGridRows, layout.ArrangeGridRows);
+        Assert.Equal(statusAtMin, layout.ArrangeStatus);
+
+        while (layout.ArrangeGridRows < CustomSegmentLayout.MaxGridRows)
+        {
+            layout.FinerGridCommand.Execute(null);
+            resizeSteps++;
+        }
+
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.ArrangeGridRows);
+        var statusAtMax = layout.ArrangeStatus;
+        layout.FinerGridCommand.Execute(null);
+        Assert.Equal(CustomSegmentLayout.MaxGridRows, layout.ArrangeGridRows);
+        Assert.Equal(statusAtMax, layout.ArrangeStatus);
+
+        var undone = 0;
+        while (layout.CanUndo)
+        {
+            layout.UndoCommand.Execute(null);
+            undone++;
+        }
+
+        Assert.Equal(resizeSteps, undone);
+        Assert.Null(bars.Model.CustomLayout);
+        Assert.False(layout.HasCustomArrangement);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Reset_arrangement_refreshes_status_and_restores_redundant_wiring_while_preserving_custom_wiring()
+    {
+        // Preset transform flags: ResetArrangement clears the redundant VisualToHardware snapshot while keeping wiring.
+        var flippedConfig = BarsConfig();
+        flippedConfig.Devices[0].Calibration = new SegmentCalibration { FlipHorizontal = true };
+        await using (var ui = UiHarness.Create(flippedConfig))
+        {
+            ui.ShowPage(AppPage.Layout);
+            var layout = ui.Main.LayoutPage;
+            var bars = ui.Main.Devices[0];
+            layout.SelectedDevice = bars;
+            layout.ShowSelectionOnLight = false;
+            var wiring = layout.VisualToHardware.ToArray();
+
+            await layout.StartArrangeCommand.ExecuteAsync(null);
+            layout.SelectedSegments = [0, 1, 2];
+            layout.ArrangeInLineCommand.Execute("LeftToRight");
+            Assert.NotNull(bars.Model.CustomLayout);
+            Assert.Equal(wiring, bars.Model.Calibration.VisualToHardware);
+            Assert.StartsWith("Segments 1–3", layout.ArrangeStatus);
+
+            layout.ResetArrangementCommand.Execute(null);
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.Null(bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(wiring, layout.VisualToHardware);
+            Assert.Equal("Back to the model's shape.", layout.ArrangeStatus);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+
+            // Undo restores the custom arrangement.
+            Assert.True(layout.CanUndo);
+            layout.UndoCommand.Execute(null);
+            Assert.NotNull(bars.Model.CustomLayout);
+            Assert.True(layout.HasCustomArrangement);
+
+            AssertNoBindingErrors(ui);
+        }
+
+        // Custom interactive wiring: ResetArrangement preserves Calibration.VisualToHardware.
+        int[] customWiring = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        var customConfig = BarsConfig();
+        customConfig.Devices[0].Calibration = new SegmentCalibration { VisualToHardware = [.. customWiring] };
+        await using (var ui = UiHarness.Create(customConfig))
+        {
+            ui.ShowPage(AppPage.Layout);
+            var layout = ui.Main.LayoutPage;
+            var bars = ui.Main.Devices[0];
+            layout.SelectedDevice = bars;
+            layout.ShowSelectionOnLight = false;
+
+            await layout.StartArrangeCommand.ExecuteAsync(null);
+            layout.SelectedSegments = [0, 1, 2];
+            layout.ArrangeInLineCommand.Execute("LeftToRight");
+            Assert.NotNull(bars.Model.CustomLayout);
+
+            layout.ResetArrangementCommand.Execute(null);
+            Assert.Null(bars.Model.CustomLayout);
+            Assert.False(layout.HasCustomArrangement);
+            Assert.Equal(customWiring, bars.Model.Calibration.VisualToHardware);
+            Assert.Equal(customWiring, layout.VisualToHardware);
+            Assert.Equal("Back to the model's shape.", layout.ArrangeStatus);
+            Assert.Equal(DeviceShapeKind.DualLightBars, layout.DeviceLayout!.Shape);
+
+            AssertNoBindingErrors(ui);
+        }
     }
 
     // ---- Helpers -----------------------------------------------------------------------------------------------
