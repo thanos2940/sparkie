@@ -476,6 +476,49 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         sw32.Stop();
         Assert.Equal(0, alloc32After - alloc32Before);
         output.WriteLine($"SegmentScheduler 32-seg x 10,000 Plan() calls: {sw32.Elapsed.TotalMilliseconds:0.2} ms, {alloc32After - alloc32Before} bytes allocated.");
+
+        // 32-segment Wi-Fi gradient (budget = 16)
+        var wifiScheduler = new SegmentScheduler(32);
+        var wifiUpdates = new SegmentUpdate[16];
+        wifiScheduler.Plan(targets32, 16, 0, wifiUpdates);
+        wifiScheduler.Reset();
+
+        var swWifi = Stopwatch.StartNew();
+        var allocWifiBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1_000; i++)
+        {
+            wifiScheduler.Reset();
+            wifiScheduler.Plan(targets32, 16, i * 0.025, wifiUpdates);
+        }
+
+        var allocWifiAfter = GC.GetAllocatedBytesForCurrentThread();
+        swWifi.Stop();
+        Assert.Equal(0, allocWifiAfter - allocWifiBefore);
+        output.WriteLine($"SegmentScheduler 32-seg Wi-Fi (budget=16) x 1,000 Plan() calls: {swWifi.Elapsed.TotalMilliseconds:0.2} ms, {allocWifiAfter - allocWifiBefore} bytes allocated.");
+
+        // Dark 32-segment BLE gradient (budget = 1, perceptual + linear mean)
+        var bleScheduler = new SegmentScheduler(32)
+        {
+            UsePerceptualDistance = true,
+            UseLinearMean = true,
+        };
+        var bleUpdates = new SegmentUpdate[1];
+        var darkTargets32 = Enumerable.Range(0, 32).Select(i => new Rgb((byte)(i + 1), (byte)(35 - i), (byte)(10 + (i / 2)))).ToArray();
+        bleScheduler.Plan(darkTargets32, 1, 0, bleUpdates);
+        bleScheduler.Reset();
+
+        var swBle = Stopwatch.StartNew();
+        var allocBleBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1_000; i++)
+        {
+            bleScheduler.Reset();
+            bleScheduler.Plan(darkTargets32, 1, i * 0.025, bleUpdates);
+        }
+
+        var allocBleAfter = GC.GetAllocatedBytesForCurrentThread();
+        swBle.Stop();
+        Assert.Equal(0, allocBleAfter - allocBleBefore);
+        output.WriteLine($"SegmentScheduler 32-seg dark BLE (budget=1, perc+lin) x 1,000 Plan() calls: {swBle.Elapsed.TotalMilliseconds:0.2} ms, {allocBleAfter - allocBleBefore} bytes allocated.");
     }
 
     [Fact]

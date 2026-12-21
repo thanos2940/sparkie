@@ -223,6 +223,69 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void SegmentScheduler_Plan_MatchesReferenceOracle_AcrossPerceptualDarkAndNarrowTolerance()
+    {
+        var rng = new Random(789012);
+        int[] counts = [1, 4, 12, 15, 32];
+        bool[] perceptualModes = [false, true];
+
+        foreach (var perceptual in perceptualModes)
+        {
+            foreach (var n in counts)
+            {
+                var sut = new SegmentScheduler(n) { UsePerceptualDistance = perceptual };
+                var oracle = new ReferenceSegmentScheduler(n) { UsePerceptualDistance = perceptual };
+                var sutOut = new SegmentUpdate[16];
+                var oracleOut = new SegmentUpdate[16];
+                var targets = new Rgb[n];
+                var now = 0.0;
+
+                for (var step = 0; step < 60; step++)
+                {
+                    if (step % 15 == 0)
+                    {
+                        sut.Reset();
+                        oracle.Reset();
+                    }
+
+                    var mode = step % 4;
+                    for (var i = 0; i < n; i++)
+                    {
+                        targets[i] = mode switch
+                        {
+                            // Dark gradients (peak < 48) exercising dark perceptual table and tie-breaking.
+                            0 => new Rgb((byte)(i % 40), (byte)((40 - i) % 44), (byte)((i * 2) % 46)),
+                            1 => new Rgb((byte)rng.Next(48), (byte)rng.Next(48), (byte)rng.Next(48)),
+                            // Near-threshold mixed dark/bright transitions.
+                            2 => new Rgb((byte)((i * 7) % 64), (byte)((i * 5) % 64), (byte)((i * 3) % 64)),
+                            _ => new Rgb((byte)rng.Next(256), (byte)rng.Next(256), (byte)rng.Next(256)),
+                        };
+                    }
+
+                    // Alternate between standard GroupTolerance >= ChangeThreshold and GroupTolerance < ChangeThreshold.
+                    var ct = step % 2 == 0 ? 6 + (step % 4) : 3 + (step % 3);
+                    var gt = step % 2 == 0 ? 1 + (step % 4) : ct + (step % 7);
+                    sut.ChangeThreshold = ct;
+                    sut.GroupTolerance = gt;
+                    oracle.ChangeThreshold = ct;
+                    oracle.GroupTolerance = gt;
+
+                    var budget = Math.Clamp((step % Math.Min(n, 16)) + 1, 1, 16);
+                    now += 0.025 + (step % 7 == 0 ? 2.1 : 0.0);
+
+                    var c1 = sut.Plan(targets, budget, now, sutOut);
+                    var c2 = oracle.Plan(targets, budget, now, oracleOut);
+                    Assert.Equal(c2, c1);
+                    for (var k = 0; k < c1; k++)
+                    {
+                        Assert.Equal(oracleOut[k], sutOut[k]);
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void RectN_Clamped_SanitizesNaNInfinityAndNegativeDimensions()
     {
         var nanRect = new RectN(double.NaN, double.PositiveInfinity, double.NegativeInfinity, double.NaN).Clamped();
@@ -547,6 +610,7 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
         public int ChangeThreshold { get; set; } = 3;
         public int GroupTolerance { get; set; } = 6;
         public double RefreshSeconds { get; set; } = 2.0;
+        public bool UsePerceptualDistance { get; set; }
 
         public void Reset() => Array.Clear(_known);
 
@@ -558,7 +622,7 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
             {
                 for (var i = 0; i < SegmentCount; i++)
                 {
-                    _error[i] = _known[i] ? targets[i].DistanceTo(_shown[i]) : UnknownError;
+                    _error[i] = _known[i] ? Distance(targets[i], _shown[i]) : UnknownError;
                     _weight[i] = 1 + (Math.Clamp(nowSeconds - _lastSent[i], 0, MaxAgeSeconds) / AgeWeightSeconds);
                 }
 
@@ -622,7 +686,7 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
             for (var i = 0; i < SegmentCount; i++)
             {
                 var before = _error[i];
-                var after = targets[i].DistanceTo(color);
+                var after = Distance(targets[i], color);
                 var helps = after < before ? after <= GroupTolerance || after * 2 <= before : after <= ChangeThreshold;
                 if (!helps) continue;
                 mask |= 1u << i;
@@ -648,10 +712,28 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
             uint mask = 0;
             for (var i = 0; i < SegmentCount; i++)
             {
-                if (targets[i].DistanceTo(color) <= ChangeThreshold) mask |= 1u << i;
+                if (Distance(targets[i], color) <= ChangeThreshold) mask |= 1u << i;
             }
 
             return (color, mask);
+        }
+
+        private int Distance(Rgb a, Rgb b)
+        {
+            var raw = a.DistanceTo(b);
+            if (!UsePerceptualDistance || raw == 0)
+            {
+                return raw;
+            }
+
+            var peak = Math.Max(a.Max, b.Max);
+            if (peak >= 48)
+            {
+                return raw;
+            }
+
+            var boost = 1.0 + (2.0 * (48 - peak) / 48.0);
+            return (int)Math.Round(raw * boost, MidpointRounding.AwayFromZero);
         }
 
         private static bool Better(double gain, double than) => gain > than + (Math.Abs(than) * 1e-9) + 1e-9;

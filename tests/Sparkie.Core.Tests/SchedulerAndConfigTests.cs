@@ -154,6 +154,42 @@ public class SegmentSchedulerTests
         Assert.True(darkStep > brightStep, $"expected darkStep ({darkStep}) > brightStep ({brightStep})");
     }
 
+    [Fact]
+    public void PerceptualDistance_DarkTableMatchesExactFormulaForAllDarkPairs_AndLinearMeanMatchesFastEncoding()
+    {
+        for (var peak = 0; peak < 48; peak++)
+        {
+            for (var raw = 0; raw <= peak; raw++)
+            {
+                var a = new Rgb((byte)peak, 0, 0);
+                var b = new Rgb((byte)(peak - raw), 0, 0);
+                var expected = raw == 0
+                    ? 0
+                    : (int)Math.Round(raw * (1.0 + (2.0 * (48 - peak) / 48.0)), MidpointRounding.AwayFromZero);
+                Assert.Equal(expected, SegmentScheduler.PerceptualDistance(a, b));
+                Assert.Equal(expected, SegmentScheduler.PerceptualDistance(b, a));
+            }
+        }
+
+        // At and above peak=48, PerceptualDistance returns raw sRGB distance unchanged.
+        Assert.Equal(48, SegmentScheduler.PerceptualDistance(Rgb.Black, new Rgb(48, 0, 0)));
+        Assert.Equal(10, SegmentScheduler.PerceptualDistance(new Rgb(48, 0, 0), new Rgb(38, 0, 0)));
+
+        // Verify LinearMean parity with Srgb.FromLinearFast on exact test vectors and across sample pairs.
+        var blackWhiteLinear = (Srgb.ToLinear(0) + Srgb.ToLinear(255)) * 0.5;
+        Assert.Equal(SegmentScheduler.LinearMean([Rgb.Black, Rgb.White], 0b11).R, Srgb.FromLinearFast((float)blackWhiteLinear));
+
+        for (var a = 0; a <= 255; a += 17)
+        {
+            for (var b = 0; b <= 255; b += 17)
+            {
+                var exact = SegmentScheduler.LinearMean([new Rgb((byte)a, 0, 0), new Rgb((byte)b, 0, 0)], 0b11).R;
+                var fast = Srgb.FromLinearFast((float)((Srgb.ToLinear((byte)a) + Srgb.ToLinear((byte)b)) * 0.5));
+                Assert.InRange(Math.Abs(exact - fast), 0, 1);
+            }
+        }
+    }
+
     private static void Drain(SegmentScheduler s, Rgb[] targets, double now)
     {
         var updates = new SegmentUpdate[32];
