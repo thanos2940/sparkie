@@ -530,13 +530,22 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <!-- Light cards on Live sync: the whole card toggles whether the light is used; off cards are dimmed. -->
-    <Style Selector="ToggleButton.lightCard">
+    <!-- Light cards on Live sync and Ambient: outer border owns the card frame; upper ToggleButton toggles use and lower row adjusts brightness. -->
+    <Style Selector="Border.lightCardFrame">
       <Setter Property="Background" Value="{StaticResource CardBrush}" />
-      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="16" />
-      <Setter Property="Padding" Value="16" />
+    </Style>
+    <Style Selector="Border.lightCardFrame.disabled">
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.lightCard">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="15,15,0,0" />
+      <Setter Property="Padding" Value="15,15,15,8" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="VerticalAlignment" Value="Stretch" />
@@ -553,7 +562,7 @@
     </Style>
     <Style Selector="ToggleButton.lightCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#1A1D25" />
-      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
     <Style Selector="ToggleButton.lightCard:pressed /template/ ContentPresenter#PART_ContentPresenter">
@@ -562,13 +571,13 @@
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
     <Style Selector="ToggleButton.lightCard:checked /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{StaticResource CardBrush}" />
-      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
     <Style Selector="ToggleButton.lightCard:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#1A1D25" />
-      <Setter Property="BorderBrush" Value="#4A505E" />
+      <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
     <Style Selector="ToggleButton.lightCard:checked:pressed /template/ ContentPresenter#PART_ContentPresenter">
@@ -583,6 +592,14 @@
     <Style Selector="ToggleButton.lightCard:checked:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Grid.inlineBrightnessRow:disabled">
+      <Setter Property="Opacity" Value="0.55" />
+    </Style>
+    <Style Selector="Slider.inlineBrightness">
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0,-4" />
     </Style>
 
     <!-- A small round icon button laid over a light card (a sibling, never nested inside the card's ToggleButton). -->

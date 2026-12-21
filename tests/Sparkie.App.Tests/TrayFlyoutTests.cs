@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
@@ -10,6 +11,7 @@ using Sparkie.App.Services;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Color;
+using Sparkie.Core.Config;
 using Sparkie.Core.Lighting;
 using Xunit;
 
@@ -58,7 +60,7 @@ public sealed class TrayFlyoutTests
             Assert.DoesNotContain("accent", openButton.Classes);
 
             // The brightness slider is Sparkie's software brightness setting in ScreenSync mode.
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             Assert.Equal(ui.Main.SettingsPage.BrightnessPercent, slider.Value);
             slider.Value = 42;
             UiHarness.Pump();
@@ -172,7 +174,7 @@ public sealed class TrayFlyoutTests
             Assert.DoesNotContain("All", texts);
 
             // Brightness slider adjusts Lighting.Brightness (not Color.Brightness) during ambient lighting.
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             Assert.Equal(70, slider.Value);
             slider.Value = 45;
             UiHarness.Pump();
@@ -264,6 +266,79 @@ public sealed class TrayFlyoutTests
     }
 
     [AvaloniaFact]
+    public async Task Per_light_brightness_sliders_in_the_flyout_update_config_and_disable_when_light_is_off()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Brightness = 1.0;
+        config.Devices[1].Brightness = 0.75;
+        config.Devices[2].Brightness = 0.60;
+        config.Devices[2].Enabled = false;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, _) = ShowFlyout(ui);
+        try
+        {
+            var globalSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            var deviceSliders = view.GetVisualDescendants().OfType<Slider>()
+                .Where(s => s.Name != "GlobalBrightnessSlider")
+                .ToList();
+            Assert.Equal(ui.Main.Devices.Count, deviceSliders.Count);
+
+            for (var i = 0; i < ui.Main.Devices.Count; i++)
+            {
+                var device = ui.Main.Devices[i];
+                var slider = deviceSliders[i];
+                Assert.Equal(0, slider.Minimum);
+                Assert.Equal(100, slider.Maximum);
+                Assert.Equal(device.BrightnessPercent, slider.Value);
+                Assert.Equal($"Brightness for {device.Title}", AutomationProperties.GetName(slider));
+            }
+
+            // Disabled light's slider is disabled while preserving its saved percentage.
+            Assert.True(deviceSliders[0].IsEffectivelyEnabled);
+            Assert.True(deviceSliders[1].IsEffectivelyEnabled);
+            Assert.False(deviceSliders[2].IsEffectivelyEnabled);
+            Assert.Equal(60, deviceSliders[2].Value);
+            Assert.Contains("60%", UiHarness.VisibleTexts(view));
+
+            ui.Screenshot(window, "tray-flyout-per-light-brightness");
+
+            // Adjusting a per-light slider persists DeviceConfig.Brightness without changing global brightness or other lights.
+            var globalBefore = globalSlider.Value;
+            deviceSliders[1].Value = 42;
+            UiHarness.Pump();
+
+            Assert.Equal(42, ui.Main.Devices[1].BrightnessPercent);
+            Assert.Equal(0.42, ui.Host.Config.Devices[1].Brightness, 3);
+            Assert.Equal(1.0, ui.Host.Config.Devices[0].Brightness, 3);
+            Assert.Equal(globalBefore, globalSlider.Value);
+
+            ui.Main.FlushSave();
+            var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(0.42, saved.Devices[1].Brightness, 3);
+
+            // Disabling a light disables its slider while keeping its saved value, and re-enabling restores it.
+            ui.Main.Devices[1].Enabled = false;
+            UiHarness.Pump();
+            Assert.False(deviceSliders[1].IsEffectivelyEnabled);
+            Assert.Equal(42, deviceSliders[1].Value);
+            Assert.Equal(0.42, ui.Host.Config.Devices[1].Brightness, 3);
+
+            ui.Main.Devices[1].Enabled = true;
+            UiHarness.Pump();
+            Assert.True(deviceSliders[1].IsEffectivelyEnabled);
+            Assert.Equal(42, deviceSliders[1].Value);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task Mode_switcher_swaps_contextual_controls_brightness_and_strip_without_screen_copies()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -280,7 +355,7 @@ public sealed class TrayFlyoutTests
             var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
             var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
             var scenesBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
 
             Assert.True(liveSyncBtn.IsChecked);
 

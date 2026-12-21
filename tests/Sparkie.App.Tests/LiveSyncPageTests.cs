@@ -127,6 +127,70 @@ public sealed class LiveSyncPageTests
     }
 
     [AvaloniaFact]
+    public async Task Light_card_brightness_slider_updates_config_without_toggling_enabled_and_disables_when_light_is_off()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Brightness = 1.0;
+        config.Devices[1].Brightness = 0.75;
+        config.Devices[2].Brightness = 0.60;
+        config.Devices[2].Enabled = false;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+
+        var lightCards = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, lightCards.Count);
+
+        for (var i = 0; i < lightCards.Count; i++)
+        {
+            var device = ui.Main.Devices[i];
+            var slider = Assert.Single(lightCards[i].GetVisualDescendants().OfType<Slider>());
+            Assert.Equal(0, slider.Minimum);
+            Assert.Equal(100, slider.Maximum);
+            Assert.Equal(device.BrightnessPercent, slider.Value);
+            Assert.Equal($"Brightness for {device.Title}", AutomationProperties.GetName(slider));
+            // The brightness slider is a sibling outside the card's ToggleButton.
+            Assert.DoesNotContain(slider.GetVisualAncestors(), a => a is ToggleButton);
+        }
+
+        var tvCard = lightCards[1];
+        var tvSlider = Assert.Single(tvCard.GetVisualDescendants().OfType<Slider>());
+        var tv = ui.Main.Devices[1];
+        var lampSlider = Assert.Single(lightCards[2].GetVisualDescendants().OfType<Slider>());
+
+        Assert.True(tvSlider.IsEffectivelyEnabled);
+        Assert.False(lampSlider.IsEffectivelyEnabled);
+        Assert.Equal(60, lampSlider.Value);
+        Assert.Contains("60%", UiHarness.VisibleTexts(lightCards[2]));
+
+        ui.Screenshot("sync-light-cards-brightness");
+
+        // Dragging the card's brightness slider updates DeviceConfig.Brightness and persists without toggling Enabled.
+        var beforeBrightness = tv.BrightnessPercent;
+        DragHorizontal(ui.Window, tvSlider, fromFraction: 0.75, toFraction: 0.35);
+
+        Assert.True(tv.Enabled);
+        Assert.True(tv.BrightnessPercent < beforeBrightness, $"Expected brightness to decrease from {beforeBrightness}, got {tv.BrightnessPercent}.");
+        Assert.Equal(tv.BrightnessPercent / 100.0, ui.Host.Config.Devices[1].Brightness, 3);
+
+        ui.Main.FlushSave();
+        var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+        Assert.Null(problem);
+        Assert.Equal(ui.Host.Config.Devices[1].Brightness, saved.Devices[1].Brightness, 3);
+        Assert.True(saved.Devices[1].Enabled);
+
+        // Turning the light off disables its inline brightness slider while preserving its saved percentage.
+        var savedPercent = tv.BrightnessPercent;
+        tv.Enabled = false;
+        UiHarness.Pump();
+        Assert.False(tvSlider.IsEffectivelyEnabled);
+        Assert.Equal(savedPercent, tvSlider.Value);
+        Assert.Equal(savedPercent / 100.0, ui.Host.Config.Devices[1].Brightness, 3);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task All_mode_swaps_the_zones_for_one_average_glow()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -371,6 +435,23 @@ public sealed class LiveSyncPageTests
         window.MouseDown(point, MouseButton.Left);
         UiHarness.Pump();
         window.MouseUp(point, MouseButton.Left);
+        UiHarness.Pump();
+    }
+
+    private static void DragHorizontal(Window window, Control control, double fromFraction, double toFraction)
+    {
+        control.BringIntoView();
+        UiHarness.Pump();
+        var y = control.Bounds.Height / 2;
+        var start = control.TranslatePoint(new Point(control.Bounds.Width * fromFraction, y), window)
+            ?? throw new InvalidOperationException("Failed to translate the drag start point to the window.");
+        var end = control.TranslatePoint(new Point(control.Bounds.Width * toFraction, y), window)
+            ?? throw new InvalidOperationException("Failed to translate the drag end point to the window.");
+        window.MouseDown(start, MouseButton.Left);
+        UiHarness.Pump();
+        window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+        UiHarness.Pump();
+        window.MouseUp(end, MouseButton.Left);
         UiHarness.Pump();
     }
 
