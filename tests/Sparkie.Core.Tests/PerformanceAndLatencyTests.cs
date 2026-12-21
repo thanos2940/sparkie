@@ -232,6 +232,104 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task BleLightOutput_EchoFenceTimeout_BacksOffPpsAndTolerance_IgnoresLateEcho_AndRecoversOnFastEchoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new VirtualTimeProvider();
+        var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(2));
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:10:00:07",
+            SegmentCount = 2,
+            BleMode = BleStreamMode.Segments,
+            BlePacketsPerSecond = 20, // 50 ms nominal slot
+            MaxFps = 60,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var ble = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            TimeProvider = time,
+            KeepAliveInterval = TimeSpan.FromMilliseconds(800),
+            EchoFenceDelay = TimeSpan.FromMilliseconds(100),
+            EchoFenceMaxWait = TimeSpan.FromMilliseconds(350),
+            EchoDrainThreshold = TimeSpan.FromMilliseconds(120),
+            EchoRecoveryThreshold = TimeSpan.FromMilliseconds(70),
+        };
+        ble.Start();
+        await WaitUntilAsync(() => ble.State == OutputState.Running, time, ct);
+
+        async Task<double> MeasurePairSpacingMsAsync(Rgb seg0, Rgb seg1)
+        {
+            var before = link.WriteSpans.Count;
+            ble.Submit([seg0, seg1]);
+            await StepUntilAsync(time, () => link.WriteSpans.Count >= before + 2, TimeSpan.FromMilliseconds(250), ct, stepMs: 2);
+            var spans = link.WriteSpans.ToArray();
+            return (spans[^1].StartTicks - spans[^2].StartTicks) / (double)TimeSpan.TicksPerMillisecond;
+        }
+
+        // Prime hasKeepAliveEcho with a fast echo (< 70 ms) so echo fence enforcement is active at factor 1.0.
+        var ka0 = link.KeepAliveCount;
+        await StepUntilAsync(time, () => link.KeepAliveCount > ka0, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 2);
+        link.RaiseKeepAliveEcho();
+
+        // Baseline spacing at factor 1.0 (20 pps -> 50 ms slot).
+        var baselineSpacingMs = await MeasurePairSpacingMsAsync(new Rgb(220, 20, 20), new Rgb(20, 20, 220));
+        Assert.InRange(baselineSpacingMs, 48.0, 54.0);
+
+        // 1st echo fence timeout: drop echo past EchoFenceMaxWait (350 ms) -> factor 1.0 -> 0.85 (17 pps -> ~58.8 ms slot).
+        var ka1 = link.KeepAliveCount;
+        await StepUntilAsync(time, () => link.KeepAliveCount > ka1, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(380), ct, stepMs: 5);
+
+        // A late echo arriving after the fence cleared pendingKeepAlives must be ignored (no extra backoff, no drain stall).
+        link.RaiseKeepAliveEcho();
+        var afterFirstTimeoutMs = await MeasurePairSpacingMsAsync(new Rgb(20, 220, 20), new Rgb(220, 220, 20));
+        Assert.InRange(afterFirstTimeoutMs, 57.0, 63.0);
+
+        // 2nd echo fence timeout: factor 0.85 -> 0.7225 (< 0.85 -> 14.45 pps -> ~69.2 ms slot).
+        var ka2 = link.KeepAliveCount;
+        await StepUntilAsync(time, () => link.KeepAliveCount > ka2, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(380), ct, stepMs: 5);
+
+        // Late echo after 2nd timeout must also be ignored without pushing factor further down (would be ~81.4 ms).
+        link.RaiseKeepAliveEcho();
+        var afterSecondTimeoutMs = await MeasurePairSpacingMsAsync(new Rgb(220, 20, 220), new Rgb(20, 220, 220));
+        Assert.InRange(afterSecondTimeoutMs, 67.0, 74.0);
+        Assert.True(afterSecondTimeoutMs > afterFirstTimeoutMs + 5.0, $"expected further slowdown after 2nd timeout, got {afterFirstTimeoutMs:0.1} ms -> {afterSecondTimeoutMs:0.1} ms");
+
+        // Settle both segments to [100, 100, 100] and verify SegmentScheduler ChangeThreshold widened from 3 to 4 (< 0.85).
+        var beforeSettle = link.ColorFrameCount;
+        ble.Submit([new Rgb(100, 100, 100), new Rgb(100, 100, 100)]);
+        await StepUntilAsync(time, () => link.ColorFrameCount > beforeSettle, TimeSpan.FromMilliseconds(200), ct, stepMs: 5);
+
+        var countBeforeSmallDelta = link.ColorFrameCount;
+        ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
+        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(100), ct, stepMs: 5);
+        Assert.Equal(countBeforeSmallDelta, link.ColorFrameCount);
+
+        // Recover via 6 fast echoes (< 70 ms): 0.7225 + 6 * 0.05 -> clamped to 1.0.
+        for (var k = 0; k < 6; k++)
+        {
+            var kaBefore = link.KeepAliveCount;
+            await StepUntilAsync(time, () => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
+            await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 2);
+            link.RaiseKeepAliveEcho();
+        }
+
+        // Default ChangeThreshold=3 is restored, so the 4-LSB delta now emits a colour packet.
+        ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
+        await StepUntilAsync(time, () => link.ColorFrameCount > countBeforeSmallDelta, TimeSpan.FromMilliseconds(200), ct, stepMs: 5);
+        Assert.True(link.ColorFrameCount > countBeforeSmallDelta, "expected default ChangeThreshold=3 to restore after fast echo recovery");
+
+        // Packet spacing returns to nominal 50 ms slot (factor 1.0).
+        var recoveredSpacingMs = await MeasurePairSpacingMsAsync(new Rgb(240, 10, 10), new Rgb(10, 10, 240));
+        Assert.InRange(recoveredSpacingMs, 48.0, 54.0);
+    }
+
+    [Fact]
     public async Task BleLightOutput_DisconnectDuringWaitOrWrite_ThrowsAndReconnectsImmediately()
     {
         var ct = TestContext.Current.CancellationToken;
