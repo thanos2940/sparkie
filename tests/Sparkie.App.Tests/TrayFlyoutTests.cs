@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
@@ -10,6 +11,7 @@ using Sparkie.App.Services;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Color;
+using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Lighting;
 using Xunit;
@@ -59,7 +61,7 @@ public sealed class TrayFlyoutTests
             Assert.DoesNotContain("accent", openButton.Classes);
 
             // The brightness slider is Sparkie's software brightness setting in ScreenSync mode.
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             Assert.Equal(ui.Main.SettingsPage.BrightnessPercent, slider.Value);
             slider.Value = 42;
             UiHarness.Pump();
@@ -164,7 +166,7 @@ public sealed class TrayFlyoutTests
             Assert.False(ui.Host.Engine.PreviewFrames);
 
             // Mode-aware labels, native tray menu text, and tooltip.
-            Assert.Equal("Ambient on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Ambient on", ui.Main.PowerButtonText);
             Assert.Equal("Stop ambient", ui.Main.SyncButtonText);
             Assert.Equal("Sparkie · Ambient on", ui.Main.TrayToolTipText);
             var texts = UiHarness.VisibleTexts(view).ToList();
@@ -173,7 +175,7 @@ public sealed class TrayFlyoutTests
             Assert.DoesNotContain("All", texts);
 
             // Brightness slider adjusts Lighting.Brightness (not Color.Brightness) during ambient lighting.
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             Assert.Equal(70, slider.Value);
             slider.Value = 45;
             UiHarness.Pump();
@@ -190,7 +192,7 @@ public sealed class TrayFlyoutTests
                 $"TrayHeadline: {ui.Main.TrayHeadline}");
             UiHarness.Pump();
 
-            Assert.Equal("Sync on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Sync on", ui.Main.PowerButtonText);
             Assert.Equal("Stop sync", ui.Main.SyncButtonText);
             Assert.Equal("Sparkie · Screen sync on", ui.Main.TrayToolTipText);
             texts = UiHarness.VisibleTexts(view).ToList();
@@ -281,7 +283,7 @@ public sealed class TrayFlyoutTests
             var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
             var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
             var scenesBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
 
             Assert.True(liveSyncBtn.IsChecked);
 
@@ -455,7 +457,7 @@ public sealed class TrayFlyoutTests
             Assert.False(ui.Main.AmbientPage.IsSolidMode);
 
             // Dragging tray brightness slider starts LightingMode.Scene (not SolidColor) at the chosen brightness.
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             slider.Value = 64;
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout),
@@ -484,7 +486,7 @@ public sealed class TrayFlyoutTests
         var (window, view, vm) = ShowFlyout(ui);
         try
         {
-            var slider = Assert.Single(view.GetVisualDescendants().OfType<Slider>());
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
 
             // Lower screen sync brightness to 42%.
             ui.Main.SettingsPage.BrightnessPercent = 42;
@@ -1013,17 +1015,9 @@ public sealed class TrayFlyoutTests
 
     private static void AssertNoBindingErrors(UiHarness ui) =>
         Assert.True(ui.BindingErrors.Count == 0, "Binding errors:\n" + string.Join("\n", ui.BindingErrors.Distinct()));
-}
 
-internal static class TrayFlyoutWindowTestExtensions
-{
-    /// <summary>The flyout uses an opaque background with the system border, not transparency-based rounding.</summary>
-    public static bool UsesTransparency(this TrayFlyoutWindow window) =>
-        window.Background is null
-        || (window.Background is Avalonia.Media.ISolidColorBrush brush && brush.Color.A < 255)
-        || window.TransparencyLevelHint.Any(l => l == WindowTransparencyLevel.Transparent);
     [AvaloniaFact]
-    public async Task Non_default_active_scene_is_promoted_into_fourth_tray_pill_with_selected_state()
+    public async Task Non_default_active_scene_is_shown_in_tray_with_selected_state()
     {
         var config = UiTests.DemoConfig();
         config.Lighting.Mode = LightingMode.Scene;
@@ -1046,36 +1040,34 @@ internal static class TrayFlyoutWindowTestExtensions
                     Timeout));
                 UiHarness.Pump();
 
-                Assert.Equal(4, vm.QuickScenes.Count);
-                Assert.Equal(["aurora", "sunset", "fireplace", sceneId], vm.QuickScenes.Select(s => s.Id).ToArray());
-
+                Assert.Equal(LightingScenes.All.Count, vm.QuickScenes.Count);
                 var pills = view.GetVisualDescendants().OfType<Button>()
                     .Where(b => b.Classes.Contains("trayPill") && b.IsVisible)
                     .ToList();
-                Assert.Equal(4, pills.Count);
+                Assert.Equal(LightingScenes.All.Count, pills.Count);
 
-                var promotedScene = LightingScenes.Find(sceneId);
-                var fourthPill = pills[3];
-                Assert.Contains("selected", fourthPill.Classes);
-                Assert.Contains(promotedScene.Name, UiHarness.VisibleTexts(fourthPill));
-
-                if (sceneId == "cyberpunk")
-                {
-                    ui.Screenshot(window, "tray-flyout-scene-promoted");
-                }
+                var activeScene = LightingScenes.Find(sceneId);
+                var selectedPill = Assert.Single(pills, p => p.Classes.Contains("selected"));
+                Assert.Contains(activeScene.Name, UiHarness.VisibleTexts(selectedPill));
             }
 
-            // Selecting one of the default four scenes restores the default 4-pill list.
             ui.Main.AmbientPage.SelectScene("ocean");
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "ocean", Timeout));
             UiHarness.Pump();
-            Assert.Equal(["aurora", "sunset", "fireplace", "ocean"], vm.QuickScenes.Select(s => s.Id).ToArray());
             var restoredPills = view.GetVisualDescendants().OfType<Button>()
                 .Where(b => b.Classes.Contains("trayPill") && b.IsVisible)
                 .ToList();
-            Assert.Contains("selected", restoredPills[3].Classes);
-            Assert.Contains("Ocean", UiHarness.VisibleTexts(restoredPills[3]));
+            var oceanPill = Assert.Single(restoredPills, p => p.Classes.Contains("selected"));
+            Assert.Contains("Ocean", UiHarness.VisibleTexts(oceanPill));
             Assert.False(ui.Host.Engine.PreviewFrames);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public async Task All_scenes_link_hides_flyout_and_opens_ambient_scenes_tab()
     {
@@ -1217,6 +1209,13 @@ internal static class TrayFlyoutWindowTestExtensions
             window.Close();
         }
     }
+}
 
-            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+internal static class TrayFlyoutWindowTestExtensions
+{
+    /// <summary>The flyout uses an opaque background with the system border, not transparency-based rounding.</summary>
+    public static bool UsesTransparency(this TrayFlyoutWindow window) =>
+        window.Background is null
+        || (window.Background is Avalonia.Media.ISolidColorBrush brush && brush.Color.A < 255)
+        || window.TransparencyLevelHint.Any(l => l == WindowTransparencyLevel.Transparent);
 }
