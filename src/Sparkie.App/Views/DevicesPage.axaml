@@ -459,8 +459,8 @@
                       <ContentControl Content="{Binding Page.Calibration}" IsVisible="{Binding Page.IsCalibrating}">
                         <ContentControl.ContentTemplate>
                           <DataTemplate x:DataType="vm:GuidedCalibrationViewModel">
-                            <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="16,14">
-                              <StackPanel Spacing="10">
+                            <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="16,12">
+                              <StackPanel Spacing="6">
                                 <Grid ColumnDefinitions="*,Auto">
                                   <StackPanel Spacing="2">
                                     <TextBlock Classes="h2" Text="{Binding StepHeader}" />
@@ -470,40 +470,43 @@
                                 </Grid>
                                 <TextBlock Classes="muted" Text="{Binding Guidance}" />
 
-                                <Grid ColumnDefinitions="200,20,*">
-                                  <StackPanel Spacing="6">
-                                    <Border Height="112" CornerRadius="10" Background="{Binding ReferenceSwatchBrush}"
+                                <StackPanel Spacing="6">
+                                  <Grid ColumnDefinitions="Auto,*">
+                                    <Border Width="72" Height="48" CornerRadius="8" Margin="0,0,12,0" VerticalAlignment="Center"
+                                            Background="{Binding ReferenceSwatchBrush}"
                                             BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" />
-                                    <Grid ColumnDefinitions="*,Auto">
-                                      <TextBlock Text="{Binding ReferenceSwatchLabel}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                      <TextBlock Grid.Column="1" Classes="caption" Text="{Binding ReferenceSwatchHex}" FontFamily="{StaticResource MonoFont}" />
-                                    </Grid>
-                                    <ItemsControl ItemsSource="{Binding Swatches}" IsVisible="{Binding HasMultipleSwatches}">
-                                      <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                          <WrapPanel />
-                                        </ItemsPanelTemplate>
-                                      </ItemsControl.ItemsPanel>
-                                      <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:CalibrationSwatchViewModel">
-                                          <Button Margin="0,0,6,6" Padding="8,4" Classes.accent="{Binding IsSelected}" Command="{Binding SelectCommand}">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                              <Border Width="11" Height="11" CornerRadius="3" Background="{Binding SwatchBrush}"
-                                                      BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
-                                              <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                          </Button>
-                                        </DataTemplate>
-                                      </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                  </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                      <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{Binding ReferenceSwatchLabel}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="1" Classes="caption" Text="{Binding ReferenceSwatchHex}" FontFamily="{StaticResource MonoFont}" Margin="8,0,0,0" />
+                                      </Grid>
+                                      <ItemsControl ItemsSource="{Binding Swatches}" IsVisible="{Binding HasMultipleSwatches}">
+                                        <ItemsControl.ItemsPanel>
+                                          <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                          </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                          <DataTemplate x:DataType="vm:CalibrationSwatchViewModel">
+                                            <Button Margin="0,0,6,4" Padding="8,3" Classes.accent="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Border Width="11" Height="11" CornerRadius="3" Background="{Binding SwatchBrush}"
+                                                        BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding Label}" FontSize="11" VerticalAlignment="Center" />
+                                              </StackPanel>
+                                            </Button>
+                                          </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                      </ItemsControl>
+                                    </StackPanel>
+                                  </Grid>
 
-                                  <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top">
-                                    <Grid ColumnDefinitions="180,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                  <StackPanel Spacing="6" VerticalAlignment="Top">
+                                    <Grid ColumnDefinitions="170,*,130" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                                       <Grid.Styles>
                                         <Style Selector="Slider">
-                                          <Setter Property="MinHeight" Value="32" />
-                                          <Setter Property="Margin" Value="0,-2" />
+                                          <Setter Property="MinHeight" Value="30" />
+                                          <Setter Property="Margin" Value="0,-5" />
                                         </Style>
                                       </Grid.Styles>
                                       <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowWarmthControl}" />
@@ -540,7 +543,7 @@
                                           <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
                                         </Border>
                                       </StackPanel>
-                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness Brightness"
+                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness"
                                               ToolTip.Tip="Applies to all synced lights, not just this light." />
                                       <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
 
@@ -571,7 +574,7 @@
                                     </Grid>
 
                                     <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="10,8">
-                                      <Grid ColumnDefinitions="160,*,105" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                      <Grid ColumnDefinitions="150,*,130" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                                         <Grid.Styles>
                                           <Style Selector="Slider">
                                             <Setter Property="MinHeight" Value="32" />
@@ -609,7 +612,7 @@
                                       </Grid>
                                     </Expander>
                                   </StackPanel>
-                                </Grid>
+                                </StackPanel>
 
                                 <Border Height="1" Background="{StaticResource LineBrush}" />
                                 <Grid ColumnDefinitions="Auto,*,Auto">
