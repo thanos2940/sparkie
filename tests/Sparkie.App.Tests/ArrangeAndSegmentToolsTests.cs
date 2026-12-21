@@ -886,8 +886,15 @@ public sealed class ArrangeAndSegmentToolsTests
         await lights.FindSegmentCountCommand.ExecuteAsync(null);
         var finder = Assert.IsType<SegmentCountFinderViewModel>(lights.SegmentFinder);
         Assert.Same(bars, ui.Main.TestingDevice);
+        Assert.Null(lights.SelectedTestDescription);
+        Assert.False(lights.IsSelectedDeviceTesting);
+        Assert.DoesNotContain("Between 1 and 255 segments", finder.ProgressText);
+        Assert.StartsWith("Question 1", finder.ProgressText);
         UiHarness.Pump();
-        Assert.Contains("Find the number of segments", ui.VisibleTexts());
+        var finderTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("Find the number of segments", finderTexts);
+        Assert.DoesNotContain("Finding the number of segments.", finderTexts);
+        Assert.DoesNotContain(finderTexts, t => t.Contains("Between 1 and 255 segments", StringComparison.Ordinal));
         ui.Screenshot("lights-segment-counter");
 
         // Answer as the user would: is the lit segment there on a light with 12 segments?

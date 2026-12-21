@@ -1222,4 +1222,155 @@ using Sparkie.Core.Protocol;
         AssertNoBindingErrors(ui);
     }
 
+        Assert.Contains("Add your first light", ui.VisibleTexts());
+        Assert.DoesNotContain("Select a light", ui.VisibleTexts());
+        foreach (var expected in new[] { "Overview", "Connection", "Colour", "Test this light", "Segments", "Map to screen", "Calibrate segment order", "About this light", "Blink light", "Used when syncing", "Segment 1 is outlined in white" })
+        Assert.DoesNotContain("Identify", texts);
+        Assert.DoesNotContain("Identify & calibrate", texts);
+
+    [AvaloniaFact]
+    public async Task Empty_state_card_has_inline_actions_hides_during_discovery_and_scopes_select_prompt()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        Assert.True(page.HasNoDevices);
+        Assert.True(page.ShowEmptyState);
+        Assert.False(page.ShowSelectPrompt);
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Add your first light", texts);
+        Assert.DoesNotContain("Select a light", texts);
+        Assert.DoesNotContain(texts, t => t.StartsWith("No lights yet. Use Find lights", StringComparison.Ordinal));
+
+        // The centered empty-state card exposes working Find lights and Add by address buttons.
+        var emptyCard = ui.Window.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Classes.Contains("card") && b.IsEffectivelyVisible
+                && b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Add your first light"));
+        var findButton = emptyCard.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Command == page.FindLightsCommand);
+        var addButton = emptyCard.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Command == page.AddManuallyCommand);
+        Assert.True(findButton.IsEffectivelyVisible);
+        Assert.True(addButton.IsEffectivelyVisible);
+
+        // Opening discovery hides the empty-state card so the discovery card stays focused.
+        var search = page.FindLightsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(page.ShowDiscovery);
+        Assert.False(page.ShowEmptyState);
+        Assert.False(emptyCard.IsEffectivelyVisible);
+        Assert.DoesNotContain("Add your first light", ui.VisibleTexts());
+        Assert.DoesNotContain("Select a light", ui.VisibleTexts());
+
+        page.CloseDiscoveryCommand.Execute(null);
+        await search;
+        UiHarness.Pump();
+        Assert.True(page.ShowEmptyState);
+        Assert.True(emptyCard.IsEffectivelyVisible);
+
+        // Clicking Add by address from the empty-state card adds a light and exits the empty state.
+        addButton.Command!.Execute(null);
+        UiHarness.Pump();
+        Assert.True(page.HasDevices);
+        Assert.False(page.ShowEmptyState);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.DoesNotContain("Add your first light", ui.VisibleTexts());
+
+        // When lights exist but none is selected, the right pane shows "Select a light".
+        page.SelectedDevice = null;
+        UiHarness.Pump();
+        Assert.True(page.ShowSelectPrompt);
+        Assert.Contains("Select a light", ui.VisibleTexts());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Overview_layout_links_show_arrow_cues_and_test_buttons_track_active_pattern()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        ui.ShowPage(AppPage.Lights);
+
+        // Both Layout navigation actions use the link style with an arrow icon cue.
+        var mapButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == page.EditLayoutCommand);
+        var calibrateButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == page.CalibrateSegmentsCommand);
+        Assert.Contains("link", mapButton.Classes);
+        Assert.Contains("link", calibrateButton.Classes);
+        Assert.Single(mapButton.GetVisualDescendants().OfType<PathIcon>());
+        Assert.Single(calibrateButton.GetVisualDescendants().OfType<PathIcon>());
+
+        var redButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Red"));
+        var greenButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Green"));
+        var blueButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Blue"));
+        var whiteButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "White"));
+        var rainbowButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Rainbow"));
+        var walkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "SegmentWalk"));
+        var stopButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Off"));
+        var blinkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == page.IdentifyCommand);
+
+        // Idle: nothing highlighted and Stop test is disabled.
+        Assert.False(page.IsSelectedDeviceTesting);
+        Assert.False(stopButton.IsEnabled);
+        Assert.DoesNotContain("selected", redButton.Classes);
+        Assert.DoesNotContain("selected", rainbowButton.Classes);
+        Assert.DoesNotContain("selected", walkButton.Classes);
+        Assert.DoesNotContain("selected", blinkButton.Classes);
+
+        // Running each swatch/pattern highlights only that button and enables Stop test.
+        foreach (var (param, active) in new (string, Button)[]
+        {
+            ("Red", redButton),
+            ("Green", greenButton),
+            ("Blue", blueButton),
+            ("White", whiteButton),
+            ("Rainbow", rainbowButton),
+            ("SegmentWalk", walkButton),
+        })
+        {
+            await page.TestCommand.ExecuteAsync(param);
+            UiHarness.Pump();
+            Assert.True(page.IsSelectedDeviceTesting);
+            Assert.True(stopButton.IsEnabled);
+            Assert.Contains("selected", active.Classes);
+            foreach (var other in new[] { redButton, greenButton, blueButton, whiteButton, rainbowButton, walkButton, blinkButton }.Where(b => b != active))
+            {
+                Assert.DoesNotContain("selected", other.Classes);
+            }
+        }
+
+        // Switching to a non-testing light clears the highlight and disables Stop test.
+        page.SelectedDevice = tv;
+        UiHarness.Pump();
+        var tvStopButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Off"));
+        var tvWalkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "SegmentWalk"));
+        Assert.False(page.IsSelectedDeviceTesting);
+        Assert.False(tvStopButton.IsEnabled);
+        Assert.DoesNotContain("selected", tvWalkButton.Classes);
+
+        // Switching back restores the highlight and Stop test, and clicking Stop test clears both.
+        page.SelectedDevice = bars;
+        UiHarness.Pump();
+        var barsStopButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "Off"));
+        var barsWalkButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.CommandParameter, "SegmentWalk"));
+        Assert.True(page.IsSelectedDeviceTesting);
+        Assert.True(barsStopButton.IsEnabled);
+        Assert.Contains("selected", barsWalkButton.Classes);
+
+        await page.TestCommand.ExecuteAsync("Off");
+        UiHarness.Pump();
+        Assert.False(page.IsSelectedDeviceTesting);
+        Assert.False(barsStopButton.IsEnabled);
+        Assert.DoesNotContain("selected", barsWalkButton.Classes);
+        AssertNoBindingErrors(ui);
+    }
+
 }

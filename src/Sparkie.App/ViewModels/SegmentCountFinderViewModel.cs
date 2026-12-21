@@ -61,9 +61,13 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
             ? $"Every segment up to {_probe.UpperBound} lit up. Either the light really has {_probe.UpperBound} segments, or it spreads colours across itself (Wi-Fi DreamView lights can), so single segments can't be counted this way."
             : $"Your light has {_probe.Result} segments. Segment 1 is red and segment {_probe.Result} is green: check they are the two ends.";
 
-    public string ProgressText => IsComplete
-        ? $"Found in {_probe.QuestionsAnswered} {(_probe.QuestionsAnswered == 1 ? "question" : "questions")}"
-        : $"Between {_probe.Low} and {_probe.High} segments · at most {_probe.QuestionsLeft} more {(_probe.QuestionsLeft == 1 ? "question" : "questions")}";
+    public string ProgressText => _isReading
+        ? "Checking light…"
+        : IsComplete
+            ? $"Found in {_probe.QuestionsAnswered} {(_probe.QuestionsAnswered == 1 ? "question" : "questions")}"
+            : _probe.QuestionsLeft == 1
+                ? $"Question {_probe.QuestionsAnswered + 1} · last question"
+                : $"Question {_probe.QuestionsAnswered + 1} · up to {_probe.QuestionsLeft} left";
 
     public string ApplyText => Result is int count ? $"Use {count} segments" : "Use";
 
