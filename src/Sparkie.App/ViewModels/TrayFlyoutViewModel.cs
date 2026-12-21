@@ -22,7 +22,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit = quit;
 
         QuickSwatches = BuildQuickSwatches(main.AmbientPage);
-        QuickScenes = [.. main.AmbientPage.Scenes.Take(4)];
+        QuickScenes = [.. main.AmbientPage.Scenes];
 
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
@@ -122,6 +122,16 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void OpenSparkie()
     {
         CloseRequested?.Invoke();
+        _openWindow();
+    }
+
+    /// <summary>Hides the flyout and opens the main window directly on the Ambient Scenes tab.</summary>
+    [RelayCommand]
+    private void OpenAmbient()
+    {
+        CloseRequested?.Invoke();
+        Main.CurrentPage = AppPage.Ambient;
+        Main.AmbientPage.IsSceneMode = true;
         _openWindow();
     }
 
