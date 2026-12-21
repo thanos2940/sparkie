@@ -117,7 +117,7 @@
           <TextBlock Grid.Column="1" Classes="value"
                      Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
         </Grid>
-        <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+        <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
                 AutomationProperties.Name="Brightness"
                 ToolTip.Tip="{Binding BrightnessToolTip}" />
       </StackPanel>
@@ -130,7 +130,8 @@
             <ItemsControl ItemsSource="{Binding Main.FlatDevices}" IsVisible="{Binding Main.ShowFlatDevices}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:DeviceViewModel">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="36">
+                  <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
+                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="24">
                     <Ellipse Width="8" Height="8" VerticalAlignment="Center"
                              Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -142,6 +143,16 @@
                     <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
                                   ToolTip.Tip="Use this light while syncing"
                                   AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}" />
+                  </Grid>
+                    <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                          Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
+                      <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
+                              Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+                              ToolTip.Tip="Brightness for this light"
+                              AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
+                      <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
+                                 Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                    </Grid>
                   </Grid>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
@@ -166,18 +177,29 @@
                     <ItemsControl ItemsSource="{Binding Devices}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:DeviceViewModel">
-                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="32" Margin="8,0,0,0">
-                            <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                                     Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                              <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                                         Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
-                                         TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            </StackPanel>
-                            <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
-                                          ToolTip.Tip="Use this light while syncing"
-                                          AutomationProperties.Name="{Binding Title, StringFormat='Use {0} when syncing'}" />
+                          <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="8,0,0,4">
+                            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" MinHeight="24">
+                              <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                                       Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+                              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
+                                           Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                              </StackPanel>
+                              <ToggleSwitch Grid.Column="2" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+                                            ToolTip.Tip="Use or skip this light"
+                                            AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
+                            </Grid>
+                            <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                                  Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
+                              <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
+                                      Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+                                      ToolTip.Tip="Brightness for this light"
+                                      AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
+                              <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
+                                         Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                            </Grid>
                           </Grid>
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>

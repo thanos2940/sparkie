@@ -5,34 +5,48 @@
              x:Class="Sparkie.App.Controls.LightCardControl"
              x:Name="Root"
              x:DataType="vm:DeviceViewModel">
-  <!-- The card toggles whether the light is used; the gear is a sibling laid over it, never nested inside. -->
-  <Panel>
-    <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
-                  ToolTip.Tip="{Binding #Root.CardToolTip}"
-                  AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}">
-      <StackPanel Spacing="10">
-        <Grid x:Name="HeaderGrid" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-          <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                   Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-          <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-          <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
-            <TextBlock Text="{Binding TransportBadge}" />
-          </Border>
-          <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
-                        VerticalAlignment="Center" />
-        </Grid>
-        <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
-        <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                   Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-        <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
-                   IsVisible="{Binding #Root.ShowDetails}" />
-      </StackPanel>
-    </ToggleButton>
-    <Button Classes="cardIcon" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,16,0"
-            IsVisible="{Binding #Root.ShowSettingsButton}"
-            Command="{Binding #Root.OpenSettingsCommand}" CommandParameter="{Binding}"
-            ToolTip.Tip="Light settings" AutomationProperties.Name="{Binding Title, StringFormat='Light settings for {0}'}">
-      <PathIcon Width="14" Height="14" Data="{StaticResource IconGear}" />
-    </Button>
-  </Panel>
+  <!-- The upper card toggles whether the light is used; the gear and brightness row are siblings, never nested inside ToggleButton. -->
+  <Border Classes="lightCardFrame" Classes.disabled="{Binding !Enabled}">
+    <Grid RowDefinitions="Auto,Auto">
+      <Panel Grid.Row="0">
+        <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
+                      ToolTip.Tip="{Binding #Root.CardToolTip}"
+                      AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}">
+          <StackPanel Spacing="10">
+            <Grid x:Name="HeaderGrid" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+              <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                       Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+              <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              <Border Grid.Column="2" Classes="badge" Classes.wifi="{Binding IsLan}" Classes.ble="{Binding IsBle}">
+                <TextBlock Text="{Binding TransportBadge}" />
+              </Border>
+              <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled, Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
+                            VerticalAlignment="Center" />
+            </Grid>
+            <c:ColorStrip Height="14" Colors="{Binding VisualColors}" />
+            <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
+                       Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
+                       IsVisible="{Binding #Root.ShowDetails}" />
+          </StackPanel>
+        </ToggleButton>
+        <Button Classes="cardIcon" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,17,15,0"
+                IsVisible="{Binding #Root.ShowSettingsButton}"
+                Command="{Binding #Root.OpenSettingsCommand}" CommandParameter="{Binding}"
+                ToolTip.Tip="Light settings" AutomationProperties.Name="{Binding Title, StringFormat='Light settings for {0}'}">
+          <PathIcon Width="14" Height="14" Data="{StaticResource IconGear}" />
+        </Button>
+      </Panel>
+      <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10"
+            Margin="16,2,16,10" IsEnabled="{Binding Enabled}">
+        <TextBlock Classes="caption" Text="Brightness" VerticalAlignment="Center" />
+        <Slider Grid.Column="1" Classes="inlineBrightness" Minimum="0" Maximum="100"
+                Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+                ToolTip.Tip="Brightness for this light"
+                AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
+        <TextBlock Grid.Column="2" Classes="value" MinWidth="34" VerticalAlignment="Center"
+                   Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+      </Grid>
+    </Grid>
+  </Border>
 </UserControl>
