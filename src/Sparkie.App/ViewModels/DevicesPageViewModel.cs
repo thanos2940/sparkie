@@ -580,11 +580,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     ApiKey = string.Empty;
                 }
 
-                OnPropertyChanged(nameof(NamesButtonText));
                 OnPropertyChanged(nameof(HasNamesBanner));
             }
         }
     }
+
+    [RelayCommand]
+    private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
 
     public bool IsFetchingNames
     {

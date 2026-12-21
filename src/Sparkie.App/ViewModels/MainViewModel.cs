@@ -419,6 +419,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         private set => SetProperty(ref _syncHeadline, value);
     }
 
+    /// <summary>Software brightness for the active mode: ambient brightness during ambient lighting, screen sync brightness otherwise.</summary>
+    public double ActiveBrightnessPercent
+    {
+        get => IsAmbientActive ? AmbientPage.BrightnessPercent : SettingsPage.BrightnessPercent;
+        set
+        {
+            if (IsAmbientActive)
+            {
+                AmbientPage.BrightnessPercent = value;
+            }
+            else
+            {
+                SettingsPage.BrightnessPercent = value;
+            }
+        }
+    }
+
     /// <summary>The tray flyout's status line: "On · 3 lights following your screen" or the off wording.</summary>
     public string TrayHeadline
     {
@@ -2618,6 +2635,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
+        OnPropertyChanged(nameof(ActiveBrightnessPercent));
     }
 
     private void UpdateSyncSummary()

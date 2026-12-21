@@ -1866,9 +1866,9 @@ public class ConnectivityAndLifecycleTests
             remove => Inner.Disconnected -= value;
         }
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
-            Inner.Create(address);
+            Inner.Create(address, highThroughput);
             return this;
         }
 
@@ -1915,7 +1915,7 @@ public class ConnectivityAndLifecycleTests
 
         public event Action? Disconnected;
 
-        public IBleLink Create(string address)
+        public IBleLink Create(string address, bool highThroughput)
         {
             Address = address;
             return this;
