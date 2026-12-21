@@ -176,6 +176,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var previousTab = _selectedDetailTab;
             if (SetProperty(ref _selectedDetailTab, Math.Min(value, ColourTab)))
             {
+                if (previousTab == OverviewTab && _selectedDetailTab != OverviewTab)
+                {
+                    _ = CloseSegmentFinderAsync();
+                }
+
                 if (previousTab == ColourTab && _selectedDetailTab != ColourTab)
                 {
                     _ = CloseCalibrationAsync();
@@ -697,6 +702,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        await CloseSegmentFinderAsync();
+        await CloseCalibrationAsync();
+        await _main.LayoutPage.CancelSegmentCalibrationAsync();
+        if (_disposed || SelectedDevice != device || Calibration?.Device == device)
+        {
+            return;
+        }
+
         SelectedDetailTab = ColourTab;
         var session = new GuidedCalibrationViewModel(_main, device, CloseCalibrationAsync);
         Calibration = session;
@@ -711,6 +724,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         Calibration = null;
+        session.Abort();
         session.Dispose();
         await _main.StopCalibrationAsync();
     }
@@ -825,6 +839,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        Calibration?.Abort();
+        Calibration?.Dispose();
         SegmentFinder?.Abort();
         SegmentFinder?.Dispose();
         _discovery?.Cancel();

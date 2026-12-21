@@ -432,7 +432,7 @@
                         <Grid ColumnDefinitions="*,Auto">
                           <StackPanel Spacing="3" Margin="0,0,12,0">
                             <TextBlock Text="Guided colour calibration" FontWeight="SemiBold" />
-                            <TextBlock Classes="caption" Text="Five short steps match this light's white point, gamma and channel balance to your screen or other lights." />
+                            <TextBlock Classes="caption" TextWrapping="Wrap" Text="Five short steps match this light's white point, gamma and channel balance to your screen or other lights. Calibration pauses live sync while active." />
                           </StackPanel>
                           <Button Grid.Column="1" Classes="accent" VerticalAlignment="Center" Content="Start calibration" Command="{Binding Page.StartCalibrationCommand}" />
                         </Grid>
