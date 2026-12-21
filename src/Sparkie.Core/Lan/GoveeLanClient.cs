@@ -127,7 +127,6 @@ public sealed class GoveeLanClient : IDisposable
     {
         var stateChanged = false;
         Socket? listenToJoin = null;
-        TimeSpan? scheduledDelay = null;
         lock (_startGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -151,7 +150,7 @@ public sealed class GoveeLanClient : IDisposable
                 // Another app holds the reply port (either exclusively or via ReuseAddress). Keep trying:
                 // once it closes, Sparkie upgrades to exclusive ownership without a restart.
                 ResetBackoffLocked();
-                scheduledDelay = ScheduleListenRetryLocked();
+                ScheduleListenRetryLocked();
             }
             else
             {
@@ -165,11 +164,6 @@ public sealed class GoveeLanClient : IDisposable
         if (listenToJoin is not null)
         {
             JoinMulticastGroupsSafe(listenToJoin);
-        }
-
-        if (scheduledDelay is { } delay)
-        {
-            ListenRetryScheduled?.Invoke(delay);
         }
 
         if (stateChanged)
@@ -189,7 +183,6 @@ public sealed class GoveeLanClient : IDisposable
         var stateChanged = false;
         var healthy = false;
         Socket? listenToJoin = null;
-        TimeSpan? scheduledDelay = null;
         lock (_startGate)
         {
             if (_disposed || !_started)
@@ -220,7 +213,7 @@ public sealed class GoveeLanClient : IDisposable
                     : (_listen.LocalEndPoint as IPEndPoint)?.Port ?? 0;
                 if (TryCountUdpListeners(listenPort, out var listenerCount) && listenerCount > 1)
                 {
-                    scheduledDelay = ScheduleListenRetryLocked();
+                    ScheduleListenRetryLocked();
                     goto AfterLock;
                 }
             }
@@ -259,7 +252,7 @@ public sealed class GoveeLanClient : IDisposable
                         : $"UDP port {_options.ListenPort} is unavailable; will keep retrying.");
                 }
 
-                scheduledDelay = ScheduleListenRetryLocked();
+                ScheduleListenRetryLocked();
             }
 
             stateChanged = prevContested != _portContested || !string.Equals(prevWarning, _listenWarning, StringComparison.Ordinal);
@@ -269,11 +262,6 @@ public sealed class GoveeLanClient : IDisposable
         if (listenToJoin is not null)
         {
             JoinMulticastGroupsSafe(listenToJoin);
-        }
-
-        if (scheduledDelay is { } delay)
-        {
-            ListenRetryScheduled?.Invoke(delay);
         }
 
         if (stateChanged)
@@ -317,15 +305,16 @@ public sealed class GoveeLanClient : IDisposable
         ResetBackoffLocked();
     }
 
-    private TimeSpan? ScheduleListenRetryLocked()
+    private void ScheduleListenRetryLocked()
     {
         if (_disposed)
         {
-            return null;
+            return;
         }
 
         var delay = _nextRetryDelay;
         _nextRetryDelay = NextBackoffInterval(delay);
+        ListenRetryScheduled?.Invoke(delay);
 
         if (_listenRetry is null)
         {
@@ -335,8 +324,6 @@ public sealed class GoveeLanClient : IDisposable
         {
             _listenRetry.Change(delay, Timeout.InfiniteTimeSpan);
         }
-
-        return delay;
     }
 
     private bool TryCountUdpListeners(int port, out int count)
@@ -944,19 +931,13 @@ public sealed class GoveeLanClient : IDisposable
 
     internal void HandleNetworkAddressChanged()
     {
-        TimeSpan? scheduledDelay = null;
         lock (_startGate)
         {
             if (!_disposed && _started && _listenBindMode != ListenBindMode.Exclusive && _listenRetry is not null)
             {
                 ResetBackoffLocked();
-                scheduledDelay = ScheduleListenRetryLocked();
+                ScheduleListenRetryLocked();
             }
-        }
-
-        if (scheduledDelay is { } delay)
-        {
-            ListenRetryScheduled?.Invoke(delay);
         }
 
         RefreshMulticast();

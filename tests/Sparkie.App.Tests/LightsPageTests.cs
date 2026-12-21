@@ -816,9 +816,9 @@ public sealed class LightsPageTests
 
         // Add 2 LAN lights and 3 Govee BLE lights.
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            IPAddress.Parse("192.168.1.10"), "AA:BB:CC:DD:EE:10", "H6056", "1.0", "1.0", "1.0", "1.0"));
+            IPAddress.Parse("192.168.1.10"), "AA:BB:CC:DD:EE:10", "H6056"));
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            IPAddress.Parse("192.168.1.11"), "AA:BB:CC:DD:EE:11", "H6022", "1.0", "1.0", "1.0", "1.0"));
+            IPAddress.Parse("192.168.1.11"), "AA:BB:CC:DD:EE:11", "H6022"));
         for (var i = 0; i < 3; i++)
         {
             page.OnBleFound(new BleAdvertisement($"A4:C1:38:00:01:{i:X2}", $"ihoment_H6008_01{i:X2}", (short)(-55 - i), "H6008", true));
@@ -892,17 +892,17 @@ public sealed class LightsPageTests
 
         // LAN with matching DeviceId on a moved IP -> IsAdded = true.
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            IPAddress.Parse("192.168.1.99"), "aa:bb:cc:dd:ee:20", "H6056", "1.0", "1.0", "1.0", "1.0"));
+            IPAddress.Parse("192.168.1.99"), "aa:bb:cc:dd:ee:20", "H6056"));
         Assert.True(page.Discovered.Single(d => d.DeviceId == "aa:bb:cc:dd:ee:20").IsAdded);
 
         // LAN with matching IP and SKU against manual device with empty LanDeviceId -> IsAdded = true.
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            IPAddress.Parse("192.168.1.21"), "11:22:33:44:55:21", "H6022", "1.0", "1.0", "1.0", "1.0"));
+            IPAddress.Parse("192.168.1.21"), "11:22:33:44:55:21", "H6022"));
         Assert.True(page.Discovered.Single(d => d.DeviceId == "11:22:33:44:55:21").IsAdded);
 
         // LAN with different DeviceId on Lan By Id's IP -> never falls back to IP -> IsAdded = false.
         page.OnLanDevice(new Sparkie.Core.Protocol.LanDeviceInfo(
-            IPAddress.Parse("192.168.1.20"), "FF:FF:FF:FF:FF:20", "H6056", "1.0", "1.0", "1.0", "1.0"));
+            IPAddress.Parse("192.168.1.20"), "FF:FF:FF:FF:FF:20", "H6056"));
         Assert.False(page.Discovered.Single(d => d.DeviceId == "FF:FF:FF:FF:FF:20").IsAdded);
 
         // Incremental BLE updates preserve LAN-first, SortRssi descending, Title ascending ordering.
