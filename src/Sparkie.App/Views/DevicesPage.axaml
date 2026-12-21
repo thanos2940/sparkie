@@ -803,52 +803,6 @@
 
                                     <!-- Expanded per-light sliders -->
                                     <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="8,8">
-                                      <Grid ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-                                        <Grid.ColumnDefinitions>
-                                          <ColumnDefinition Width="Auto" SharedSizeGroup="CalLabel" MinWidth="128" />
-                                          <ColumnDefinition Width="*" />
-                                          <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid.Styles>
-                                          <Style Selector="Slider">
-                                            <Setter Property="MinHeight" Value="32" />
-                                            <Setter Property="Margin" Value="0,-2" />
-                                          </Style>
-                                        </Grid.Styles>
-
-                                        <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowMoreWarmthControl}" />
-                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowMoreWarmthControl}" AutomationProperties.Name="Warmth" />
-                                        <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowMoreWarmthControl}" />
-
-                                        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                    IsVisible="{Binding ShowBlackLevelControls}"
-                                                    ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="Min brightness" VerticalAlignment="Center" />
-                                          <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                            <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                          </Border>
-                                        </StackPanel>
-                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}" IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                        <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBlackLevelControls}" />
-
-                                        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                    IsVisible="{Binding ShowSaturationControl}"
-                                                    ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                          <TextBlock Text="Saturation" VerticalAlignment="Center" />
-                                          <Border Classes="badge" CornerRadius="10" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" Padding="6,1"
-                                                  ToolTip.Tip="Applies to all synced lights, not just this light.">
-                                            <TextBlock Text="All lights" FontSize="10" Foreground="{StaticResource MutedBrush}" />
-                                          </Border>
-                                        </StackPanel>
-                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}" IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
-                                        <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowSaturationControl}" />
-                                      </Grid>
-                                    </StackPanel>
-
-                                    <Expander Header="More light sliders" IsExpanded="{Binding IsMoreSlidersExpanded}" HorizontalAlignment="Stretch" Padding="10,8">
                                       <c:DeviceCalibrationSliders Classes="compact"
                                                                   Device="{Binding Device}"
                                                                   ShowWarmth="{Binding ShowMoreWarmthControl}"
