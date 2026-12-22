@@ -687,6 +687,22 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         RefreshSelections();
     }
 
+    public void SyncFromGlobalLighting()
+    {
+        if (IsTargetingAllLights)
+        {
+            SyncControlsFromTarget();
+        }
+        else
+        {
+            OnPropertyChanged(nameof(HasAnyOverrides));
+            OnPropertyChanged(nameof(SelectedTargetHasOverride));
+            OnPropertyChanged(nameof(IsAmbientActive));
+            OnPropertyChanged(nameof(AmbientPowerText));
+            OnPropertyChanged(nameof(AmbientHeadline));
+        }
+    }
+
     private void SyncControlsFromTarget()
     {
         var target = TargetLighting;
