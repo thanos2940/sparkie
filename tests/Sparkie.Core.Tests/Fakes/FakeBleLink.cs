@@ -102,23 +102,24 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
     public Task<byte[]?> ReadVersionAsync(CancellationToken ct) =>
         Task.FromResult<byte[]?>(Encrypted ? [0x01, 0x02] : null);
 
-    public Task WriteAsync(byte[] data, CancellationToken ct)
+    public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
     {
         _writeTimes.Enqueue(Stopwatch.GetTimestamp());
-        if (data.Length > MaxWriteLength)
+        var span = data.Span;
+        if (span.Length > MaxWriteLength)
         {
             throw new InvalidOperationException("Write exceeds MTU");
         }
 
         if (!Encrypted)
         {
-            Frames.Enqueue(data);
-            if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && SegmentReadbackCount is int count)
+            Frames.Enqueue(data.ToArray());
+            if (span.Length >= 3 && span[0] == GoveeBle.HeadQuery && span[1] == GoveeBle.CmdSegmentReadback && SegmentReadbackCount is int count)
             {
-                var page = FakeReadback.Page(data[2], count);
+                var page = FakeReadback.Page(span[2], count);
                 _ = Task.Run(() => Notification?.Invoke(page));
             }
-            else if (EchoKeepAlives && data.Length >= 2 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+            else if (EchoKeepAlives && span.Length >= 2 && span[0] == GoveeBle.HeadQuery && span[1] == GoveeBle.CmdKeepAlive)
             {
                 var echo = GoveeBle.Frame(GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive, 0x01);
                 _ = Task.Run(() => Notification?.Invoke(echo));
@@ -127,9 +128,9 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
             return Task.CompletedTask;
         }
 
-        if (GoveeBleCrypto.IsHandshakeFrame(data))
+        if (GoveeBleCrypto.IsHandshakeFrame(span))
         {
-            var (txIvKey, tagLength) = GoveeBleCrypto.ParseHandshakeRequest(data);
+            var (txIvKey, tagLength) = GoveeBleCrypto.ParseHandshakeRequest(span);
             HandshakeTagLengths.Enqueue(tagLength);
             if (tagLength != AcceptTagLength)
             {
@@ -161,7 +162,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
             return Task.CompletedTask; // Plain frames are silently dropped by encrypted lights.
         }
 
-        Frames.Enqueue(_deviceSession.Open(data));
+        Frames.Enqueue(_deviceSession.Open(span));
         return Task.CompletedTask;
     }
 

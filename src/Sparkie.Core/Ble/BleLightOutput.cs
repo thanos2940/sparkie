@@ -45,6 +45,7 @@ public sealed class BleLightOutput : LightOutputBase
     private static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(3);
+    private static readonly byte[] KeepAliveFrame = GoveeBle.KeepAlive();
 
     /// <summary>Readback pages asked for at most: 36 slots, past the 32 segments a segment mask can address.</summary>
     private const int MaxReadbackPages = 9;
@@ -148,6 +149,9 @@ public sealed class BleLightOutput : LightOutputBase
             // 3. Version lookup and encryption handshake run OUTSIDE the connect gate on the established link.
             var (session, encryptionOverhead) = await NegotiateWithTimeoutAsync(link, lost.Task, ct).ConfigureAwait(false);
             using var ownedSession = session;
+            var initialPlainCapacity = Math.Max(GoveeBle.FrameLength, link.MaxWriteLength - encryptionOverhead);
+            var plainTxBuffer = new byte[initialPlainCapacity];
+            var sealedTxBuffer = session is null ? Array.Empty<byte>() : new byte[session.SealedLength(initialPlainCapacity)];
             var timeoutCts = new CancellationTokenSource();
             var mode = Device.BleMode;
             var nextSlot = Now();
@@ -174,7 +178,7 @@ public sealed class BleLightOutput : LightOutputBase
             void OnStreamingNotification(byte[] data)
             {
                 replies.Any = true;
-                if (replies.Readback is { } readback && Decode(data, session) is { } plain && GoveeBle.IsSegmentReadback(plain))
+                if (replies.Readback is { } readback && DecodeSegmentReadback(data, session) is { } plain)
                 {
                     readback.TrySetResult(plain);
                     return;
@@ -244,7 +248,7 @@ public sealed class BleLightOutput : LightOutputBase
                 }
             }
 
-            async Task Write(byte[] frame)
+            async Task Write(ReadOnlyMemory<byte> frame)
             {
                 if (lost.Task.IsCompleted)
                 {
@@ -255,9 +259,26 @@ public sealed class BleLightOutput : LightOutputBase
                 timeoutCts.CancelAfter(WriteTimeout);
                 try
                 {
+                    ReadOnlyMemory<byte> wirePacket;
+                    if (session is null)
+                    {
+                        wirePacket = frame;
+                    }
+                    else
+                    {
+                        var sealedLength = session.SealedLength(frame.Length);
+                        if (sealedTxBuffer.Length < sealedLength)
+                        {
+                            sealedTxBuffer = new byte[sealedLength];
+                        }
+
+                        session.Seal(frame.Span, sealedTxBuffer);
+                        wirePacket = sealedTxBuffer.AsMemory(0, sealedLength);
+                    }
+
                     using (sessionCts.Token.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), timeoutCts))
                     {
-                        await link.WriteAsync(session is null ? frame : session.Seal(frame), timeoutCts.Token).ConfigureAwait(false);
+                        await link.WriteAsync(wirePacket, timeoutCts.Token).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested && lost.Task.IsCompleted)
@@ -296,7 +317,7 @@ public sealed class BleLightOutput : LightOutputBase
                 CountPackets();
             }
 
-            async Task WritePaced(byte[] frame)
+            async Task WritePaced(ReadOnlyMemory<byte> frame)
             {
                 await DelayUntilAsync(nextSlot, sessionStart, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
                 await Write(frame).ConfigureAwait(false);
@@ -409,7 +430,7 @@ public sealed class BleLightOutput : LightOutputBase
                                 echoSignal = probeSignal;
                             }
 
-                            await Write(GoveeBle.KeepAlive()).ConfigureAwait(false);
+                            await Write(KeepAliveFrame).ConfigureAwait(false);
                             if (!replies.Any && ++replies.SilentKeepAlives == SilentKeepAliveLimit)
                             {
                                 Log.Warn(Source, "The light hasn't answered any command yet (not even keep-alives); it may not accept Bluetooth control from this PC.");
@@ -493,7 +514,7 @@ public sealed class BleLightOutput : LightOutputBase
                             unsent = true;
                         }
 
-                        byte[]? packet = null;
+                        var packetLength = 0;
                         if (frame.Length > 0)
                         {
                             switch (mode)
@@ -512,7 +533,8 @@ public sealed class BleLightOutput : LightOutputBase
                                     ApplyCongestionTolerance(scheduler, ReadAdaptivePpsFactor());
                                     if (frame.Length >= segments && scheduler.Plan(frame.AsSpan(0, segments), 1, now.TotalSeconds, updates) == 1)
                                     {
-                                        packet = GoveeBle.SegmentColor(updates[0].Color, updates[0].Mask);
+                                        GoveeBle.WriteSegmentColor(plainTxBuffer, updates[0].Color, updates[0].Mask);
+                                        packetLength = GoveeBle.FrameLength;
                                     }
 
                                     break;
@@ -543,7 +565,8 @@ public sealed class BleLightOutput : LightOutputBase
                                                 Math.Min(color.B, (byte)254));
                                         }
 
-                                        packet = GoveeBle.ManualColor(color, sub);
+                                        GoveeBle.WriteManualColor(plainTxBuffer, color, sub);
+                                        packetLength = GoveeBle.FrameLength;
                                     }
 
                                     break;
@@ -556,9 +579,10 @@ public sealed class BleLightOutput : LightOutputBase
                                         // down to fit and the whole light is still covered. Subtract AES-GCM framing overhead when encrypted.
                                         var maxPlainLength = link.MaxWriteLength - encryptionOverhead;
                                         var room = Math.Max(1, (maxPlainLength - 7) / 3);
+                                        ReadOnlySpan<Rgb> razerColors;
                                         if (frame.Length <= room)
                                         {
-                                            packet = GoveeRazer.Frame(frame, device.RazerGradient);
+                                            razerColors = frame;
                                         }
                                         else
                                         {
@@ -568,17 +592,25 @@ public sealed class BleLightOutput : LightOutputBase
                                             }
 
                                             Downsample(frame, mixed);
-                                            packet = GoveeRazer.Frame(mixed, device.RazerGradient);
+                                            razerColors = mixed;
                                         }
+
+                                        var requiredPlainLength = GoveeRazer.FrameSize(razerColors.Length);
+                                        if (plainTxBuffer.Length < requiredPlainLength)
+                                        {
+                                            plainTxBuffer = new byte[requiredPlainLength];
+                                        }
+
+                                        packetLength = GoveeRazer.WriteFrame(plainTxBuffer, razerColors, device.RazerGradient);
                                     }
 
                                     break;
                             }
                         }
 
-                        if (packet is not null)
+                        if (packetLength > 0)
                         {
-                            await Write(packet).ConfigureAwait(false);
+                            await Write(plainTxBuffer.AsMemory(0, packetLength)).ConfigureAwait(false);
                             lastWrite = now;
                             if (unsent)
                             {
@@ -631,8 +663,23 @@ public sealed class BleLightOutput : LightOutputBase
                         try
                         {
                             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                            var disable = GoveeRazer.Disable.ToArray();
-                            await link.WriteAsync(session is null ? disable : session.Seal(disable), cts.Token).ConfigureAwait(false);
+                            var disable = GoveeRazer.Disable;
+                            if (session is null)
+                            {
+                                disable.CopyTo(plainTxBuffer);
+                                await link.WriteAsync(plainTxBuffer.AsMemory(0, disable.Length), cts.Token).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                var sealedLength = session.SealedLength(disable.Length);
+                                if (sealedTxBuffer.Length < sealedLength)
+                                {
+                                    sealedTxBuffer = new byte[sealedLength];
+                                }
+
+                                session.Seal(disable, sealedTxBuffer);
+                                await link.WriteAsync(sealedTxBuffer.AsMemory(0, sealedLength), cts.Token).ConfigureAwait(false);
+                            }
                         }
                         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException)
                         {
@@ -689,8 +736,8 @@ public sealed class BleLightOutput : LightOutputBase
         return TimeSpan.FromSeconds(1.0 / Math.Clamp(pps, 1.0, 200.0));
     }
 
-    /// <summary>The plain frame of a notification (decrypted on an encrypted session); null when it can't be read.</summary>
-    private static byte[]? Decode(byte[] data, GoveeBleSession? session)
+    /// <summary>Decodes a segment readback notification (decrypting on an encrypted session); null when it is not a valid readback.</summary>
+    private static byte[]? DecodeSegmentReadback(byte[] data, GoveeBleSession? session)
     {
         if (data is null || data.Length < 2)
         {
@@ -699,17 +746,17 @@ public sealed class BleLightOutput : LightOutputBase
 
         if (session is null)
         {
-            return data;
+            return GoveeBle.IsSegmentReadback(data) ? data : null;
         }
 
-        try
-        {
-            return session.Open(data);
-        }
-        catch (Exception)
+        Span<byte> plain = data.Length <= 256 ? stackalloc byte[256] : new byte[data.Length];
+        if (!session.TryOpen(data, plain, out var written))
         {
             return null;
         }
+
+        var frame = plain[..written];
+        return GoveeBle.IsSegmentReadback(frame) ? frame.ToArray() : null;
     }
 
     /// <summary>What the light has answered during one session (written by the notification thread).</summary>
@@ -750,14 +797,10 @@ public sealed class BleLightOutput : LightOutputBase
 
         if (session is not null)
         {
-            try
+            Span<byte> plain = data.Length <= 256 ? stackalloc byte[256] : new byte[data.Length];
+            if (session.TryOpen(data, plain, out var written))
             {
-                var plain = session.Open(data);
-                return plain.Length >= 2 && plain[0] == GoveeBle.HeadQuery && plain[1] == GoveeBle.CmdKeepAlive;
-            }
-            catch (Exception)
-            {
-                // Ignore non-session, malformed, or unauthenticated notifications.
+                return written >= 2 && plain[0] == GoveeBle.HeadQuery && plain[1] == GoveeBle.CmdKeepAlive;
             }
         }
 

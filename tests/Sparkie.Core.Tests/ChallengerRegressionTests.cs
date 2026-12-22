@@ -781,14 +781,14 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             if (Interlocked.Increment(ref _attempt) == 1)
             {
                 await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
             }
 
-            Frames.Enqueue(data);
+            Frames.Enqueue(data.ToArray());
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

@@ -169,44 +169,104 @@ public sealed class GoveeBleSession : IDisposable
     public static GoveeBleSession FromHandshake(byte[] txIvKey, HandshakeReply reply) =>
         new(GoveeBleCrypto.DeriveDeviceKey(reply.DeviceInfo), txIvKey, reply.RxIvKey, reply.TagLength);
 
-    /// <summary>Wraps a plain frame: counter(4, big-endian) | ciphertext | tag. Counters start at 1.</summary>
-    public byte[] Seal(ReadOnlySpan<byte> frame)
+    /// <summary>Total wire length of a sealed frame for a plaintext of <paramref name="plainLength"/> bytes.</summary>
+    public int SealedLength(int plainLength)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(plainLength);
+        return GoveeBleCrypto.CounterLength + plainLength + _tagLength;
+    }
+
+    /// <summary>Wraps a plain frame into <paramref name="destination"/>: counter(4, big-endian) | ciphertext | tag. Counters start at 1.</summary>
+    public int Seal(ReadOnlySpan<byte> frame, Span<byte> destination)
+    {
+        var requiredLength = SealedLength(frame.Length);
+        if (destination.Length < requiredLength)
+        {
+            throw new ArgumentException($"Destination must be at least {requiredLength} bytes.", nameof(destination));
+        }
+
         lock (_gate)
         {
             _txCounter++;
-            var output = new byte[GoveeBleCrypto.CounterLength + frame.Length + _tagLength];
-            BinaryPrimitives.WriteUInt32BigEndian(output, _txCounter);
+            BinaryPrimitives.WriteUInt32BigEndian(destination, _txCounter);
             Span<byte> nonce = stackalloc byte[GoveeBleCrypto.IvLength];
             _txIvKey.CopyTo(nonce);
-            output.AsSpan(0, GoveeBleCrypto.CounterLength).CopyTo(nonce[GoveeBleCrypto.IvKeyLength..]);
+            destination[..GoveeBleCrypto.CounterLength].CopyTo(nonce[GoveeBleCrypto.IvKeyLength..]);
             _gcm.Encrypt(
                 nonce,
                 frame,
-                output.AsSpan(GoveeBleCrypto.CounterLength, frame.Length),
-                output.AsSpan(GoveeBleCrypto.CounterLength + frame.Length, _tagLength),
-                output.AsSpan(0, GoveeBleCrypto.CounterLength));
-            return output;
+                destination.Slice(GoveeBleCrypto.CounterLength, frame.Length),
+                destination.Slice(GoveeBleCrypto.CounterLength + frame.Length, _tagLength),
+                destination[..GoveeBleCrypto.CounterLength]);
+            return requiredLength;
+        }
+    }
+
+    /// <summary>Wraps a plain frame: counter(4, big-endian) | ciphertext | tag. Counters start at 1.</summary>
+    public byte[] Seal(ReadOnlySpan<byte> frame)
+    {
+        var output = new byte[SealedLength(frame.Length)];
+        Seal(frame, output);
+        return output;
+    }
+
+    /// <summary>
+    /// Decrypts a notification from the light into <paramref name="destination"/>.
+    /// Returns <see langword="false"/> if the packet is too short, <paramref name="destination"/> is too small, or authentication fails.
+    /// </summary>
+    public bool TryOpen(ReadOnlySpan<byte> packet, Span<byte> destination, out int bytesWritten)
+    {
+        bytesWritten = 0;
+        var overhead = GoveeBleCrypto.CounterLength + _tagLength;
+        if (packet.Length < overhead)
+        {
+            return false;
+        }
+
+        var cipherLength = packet.Length - overhead;
+        if (destination.Length < cipherLength)
+        {
+            return false;
+        }
+
+        var counter = packet[..GoveeBleCrypto.CounterLength];
+        Span<byte> nonce = stackalloc byte[GoveeBleCrypto.IvLength];
+        _rxIvKey.CopyTo(nonce);
+        counter.CopyTo(nonce[GoveeBleCrypto.IvKeyLength..]);
+        try
+        {
+            lock (_gate)
+            {
+                _gcm.Decrypt(
+                    nonce,
+                    packet.Slice(GoveeBleCrypto.CounterLength, cipherLength),
+                    packet[^_tagLength..],
+                    destination[..cipherLength],
+                    counter);
+            }
+
+            bytesWritten = cipherLength;
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            return false;
         }
     }
 
     /// <summary>Decrypts a notification from the light. Throws on authentication failure.</summary>
     public byte[] Open(ReadOnlySpan<byte> packet)
     {
-        if (packet.Length < GoveeBleCrypto.CounterLength + _tagLength)
+        var overhead = GoveeBleCrypto.CounterLength + _tagLength;
+        if (packet.Length < overhead)
         {
             throw new FormatException("Encrypted packet is too short.");
         }
 
-        var counter = packet[..GoveeBleCrypto.CounterLength];
-        var cipherLength = packet.Length - GoveeBleCrypto.CounterLength - _tagLength;
-        Span<byte> nonce = stackalloc byte[GoveeBleCrypto.IvLength];
-        _rxIvKey.CopyTo(nonce);
-        counter.CopyTo(nonce[GoveeBleCrypto.IvKeyLength..]);
-        var plain = new byte[cipherLength];
-        lock (_gate)
+        var plain = new byte[packet.Length - overhead];
+        if (!TryOpen(packet, plain, out _))
         {
-            _gcm.Decrypt(nonce, packet.Slice(GoveeBleCrypto.CounterLength, cipherLength), packet[^_tagLength..], plain, counter);
+            throw new AuthenticationTagMismatchException();
         }
 
         return plain;
