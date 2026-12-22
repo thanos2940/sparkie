@@ -142,8 +142,13 @@ public class SegmentSchedulerTests
     [Fact]
     public void Mean_UsesLinearLight()
     {
-        Assert.Equal(new Rgb(188, 188, 188), SegmentScheduler.LinearMean([Rgb.Black, Rgb.White], 0b11));
-        Assert.Equal(new Rgb(188, 0, 188), SegmentScheduler.LinearMean([Red, Blue], 0b11));
+        ReadOnlySpan<double> blackWhite = [Srgb.ToLinear(0), Srgb.ToLinear(255)];
+        Assert.Equal(new Rgb(188, 188, 188), SegmentScheduler.LinearMeanFast(blackWhite, blackWhite, blackWhite, 0b11));
+
+        ReadOnlySpan<double> redBlueR = [Srgb.ToLinear(Red.R), Srgb.ToLinear(Blue.R)];
+        ReadOnlySpan<double> redBlueG = [Srgb.ToLinear(Red.G), Srgb.ToLinear(Blue.G)];
+        ReadOnlySpan<double> redBlueB = [Srgb.ToLinear(Red.B), Srgb.ToLinear(Blue.B)];
+        Assert.Equal(new Rgb(188, 0, 188), SegmentScheduler.LinearMeanFast(redBlueR, redBlueG, redBlueB, 0b11));
     }
 
     [Fact]
@@ -175,16 +180,22 @@ public class SegmentSchedulerTests
         Assert.Equal(48, SegmentScheduler.PerceptualDistance(Rgb.Black, new Rgb(48, 0, 0)));
         Assert.Equal(10, SegmentScheduler.PerceptualDistance(new Rgb(48, 0, 0), new Rgb(38, 0, 0)));
 
-        // Verify LinearMean parity with Srgb.FromLinearFast on exact test vectors and across sample pairs.
-        var blackWhiteLinear = (Srgb.ToLinear(0) + Srgb.ToLinear(255)) * 0.5;
-        Assert.Equal(SegmentScheduler.LinearMean([Rgb.Black, Rgb.White], 0b11).R, Srgb.FromLinearFast((float)blackWhiteLinear));
+        // Verify LinearMeanFast parity with exact Srgb.FromLinear on exact test vectors and across sample pairs.
+        Span<double> linR = stackalloc double[2];
+        Span<double> linZero = stackalloc double[2];
+        linR[0] = Srgb.ToLinear(0);
+        linR[1] = Srgb.ToLinear(255);
+        var blackWhiteLinear = (linR[0] + linR[1]) * 0.5;
+        Assert.Equal(Srgb.FromLinear(blackWhiteLinear), SegmentScheduler.LinearMeanFast(linR, linZero, linZero, 0b11).R);
 
         for (var a = 0; a <= 255; a += 17)
         {
             for (var b = 0; b <= 255; b += 17)
             {
-                var exact = SegmentScheduler.LinearMean([new Rgb((byte)a, 0, 0), new Rgb((byte)b, 0, 0)], 0b11).R;
-                var fast = Srgb.FromLinearFast((float)((Srgb.ToLinear((byte)a) + Srgb.ToLinear((byte)b)) * 0.5));
+                linR[0] = Srgb.ToLinear((byte)a);
+                linR[1] = Srgb.ToLinear((byte)b);
+                var exact = Srgb.FromLinear((linR[0] + linR[1]) * 0.5);
+                var fast = SegmentScheduler.LinearMeanFast(linR, linZero, linZero, 0b11).R;
                 Assert.InRange(Math.Abs(exact - fast), 0, 1);
             }
         }
