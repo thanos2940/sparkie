@@ -129,6 +129,9 @@ public sealed class DeviceConfig
     /// <summary>Per-segment screen sampling overrides keyed by visual segment index.</summary>
     public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
 
+    /// <summary>Visual segment indices forced off (black) in Screen Sync and Ambient modes.</summary>
+    public List<int> ExcludedSegments { get; set; } = [];
+
     /// <summary>
     /// Where each segment physically sits when the user arranged them by hand (null: the model's natural shape).
     /// </summary>
@@ -154,8 +157,18 @@ public sealed class DeviceConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? CanvasRotationDeg { get; set; }
 
+    /// <summary>Optional horizontal mirror flag for this light on the unified room canvas.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanvasFlipX { get; set; }
+
+    /// <summary>Optional vertical mirror flag for this light on the unified room canvas.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanvasFlipY { get; set; }
+
     [JsonIgnore]
-    public bool HasRoomTransform => CanvasX.HasValue || CanvasY.HasValue || CanvasScale.HasValue || CanvasRotationDeg.HasValue;
+    public bool HasRoomTransform =>
+        CanvasX.HasValue || CanvasY.HasValue || CanvasScale.HasValue || CanvasRotationDeg.HasValue ||
+        CanvasFlipX == true || CanvasFlipY == true;
 
     /// <summary>
     /// Optional per-light lighting mode override (null: follows the global <see cref="Config.AppConfig.Lighting"/>).
@@ -171,11 +184,14 @@ public sealed class DeviceConfig
         copy.Groups = Groups.Select(g => g.Clone()).ToList();
         copy.Calibration = Calibration?.Clone() ?? new SegmentCalibration();
         copy.SegmentRegions = SegmentRegions?.Select(r => r.Clone()).ToList() ?? [];
+        copy.ExcludedSegments = ExcludedSegments is not null ? [.. ExcludedSegments] : [];
         copy.CustomLayout = CustomLayout?.Clone();
         copy.CanvasX = CanvasX;
         copy.CanvasY = CanvasY;
         copy.CanvasScale = CanvasScale;
         copy.CanvasRotationDeg = CanvasRotationDeg;
+        copy.CanvasFlipX = CanvasFlipX;
+        copy.CanvasFlipY = CanvasFlipY;
         copy.LightingOverride = LightingOverride?.Clone();
         return copy;
     }

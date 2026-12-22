@@ -106,8 +106,11 @@ public sealed partial class MainViewModel
 
     public bool HasUpdateStatus => !string.IsNullOrWhiteSpace(UpdateStatusText);
 
+    /// <summary>Shell launcher for opening URLs and folders (overridable in tests).</summary>
+    internal Func<string, ShellLaunchResult> OpenShell { get; set; } = ShellLauncher.Open;
+
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasUpdateError))]
+    [NotifyPropertyChangedFor(nameof(HasUpdateError), nameof(ShowNoticeUpdateError))]
     public partial string? UpdateError { get; private set; }
 
     partial void OnUpdateErrorChanged(string? value) => RefreshNotice();
@@ -218,6 +221,7 @@ public sealed partial class MainViewModel
 
         if (StagedUpdatePath is { } staged && File.Exists(staged))
         {
+            UpdateError = null;
             RestartForUpdateRequested?.Invoke();
             return;
         }
@@ -236,10 +240,21 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void OpenReleaseNotes()
     {
-        if (AvailableUpdate is { ReleasePageUrl.Length: > 0 } release)
+        if (AvailableUpdate is not { ReleasePageUrl.Length: > 0 } release)
         {
-            ShellLauncher.Open(release.ReleasePageUrl);
+            return;
         }
+
+        var result = OpenShell(release.ReleasePageUrl);
+        if (result.Succeeded)
+        {
+            UpdateError = null;
+            return;
+        }
+
+        var reason = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "Unknown error" : result.ErrorMessage;
+        UpdateError = $"Couldn't open release notes: {reason}";
+        Host.Log.Warn(Source, $"Couldn't open release notes ({release.ReleasePageUrl}): {reason}");
     }
 
     /// <summary>Later: the download carries on, and the update installs when Sparkie quits.</summary>

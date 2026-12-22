@@ -60,20 +60,19 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private string _apiKey = string.Empty;
     private int _selectedDetailTab;
     private DeviceViewModel? _identifyDevice;
-    private bool _isConfirmingRemove;
     private DeviceConfig? _removedDevice;
     private int _removedDeviceIndex;
-    private string _removedDeviceBannerText = string.Empty;
     private string _searchQuery = string.Empty;
-    private bool _showRoomGroups;
     private DeviceViewModel? _selectedDevice;
+    private DeviceViewModel? _pinnedEditedDevice;
     private bool _updatingProjection;
-    private IReadOnlyList<string> _roomSuggestions = [];
 
     public DevicesPageViewModel(MainViewModel main)
     {
         _main = main;
         SelectedDeviceVisualToHardware = [];
+        RoomSuggestions = [];
+        RemovedDeviceBannerText = string.Empty;
         DiscoveryStatus = string.Empty;
         NamesStatus = string.Empty;
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
@@ -184,6 +183,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _searchQuery, value ?? string.Empty))
             {
+                _pinnedEditedDevice = null;
                 OnPropertyChanged(nameof(HasSearchQuery));
                 RefreshProjection();
             }
@@ -192,17 +192,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
 
-    public bool ShowRoomGroups
-    {
-        get => _showRoomGroups;
-        private set
-        {
-            if (SetProperty(ref _showRoomGroups, value))
-            {
-                OnPropertyChanged(nameof(ShowFlatList));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFlatList))]
+    public partial bool ShowRoomGroups { get; private set; }
 
     public bool HasFilteredDevices => FilteredDevices.Count > 0 || FilteredRoomGroups.Count > 0;
 
@@ -211,11 +203,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool ShowNoMatches => HasDevices && !HasFilteredDevices;
 
     /// <summary>Distinct existing room names across configured lights for autocomplete suggestions.</summary>
-    public IReadOnlyList<string> RoomSuggestions
-    {
-        get => _roomSuggestions;
-        private set => SetProperty(ref _roomSuggestions, value);
-    }
+    [ObservableProperty]
+    public partial IReadOnlyList<string> RoomSuggestions { get; private set; }
 
     public bool CanMoveSelectedUp => GetReorderTargetIndex(SelectedDevice, -1) >= 0;
 
@@ -258,8 +247,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>Shows the centered onboarding card only when no lights exist and inline discovery is closed.</summary>
     public bool ShowEmptyState => HasNoDevices && !ShowDiscovery;
 
-    /// <summary>Shows the right-pane "Select a light" prompt only when lights exist but none is selected.</summary>
-    public bool ShowSelectPrompt => HasDevices && !HasSelection;
+    /// <summary>Shows the right-pane "Select a light" prompt only when lights exist, none is selected, and the filter has matches.</summary>
+    public bool ShowSelectPrompt => HasDevices && !HasSelection && !ShowNoMatches;
 
     public bool ShowGoveeNamesButton => HasDevices || ShowDiscovery;
 
@@ -344,6 +333,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var previous = _selectedDevice;
             if (SetProperty(ref _selectedDevice, value))
             {
+                var releasePin = !_updatingProjection &&
+                    _pinnedEditedDevice is not null &&
+                    !ReferenceEquals(value, _pinnedEditedDevice);
+                if (releasePin)
+                {
+                    _pinnedEditedDevice = null;
+                }
+
                 IsConfirmingRemove = false;
                 if (previous is not null)
                 {
@@ -376,6 +373,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(CanFindSegments));
                 NotifyReorderState();
                 RefreshSelectedGeometry();
+
+                if (releasePin && HasSearchQuery)
+                {
+                    RefreshProjection();
+                }
             }
         }
     }
@@ -712,17 +714,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
-    public bool IsConfirmingRemove
-    {
-        get => _isConfirmingRemove;
-        private set
-        {
-            if (SetProperty(ref _isConfirmingRemove, value))
-            {
-                OnPropertyChanged(nameof(RemoveConfirmMessage));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RemoveConfirmMessage))]
+    public partial bool IsConfirmingRemove { get; private set; }
 
     public string RemoveConfirmMessage => SelectedDevice is { } device
         ? $"Remove \"{device.Title}\"? Its layout and colour calibration will be removed."
@@ -731,11 +725,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>True while a recently removed light can be restored from the top undo banner.</summary>
     public bool HasRemovedDeviceUndo => _removedDevice is not null;
 
-    public string RemovedDeviceBannerText
-    {
-        get => _removedDeviceBannerText;
-        private set => SetProperty(ref _removedDeviceBannerText, value);
-    }
+    [ObservableProperty]
+    public partial string RemovedDeviceBannerText { get; private set; }
 
     internal void SetUndoTimeoutForTesting(TimeSpan timeout) => _undoTimer.Interval = timeout;
 
@@ -763,6 +754,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         IsConfirmingRemove = false;
         var index = Devices.IndexOf(device);
+        var visibleIndex = GetVisibleFilteredDevices().IndexOf(device);
         var snapshot = device.Model.Clone();
         var title = device.Title;
 
@@ -772,7 +764,10 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        SelectedDevice = Devices.Count == 0 ? null : Devices[Math.Clamp(index, 0, Devices.Count - 1)];
+        var visibleAfter = GetVisibleFilteredDevices();
+        SelectedDevice = visibleAfter.Count == 0
+            ? null
+            : visibleAfter[Math.Clamp(visibleIndex >= 0 ? visibleIndex : 0, 0, visibleAfter.Count - 1)];
         RefreshAdded();
 
         _removedDevice = snapshot;
@@ -794,7 +789,15 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var index = _removedDeviceIndex;
         ClearRemovedDeviceUndo();
         var restored = _main.RestoreDevice(device.Clone(), index);
-        SelectedDevice = restored;
+        if (MatchesSearch(restored))
+        {
+            SelectedDevice = restored;
+        }
+        else
+        {
+            RefreshProjection();
+        }
+
         RefreshAdded();
     }
 
@@ -871,28 +874,31 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         SelectedDetailTab = ColourTab;
-        var session = new GuidedCalibrationViewModel(_main, device, _ => CloseCalibrationAsync(revertUnsavedChanges: false));
+        var session = new GuidedCalibrationViewModel(
+            _main,
+            device,
+            commit => CloseCalibrationAsync(commit: commit, notifyOnRevert: false));
         Calibration = session;
         await session.StartAsync();
     }
 
-    public async Task CloseCalibrationAsync(bool revertUnsavedChanges = true)
+    public async Task CloseCalibrationAsync(bool commit = false, bool notifyOnRevert = true)
     {
         if (Calibration is not { } session)
         {
             return;
         }
 
-        var reverted = revertUnsavedChanges && session.HasUnsavedChanges;
+        var reverted = !commit && session.HasUnsavedChanges;
         Calibration = null;
         session.Abort();
         if (reverted)
         {
-            session.RestoreAllSnapshots();
+            session.RestoreSnapshot();
         }
 
         session.Dispose();
-        if (reverted)
+        if (reverted && notifyOnRevert)
         {
             _main.Notice = "Unsaved colour calibration changes were reverted.";
         }
@@ -969,32 +975,48 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         await _main.LayoutPage.StartSegmentCalibrationCommand.ExecuteAsync(null);
     }
 
-    internal void OnDeviceModelChanged(DeviceViewModel device)
+    internal void OnDeviceModelChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All)
     {
-        device.InvalidateGeometry();
-        RebuildConfiguredDeviceIndex();
-        RefreshAdded();
-        RefreshProjection();
-        OnPropertyChanged(nameof(LightsCountSummary));
-        if (device == SelectedDevice)
+        var geometryChanged = (scope & DeviceChangeScope.GeometryLayout) != 0;
+        var identityChanged = (scope & DeviceChangeScope.IdentityRoom) != 0;
+
+        if (geometryChanged)
+        {
+            device.InvalidateGeometry();
+        }
+
+        if (identityChanged)
+        {
+            RebuildConfiguredDeviceIndex();
+            RefreshAdded();
+            if (ReferenceEquals(device, _selectedDevice) && HasSearchQuery && !MatchesSearch(device))
+            {
+                _pinnedEditedDevice = device;
+            }
+
+            RefreshProjection();
+            OnPropertyChanged(nameof(LightsCountSummary));
+        }
+
+        if (geometryChanged && device == SelectedDevice)
         {
             RefreshSelectedGeometry();
             OnPropertyChanged(nameof(CanFindSegments));
         }
     }
 
-    internal void RefreshRoomGroupStates()
-    {
-        foreach (var group in FilteredRoomGroups)
-        {
-            group.RefreshState();
-        }
-    }
+    internal void RefreshRoomGroupStates() => RoomGroupSync.RefreshStates(FilteredRoomGroups);
 
     internal void RefreshProjection()
     {
         var previousSelection = _selectedDevice;
-        var matched = Devices.Where(MatchesSearch).ToList();
+        var isFiltered = HasSearchQuery;
+        if (_pinnedEditedDevice is not null && (!isFiltered || !Devices.Contains(_pinnedEditedDevice)))
+        {
+            _pinnedEditedDevice = null;
+        }
+
+        var matched = Devices.Where(d => ReferenceEquals(d, _pinnedEditedDevice) || MatchesSearch(d)).ToList();
 
         _updatingProjection = true;
         try
@@ -1006,20 +1028,12 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     FilteredDevices.Clear();
                 }
 
-                var desired = MainViewModel.BuildRoomGroups(matched);
-                if (MatchesCurrentFilteredRoomGroups(desired))
-                {
-                    RefreshRoomGroupStates();
-                }
-                else
-                {
-                    FilteredRoomGroups.Clear();
-                    foreach (var (key, name, isUngrouped, members) in desired)
-                    {
-                        FilteredRoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => _main.SetRoomEnabled(group.Key, enabled)));
-                    }
-                }
-
+                RoomGroupSync.Sync(
+                    FilteredRoomGroups,
+                    matched,
+                    (group, enabled) => _main.SetDevicesEnabled(group.Devices, enabled),
+                    (group, brightness) => _main.SetDevicesBrightness(group.Devices, brightness),
+                    isFiltered);
                 ShowRoomGroups = FilteredRoomGroups.Count > 0;
             }
             else
@@ -1053,7 +1067,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             SelectedDevice = matched[0];
         }
-        else if (Devices.Count == 0)
+        else
         {
             SelectedDevice = null;
         }
@@ -1062,7 +1076,66 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasFilteredDevices));
         OnPropertyChanged(nameof(ShowFlatList));
         OnPropertyChanged(nameof(ShowNoMatches));
+        OnPropertyChanged(nameof(ShowSelectPrompt));
         NotifyReorderState();
+    }
+
+    internal enum GroupedNavigationStep
+    {
+        Previous,
+        Next,
+        First,
+        Last,
+    }
+
+    internal DeviceViewModel? MoveGroupedSelection(GroupedNavigationStep step, DeviceViewModel? anchor = null)
+    {
+        if (!ShowRoomGroups)
+        {
+            return null;
+        }
+
+        var ordered = GetVisibleFilteredDevices();
+        if (ordered.Count == 0)
+        {
+            return null;
+        }
+
+        var current = anchor ?? SelectedDevice;
+        var currentIndex = current is not null ? ordered.IndexOf(current) : -1;
+        var targetIndex = step switch
+        {
+            GroupedNavigationStep.Previous => currentIndex > 0 ? currentIndex - 1 : 0,
+            GroupedNavigationStep.Next => currentIndex < 0 ? 0 : Math.Min(currentIndex + 1, ordered.Count - 1),
+            GroupedNavigationStep.First => 0,
+            GroupedNavigationStep.Last => ordered.Count - 1,
+            _ => -1,
+        };
+
+        if (targetIndex < 0)
+        {
+            return null;
+        }
+
+        var target = ordered[targetIndex];
+        SelectedDevice = target;
+        return target;
+    }
+
+    private List<DeviceViewModel> GetVisibleFilteredDevices()
+    {
+        if (ShowRoomGroups)
+        {
+            var ordered = new List<DeviceViewModel>();
+            foreach (var group in FilteredRoomGroups)
+            {
+                ordered.AddRange(group.Devices);
+            }
+
+            return ordered;
+        }
+
+        return [.. FilteredDevices];
     }
 
     private bool MatchesSearch(DeviceViewModel device)
@@ -1076,38 +1149,10 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return device.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Room.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.ModelName.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Sku.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.ModelName.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Address.Contains(query, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private bool MatchesCurrentFilteredRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
-    {
-        if (FilteredRoomGroups.Count != desired.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            var current = FilteredRoomGroups[i];
-            var target = desired[i];
-            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
-                current.IsUngrouped != target.IsUngrouped ||
-                current.Devices.Count != target.Devices.Count)
-            {
-                return false;
-            }
-
-            for (var j = 0; j < target.Devices.Count; j++)
-            {
-                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
     }
 
     private void UpdateRoomSuggestions()
@@ -1119,7 +1164,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             .OrderBy(r => r, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        if (!suggestions.SequenceEqual(_roomSuggestions, StringComparer.Ordinal))
+        if (!suggestions.SequenceEqual(RoomSuggestions, StringComparer.Ordinal))
         {
             RoomSuggestions = suggestions;
         }
