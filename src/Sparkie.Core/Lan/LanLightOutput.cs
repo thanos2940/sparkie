@@ -319,6 +319,8 @@ public sealed class LanLightOutput : LightOutputBase
                             statusSupported = null;
                             unansweredPolls = 0;
                             lastSent = Array.Empty<Rgb>();
+                            lastSentKelvin = 0;
+                            lastSentBrightness = 0;
                             lastSendTime = TimeSpan.Zero;
                             pendingPtRealDrain = false;
                             pendingRepaint = true;

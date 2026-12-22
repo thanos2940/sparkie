@@ -7,7 +7,8 @@ namespace Sparkie.Core.Tests;
 
 public class LightingScenesGoldenTests
 {
-    private const float Tolerance = 1e-6f;
+    // Windows and Linux math libraries differ by about 1.3e-6 here; one 8-bit colour step is about 4e-3.
+    private const float Tolerance = 1e-5f;
 
     private static readonly Dictionary<string, Vector3> GoldenLinearSingleSegment = new(StringComparer.Ordinal)
     {
