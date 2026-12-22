@@ -1,5 +1,3 @@
-using System.Text.Json;
-using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 
 namespace Sparkie.Core.Layout;
@@ -17,11 +15,11 @@ public sealed class LayoutHistory
     private readonly int _capacity;
     private readonly LinkedList<HistoryEntry> _undo = new();
     private readonly Stack<HistoryEntry> _redo = new();
-    private string? _baseline;
+    private State? _baseline;
     private int _baselineCount;
     private string? _mergeKey;
 
-    private readonly record struct HistoryEntry(string State, long? GroupId);
+    private readonly record struct HistoryEntry(State State, long? GroupId);
 
     public LayoutHistory(int capacity = DefaultCapacity) => _capacity = Math.Max(1, capacity);
 
@@ -52,14 +50,13 @@ public sealed class LayoutHistory
     public bool Observe(DeviceConfig device, string? mergeKey = null, long? groupId = null)
     {
         ArgumentNullException.ThrowIfNull(device);
-        var now = Capture(device);
         if (_baseline is null || device.SegmentCount != _baselineCount)
         {
-            Reset(device, now);
+            Reset(device, Capture(device));
             return false;
         }
 
-        if (now == _baseline)
+        if (_baseline.Matches(device))
         {
             return false;
         }
@@ -70,7 +67,7 @@ public sealed class LayoutHistory
         }
 
         _redo.Clear();
-        _baseline = now;
+        _baseline = Capture(device);
         _mergeKey = groupId is null ? mergeKey : null;
         return true;
     }
@@ -94,7 +91,7 @@ public sealed class LayoutHistory
         _undo.RemoveLast();
         _redo.Push(new HistoryEntry(_baseline!, last.Value.GroupId));
         Restore(device, last.Value.State);
-        _baseline = Capture(device);
+        _baseline = last.Value.State;
         return true;
     }
 
@@ -113,11 +110,11 @@ public sealed class LayoutHistory
 
         Push(new HistoryEntry(_baseline!, next.GroupId));
         Restore(device, next.State);
-        _baseline = Capture(device);
+        _baseline = next.State;
         return true;
     }
 
-    private void Reset(DeviceConfig device, string state)
+    private void Reset(DeviceConfig device, State state)
     {
         _undo.Clear();
         _redo.Clear();
@@ -135,31 +132,28 @@ public sealed class LayoutHistory
         }
     }
 
-    private static string Capture(DeviceConfig device) => JsonSerializer.Serialize(new State
-    {
-        Runs = device.Runs ?? [],
-        Groups = device.Groups ?? [],
-        Calibration = device.Calibration ?? new SegmentCalibration(),
-        SegmentRegions = device.SegmentRegions ?? [],
-        ExcludedSegments = device.ExcludedSegments ?? [],
-        CustomLayout = device.CustomLayout,
-        CanvasX = device.CanvasX,
-        CanvasY = device.CanvasY,
-        CanvasScale = device.CanvasScale,
-        CanvasRotationDeg = device.CanvasRotationDeg,
-        CanvasFlipX = device.CanvasFlipX,
-        CanvasFlipY = device.CanvasFlipY,
-    }, ConfigStore.JsonOptions);
+    private static State Capture(DeviceConfig device) => new(
+        Runs: CloneList(device.Runs, static r => r.Clone()),
+        Groups: CloneList(device.Groups, static g => g.Clone()),
+        Calibration: device.Calibration?.Clone() ?? new SegmentCalibration(),
+        SegmentRegions: CloneList(device.SegmentRegions, static r => r.Clone()),
+        ExcludedSegments: device.ExcludedSegments is { Count: > 0 } ? [.. device.ExcludedSegments] : [],
+        CustomLayout: device.CustomLayout?.Clone(),
+        CanvasX: device.CanvasX,
+        CanvasY: device.CanvasY,
+        CanvasScale: device.CanvasScale,
+        CanvasRotationDeg: device.CanvasRotationDeg,
+        CanvasFlipX: device.CanvasFlipX,
+        CanvasFlipY: device.CanvasFlipY);
 
-    private static void Restore(DeviceConfig device, string json)
+    private static void Restore(DeviceConfig device, State state)
     {
-        var state = JsonSerializer.Deserialize<State>(json, ConfigStore.JsonOptions) ?? new State();
-        device.Runs = state.Runs ?? [];
-        device.Groups = state.Groups ?? [];
-        device.Calibration = state.Calibration ?? new SegmentCalibration();
-        device.SegmentRegions = state.SegmentRegions ?? [];
-        device.ExcludedSegments = state.ExcludedSegments ?? [];
-        device.CustomLayout = state.CustomLayout;
+        device.Runs = CloneList(state.Runs, static r => r.Clone());
+        device.Groups = CloneList(state.Groups, static g => g.Clone());
+        device.Calibration = state.Calibration.Clone();
+        device.SegmentRegions = CloneList(state.SegmentRegions, static r => r.Clone());
+        device.ExcludedSegments = state.ExcludedSegments.Count > 0 ? [.. state.ExcludedSegments] : [];
+        device.CustomLayout = state.CustomLayout?.Clone();
         device.CanvasX = state.CanvasX;
         device.CanvasY = state.CanvasY;
         device.CanvasScale = state.CanvasScale;
@@ -168,30 +162,254 @@ public sealed class LayoutHistory
         device.CanvasFlipY = state.CanvasFlipY;
     }
 
-    private sealed class State
+    private static List<T> CloneList<T>(List<T>? source, Func<T, T> clone)
+        where T : class
     {
-        public List<SegmentRun> Runs { get; set; } = [];
+        if (source is null || source.Count == 0)
+        {
+            return [];
+        }
 
-        public List<SegmentGroup> Groups { get; set; } = [];
+        var copy = new List<T>(source.Count);
+        for (var i = 0; i < source.Count; i++)
+        {
+            var item = source[i];
+            if (item is not null)
+            {
+                copy.Add(clone(item));
+            }
+        }
 
-        public SegmentCalibration Calibration { get; set; } = new();
+        return copy;
+    }
 
-        public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
+    private sealed class State(
+        List<SegmentRun> Runs,
+        List<SegmentGroup> Groups,
+        SegmentCalibration Calibration,
+        List<SegmentRegionMapping> SegmentRegions,
+        List<int> ExcludedSegments,
+        CustomSegmentLayout? CustomLayout,
+        double? CanvasX,
+        double? CanvasY,
+        double? CanvasScale,
+        double? CanvasRotationDeg,
+        bool? CanvasFlipX,
+        bool? CanvasFlipY)
+    {
+        public List<SegmentRun> Runs { get; } = Runs;
 
-        public List<int> ExcludedSegments { get; set; } = [];
+        public List<SegmentGroup> Groups { get; } = Groups;
 
-        public CustomSegmentLayout? CustomLayout { get; set; }
+        public SegmentCalibration Calibration { get; } = Calibration;
 
-        public double? CanvasX { get; set; }
+        public List<SegmentRegionMapping> SegmentRegions { get; } = SegmentRegions;
 
-        public double? CanvasY { get; set; }
+        public List<int> ExcludedSegments { get; } = ExcludedSegments;
 
-        public double? CanvasScale { get; set; }
+        public CustomSegmentLayout? CustomLayout { get; } = CustomLayout;
 
-        public double? CanvasRotationDeg { get; set; }
+        public double? CanvasX { get; } = CanvasX;
 
-        public bool? CanvasFlipX { get; set; }
+        public double? CanvasY { get; } = CanvasY;
 
-        public bool? CanvasFlipY { get; set; }
+        public double? CanvasScale { get; } = CanvasScale;
+
+        public double? CanvasRotationDeg { get; } = CanvasRotationDeg;
+
+        public bool? CanvasFlipX { get; } = CanvasFlipX;
+
+        public bool? CanvasFlipY { get; } = CanvasFlipY;
+
+        public bool Matches(DeviceConfig device) =>
+            Nullable.Equals(CanvasX, device.CanvasX) &&
+            Nullable.Equals(CanvasY, device.CanvasY) &&
+            Nullable.Equals(CanvasScale, device.CanvasScale) &&
+            Nullable.Equals(CanvasRotationDeg, device.CanvasRotationDeg) &&
+            Nullable.Equals(CanvasFlipX, device.CanvasFlipX) &&
+            Nullable.Equals(CanvasFlipY, device.CanvasFlipY) &&
+            CalibrationEquals(Calibration, device.Calibration) &&
+            RunsEqual(Runs, device.Runs) &&
+            GroupsEqual(Groups, device.Groups) &&
+            RegionsEqual(SegmentRegions, device.SegmentRegions) &&
+            IntListEqualsNonNull(ExcludedSegments, device.ExcludedSegments) &&
+            CustomLayoutEquals(CustomLayout, device.CustomLayout);
+
+        private static bool RunsEqual(List<SegmentRun> saved, List<SegmentRun>? current)
+        {
+            var count = current?.Count ?? 0;
+            if (saved.Count != count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < saved.Count; i++)
+            {
+                var a = saved[i];
+                var b = current![i];
+                if (b is null ||
+                    a.Start != b.Start ||
+                    a.Count != b.Count ||
+                    a.Edge != b.Edge ||
+                    !a.From.Equals(b.From) ||
+                    !a.To.Equals(b.To) ||
+                    !a.Depth.Equals(b.Depth) ||
+                    a.Reverse != b.Reverse ||
+                    !a.CustomArea.Equals(b.CustomArea) ||
+                    a.CustomAxis != b.CustomAxis)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool GroupsEqual(List<SegmentGroup> saved, List<SegmentGroup>? current)
+        {
+            var count = current?.Count ?? 0;
+            if (saved.Count != count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < saved.Count; i++)
+            {
+                var a = saved[i];
+                var b = current![i];
+                if (b is null ||
+                    a.Start != b.Start ||
+                    a.Count != b.Count ||
+                    !IntListEquals(a.Members, b.Members))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool CalibrationEquals(SegmentCalibration saved, SegmentCalibration? current)
+        {
+            if (current is null)
+            {
+                return saved.Orientation == DeviceOrientation.Default &&
+                    !saved.FlipHorizontal &&
+                    !saved.FlipVertical &&
+                    !saved.Reversed &&
+                    saved.VisualToHardware is null;
+            }
+
+            return saved.Orientation == current.Orientation &&
+                saved.FlipHorizontal == current.FlipHorizontal &&
+                saved.FlipVertical == current.FlipVertical &&
+                saved.Reversed == current.Reversed &&
+                IntListEquals(saved.VisualToHardware, current.VisualToHardware);
+        }
+
+        private static bool RegionsEqual(List<SegmentRegionMapping> saved, List<SegmentRegionMapping>? current)
+        {
+            var count = current?.Count ?? 0;
+            if (saved.Count != count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < saved.Count; i++)
+            {
+                var a = saved[i];
+                var b = current![i];
+                if (b is null ||
+                    a.SegmentIndex != b.SegmentIndex ||
+                    !a.Area.Equals(b.Area))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool CustomLayoutEquals(CustomSegmentLayout? saved, CustomSegmentLayout? current)
+        {
+            if (ReferenceEquals(saved, current))
+            {
+                return true;
+            }
+
+            if (saved is null || current is null)
+            {
+                return false;
+            }
+
+            if (!saved.AspectRatio.Equals(current.AspectRatio) || saved.GridRows != current.GridRows)
+            {
+                return false;
+            }
+
+            var savedNodes = saved.Nodes;
+            var currentNodes = current.Nodes;
+            var count = currentNodes?.Count ?? 0;
+            if (savedNodes.Count != count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < savedNodes.Count; i++)
+            {
+                var a = savedNodes[i];
+                var b = currentNodes![i];
+                if (b is null ||
+                    !a.Bounds.Equals(b.Bounds) ||
+                    !string.Equals(a.Part, b.Part, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IntListEquals(List<int>? a, List<int>? b)
+        {
+            if (ReferenceEquals(a, b))
+            {
+                return true;
+            }
+
+            if (a is null || b is null || a.Count != b.Count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < a.Count; i++)
+            {
+                if (a[i] != b[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IntListEqualsNonNull(List<int> saved, List<int>? current)
+        {
+            var count = current?.Count ?? 0;
+            if (saved.Count != count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < saved.Count; i++)
+            {
+                if (saved[i] != current![i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 }

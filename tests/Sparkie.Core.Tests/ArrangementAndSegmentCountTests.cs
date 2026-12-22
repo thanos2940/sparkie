@@ -959,6 +959,164 @@ public class ArrangementAndSegmentCountTests
         Assert.Equal(3, undone);
     }
 
+    [Fact]
+    public void Layout_history_isolates_stored_snapshots_from_subsequent_device_mutations()
+    {
+        var device = Bars();
+        device.Runs = [new SegmentRun { Start = 0, Count = 20, Edge = EdgePreset.Left, From = 0.1, To = 0.9, Depth = 0.25 }];
+        device.Groups = [new SegmentGroup { Start = 1, Count = 7, Members = [1, 7] }];
+        device.Calibration = new SegmentCalibration
+        {
+            Orientation = DeviceOrientation.Rotated90,
+            FlipHorizontal = true,
+            VisualToHardware = [.. Enumerable.Range(0, 20)],
+        };
+        device.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.1, 0.2, 0.3, 0.4) }];
+        device.ExcludedSegments = [2, 4];
+        device.CustomLayout = new CustomSegmentLayout
+        {
+            AspectRatio = 1.8,
+            GridRows = 16,
+            Nodes = [new CustomSegmentNode { Bounds = new RectN(0.2, 0.3, 0.1, 0.1), Part = "Left" }],
+        };
+        device.CanvasX = 0.25;
+        device.CanvasY = 0.5;
+        device.CanvasScale = 1.1;
+        device.CanvasRotationDeg = 15.0;
+        device.CanvasFlipX = false;
+        device.CanvasFlipY = false;
+
+        var history = new LayoutHistory();
+        history.Reset(device);
+
+        // Mutating nested collections and objects in place after Reset must not affect the stored baseline.
+        device.Runs[0].Depth = 0.5;
+        device.Groups[0].Members!.Add(12);
+        device.Calibration.VisualToHardware![0] = 19;
+        device.SegmentRegions[0].Area = new RectN(0.5, 0.5, 0.2, 0.2);
+        device.ExcludedSegments.Add(6);
+        device.CustomLayout.Nodes[0].Part = "Right";
+        device.CustomLayout.Nodes[0].Bounds = new RectN(0.6, 0.6, 0.1, 0.1);
+        device.CanvasX = 0.75;
+        device.CanvasFlipX = true;
+
+        Assert.True(history.Observe(device));
+
+        // Mutating in place after Observe must not corrupt the observed baseline or undo stack.
+        device.Runs[0].Depth = 0.8;
+        device.Groups[0].Members!.Add(15);
+        device.Calibration.VisualToHardware![0] = 18;
+        device.ExcludedSegments.Add(8);
+        device.CustomLayout.Nodes[0].Part = "Mutated";
+
+        // Undo reverts the unreported mutation back to the observed step.
+        Assert.True(history.Undo(device));
+        Assert.Equal(0.5, device.Runs[0].Depth);
+        Assert.Equal([1, 7, 12], device.Groups[0].Members!);
+        Assert.Equal(19, device.Calibration.VisualToHardware![0]);
+        Assert.Equal([2, 4, 6], device.ExcludedSegments);
+        Assert.Equal("Right", device.CustomLayout!.Nodes[0].Part);
+        Assert.Equal(0.75, device.CanvasX);
+        Assert.True(device.CanvasFlipX);
+
+        // Mutating after Undo must not corrupt the snapshot kept for Redo/Undo.
+        device.Runs[0].Depth = 0.95;
+        device.Groups[0].Members!.Clear();
+        device.Calibration.VisualToHardware![0] = 5;
+        device.ExcludedSegments.Clear();
+        device.CustomLayout.Nodes[0].Part = "AfterUndo";
+
+        // Undo first reverts that unreported mutation back to the observed step, then back to the original Reset snapshot.
+        Assert.True(history.Undo(device));
+        Assert.Equal(0.5, device.Runs[0].Depth);
+        Assert.Equal([1, 7, 12], device.Groups[0].Members!);
+        Assert.Equal(19, device.Calibration.VisualToHardware![0]);
+        Assert.Equal([2, 4, 6], device.ExcludedSegments);
+        Assert.Equal("Right", device.CustomLayout!.Nodes[0].Part);
+
+        Assert.True(history.Undo(device));
+        Assert.Equal(0.25, device.Runs[0].Depth);
+        Assert.Equal([1, 7], device.Groups[0].Members!);
+        Assert.Equal(0, device.Calibration.VisualToHardware![0]);
+        Assert.Equal(new RectN(0.1, 0.2, 0.3, 0.4), device.SegmentRegions[0].Area);
+        Assert.Equal([2, 4], device.ExcludedSegments);
+        Assert.Equal("Left", device.CustomLayout!.Nodes[0].Part);
+        Assert.Equal(new RectN(0.2, 0.3, 0.1, 0.1), device.CustomLayout.Nodes[0].Bounds);
+        Assert.Equal(0.25, device.CanvasX);
+        Assert.False(device.CanvasFlipX);
+
+        // Redo restores the observed step cleanly, and mutating after Redo does not corrupt the undo snapshot.
+        Assert.True(history.Redo(device));
+        Assert.Equal(0.5, device.Runs[0].Depth);
+        device.Runs[0].Depth = 0.99;
+        Assert.True(history.Undo(device));
+        Assert.Equal(0.5, device.Runs[0].Depth);
+        Assert.True(history.Undo(device));
+        Assert.Equal(0.25, device.Runs[0].Depth);
+    }
+
+    [Fact]
+    public void Layout_history_structural_equality_detects_single_field_changes_and_ignores_identical_clones()
+    {
+        var device = Bars();
+        device.Runs = [new SegmentRun { Start = 0, Count = 20, Edge = EdgePreset.Top, From = 0.0, To = 1.0, Depth = 0.2 }];
+        device.Groups = [new SegmentGroup { Start = 0, Count = 4 }];
+        device.Calibration = new SegmentCalibration { Orientation = DeviceOrientation.Horizontal };
+        device.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 1, Area = new RectN(0, 0, 0.5, 0.5) }];
+        device.CustomLayout = new CustomSegmentLayout
+        {
+            AspectRatio = 1.6,
+            GridRows = 12,
+            Nodes = [new CustomSegmentNode { Bounds = new RectN(0.1, 0.1, 0.2, 0.2), Part = "A" }],
+        };
+        device.CanvasX = 0.5;
+        device.CanvasY = 0.5;
+        device.CanvasScale = 1.0;
+        device.CanvasRotationDeg = 0.0;
+
+        var history = new LayoutHistory();
+        history.Reset(device);
+
+        // Replacing every property with a fresh structurally equal clone is not a change.
+        var cloned = device.Clone();
+        device.Runs = cloned.Runs;
+        device.Groups = cloned.Groups;
+        device.Calibration = cloned.Calibration;
+        device.SegmentRegions = cloned.SegmentRegions;
+        device.CustomLayout = cloned.CustomLayout;
+        Assert.False(history.Observe(device));
+        Assert.False(history.CanUndo);
+
+        // Single-field mutations across each layout structure are detected.
+        device.Runs[0].Reverse = true;
+        Assert.True(history.Observe(device));
+
+        device.Groups[0].Count = 5;
+        Assert.True(history.Observe(device));
+
+        device.Calibration.FlipVertical = true;
+        Assert.True(history.Observe(device));
+
+        device.SegmentRegions[0].Area = new RectN(0.1, 0, 0.5, 0.5);
+        Assert.True(history.Observe(device));
+
+        device.ExcludedSegments.Add(3);
+        Assert.True(history.Observe(device));
+
+        device.CustomLayout!.GridRows = 20;
+        Assert.True(history.Observe(device));
+
+        device.CanvasRotationDeg = 30.0;
+        Assert.True(history.Observe(device));
+
+        device.CanvasFlipX = true;
+        Assert.True(history.Observe(device));
+
+        device.CanvasFlipY = true;
+        Assert.True(history.Observe(device));
+        Assert.False(history.Observe(device));
+    }
+
     // ---- Picking segments by number ----------------------------------------------------------------------------
 
     [Theory]

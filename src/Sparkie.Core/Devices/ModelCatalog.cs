@@ -21,10 +21,11 @@ public static partial class ModelCatalog
 {
     private const string EmbeddedResourceName = "Sparkie.Core.Devices.models.json";
 
-    private static readonly JsonSerializerOptions CatalogJsonOptions = new(ConfigStore.JsonOptions)
+    private static readonly SparkieJsonContext CatalogJsonContext = new(new JsonSerializerOptions(ConfigStore.JsonOptions)
     {
         PropertyNameCaseInsensitive = true,
-    };
+        TypeInfoResolver = null,
+    });
 
     private static readonly Lazy<Dictionary<string, ModelInfo>> LoadedModels = new(
         () => LoadCatalog(DefaultOverridePath),
@@ -45,7 +46,7 @@ public static partial class ModelCatalog
         using (var stream = typeof(ModelCatalog).Assembly.GetManifestResourceStream(EmbeddedResourceName)
             ?? throw new InvalidOperationException($"Embedded model catalog resource '{EmbeddedResourceName}' was not found."))
         {
-            var embeddedEntries = JsonSerializer.Deserialize<List<ModelEntryDto>>(stream, CatalogJsonOptions) ?? [];
+            var embeddedEntries = JsonSerializer.Deserialize(stream, CatalogJsonContext.ListModelEntryDto) ?? [];
             MergeEntries(catalog, embeddedEntries);
         }
 
@@ -54,7 +55,7 @@ public static partial class ModelCatalog
             try
             {
                 var overrideJson = File.ReadAllText(overridePath);
-                var overrideEntries = JsonSerializer.Deserialize<List<ModelEntryDto>>(overrideJson, CatalogJsonOptions);
+                var overrideEntries = JsonSerializer.Deserialize(overrideJson, CatalogJsonContext.ListModelEntryDto);
                 if (overrideEntries is not null)
                 {
                     MergeEntries(catalog, overrideEntries);
@@ -128,7 +129,7 @@ public static partial class ModelCatalog
         }
     }
 
-    private sealed class ModelEntryDto
+    internal sealed class ModelEntryDto
     {
         public string? Sku { get; set; }
 

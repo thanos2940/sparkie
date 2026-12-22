@@ -1,5 +1,5 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using Sparkie.Core.Config;
 
 namespace Sparkie.Core.Updates;
 
@@ -205,13 +205,6 @@ public sealed class UpdateInstaller
     /// <summary>A new Sparkie that fails within this long after starting is replaced by the old one again.</summary>
     public static readonly TimeSpan HealthWindow = TimeSpan.FromSeconds(15);
 
-    internal static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter() },
-    };
-
     private readonly IUpdateFiles _files;
     private readonly IUpdateProcesses _processes;
     private readonly string? _selfPath;
@@ -349,7 +342,7 @@ public sealed class UpdateInstaller
     public static void WriteTicket(IUpdateFiles files, string path, UpdateTicket ticket)
     {
         ArgumentNullException.ThrowIfNull(files);
-        files.WriteAllText(path, JsonSerializer.Serialize(ticket, JsonOptions));
+        files.WriteAllText(path, JsonSerializer.Serialize(ticket, SparkieJsonContext.Default.UpdateTicket));
     }
 
     public static UpdateTicket? ReadTicket(IUpdateFiles files, string path)
@@ -357,7 +350,7 @@ public sealed class UpdateInstaller
         ArgumentNullException.ThrowIfNull(files);
         try
         {
-            return files.ReadAllText(path) is { Length: > 0 } json ? JsonSerializer.Deserialize<UpdateTicket>(json, JsonOptions) : null;
+            return files.ReadAllText(path) is { Length: > 0 } json ? JsonSerializer.Deserialize(json, SparkieJsonContext.Default.UpdateTicket) : null;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -369,7 +362,7 @@ public sealed class UpdateInstaller
     public static void WriteOutcome(IUpdateFiles files, string path, UpdateOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(files);
-        files.WriteAllText(path, JsonSerializer.Serialize(outcome, JsonOptions));
+        files.WriteAllText(path, JsonSerializer.Serialize(outcome, SparkieJsonContext.Default.UpdateOutcome));
     }
 
     /// <summary>Reads how the last install went and removes it, so it's reported once. Null when there's nothing.</summary>
@@ -384,7 +377,7 @@ public sealed class UpdateInstaller
             }
 
             files.Delete(path);
-            return JsonSerializer.Deserialize<UpdateOutcome>(json, JsonOptions);
+            return JsonSerializer.Deserialize(json, SparkieJsonContext.Default.UpdateOutcome);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
