@@ -190,6 +190,151 @@ public sealed class RoomPlacementUiTests
         Assert.False(layout.IsSelectionLit);
     }
 
+    [AvaloniaFact]
+    public async Task RoomPlacement_hollow_perimeter_passes_interior_clicks_to_sibling_light_and_keeps_edge_and_tag_draggable()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+
+        var strip = ui.Main.Devices[0];
+        var lamp = ui.Main.Devices[2];
+
+        layout.IsRoomPlacementMode = true;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(0.5, 0.5, 0.85, 0.0)));
+        layout.SelectedDevice = strip;
+        UiHarness.Pump();
+
+        Assert.Same(strip, layout.SelectedDevice);
+
+        // Clicking inside the empty center of the highlighted TvPerimeter selects the sibling Desk Lamp placed there.
+        var lampBounds = preview.GetRoomDeviceBounds(lamp.Id)!.Value;
+        Click(ui.Window, preview, lampBounds.Center);
+        Assert.Same(lamp, layout.SelectedDevice);
+
+        // Clicking an actual segment edge of the TvPerimeter selects it again, and dragging that edge moves it.
+        var stripEdge = preview.GetRoomSegmentBounds(strip.Id, 4)!.Value.Center;
+        Click(ui.Window, preview, stripEdge);
+        Assert.Same(strip, layout.SelectedDevice);
+
+        var startX = strip.Model.CanvasX!.Value;
+        var startY = strip.Model.CanvasY!.Value;
+        DragAcross(ui.Window, preview, stripEdge, new Point(stripEdge.X + 36, stripEdge.Y + 24));
+        Assert.True(
+            Math.Abs(strip.Model.CanvasX!.Value - startX) > 0.02 || Math.Abs(strip.Model.CanvasY!.Value - startY) > 0.02,
+            $"Expected dragging TvPerimeter segment edge to move strip from ({startX:F3},{startY:F3}), got ({strip.Model.CanvasX:F3},{strip.Model.CanvasY:F3}).");
+
+        // Clicking the TvPerimeter name tag selects it when another device is currently active.
+        layout.SelectedDevice = lamp;
+        UiHarness.Pump();
+        var tagBounds = preview.GetRoomDeviceTagBounds(strip.Id)!.Value;
+        Click(ui.Window, preview, tagBounds.Center);
+        Assert.Same(strip, layout.SelectedDevice);
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_preview_stays_unobscured_and_interactive_after_saving_perimeter_and_bars_room_transforms()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+
+        Assert.True(preview.AllowRegionSelection);
+        Assert.True(preview.TryGetScreenRect(out var screenBefore, out _));
+
+        // Sample the monitor preview center with a solid uniform frame before any room transforms are saved.
+        var originalFrame = preview.Frame;
+        var solidFrame = SolidFrame(240, 180, 90);
+        preview.Frame = solidFrame;
+        var centerBefore = SamplePreviewPixel(ui.Window, preview, screenBefore.Center);
+
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+        var lamp = ui.Main.Devices[2];
+
+        // Save centered TvPerimeter and DualLightBars transforms, plus a flanking Desk Lamp, then exit Room Placement mode.
+        layout.IsRoomPlacementMode = true;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(bars.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(0.95, 1.15, 0.85, 0.0)));
+        layout.IsRoomPlacementMode = false;
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.SelectedDevice = strip;
+        preview.Frame = solidFrame;
+        UiHarness.Pump();
+
+        Assert.True(preview.AllowRegionSelection);
+        Assert.True(preview.TryGetScreenRect(out var screenAfter, out var contentAfter));
+
+        // The monitor preview center must not be dimmed by a solid dark room-light backdrop.
+        var centerAfter = SamplePreviewPixel(ui.Window, preview, screenAfter.Center);
+        Assert.Equal(centerBefore, centerAfter);
+
+        // Restore live preview frame and capture visual verification screenshot of Step 3 with room-placed lights behind the monitor.
+        preview.Frame = originalFrame;
+        UiHarness.Pump();
+        ui.Screenshot("layout-step3-room-lights-behind-monitor");
+
+        // Clicking a Step 3 sampling zone inside the monitor selects that segment directly without interference.
+        var zones = LayoutBuilder.ResolveVisualZones(strip.Model);
+        var targetSegment = 4;
+        var zone = zones[targetSegment]!.Value;
+        var zoneCenter = new Point(
+            contentAfter.X + ((zone.X + (zone.W * 0.5)) * contentAfter.Width),
+            contentAfter.Y + ((zone.Y + (zone.H * 0.5)) * contentAfter.Height));
+        Click(ui.Window, preview, zoneCenter);
+        Assert.Contains(targetSegment, layout.SelectedSegments);
+
+        // Also ensure DualLightBars and Desk Lamp remain placed and visible around the monitor.
+        Assert.NotNull(preview.GetRoomDeviceBounds(strip.Id));
+        Assert.NotNull(preview.GetRoomDeviceBounds(bars.Id));
+        Assert.NotNull(preview.GetRoomDeviceBounds(lamp.Id));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static Sparkie.Core.Capture.ScreenFrame SolidFrame(byte r, byte g, byte b)
+    {
+        const int w = 16;
+        const int h = 9;
+        var bgra = new byte[w * h * 4];
+        for (var i = 0; i < bgra.Length; i += 4)
+        {
+            bgra[i] = b;
+            bgra[i + 1] = g;
+            bgra[i + 2] = r;
+            bgra[i + 3] = 255;
+        }
+
+        return new Sparkie.Core.Capture.ScreenFrame(w, h, bgra, sequence: 1);
+    }
+
+    private static Rgb SamplePreviewPixel(Window window, Control control, Point local)
+    {
+        control.BringIntoView();
+        UiHarness.Pump();
+        using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Failed to capture rendered frame.");
+        var p = control.TranslatePoint(local, window) ?? throw new InvalidOperationException("Failed to translate point.");
+        var scale = window.RenderScaling;
+        var px = Math.Clamp((int)Math.Round(p.X * scale), 0, frame.PixelSize.Width - 1);
+        var py = Math.Clamp((int)Math.Round(p.Y * scale), 0, frame.PixelSize.Height - 1);
+        using var fb = frame.Lock();
+        var offset = (py * fb.RowBytes) + (px * 4);
+        var b0 = System.Runtime.InteropServices.Marshal.ReadByte(fb.Address, offset);
+        var b1 = System.Runtime.InteropServices.Marshal.ReadByte(fb.Address, offset + 1);
+        var b2 = System.Runtime.InteropServices.Marshal.ReadByte(fb.Address, offset + 2);
+        return frame.Format == Avalonia.Platform.PixelFormat.Rgba8888
+            ? new Rgb(b0, b1, b2)
+            : new Rgb(b2, b1, b0);
+    }
+
     private static AppConfig MultiLightDeskConfig()
     {
         var config = new AppConfig();

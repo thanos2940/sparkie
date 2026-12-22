@@ -13,6 +13,8 @@ public sealed partial class ScreenPreview
     private const double RoomRotateStem = 20;
     private const double RoomRotateHandleRadius = 5.5;
     private const double RoomScaleHandleHitRadius = 7.0;
+    private const double RoomSegmentHitPadding = 6.0;
+    private const double RoomBorderHitPadding = 6.0;
     private const double RoomViewportInset = 12.0;
 
     private static readonly IBrush RoomBackdropBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x13, 0x16, 0x1E), 0.78);
@@ -23,6 +25,7 @@ public sealed partial class ScreenPreview
     private static readonly IBrush RoomTagTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xE8, 0xEC, 0xF4));
 
     private readonly List<RoomHit> _roomHits = [];
+    private readonly Dictionary<int, Rect> _roomPartHousings = [];
     private bool _hasRoomTransforms;
 
     private string? _roomEditLayerId;
@@ -33,16 +36,30 @@ public sealed partial class ScreenPreview
     private double _roomRotateStartAngle;
     private bool _roomDragged;
 
+    private readonly record struct RoomSegmentHit(
+        int VisualIndex,
+        Rect LocalRect,
+        Rect TransformedBounds);
+
     private readonly record struct RoomHit(
         string LayerId,
+        string Name,
+        bool IsHighlighted,
+        double LayerOpacity,
+        bool IsHollow,
         RoomTransform Transform,
         Point CenterPx,
         double WidthPx,
         double HeightPx,
         double RotationDeg,
+        Matrix TransformMatrix,
+        Rect FrameRectLocal,
         Rect AxisAlignedBounds,
+        Rect TagRect,
         Point[] CornersPx,
-        Point RotateHandlePx);
+        Point TopMidPx,
+        Point RotateHandlePx,
+        RoomSegmentHit[] Segments);
 
     /// <summary>Last rendered axis-aligned bounds of a room-placed light in control coordinates, or null if not drawn in room space.</summary>
     public Rect? GetRoomDeviceBounds(string layerId)
@@ -91,6 +108,44 @@ public sealed partial class ScreenPreview
         return null;
     }
 
+    /// <summary>Last rendered axis-aligned bounds of a room-placed light's segment in control coordinates, or null.</summary>
+    public Rect? GetRoomSegmentBounds(string layerId, int visualIndex)
+    {
+        for (var i = _roomHits.Count - 1; i >= 0; i--)
+        {
+            if (_roomHits[i].LayerId == layerId)
+            {
+                var segments = _roomHits[i].Segments;
+                for (var s = 0; s < segments.Length; s++)
+                {
+                    if (segments[s].VisualIndex == visualIndex)
+                    {
+                        return segments[s].TransformedBounds;
+                    }
+                }
+
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Last rendered device name tag rectangle in control coordinates for a room-placed light, or null.</summary>
+    public Rect? GetRoomDeviceTagBounds(string layerId)
+    {
+        for (var i = _roomHits.Count - 1; i >= 0; i--)
+        {
+            if (_roomHits[i].LayerId == layerId)
+            {
+                var tag = _roomHits[i].TagRect;
+                return tag.Width > 0 && tag.Height > 0 ? tag : null;
+            }
+        }
+
+        return null;
+    }
+
     private static bool HasAnyRoomTransform(IReadOnlyList<PreviewLayer>? layers)
     {
         if (layers is null)
@@ -128,12 +183,90 @@ public sealed partial class ScreenPreview
         return RoomPlacement.DefaultTransform(layer.PhysicalLayout!, layer.Zones, layerIndex, screenAspect);
     }
 
+    private static bool IsHollowRoomShape(DeviceShapeKind shape) =>
+        shape is DeviceShapeKind.TvPerimeter or DeviceShapeKind.DualLightBars or DeviceShapeKind.Custom;
+
+    private void DrawRoomPlacedLightsBackground(DrawingContext context, Rect screen, IReadOnlyList<PreviewLayer> layers)
+    {
+        using var clip = context.PushClip(new Rect(Bounds.Size));
+        var highlight = HighlightId;
+        var highlightedIndex = -1;
+        for (var li = 0; li < layers.Count; li++)
+        {
+            var layer = layers[li];
+            if (!IsLayerRoomPlaced(layer))
+            {
+                continue;
+            }
+
+            if (highlight is not null && layer.Id == highlight)
+            {
+                highlightedIndex = li;
+                continue;
+            }
+
+            var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
+            var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
+            using (context.PushOpacity(opacity))
+            {
+                DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false, layerOpacity: opacity);
+            }
+        }
+
+        if (highlightedIndex >= 0)
+        {
+            var highlightedLayer = layers[highlightedIndex];
+            DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true, layerOpacity: 1.0);
+        }
+    }
+
+    private void DrawRoomPlacedOverlays(DrawingContext context)
+    {
+        if (_roomHits.Count == 0)
+        {
+            return;
+        }
+
+        using var clip = context.PushClip(new Rect(Bounds.Size));
+        for (var i = 0; i < _roomHits.Count; i++)
+        {
+            var hit = _roomHits[i];
+            if (hit.IsHighlighted)
+            {
+                using (context.PushTransform(hit.TransformMatrix))
+                {
+                    context.DrawRectangle(RoomSelectedFramePen, hit.FrameRectLocal, 4);
+                }
+
+                context.DrawLine(RoomRotateStemPen, hit.TopMidPx, hit.RotateHandlePx);
+                context.DrawEllipse(HandleBrush, HandlePen, hit.RotateHandlePx, RoomRotateHandleRadius, RoomRotateHandleRadius);
+
+                for (var c = 0; c < hit.CornersPx.Length; c++)
+                {
+                    var p = hit.CornersPx[c];
+                    var h = new Rect(p.X - (HandleSize * 0.5), p.Y - (HandleSize * 0.5), HandleSize, HandleSize);
+                    context.DrawRectangle(HandleBrush, HandlePen, h, 1.5, 1.5);
+                }
+
+                DrawRoomDeviceTag(context, hit.Name, hit.TagRect, isHighlighted: true);
+            }
+            else
+            {
+                using (context.PushOpacity(hit.LayerOpacity))
+                {
+                    DrawRoomDeviceTag(context, hit.Name, hit.TagRect, isHighlighted: false);
+                }
+            }
+        }
+    }
+
     private void DrawRoomPlacedLight(
         DrawingContext context,
         PreviewLayer layer,
         int layerIndex,
         Rect screen,
-        bool isHighlighted)
+        bool isHighlighted,
+        double layerOpacity)
     {
         var layout = layer.PhysicalLayout!;
         var transform = ResolveRoomTransform(layer, layerIndex, screen);
@@ -156,22 +289,29 @@ public sealed partial class ScreenPreview
         var count = Math.Max(1, layout.Nodes.Count);
         var walk = isHighlighted && HighlightSegment is int w && (uint)w < (uint)count ? HighlightSegment : null;
         var selected = isHighlighted && !IsRoomPlacementMode ? MarkSelected(count) : null;
+        var isHollow = IsHollowRoomShape(layout.Shape);
+        var segments = new RoomSegmentHit[layout.Nodes.Count];
+
+        for (var i = 0; i < layout.Nodes.Count; i++)
+        {
+            var node = layout.Nodes[i];
+            var segRect = new Rect(
+                localRect.X + (node.Bounds.X * localRect.Width),
+                localRect.Y + (node.Bounds.Y * localRect.Height),
+                Math.Max(3, node.Bounds.W * localRect.Width),
+                Math.Max(3, node.Bounds.H * localRect.Height));
+            segments[i] = new RoomSegmentHit(node.VisualIndex, segRect, TransformRect(segRect, matrix));
+        }
 
         using (context.PushTransform(matrix))
         {
-            // Subtle dark housing behind the light's segments so overlapping shapes read clearly.
-            var housing = localRect.Inflate(3);
-            context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, housing, 5, 5);
+            DrawRoomLightHousing(context, layout, localRect, segments, isHollow);
 
             Rect? firstNodeRect = null;
             for (var i = 0; i < layout.Nodes.Count; i++)
             {
                 var node = layout.Nodes[i];
-                var segRect = new Rect(
-                    localRect.X + (node.Bounds.X * localRect.Width),
-                    localRect.Y + (node.Bounds.Y * localRect.Height),
-                    Math.Max(3, node.Bounds.W * localRect.Width),
-                    Math.Max(3, node.Bounds.H * localRect.Height));
+                var segRect = segments[i].LocalRect;
 
                 Rgb rgb;
                 IPen? pen = null;
@@ -213,7 +353,7 @@ public sealed partial class ScreenPreview
 
                 if (!IsRoomPlacementMode)
                 {
-                    _blockHits.Add((layer.Id, node.VisualIndex, TransformRect(segRect, matrix)));
+                    _blockHits.Add((layer.Id, node.VisualIndex, segments[i].TransformedBounds));
                 }
             }
 
@@ -224,7 +364,7 @@ public sealed partial class ScreenPreview
             }
         }
 
-        // Compute rotated corners and rotation handle in control coordinates for handles and hit-testing.
+        // Compute rotated corners, rotation handle, and tag bounds in control coordinates for overlays and hit-testing.
         var frameRect = localRect.Inflate(4);
         var corners = new Point[]
         {
@@ -237,51 +377,96 @@ public sealed partial class ScreenPreview
         var rotateHandle = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top - RoomRotateStem));
 
         var aabb = BoundsOf(corners);
+        var tagRect = ComputeRoomDeviceTagRect(layer.Name, aabb);
         _roomHits.Add(new RoomHit(
             layer.Id,
+            layer.Name,
+            isHighlighted,
+            layerOpacity,
+            isHollow,
             transform,
             centerPx,
             frameRect.Width,
             frameRect.Height,
             transform.RotationDeg,
+            matrix,
+            frameRect,
             aabb,
+            tagRect,
             corners,
-            rotateHandle));
-
-        if (IsRoomPlacementMode)
-        {
-            if (isHighlighted)
-            {
-                using (context.PushTransform(matrix))
-                {
-                    context.DrawRectangle(RoomSelectedFramePen, frameRect, 4);
-                }
-
-                context.DrawLine(RoomRotateStemPen, topMid, rotateHandle);
-                context.DrawEllipse(HandleBrush, HandlePen, rotateHandle, RoomRotateHandleRadius, RoomRotateHandleRadius);
-
-                for (var c = 0; c < corners.Length; c++)
-                {
-                    var p = corners[c];
-                    var h = new Rect(p.X - (HandleSize * 0.5), p.Y - (HandleSize * 0.5), HandleSize, HandleSize);
-                    context.DrawRectangle(HandleBrush, HandlePen, h, 1.5, 1.5);
-                }
-            }
-
-            DrawRoomDeviceTag(context, layer.Name, aabb, isHighlighted);
-        }
+            topMid,
+            rotateHandle,
+            segments));
     }
 
-    private void DrawRoomDeviceTag(DrawingContext context, string name, Rect aabb, bool isHighlighted)
+    private void DrawRoomLightHousing(
+        DrawingContext context,
+        DevicePhysicalLayout layout,
+        Rect localRect,
+        RoomSegmentHit[] segments,
+        bool isHollow)
     {
-        if (string.IsNullOrWhiteSpace(name))
+        if (!isHollow)
         {
+            // Compact solid shapes keep a tight dark housing behind their segments.
+            var housing = localRect.Inflate(3);
+            context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, housing, 5, 5);
             return;
         }
 
+        if (layout.Shape == DeviceShapeKind.Custom)
+        {
+            for (var i = 0; i < layout.Nodes.Count; i++)
+            {
+                var node = layout.Nodes[i];
+                var segHousing = segments[i].LocalRect.Inflate(2.5);
+                if (node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome)
+                {
+                    context.DrawEllipse(RoomBackdropBrush, RoomBackdropPen, segHousing.Center, segHousing.Width * 0.5, segHousing.Height * 0.5);
+                }
+                else
+                {
+                    context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, segHousing, 3.5, 3.5);
+                }
+            }
+
+            return;
+        }
+
+        // Hollow multi-part shapes (TvPerimeter, DualLightBars): draw tight per-part housings so the interior stays open.
+        _roomPartHousings.Clear();
+        for (var i = 0; i < layout.Nodes.Count; i++)
+        {
+            var node = layout.Nodes[i];
+            var segRect = segments[i].LocalRect;
+            if (node.PartIndex is int partIndex)
+            {
+                _roomPartHousings[partIndex] = _roomPartHousings.TryGetValue(partIndex, out var existing)
+                    ? existing.Union(segRect)
+                    : segRect;
+            }
+            else
+            {
+                context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, segRect.Inflate(2.5), 3.5, 3.5);
+            }
+        }
+
+        foreach (var partRect in _roomPartHousings.Values)
+        {
+            context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, partRect.Inflate(3), 4, 4);
+        }
+    }
+
+    private Rect ComputeRoomDeviceTagRect(string name, Rect aabb)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return default;
+        }
+
         var text = _text.Get(name, 10.5, RoomTagTextBrush);
-        var padX = 6.0;
-        var padY = 2.0;
+        const double padX = 6.0;
+        const double padY = 2.0;
         var tagW = text.Width + (padX * 2);
         var tagH = text.Height + (padY * 2);
         var x = Math.Clamp(aabb.Center.X - (tagW * 0.5), 4, Math.Max(4, Bounds.Width - tagW - 4));
@@ -291,7 +476,19 @@ public sealed partial class ScreenPreview
             y = Math.Max(2, aabb.Top - tagH - 4);
         }
 
-        var tagRect = new Rect(x, y, tagW, tagH);
+        return new Rect(x, y, tagW, tagH);
+    }
+
+    private void DrawRoomDeviceTag(DrawingContext context, string name, Rect tagRect, bool isHighlighted)
+    {
+        if (string.IsNullOrWhiteSpace(name) || tagRect.Width <= 0 || tagRect.Height <= 0)
+        {
+            return;
+        }
+
+        var text = _text.Get(name, 10.5, RoomTagTextBrush);
+        const double padX = 6.0;
+        const double padY = 2.0;
         var borderPen = isHighlighted ? HandlePen : RoomBackdropPen;
         context.DrawRectangle(RoomTagFill, borderPen, tagRect, 4, 4);
         context.DrawText(text, new Point(tagRect.X + padX, tagRect.Y + padY));
@@ -525,6 +722,11 @@ public sealed partial class ScreenPreview
         for (var i = _roomHits.Count - 1; i >= 0; i--)
         {
             var hit = _roomHits[i];
+            if (hit.TagRect.Width > 0 && hit.TagRect.Height > 0 && hit.TagRect.Contains(pos))
+            {
+                return hit;
+            }
+
             var dx = pos.X - hit.CenterPx.X;
             var dy = pos.Y - hit.CenterPx.Y;
             var rad = -hit.RotationDeg * (Math.PI / 180.0);
@@ -532,9 +734,37 @@ public sealed partial class ScreenPreview
             var sin = Math.Sin(rad);
             var localX = (dx * cos) - (dy * sin);
             var localY = (dx * sin) + (dy * cos);
-            if (Math.Abs(localX) <= (hit.WidthPx * 0.5) + 4 && Math.Abs(localY) <= (hit.HeightPx * 0.5) + 4)
+            var halfW = hit.WidthPx * 0.5;
+            var halfH = hit.HeightPx * 0.5;
+
+            if (!hit.IsHollow)
             {
-                return hit;
+                if (Math.Abs(localX) <= halfW + 4 && Math.Abs(localY) <= halfH + 4)
+                {
+                    return hit;
+                }
+
+                continue;
+            }
+
+            var localPoint = new Point(hit.CenterPx.X + localX, hit.CenterPx.Y + localY);
+            for (var s = 0; s < hit.Segments.Length; s++)
+            {
+                if (hit.Segments[s].LocalRect.Inflate(RoomSegmentHitPadding).Contains(localPoint))
+                {
+                    return hit;
+                }
+            }
+
+            if (hit.IsHighlighted)
+            {
+                var absX = Math.Abs(localX);
+                var absY = Math.Abs(localY);
+                if (absX <= halfW + RoomBorderHitPadding && absY <= halfH + RoomBorderHitPadding &&
+                    (absX >= halfW - RoomBorderHitPadding || absY >= halfH - RoomBorderHitPadding))
+                {
+                    return hit;
+                }
             }
         }
 

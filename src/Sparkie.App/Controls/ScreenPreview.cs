@@ -542,7 +542,10 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _dragStartNorm = NormalizePoint(pos, content);
         _dragCurrentNorm = _dragStartNorm;
 
-        _pressHit = HitBlock(pos) ?? HitZone(pos, content);
+        var onBezelOrScreen = screen.Inflate(BezelMargin).Contains(pos);
+        _pressHit = onBezelOrScreen
+            ? HitZone(pos, content)
+            : HitBlock(pos) ?? HitZone(pos, content);
         _pressOnScreen = screen.Contains(pos) || content.Contains(pos);
 
         // A second plain click on the segment just clicked opens its settings (even on the selection's grip).
@@ -1058,7 +1061,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             }
         }
 
-        if (cursor is null && HitBlock(pos) is not null)
+        if (cursor is null && !screen.Inflate(BezelMargin).Contains(pos) && HitBlock(pos) is not null)
         {
             cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
         }
@@ -1184,6 +1187,9 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             return;
         }
 
+        _blockHits.Clear();
+        _roomHits.Clear();
+
         var content = ContentArea;
         var layers = Layers;
         if (ShowGlow && ShowAverageGlow)
@@ -1193,6 +1199,11 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         else if (ShowGlow && layers is not null)
         {
             DrawGlow(context, screen, contentRect, layers);
+        }
+
+        if (ShowLightsAround && layers is { Count: > 0 })
+        {
+            DrawRoomPlacedLightsBackground(context, screen, layers);
         }
 
         context.DrawRectangle(BezelBrush, null, screen.Inflate(BezelMargin), 8, 8);
@@ -1300,11 +1311,13 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             }
         }
 
-        _blockHits.Clear();
-        _roomHits.Clear();
         if (ShowLightsAround && layers is { Count: > 0 })
         {
             DrawLightsAround(context, screen, contentRect, layers);
+            if (IsRoomPlacementMode)
+            {
+                DrawRoomPlacedOverlays(context);
+            }
         }
 
         if (AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
@@ -1518,30 +1531,23 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var roomPlaced = IsLayerRoomPlaced(layer);
+            if (IsLayerRoomPlaced(layer))
+            {
+                continue;
+            }
+
             var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
             var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
             using (context.PushOpacity(opacity))
             {
-                if (roomPlaced)
-                {
-                    DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false);
-                }
-                else
-                {
-                    DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
-                }
+                DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
             }
         }
 
         if (highlightedIndex >= 0)
         {
             var highlightedLayer = layers[highlightedIndex];
-            if (IsLayerRoomPlaced(highlightedLayer))
-            {
-                DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true);
-            }
-            else
+            if (!IsLayerRoomPlaced(highlightedLayer))
             {
                 DrawLightAround(context, highlightedLayer, _lanes[highlightedIndex], screen, content, isHighlighted: true);
             }
