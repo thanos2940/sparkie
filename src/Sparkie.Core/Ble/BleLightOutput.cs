@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
@@ -944,6 +945,7 @@ public sealed class BleLightOutput : LightOutputBase
         }
 
         SetState(OutputState.Connecting, "Negotiating encryption...");
+        Exception? lastParseError = null;
         foreach (var tagLength in new[] { GoveeBleCrypto.DefaultTagLength, 12 })
         {
             if (lost.IsCompleted)
@@ -973,7 +975,18 @@ public sealed class BleLightOutput : LightOutputBase
                 }
 
                 var response = await replyWait.ConfigureAwait(false);
-                var parsed = GoveeBleCrypto.ParseHandshakeResponse(response);
+                HandshakeReply parsed;
+                try
+                {
+                    parsed = GoveeBleCrypto.ParseHandshakeResponse(response);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or FormatException or CryptographicException)
+                {
+                    lastParseError = ex;
+                    Log.Debug(Source, $"Handshake reply with a {tagLength}-byte tag failed: {ex.Message}");
+                    continue;
+                }
+
                 Log.Info(Source, $"Encrypted session established with {parsed.Sku} ({parsed.Mac}).");
                 return (GoveeBleSession.FromHandshake(txIvKey, parsed), GoveeBleCrypto.CounterLength + parsed.TagLength);
             }
@@ -985,6 +998,11 @@ public sealed class BleLightOutput : LightOutputBase
             {
                 link.Notification -= OnNotification;
             }
+        }
+
+        if (lastParseError is not null)
+        {
+            ExceptionDispatchInfo.Throw(lastParseError);
         }
 
         throw new InvalidOperationException("The light did not answer the encryption handshake");
