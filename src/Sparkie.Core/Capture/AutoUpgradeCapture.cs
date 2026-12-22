@@ -46,9 +46,9 @@ public sealed class AutoUpgradeCapture : IScreenCapture
 
     public string? Notice => _active.Notice;
 
-    public bool IsUsingFallback => _usingFallback;
+    internal bool IsUsingFallback => _usingFallback;
 
-    public int FailedUpgradeAttempts => _failedAttempts;
+    internal int FailedUpgradeAttempts => _failedAttempts;
 
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {

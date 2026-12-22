@@ -833,8 +833,8 @@ public sealed class EngineTests : IDisposable
             }
 
             // Every copy shows a whole split screen (red|blue or blue|red), whichever buffer it landed in.
-            var left = frame.GetPixel(0, 0);
-            var right = frame.GetPixel(frame.Width - 1, 0);
+            var left = ReadPixel(frame, 0, 0);
+            var right = ReadPixel(frame, frame.Width - 1, 0);
             if (!((left == new Rgb(255, 0, 0) && right == new Rgb(0, 0, 255)) || (left == new Rgb(0, 0, 255) && right == new Rgb(255, 0, 0))))
             {
                 Interlocked.Increment(ref wrong);
@@ -888,6 +888,12 @@ public sealed class EngineTests : IDisposable
             Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
         });
         return config;
+    }
+
+    private static Rgb ReadPixel(ScreenFrame frame, int x, int y)
+    {
+        var i = ((y * frame.Width) + x) * 4;
+        return new Rgb(frame.Bgra[i + 2], frame.Bgra[i + 1], frame.Bgra[i]);
     }
 
     private sealed class SplitScreenProvider : IScreenCaptureProvider

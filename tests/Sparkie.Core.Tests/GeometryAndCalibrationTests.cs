@@ -346,12 +346,8 @@ public class GeometryAndCalibrationTests
         var rot180 = new SegmentCalibration { Orientation = DeviceOrientation.Rotated180 };
         Assert.Equal(bothFlips, rot180.ResolveVisualToHardware(layout));
 
-        // Inverse mapping always round-trips
-        var h2v = cal.ResolveHardwareToVisual(layout);
-        for (var v = 0; v < 12; v++)
-        {
-            Assert.Equal(v, h2v[bothFlips[v]]);
-        }
+        // Resolved mapping is always a valid bijection
+        Assert.True(SegmentCalibration.IsValidBijection(bothFlips, 12));
     }
 
     [Fact]
@@ -578,7 +574,11 @@ public class GeometryAndCalibrationTests
             Assert.Null(problem);
             var dev = Assert.Single(loaded.Devices);
             Assert.NotNull(dev.Calibration);
-            Assert.True(dev.Calibration.IsDefault);
+            Assert.Equal(DeviceOrientation.Default, dev.Calibration.Orientation);
+            Assert.False(dev.Calibration.FlipHorizontal);
+            Assert.False(dev.Calibration.FlipVertical);
+            Assert.False(dev.Calibration.Reversed);
+            Assert.Null(dev.Calibration.VisualToHardware);
             Assert.NotNull(dev.SegmentRegions);
             Assert.Empty(dev.SegmentRegions);
             Assert.Equal(
@@ -622,6 +622,59 @@ public class GeometryAndCalibrationTests
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    [Fact]
+    public void ConfigStore_OmitsIsDefaultOnSerialize_AndAcceptsLegacyIsDefaultOnDeserialize()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Name = "Desk Strip",
+                    Sku = "H6054",
+                    Transport = TransportKind.Lan,
+                    Address = "192.168.1.50",
+                    SegmentCount = 12,
+                },
+            ],
+        };
+
+        var serialized = ConfigStore.Serialize(config);
+        Assert.DoesNotContain("\"isDefault\"", serialized, StringComparison.OrdinalIgnoreCase);
+
+        const string legacyJson = """
+        {
+          "schemaVersion": 2,
+          "devices": [
+            {
+              "name": "Legacy Light",
+              "sku": "H6054",
+              "transport": "Lan",
+              "address": "192.168.1.50",
+              "segmentCount": 12,
+              "calibration": {
+                "orientation": "Rotated90",
+                "flipHorizontal": true,
+                "flipVertical": false,
+                "reversed": false,
+                "visualToHardware": null,
+                "isDefault": false
+              }
+            }
+          ]
+        }
+        """;
+
+        var deserialized = ConfigStore.Deserialize(legacyJson);
+        var dev = Assert.Single(deserialized.Devices);
+        Assert.Equal(DeviceOrientation.Rotated90, dev.Calibration.Orientation);
+        Assert.True(dev.Calibration.FlipHorizontal);
+        Assert.False(dev.Calibration.FlipVertical);
+        Assert.False(dev.Calibration.Reversed);
+        Assert.Null(dev.Calibration.VisualToHardware);
     }
 
     [Fact]

@@ -1025,7 +1025,7 @@ public sealed class LayoutStepsTests
         Assert.Same(layout.StageFrame, preview.Frame);
         Assert.Null(ui.Main.Preview.Frame);
         Assert.Equal(160.0 / 90.0, layout.StageAspectRatio, precision: 4);
-        Assert.Equal(new Rgb(40, 120, 220), layout.StageFrame!.GetPixel(0, 0));
+        Assert.Equal(new Rgb(40, 120, 220), ReadPixel(layout.StageFrame!, 0, 0));
         Assert.Equal(1, provider.CreatedCount);
         Assert.Equal(1, provider.DisposedCount);
         Assert.Empty(ui.Light.RazerFrames);
@@ -1047,7 +1047,7 @@ public sealed class LayoutStepsTests
             "Expected RefreshPreviewSnapshotCommand to capture a new snapshot.");
         Assert.Null(ui.Main.Preview.Frame);
         Assert.Equal(160.0 / 100.0, layout.StageAspectRatio, precision: 4);
-        Assert.Equal(new Rgb(220, 140, 40), layout.StageFrame!.GetPixel(0, 0));
+        Assert.Equal(new Rgb(220, 140, 40), ReadPixel(layout.StageFrame!, 0, 0));
         Assert.Equal(2, provider.CreatedCount);
         Assert.Equal(2, provider.DisposedCount);
 
@@ -1222,4 +1222,9 @@ public sealed class LayoutStepsTests
         }
     }
 
+    private static Rgb ReadPixel(ScreenFrame frame, int x, int y)
+    {
+        var i = ((y * frame.Width) + x) * 4;
+        return new Rgb(frame.Bgra[i + 2], frame.Bgra[i + 1], frame.Bgra[i]);
+    }
 }

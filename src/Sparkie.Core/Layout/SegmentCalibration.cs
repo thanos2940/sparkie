@@ -26,13 +26,6 @@ public sealed class SegmentCalibration
     /// </summary>
     public List<int>? VisualToHardware { get; set; }
 
-    public bool IsDefault =>
-        Orientation == DeviceOrientation.Default &&
-        !FlipHorizontal &&
-        !FlipVertical &&
-        !Reversed &&
-        VisualToHardware is null;
-
     public SegmentCalibration Clone() => new()
     {
         Orientation = Orientation,
@@ -121,18 +114,6 @@ public sealed class SegmentCalibration
         }
 
         return map;
-    }
-
-    public int[] ResolveHardwareToVisual(DevicePhysicalLayout layout)
-    {
-        var v2h = ResolveVisualToHardware(layout);
-        var h2v = new int[v2h.Length];
-        for (var v = 0; v < v2h.Length; v++)
-        {
-            h2v[v2h[v]] = v;
-        }
-
-        return h2v;
     }
 
     public int[] ApplyReverse(DevicePhysicalLayout layout)
