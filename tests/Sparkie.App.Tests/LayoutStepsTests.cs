@@ -1227,4 +1227,114 @@ public sealed class LayoutStepsTests
         var i = ((y * frame.Width) + x) * 4;
         return new Rgb(frame.Bgra[i + 2], frame.Bgra[i + 1], frame.Bgra[i]);
     }
+
+    [AvaloniaFact]
+    public async Task Step1_BottomStandGap_PopulatesReadsBackClampsAndRequiresReapplyConfirm()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+
+        Assert.Equal(0m, layout.PerimeterBottomGap);
+        Assert.Equal(4m, layout.PerimeterBottomGapMax);
+
+        // Clamps to [0, PerimeterBottom].
+        layout.PerimeterBottomGap = 10m;
+        Assert.Equal(4m, layout.PerimeterBottomGap);
+        layout.PerimeterBottomGap = -2m;
+        Assert.Equal(0m, layout.PerimeterBottomGap);
+
+        layout.PerimeterBottomGap = 2m;
+        Assert.Equal(2m, layout.PerimeterBottomGap);
+        UiHarness.Pump();
+        Assert.Contains("Bottom stand gap", ui.VisibleTexts());
+        ui.Screenshot("layout-step1-stand-gap");
+
+        // Lowering PerimeterBottom clamps PerimeterBottomGap.
+        layout.PerimeterBottom = 1m;
+        Assert.Equal(1m, layout.PerimeterBottomGap);
+        Assert.Equal(1m, layout.PerimeterBottomGapMax);
+
+        // Restore bottom count = 4, stand gap = 2, and apply.
+        layout.PerimeterBottom = 4m;
+        layout.PerimeterBottomGap = 2m;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.Equal([12, 13], tv.Model.ExcludedSegments);
+        Assert.True(layout.HasExcludedSegments);
+        Assert.False(layout.HasMappingWarning);
+        Assert.Contains("turned off", layout.MappingSummary, StringComparison.OrdinalIgnoreCase);
+
+        // Re-selecting the light reads back PerimeterBottomGap = 2.
+        layout.SelectedDevice = ui.Main.Devices[0];
+        layout.SelectedDevice = tv;
+        Assert.Equal(2m, layout.PerimeterBottomGap);
+
+        // Applying a preset over excluded segments asks for confirmation first.
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.ShapePreset = ShapePresetKind.OneEdge;
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        Assert.True(layout.NeedsReapplyConfirm);
+        layout.ConfirmApplyShapeCommand.Execute(null);
+        Assert.False(layout.NeedsReapplyConfirm);
+        Assert.Empty(tv.Model.ExcludedSegments);
+        Assert.False(layout.HasExcludedSegments);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_ToggleExcludeSelection_MutesUnmutesReenablesOnRegionAssignAndSupportsUndoRedo()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+
+        layout.SelectedSegments = [12, 13];
+        UiHarness.Pump();
+        Assert.False(layout.IsSelectionExcluded);
+        Assert.Equal("Turn off selected", layout.ToggleExcludeButtonText);
+
+        // Turn off selected segments.
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal([12, 13], tv.Model.ExcludedSegments);
+        Assert.True(layout.IsSelectionExcluded);
+        Assert.Equal("Turn on selected", layout.ToggleExcludeButtonText);
+        Assert.False(layout.HasMappingWarning);
+        Assert.Empty(layout.UnplacedSegments);
+        Assert.Contains("turned off", layout.MappingSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Turn on selected", ui.VisibleTexts());
+        ui.Screenshot("layout-step3-blackout");
+
+        // Undo restores active segments; Redo turns them off again.
+        layout.UndoCommand.Execute(null);
+        Assert.Empty(tv.Model.ExcludedSegments);
+        Assert.False(layout.IsSelectionExcluded);
+        Assert.Equal("Turn off selected", layout.ToggleExcludeButtonText);
+
+        layout.RedoCommand.Execute(null);
+        Assert.Equal([12, 13], tv.Model.ExcludedSegments);
+        Assert.True(layout.IsSelectionExcluded);
+
+        // Assigning a region preset to excluded segments automatically turns them back on.
+        layout.ApplyRegionPresetCommand.Execute("BottomEdge");
+        Assert.Empty(tv.Model.ExcludedSegments);
+        Assert.False(layout.IsSelectionExcluded);
+        Assert.Equal("Turn off selected", layout.ToggleExcludeButtonText);
+
+        // Toggle off and then toggle back on directly.
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        Assert.Equal([12, 13], tv.Model.ExcludedSegments);
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        Assert.Empty(tv.Model.ExcludedSegments);
+        Assert.Equal("Turn off selected", layout.ToggleExcludeButtonText);
+        AssertNoBindingErrors(ui);
+    }
+
 }

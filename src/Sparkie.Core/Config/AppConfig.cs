@@ -232,6 +232,16 @@ public static class ConfigStore
                 device.SegmentRegions = deduped.Values.OrderBy(r => r.SegmentIndex).ToList();
             }
 
+            device.ExcludedSegments ??= [];
+            if (device.ExcludedSegments.Count > 0)
+            {
+                device.ExcludedSegments = device.ExcludedSegments
+                    .Where(i => i >= 0 && i < maxRegions)
+                    .Distinct()
+                    .OrderBy(i => i)
+                    .ToList();
+            }
+
             device.MaxFps = Math.Clamp(device.MaxFps, 1, 120);
             device.BlePacketsPerSecond = Math.Clamp(device.BlePacketsPerSecond, 1, 200);
             device.RazerStartDelayMs = Math.Clamp(device.RazerStartDelayMs, 0, 5000);

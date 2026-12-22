@@ -630,4 +630,52 @@ public class ConfigTests
         Assert.Equal("Desk", device.Room);
         Assert.Equal(2, device.SortOrder);
     }
+
+    [Fact]
+    public void ExcludedSegments_NormalizesClonesAndRoundTrips_WhileLegacyJsonDefaultsEmpty()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "strip-1",
+                    Name = "TV Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    SegmentCount = 6,
+                    ExcludedSegments = [5, -1, 2, 6, 2, 0, 99],
+                },
+                new DeviceConfig
+                {
+                    Id = "bulb-1",
+                    Name = "Single Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    SegmentCount = 6,
+                    ExcludedSegments = [2, 0, -3, 0],
+                },
+            ],
+        };
+
+        ConfigStore.Normalize(config);
+
+        Assert.Equal([0, 2, 5], config.Devices[0].ExcludedSegments);
+        Assert.Equal([0], config.Devices[1].ExcludedSegments);
+
+        var cloned = config.Clone();
+        Assert.Equal([0, 2, 5], cloned.Devices[0].ExcludedSegments);
+        cloned.Devices[0].ExcludedSegments.Add(3);
+        Assert.Equal([0, 2, 5], config.Devices[0].ExcludedSegments);
+
+        var json = ConfigStore.Serialize(config);
+        Assert.Contains("\"excludedSegments\"", json);
+        var loaded = ConfigStore.Deserialize(json);
+        Assert.Equal([0, 2, 5], loaded.Devices[0].ExcludedSegments);
+
+        var legacy = ConfigStore.Deserialize("""{"devices":[{"id":"legacy","name":"Old","segmentCount":4}]}""");
+        ConfigStore.Normalize(legacy);
+        Assert.Empty(Assert.Single(legacy.Devices).ExcludedSegments);
+    }
 }
