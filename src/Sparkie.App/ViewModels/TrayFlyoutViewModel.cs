@@ -11,9 +11,13 @@ namespace Sparkie.App.ViewModels;
 /// full clean-up.</summary>
 public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
+    private const int MaxQuickScenes = 4;
+
     private readonly Action _openWindow;
     private readonly Action _quit;
     private IReadOnlyList<LightingSceneItemViewModel> _quickScenes;
+    private ModeResetUndoSnapshot? _undoSnapshot;
+    private bool _isApplyingTrayModeChange;
     private bool _disposed;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
@@ -23,7 +27,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit = quit;
 
         QuickSwatches = BuildQuickSwatches(main.AmbientPage);
-        _quickScenes = [.. main.AmbientPage.Scenes];
+        _quickScenes = BuildQuickScenes(main.AmbientPage, main.Host.Config.Lighting.SceneId);
 
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
@@ -46,6 +50,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     public event Action? CloseRequested;
 
     public bool IsMixedMode => Main.IsMixedMode;
+
+    /// <summary>Non-null only in mixed mode so dual brightness sliders are instantiated only while mixed mode is active.</summary>
+    public TrayFlyoutViewModel? MixedBrightnessContext => IsMixedMode ? this : null;
+
+    public int CustomOverrideCount => Main.Devices.Count(static d => d.HasLightingOverride);
+
+    public string MixedModeNoticeText => CustomOverrideCount == 1
+        ? "Mixed mode · 1 custom light"
+        : $"Mixed mode · {CustomOverrideCount} custom lights";
+
+    public bool HasUndoModeReset => _undoSnapshot is not null;
+
+    public string UndoModeResetText => _undoSnapshot is { } snapshot
+        ? (snapshot.ClearedOverrides.Count == 1
+            ? "Cleared 1 custom light mode"
+            : $"Cleared {snapshot.ClearedOverrides.Count} custom light modes")
+        : string.Empty;
 
     public bool IsScreenSyncMode
     {
@@ -83,10 +104,12 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Ambient on/off" in ambient or mixed modes.</summary>
-    public string PowerButtonText => IsScreenSyncMode
-        ? (Main.IsSyncing ? "Sync on" : "Sync off")
-        : (Main.IsSyncing ? "Ambient on" : "Ambient off");
+    /// <summary>Mode-aware power button label: "Mixed on/off" in mixed mode, "Sync on/off" in screen sync, "Ambient on/off" in ambient modes.</summary>
+    public string PowerButtonText => IsMixedMode
+        ? (Main.IsSyncing ? "Mixed on" : "Mixed off")
+        : IsScreenSyncMode
+            ? (Main.IsSyncing ? "Sync on" : "Sync off")
+            : (Main.IsSyncing ? "Ambient on" : "Ambient off");
 
     public string PowerButtonToolTip => IsMixedMode
         ? "Turn mixed lighting on or off. When it is off your lights go back to normal."
@@ -94,7 +117,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             ? "Turn screen sync on or off. When it is off your lights go back to normal."
             : "Turn ambient lighting on or off. When it is off your lights go back to normal.";
 
-    /// <summary>Mode-aware brightness: edits ColorSettings.Brightness in ScreenSync/Mixed and LightingSettings.Brightness in ambient-only modes.</summary>
+    /// <summary>Mode-aware brightness: edits ColorSettings.Brightness in ScreenSync and LightingSettings.Brightness in ambient-only modes.</summary>
     public double BrightnessPercent
     {
         get => (IsScreenSyncMode || IsMixedMode) ? Main.SettingsPage.BrightnessPercent : Main.AmbientPage.BrightnessPercent;
@@ -109,6 +132,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 Main.AmbientPage.BrightnessPercent = value;
             }
         }
+    }
+
+    public double SyncBrightnessPercent
+    {
+        get => Main.SettingsPage.BrightnessPercent;
+        set => Main.SettingsPage.BrightnessPercent = value;
+    }
+
+    public double AmbientBrightnessPercent
+    {
+        get => Main.AmbientPage.BrightnessPercent;
+        set => Main.AmbientPage.BrightnessPercent = value;
     }
 
     public string BrightnessToolTip => (IsScreenSyncMode || IsMixedMode)
@@ -126,6 +161,52 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
         return Main.StartSyncAsync();
     }
+
+    /// <summary>Clears all per-light overrides while keeping a one-click undo snapshot.</summary>
+    [RelayCommand]
+    private void ResetOverrides()
+    {
+        var snapshot = CaptureOverrideSnapshot();
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        _isApplyingTrayModeChange = true;
+        try
+        {
+            SetUndoSnapshot(snapshot);
+            Main.ClearAllLightingOverrides(notify: true);
+        }
+        finally
+        {
+            _isApplyingTrayModeChange = false;
+        }
+    }
+
+    /// <summary>Restores the prior global mode and every per-light override cleared by the last tray mode switch.</summary>
+    [RelayCommand]
+    private void UndoModeReset()
+    {
+        if (_undoSnapshot is not { } snapshot)
+        {
+            return;
+        }
+
+        _isApplyingTrayModeChange = true;
+        try
+        {
+            ClearUndoSnapshot();
+            Main.RestoreLightingModeAndOverrides(snapshot.PriorGlobalMode, snapshot.ClearedOverrides);
+        }
+        finally
+        {
+            _isApplyingTrayModeChange = false;
+        }
+    }
+
+    [RelayCommand]
+    private void DismissUndoModeReset() => ClearUndoSnapshot();
 
     [RelayCommand]
     private void OpenSparkie()
@@ -163,15 +244,79 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit();
     }
 
-    private void SetLightingMode(LightingMode mode) =>
-        _ = Main.SetLightingModeAsync(mode, startIfStopped: false);
+    private void SetLightingMode(LightingMode mode)
+    {
+        var snapshot = CaptureOverrideSnapshot();
+        _isApplyingTrayModeChange = true;
+        try
+        {
+            if (snapshot is not null)
+            {
+                SetUndoSnapshot(snapshot);
+            }
+            else
+            {
+                ClearUndoSnapshot();
+            }
+
+            _ = Main.SetLightingModeAsync(mode, startIfStopped: false);
+        }
+        finally
+        {
+            _isApplyingTrayModeChange = false;
+        }
+    }
+
+    private ModeResetUndoSnapshot? CaptureOverrideSnapshot()
+    {
+        var overrides = new List<(string DeviceId, LightingSettings Override)>();
+        foreach (var device in Main.Devices)
+        {
+            if (device.Model.LightingOverride is { } lightingOverride)
+            {
+                overrides.Add((device.Id, lightingOverride.Clone()));
+            }
+        }
+
+        return overrides.Count > 0
+            ? new ModeResetUndoSnapshot(Main.Host.Config.Lighting.Mode, overrides)
+            : null;
+    }
+
+    private void SetUndoSnapshot(ModeResetUndoSnapshot snapshot)
+    {
+        _undoSnapshot = snapshot;
+        OnPropertyChanged(nameof(HasUndoModeReset));
+        OnPropertyChanged(nameof(UndoModeResetText));
+    }
+
+    private void ClearUndoSnapshot()
+    {
+        if (_undoSnapshot is null)
+        {
+            return;
+        }
+
+        _undoSnapshot = null;
+        OnPropertyChanged(nameof(HasUndoModeReset));
+        OnPropertyChanged(nameof(UndoModeResetText));
+    }
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isApplyingTrayModeChange
+            && _undoSnapshot is not null
+            && (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MainViewModel.HasAnyLightingOverrides))
+            && Main.HasAnyLightingOverrides)
+        {
+            ClearUndoSnapshot();
+        }
+
         if (string.IsNullOrEmpty(e.PropertyName)
             || e.PropertyName is nameof(MainViewModel.IsSyncing)
                 or nameof(MainViewModel.LightingMode)
                 or nameof(MainViewModel.IsMixedMode)
+                or nameof(MainViewModel.HasAnyLightingOverrides)
                 or nameof(MainViewModel.IsScreenSyncActive)
                 or nameof(MainViewModel.IsAmbientActive))
         {
@@ -180,24 +325,32 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         else if (e.PropertyName == nameof(MainViewModel.ActiveBrightnessPercent))
         {
             OnPropertyChanged(nameof(BrightnessPercent));
+            OnPropertyChanged(nameof(SyncBrightnessPercent));
+            OnPropertyChanged(nameof(AmbientBrightnessPercent));
         }
     }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
-            && (IsScreenSyncMode || IsMixedMode))
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
         {
-            OnPropertyChanged(nameof(BrightnessPercent));
+            OnPropertyChanged(nameof(SyncBrightnessPercent));
+            if (IsScreenSyncMode || IsMixedMode)
+            {
+                OnPropertyChanged(nameof(BrightnessPercent));
+            }
         }
     }
 
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
-            && !IsScreenSyncMode && !IsMixedMode)
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
         {
-            OnPropertyChanged(nameof(BrightnessPercent));
+            OnPropertyChanged(nameof(AmbientBrightnessPercent));
+            if (!IsScreenSyncMode && !IsMixedMode)
+            {
+                OnPropertyChanged(nameof(BrightnessPercent));
+            }
         }
 
         RefreshQuickScenes();
@@ -206,12 +359,17 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void NotifyModeState()
     {
         OnPropertyChanged(nameof(IsMixedMode));
+        OnPropertyChanged(nameof(MixedBrightnessContext));
+        OnPropertyChanged(nameof(CustomOverrideCount));
+        OnPropertyChanged(nameof(MixedModeNoticeText));
         OnPropertyChanged(nameof(IsScreenSyncMode));
         OnPropertyChanged(nameof(IsSolidColorMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(BrightnessPercent));
+        OnPropertyChanged(nameof(SyncBrightnessPercent));
+        OnPropertyChanged(nameof(AmbientBrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
         RefreshQuickScenes();
     }
@@ -233,6 +391,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        _undoSnapshot = null;
         Main.PropertyChanged -= OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged -= OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
@@ -261,6 +420,34 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static List<LightingSceneItemViewModel> BuildQuickScenes(AmbientPageViewModel ambient, string? activeSceneId) =>
-        [.. ambient.Scenes];
+    private static List<LightingSceneItemViewModel> BuildQuickScenes(AmbientPageViewModel ambient, string? activeSceneId)
+    {
+        var scenes = ambient.Scenes;
+        if (scenes.Count <= MaxQuickScenes)
+        {
+            return [.. scenes];
+        }
+
+        var result = new List<LightingSceneItemViewModel>(MaxQuickScenes);
+        for (var i = 0; i < MaxQuickScenes; i++)
+        {
+            result.Add(scenes[i]);
+        }
+
+        if (!string.IsNullOrWhiteSpace(activeSceneId)
+            && !result.Any(s => string.Equals(s.Id, activeSceneId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var active = scenes.FirstOrDefault(s => string.Equals(s.Id, activeSceneId, StringComparison.OrdinalIgnoreCase));
+            if (active is not null)
+            {
+                result[MaxQuickScenes - 1] = active;
+            }
+        }
+
+        return result;
+    }
+
+    private sealed record ModeResetUndoSnapshot(
+        LightingMode PriorGlobalMode,
+        IReadOnlyList<(string DeviceId, LightingSettings Override)> ClearedOverrides);
 }

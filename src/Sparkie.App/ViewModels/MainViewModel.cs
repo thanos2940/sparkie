@@ -516,6 +516,39 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return any;
     }
 
+    /// <summary>Restores the global lighting mode and per-light overrides from a tray undo snapshot.</summary>
+    public void RestoreLightingModeAndOverrides(LightingMode globalMode, IReadOnlyList<(string DeviceId, LightingSettings Override)> overrides)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Host.Config.Lighting.Mode = globalMode;
+        foreach (var device in Devices)
+        {
+            device.ClearLightingOverride(notify: false);
+        }
+
+        foreach (var (deviceId, lightingOverride) in overrides)
+        {
+            var device = Devices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal));
+            device?.SetLightingOverride(lightingOverride, notify: false);
+        }
+
+        ConfigChanged();
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+            RefreshLightingStatus();
+            SyncStateChanged?.Invoke();
+        }
+        else
+        {
+            RefreshLightingStatus();
+        }
+    }
+
     /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
     [ObservableProperty]
     public partial string SyncHeadline { get; private set; }

@@ -62,6 +62,10 @@ public sealed partial class DeviceViewModel : ViewModelBase
         ? $"Custom mode: {LightingModeBadge} (click to change)"
         : $"Shared mode: {LightingModeBadge} (click to override)";
 
+    public string TrayLightingModeToolTip => HasLightingOverride
+        ? $"Custom mode: {LightingModeBadge}"
+        : $"Shared mode: {LightingModeBadge}";
+
     public void SetLightingOverride(LightingSettings? lightingOverride, bool notify = true)
     {
         Model.LightingOverride = lightingOverride?.Clone();
@@ -107,6 +111,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsAmbientEffective));
         OnPropertyChanged(nameof(LightingModeBadge));
         OnPropertyChanged(nameof(LightingModeToolTip));
+        OnPropertyChanged(nameof(TrayLightingModeToolTip));
     }
 
     public string Id => Model.Id;

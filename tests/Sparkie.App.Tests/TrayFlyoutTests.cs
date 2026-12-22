@@ -504,7 +504,8 @@ public sealed class TrayFlyoutTests
             UiHarness.Pump();
 
             Assert.True(vm.IsMixedMode);
-            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.Equal("Mixed on", vm.PowerButtonText);
+            Assert.Equal("Mixed mode · 1 custom light", vm.MixedModeNoticeText);
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "Mixed · 2 lights syncing · 1 ambient", Timeout),
                 "TrayHeadline: " + ui.Main.TrayHeadline);
@@ -689,7 +690,7 @@ public sealed class TrayFlyoutTests
     }
 
     [AvaloniaFact]
-    public async Task Scenes_mode_shows_all_ten_scenes_with_selection_and_tooltips_and_opens_ambient_scenes_tab()
+    public async Task Scenes_mode_caps_quick_scenes_to_four_promotes_active_scene_and_opens_ambient_scenes_tab()
     {
         var config = UiTests.DemoConfig();
         config.Lighting.Mode = LightingMode.Scene;
@@ -709,32 +710,31 @@ public sealed class TrayFlyoutTests
             flyout.Show();
             UiHarness.Pump();
 
-            // All ten built-in scenes are exposed in the ViewModel and rendered as tray pills with tooltips.
-            Assert.Equal(LightingScenes.All.Count, vm.QuickScenes.Count);
-            Assert.Equal(10, vm.QuickScenes.Count);
+            // QuickScenes is capped to 4 pills and promotes the active scene (Cyberpunk) into the fourth slot.
+            Assert.Equal(4, vm.QuickScenes.Count);
+            Assert.Equal(["aurora", "sunset", "fireplace", "cyberpunk"], vm.QuickScenes.Select(s => s.Id));
 
             var pills = flyout.GetVisualDescendants()
                 .OfType<Button>()
                 .Where(b => b.Classes.Contains("trayPill") && b.IsEffectivelyVisible)
                 .ToList();
-            Assert.Equal(LightingScenes.All.Count, pills.Count);
+            Assert.Equal(4, pills.Count);
 
             var visibleTexts = UiHarness.VisibleTexts(flyout).ToList();
-            foreach (var scene in LightingScenes.All)
+            foreach (var scene in vm.QuickScenes)
             {
                 Assert.Contains(scene.Name, visibleTexts);
                 var pill = pills.Single(p => p.DataContext is LightingSceneItemViewModel item && item.Id == scene.Id);
                 Assert.Equal(scene.Description, ToolTip.GetTip(pill));
             }
 
-            // Active scene beyond the first four (Cyberpunk) is highlighted.
+            // Active scene beyond the first four (Cyberpunk) is highlighted in the fourth slot.
             var cyberpunkPill = pills.Single(p => p.DataContext is LightingSceneItemViewModel { Id: "cyberpunk" });
             Assert.Contains("selected", cyberpunkPill.Classes);
             Assert.Single(pills, p => p.Classes.Contains("selected"));
 
-            // Clicking a scene beyond the first four (Rainbow Flow) starts that scene without closing the flyout or enabling PreviewFrames.
-            var rainbowItem = vm.QuickScenes.Single(s => s.Id == "rainbow");
-            rainbowItem.SelectCommand.Execute(null);
+            // Selecting another scene outside the first four (Rainbow Flow) promotes it into the fourth slot without closing the flyout or enabling PreviewFrames.
+            ui.Main.AmbientPage.SelectScene("rainbow");
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "rainbow"
                     && ui.Main.TrayHeadline == "Ambient · 3 lights playing Rainbow Flow", Timeout),
@@ -743,10 +743,16 @@ public sealed class TrayFlyoutTests
 
             Assert.True(flyout.IsVisible);
             Assert.False(ui.Host.Engine.PreviewFrames);
+            Assert.Equal(4, vm.QuickScenes.Count);
+            Assert.Equal("rainbow", vm.QuickScenes[3].Id);
+            pills = flyout.GetVisualDescendants()
+                .OfType<Button>()
+                .Where(b => b.Classes.Contains("trayPill") && b.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(4, pills.Count);
             var rainbowPill = pills.Single(p => p.DataContext is LightingSceneItemViewModel { Id: "rainbow" });
             Assert.Contains("selected", rainbowPill.Classes);
-            Assert.DoesNotContain("selected", cyberpunkPill.Classes);
-            ui.Screenshot(flyout, "tray-flyout-all-scenes");
+            ui.Screenshot(flyout, "tray-flyout-quick-scenes");
 
             // Clicking the Ambient shortcut hides the flyout, opens the main window, navigates to Ambient, and activates the Scenes tab.
             await ui.Main.StopSyncAsync();
@@ -1096,11 +1102,12 @@ public sealed class TrayFlyoutTests
                     Timeout));
                 UiHarness.Pump();
 
-                Assert.Equal(LightingScenes.All.Count, vm.QuickScenes.Count);
+                Assert.Equal(4, vm.QuickScenes.Count);
+                Assert.Equal(sceneId, vm.QuickScenes[3].Id);
                 var pills = view.GetVisualDescendants().OfType<Button>()
                     .Where(b => b.Classes.Contains("trayPill") && b.IsVisible)
                     .ToList();
-                Assert.Equal(LightingScenes.All.Count, pills.Count);
+                Assert.Equal(4, pills.Count);
 
                 var activeScene = LightingScenes.Find(sceneId);
                 var selectedPill = Assert.Single(pills, p => p.Classes.Contains("selected"));
@@ -1110,9 +1117,11 @@ public sealed class TrayFlyoutTests
             ui.Main.AmbientPage.SelectScene("ocean");
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.SceneId == "ocean", Timeout));
             UiHarness.Pump();
+            Assert.Equal(["aurora", "sunset", "fireplace", "ocean"], vm.QuickScenes.Select(s => s.Id));
             var restoredPills = view.GetVisualDescendants().OfType<Button>()
                 .Where(b => b.Classes.Contains("trayPill") && b.IsVisible)
                 .ToList();
+            Assert.Equal(4, restoredPills.Count);
             var oceanPill = Assert.Single(restoredPills, p => p.Classes.Contains("selected"));
             Assert.Contains("Ocean", UiHarness.VisibleTexts(oceanPill));
             Assert.False(ui.Host.Engine.PreviewFrames);
@@ -1258,6 +1267,283 @@ public sealed class TrayFlyoutTests
             UiHarness.Pump();
             Assert.True(deviceSliders[1].IsEffectivelyEnabled);
             Assert.Equal(42, deviceSliders[1].Value);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Mixed_mode_shows_mixed_power_labels_separate_brightness_sliders_and_reset_all_with_undo()
+    {
+        var config = UiTests.DemoConfig();
+        config.Color.Brightness = 0.85;
+        config.Lighting.Brightness = 0.60;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            // Override Desk Lamp to Fireplace scene while idle -> Mixed off.
+            ui.Main.Devices[2].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "fireplace",
+                Brightness = 0.60,
+            });
+            UiHarness.Pump();
+
+            Assert.True(vm.IsMixedMode);
+            Assert.Equal("Mixed off", vm.PowerButtonText);
+            Assert.Equal("Mixed mode · 1 custom light", vm.MixedModeNoticeText);
+
+            var visibleTexts = UiHarness.VisibleTexts(view).ToList();
+            Assert.Contains("Mixed off", visibleTexts);
+            Assert.Contains("Mixed mode · 1 custom light", visibleTexts);
+            Assert.Contains("Sync brightness", visibleTexts);
+            Assert.Contains("Ambient brightness", visibleTexts);
+
+            // Start lighting -> Mixed on.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsMixedMode, Timeout));
+            UiHarness.Pump();
+            Assert.Equal("Mixed on", vm.PowerButtonText);
+            Assert.Contains("Mixed on", UiHarness.VisibleTexts(view));
+
+            // Separate Sync brightness and Ambient brightness sliders update Color.Brightness and Lighting.Brightness independently.
+            var syncSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "SyncBrightnessSlider");
+            var ambientSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "AmbientBrightnessSlider");
+            Assert.Equal(85, syncSlider.Value);
+            Assert.Equal(60, ambientSlider.Value);
+
+            syncSlider.Value = 72;
+            UiHarness.Pump();
+            Assert.Equal(0.72, ui.Host.Config.Color.Brightness, 3);
+            Assert.Equal(0.60, ui.Host.Config.Lighting.Brightness, 3);
+
+            ambientSlider.Value = 38;
+            UiHarness.Pump();
+            Assert.Equal(0.72, ui.Host.Config.Color.Brightness, 3);
+            Assert.Equal(0.38, ui.Host.Config.Lighting.Brightness, 3);
+
+            // Second custom light updates pluralized mixed-mode count.
+            ui.Main.Devices[1].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.70,
+            });
+            UiHarness.Pump();
+            Assert.Equal("Mixed mode · 2 custom lights", vm.MixedModeNoticeText);
+
+            // Clicking "Reset all" clears overrides and surfaces inline undo; clicking "Undo" restores both overrides.
+            var resetAllBtn = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => Equals(b.Content, "Reset all") && b.IsEffectivelyVisible);
+            resetAllBtn.Command!.Execute(null);
+            UiHarness.Pump();
+
+            Assert.False(vm.IsMixedMode);
+            Assert.False(ui.Main.HasAnyLightingOverrides);
+            Assert.True(vm.HasUndoModeReset);
+            Assert.Equal("Cleared 2 custom light modes", vm.UndoModeResetText);
+
+            var undoBtn = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => Equals(b.Content, "Undo") && b.IsEffectivelyVisible);
+            undoBtn.Command!.Execute(null);
+            UiHarness.Pump();
+
+            Assert.True(vm.IsMixedMode);
+            Assert.False(vm.HasUndoModeReset);
+            Assert.Equal(LightingMode.Scene, ui.Main.Devices[2].Model.LightingOverride?.Mode);
+            Assert.Equal("fireplace", ui.Main.Devices[2].Model.LightingOverride?.SceneId);
+            Assert.Equal(LightingMode.SolidColor, ui.Main.Devices[1].Model.LightingOverride?.Mode);
+
+            await ui.Main.StopSyncAsync();
+            UiHarness.Pump();
+            Assert.Equal("Mixed off", vm.PowerButtonText);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Global_mode_click_with_overrides_shows_inline_undo_bar_and_restores_prior_mode_and_overrides()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            var desk = ui.Main.Devices[2];
+            desk.SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "fireplace",
+                Brightness = 0.65,
+            });
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(vm.IsMixedMode);
+
+            // Clicking a global mode radio button clears overrides and shows the inline undo bar.
+            var scenesBtn = view.GetVisualDescendants().OfType<RadioButton>()
+                .Single(r => r.GroupName == "TrayLightingMode" && r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
+            scenesBtn.IsChecked = true;
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.False(ui.Main.HasAnyLightingOverrides);
+            Assert.True(vm.HasUndoModeReset);
+            Assert.Contains("Cleared 1 custom light mode", UiHarness.VisibleTexts(view));
+            ui.Screenshot(window, "tray-flyout-undo-bar");
+
+            // Clicking Undo restores the prior global mode (ScreenSync) and the cleared override.
+            vm.UndoModeResetCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(vm.IsMixedMode);
+            Assert.False(vm.HasUndoModeReset);
+            Assert.NotNull(desk.Model.LightingOverride);
+            Assert.Equal(LightingMode.Scene, desk.Model.LightingOverride!.Mode);
+            Assert.Equal("fireplace", desk.Model.LightingOverride.SceneId);
+            Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+
+            // Dismissing the undo bar clears the snapshot without changing current mode.
+            vm.IsSolidColorMode = true;
+            UiHarness.Pump();
+            Assert.True(vm.HasUndoModeReset);
+            vm.DismissUndoModeResetCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(vm.HasUndoModeReset);
+            Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+
+            // Editing an override in the main window while an undo snapshot is active clears the snapshot.
+            desk.SetLightingModeOverride(LightingMode.ScreenSync);
+            UiHarness.Pump();
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
+            Assert.True(vm.HasUndoModeReset);
+
+            ui.Main.Devices[0].SetLightingModeOverride(LightingMode.SolidColor);
+            UiHarness.Pump();
+            Assert.False(vm.HasUndoModeReset);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Constrained_650dip_flyout_with_six_lights_scenes_and_update_pins_footer_without_outer_scrollviewer()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "aurora";
+        for (var i = config.Devices.Count; i < 6; i++)
+        {
+            config.Devices.Add(new DeviceConfig
+            {
+                Name = $"Accent Light {i + 1}",
+                Sku = "H6056",
+                Transport = TransportKind.Lan,
+                Address = $"127.0.0.{i + 2}",
+                SegmentCount = 6,
+                Enabled = true,
+            });
+        }
+
+        var handler = new UpdateUiTests.FakeReleaseHandler();
+        await using var ui = UiHarness.Create(config, handler);
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm, MaxHeight = 650 };
+        try
+        {
+            flyout.Show();
+            UiHarness.Pump();
+
+            // No outer ScrollViewer wrapping TrayFlyoutView: only the inner Lights ScrollViewer exists.
+            Assert.Single(flyout.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.True(flyout.Bounds.Height <= 650.5, $"Expected flyout height <= 650, got {flyout.Bounds.Height}.");
+
+            var restartBtn = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => Equals(b.Content, "Restart & update"));
+            var openBtn = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => Equals(b.Content, "Open Sparkie"));
+            var quitBtn = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => Equals(b.Content, "Quit"));
+
+            foreach (var button in new[] { restartBtn, openBtn, quitBtn })
+            {
+                Assert.True(button.IsEffectivelyVisible, $"Expected {button.Content} to be visible.");
+                var topLeft = button.TranslatePoint(new Point(0, 0), flyout);
+                var bottomRight = button.TranslatePoint(new Point(button.Bounds.Width, button.Bounds.Height), flyout);
+                Assert.NotNull(topLeft);
+                Assert.NotNull(bottomRight);
+                Assert.True(topLeft.Value.Y >= 0 && bottomRight.Value.Y <= flyout.Bounds.Height + 0.5,
+                    $"Expected {button.Content} ({topLeft.Value.Y:0.0}..{bottomRight.Value.Y:0.0}) inside flyout height {flyout.Bounds.Height:0.0}.");
+            }
+
+            ui.Screenshot(flyout, "tray-flyout-pinned-footer-650");
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_override_badge_tooltip_is_read_only_without_click_to_change()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Office";
+        config.Devices[1].Room = "Office";
+        config.Devices[2].Room = "Lounge";
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, _) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.Devices[0].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "fireplace",
+            });
+            UiHarness.Pump();
+
+            var groupedBadge = view.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Classes.Contains("badge") && b.IsEffectivelyVisible);
+            var groupedTip = Assert.IsType<string>(ToolTip.GetTip(groupedBadge));
+            Assert.Equal("Custom mode: Fireplace", groupedTip);
+            Assert.DoesNotContain("click", groupedTip, StringComparison.OrdinalIgnoreCase);
+
+            // Also verify flat device list badge tooltip.
+            foreach (var device in ui.Main.Devices)
+            {
+                device.Room = string.Empty;
+            }
+
+            UiHarness.Pump();
+            var flatBadge = view.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Classes.Contains("badge") && b.IsEffectivelyVisible);
+            var flatTip = Assert.IsType<string>(ToolTip.GetTip(flatBadge));
+            Assert.Equal("Custom mode: Fireplace", flatTip);
+            Assert.DoesNotContain("click", flatTip, StringComparison.OrdinalIgnoreCase);
 
             AssertNoBindingErrors(ui);
         }
