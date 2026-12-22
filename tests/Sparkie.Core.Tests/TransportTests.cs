@@ -618,6 +618,61 @@ public class BleTransportTests
         Assert.EndsWith("(encrypted)", output.Status);
     }
 
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData("malformed")]
+    [InlineData("undecryptable")]
+    public async Task EncryptedLight_FallsBackTo12ByteTag_When16ByteReplyFailsToParse(string failureKind)
+    {
+        byte[] unsupportedReply = failureKind switch
+        {
+            "rejected" => [0xE7, 0x11, 0x01],
+            "malformed" => [0xE7, 0x11, 0x00, 0x01],
+            "undecryptable" => CorruptTag(GoveeBleCrypto.BuildHandshakeResponse(new byte[12], new byte[8], new byte[11], GoveeBleCrypto.DefaultTagLength)),
+            _ => throw new ArgumentOutOfRangeException(nameof(failureKind)),
+        };
+
+        var link = new FakeBleLink { Encrypted = true, AcceptTagLength = 12, UnsupportedTagReply = unsupportedReply };
+        var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 2, BleMode = BleStreamMode.Segments };
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+        Rgb[] colors = [new(1, 2, 3), new(1, 2, 3)];
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 4, TimeSpan.FromSeconds(5)));
+        Assert.Equal([16, 12], link.HandshakeTagLengths.ToArray());
+        var frames = link.Frames.ToArray();
+        Assert.Equal(GoveeBle.Power(true), frames[0]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[1]);
+        Assert.Equal(GoveeBle.SegmentColor(new Rgb(1, 2, 3), 0b11), frames[2]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[3]);
+        Assert.EndsWith("(encrypted)", output.Status);
+
+        static byte[] CorruptTag(byte[] response)
+        {
+            response[^1] ^= 0xFF;
+            return response;
+        }
+    }
+
+    [Fact]
+    public async Task EncryptedLight_RejectingBothTagLengths_SurfacesRejectionError()
+    {
+        var link = new FakeBleLink
+        {
+            Encrypted = true,
+            AcceptTagLength = 0,
+            UnsupportedTagReply = [0xE7, 0x11, 0x02],
+        };
+        var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 2, BleMode = BleStreamMode.Segments };
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+        Rgb[] colors = [new(1, 2, 3), new(1, 2, 3)];
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => output.State == OutputState.Retrying, TimeSpan.FromSeconds(5)));
+        Assert.Equal([16, 12], link.HandshakeTagLengths.Take(2).ToArray());
+        Assert.Contains("The light rejected the handshake (status 0x02).", output.Status);
+        Assert.DoesNotContain("did not answer", output.Status);
+        Assert.Empty(link.Frames);
+    }
+
     [Fact]
     public async Task Disconnect_TriggersReconnectAndFullResend()
     {

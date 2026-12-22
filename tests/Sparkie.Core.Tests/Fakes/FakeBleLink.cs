@@ -19,6 +19,15 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public int AcceptTagLength { get; set; } = 16;
 
+    /// <summary>
+    /// Optional handshake reply sent when a request uses a tag length other than <see cref="AcceptTagLength"/>.
+    /// Null simulates firmware that silently ignores unsupported tag lengths.
+    /// </summary>
+    public byte[]? UnsupportedTagReply { get; set; }
+
+    /// <summary>Tag lengths requested during encryption handshakes, in order.</summary>
+    public ConcurrentQueue<int> HandshakeTagLengths { get; } = new();
+
     public string Sku { get; set; } = "H6199";
 
     /// <summary>
@@ -121,9 +130,15 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
         if (GoveeBleCrypto.IsHandshakeFrame(data))
         {
             var (txIvKey, tagLength) = GoveeBleCrypto.ParseHandshakeRequest(data);
+            HandshakeTagLengths.Enqueue(tagLength);
             if (tagLength != AcceptTagLength)
             {
-                return Task.CompletedTask; // Firmware ignores what it doesn't understand.
+                if (UnsupportedTagReply is { } unsupportedReply)
+                {
+                    _ = Task.Run(() => Notification?.Invoke(unsupportedReply));
+                }
+
+                return Task.CompletedTask;
             }
 
             var rxIvKey = new byte[8];
