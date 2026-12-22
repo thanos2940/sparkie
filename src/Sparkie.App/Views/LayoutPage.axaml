@@ -105,33 +105,47 @@
           <StackPanel Spacing="12">
             <StackPanel Spacing="8" IsVisible="{Binding IsStageScreen}">
               <Grid ColumnDefinitions="Auto,*">
-                <ToggleButton Grid.Column="0" Classes="chip" IsChecked="{Binding IsRoomPlacementMode, Mode=TwoWay}"
-                              AutomationProperties.Name="Room placement"
-                              ToolTip.Tip="Drag, scale, and rotate all connected lights together around the monitor">
-                  <TextBlock Text="Room placement" VerticalAlignment="Center" />
-                </ToggleButton>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+                  <ToggleButton Classes="chip" IsChecked="{Binding IsRoomPlacementMode, Mode=TwoWay}"
+                                AutomationProperties.Name="Room placement"
+                                ToolTip.Tip="Drag, scale, and rotate all connected lights together around the monitor">
+                    <TextBlock Text="Room placement" VerticalAlignment="Center" />
+                  </ToggleButton>
+                  <ToggleButton Classes="chip" IsVisible="{Binding IsRoomPlacementMode}"
+                                IsChecked="{Binding IsLiveLinkZones, Mode=TwoWay}"
+                                AutomationProperties.Name="Live-link zones"
+                                ToolTip.Tip="Automatically project screen sampling zones whenever you move, scale, rotate, or flip a light">
+                    <TextBlock Text="Live-link zones" VerticalAlignment="Center" />
+                  </ToggleButton>
+                </StackPanel>
                 <TextBlock Grid.Column="1" Classes="caption" Margin="12,0,0,0" VerticalAlignment="Center"
                            HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
                            IsVisible="{Binding IsRoomPlacementMode}"
                            Text="{Binding RoomTransformSummary}" />
               </Grid>
               <WrapPanel IsVisible="{Binding IsRoomPlacementMode}">
-                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Sync zones from position"
+                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Sync all lights"
+                        IsEnabled="{Binding CanSyncAllLights}"
+                        Command="{Binding SyncAllLightsCommand}"
+                        ToolTip.Tip="Project room-placed segment positions onto screen sampling zones for all placed lights (one undo step)" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Flip H"
+                        Classes.accent="{Binding IsRoomFlippedX}"
+                        IsEnabled="{Binding CanFlipRoomTransform}"
+                        Command="{Binding FlipRoomHorizontalCommand}"
+                        ToolTip.Tip="Mirror this light horizontally in room space" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Flip V"
+                        Classes.accent="{Binding IsRoomFlippedY}"
+                        IsEnabled="{Binding CanFlipRoomTransform}"
+                        Command="{Binding FlipRoomVerticalCommand}"
+                        ToolTip.Tip="Mirror this light vertically in room space" />
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Sync this light"
                         IsEnabled="{Binding CanSyncZonesFromPosition}"
                         Command="{Binding SyncZonesFromPositionCommand}"
                         ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
-                <Button Margin="0,0,6,4" Padding="9,4" Content="Reset position"
+                <Button Margin="0,0,0,4" Padding="9,4" Content="Reset position"
                         IsEnabled="{Binding HasRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
                         ToolTip.Tip="Return this light to automatic edge placement" />
-                <Button Margin="0,0,6,4" Padding="9,4" Content="Undo"
-                        IsEnabled="{Binding CanUndo}"
-                        Command="{Binding UndoCommand}"
-                        ToolTip.Tip="Undo the last change (Ctrl+Z)" />
-                <Button Margin="0,0,0,4" Padding="9,4" Content="Redo"
-                        IsEnabled="{Binding CanRedo}"
-                        Command="{Binding RedoCommand}"
-                        ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
               </WrapPanel>
             </StackPanel>
 

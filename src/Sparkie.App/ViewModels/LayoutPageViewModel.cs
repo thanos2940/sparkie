@@ -104,6 +104,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             ForgetRemovedHistories();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
+            OnPropertyChanged(nameof(CanSyncAllLights));
         };
         main.VisualColorsChanged += OnVisualColorsChanged;
 
@@ -570,7 +571,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public string StepCaption => IsArrangeMode
         ? "Drag each tile to where that segment really is. Selected tiles light up white on your light."
         : IsRoomPlacementMode
-            ? "Drag any light around the monitor to place it, drag corner squares to scale, or use the top handle to rotate. Click a light to select it."
+            ? "Spatial ambient scenes follow room positions live. Drag lights to place, corners to scale, or the top handle to rotate."
             : CurrentStep switch
     {
         LayoutStep.Shape => "Every light is drawn around the screen. Segment 1 has a white outline and a ‘1’.",
@@ -1717,6 +1718,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         // Every layout change comes through here, so every one of them can be undone.
         ObserveLayout(device);
+        OnPropertyChanged(nameof(CanSyncAllLights));
         if (device == SelectedDevice)
         {
             SaveStatus = string.Empty;

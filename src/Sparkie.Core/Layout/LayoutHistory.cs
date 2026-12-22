@@ -15,17 +15,25 @@ public sealed class LayoutHistory
     public const int DefaultCapacity = 50;
 
     private readonly int _capacity;
-    private readonly LinkedList<string> _undo = new();
-    private readonly Stack<string> _redo = new();
+    private readonly LinkedList<HistoryEntry> _undo = new();
+    private readonly Stack<HistoryEntry> _redo = new();
     private string? _baseline;
     private int _baselineCount;
     private string? _mergeKey;
+
+    private readonly record struct HistoryEntry(string State, long? GroupId);
 
     public LayoutHistory(int capacity = DefaultCapacity) => _capacity = Math.Max(1, capacity);
 
     public bool CanUndo => _undo.Count > 0;
 
     public bool CanRedo => _redo.Count > 0;
+
+    /// <summary>Group id of the next step to undo, or null when ungrouped or empty.</summary>
+    public long? PeekUndoGroupId() => _undo.Last?.Value.GroupId;
+
+    /// <summary>Group id of the next step to redo, or null when ungrouped or empty.</summary>
+    public long? PeekRedoGroupId() => _redo.Count > 0 ? _redo.Peek().GroupId : null;
 
     /// <summary>Starts afresh from <paramref name="device"/>'s layout as it is now, with nothing to undo or redo.</summary>
     public void Reset(DeviceConfig device)
@@ -41,7 +49,7 @@ public sealed class LayoutHistory
     /// segment count starts the history afresh: the older layouts were made for another number of segments.
     /// Returns true when the layout changed.
     /// </summary>
-    public bool Observe(DeviceConfig device, string? mergeKey = null)
+    public bool Observe(DeviceConfig device, string? mergeKey = null, long? groupId = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         var now = Capture(device);
@@ -56,14 +64,14 @@ public sealed class LayoutHistory
             return false;
         }
 
-        if (mergeKey is null || mergeKey != _mergeKey || _undo.Count == 0)
+        if (groupId is not null || mergeKey is null || mergeKey != _mergeKey || _undo.Count == 0)
         {
-            Push(_baseline);
+            Push(new HistoryEntry(_baseline, groupId));
         }
 
         _redo.Clear();
         _baseline = now;
-        _mergeKey = mergeKey;
+        _mergeKey = groupId is null ? mergeKey : null;
         return true;
     }
 
@@ -84,8 +92,8 @@ public sealed class LayoutHistory
         }
 
         _undo.RemoveLast();
-        _redo.Push(_baseline!);
-        Restore(device, last.Value);
+        _redo.Push(new HistoryEntry(_baseline!, last.Value.GroupId));
+        Restore(device, last.Value.State);
         _baseline = Capture(device);
         return true;
     }
@@ -103,8 +111,8 @@ public sealed class LayoutHistory
             return false;
         }
 
-        Push(_baseline!);
-        Restore(device, next);
+        Push(new HistoryEntry(_baseline!, next.GroupId));
+        Restore(device, next.State);
         _baseline = Capture(device);
         return true;
     }
@@ -118,9 +126,9 @@ public sealed class LayoutHistory
         _baselineCount = device.SegmentCount;
     }
 
-    private void Push(string state)
+    private void Push(HistoryEntry entry)
     {
-        _undo.AddLast(state);
+        _undo.AddLast(entry);
         while (_undo.Count > _capacity)
         {
             _undo.RemoveFirst();
@@ -139,6 +147,8 @@ public sealed class LayoutHistory
         CanvasY = device.CanvasY,
         CanvasScale = device.CanvasScale,
         CanvasRotationDeg = device.CanvasRotationDeg,
+        CanvasFlipX = device.CanvasFlipX,
+        CanvasFlipY = device.CanvasFlipY,
     }, ConfigStore.JsonOptions);
 
     private static void Restore(DeviceConfig device, string json)
@@ -154,6 +164,8 @@ public sealed class LayoutHistory
         device.CanvasY = state.CanvasY;
         device.CanvasScale = state.CanvasScale;
         device.CanvasRotationDeg = state.CanvasRotationDeg;
+        device.CanvasFlipX = state.CanvasFlipX;
+        device.CanvasFlipY = state.CanvasFlipY;
     }
 
     private sealed class State
@@ -177,5 +189,9 @@ public sealed class LayoutHistory
         public double? CanvasScale { get; set; }
 
         public double? CanvasRotationDeg { get; set; }
+
+        public bool? CanvasFlipX { get; set; }
+
+        public bool? CanvasFlipY { get; set; }
     }
 }
