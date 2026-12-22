@@ -133,6 +133,7 @@ public sealed class LayoutHistory
         Groups = device.Groups ?? [],
         Calibration = device.Calibration ?? new SegmentCalibration(),
         SegmentRegions = device.SegmentRegions ?? [],
+        ExcludedSegments = device.ExcludedSegments ?? [],
         CustomLayout = device.CustomLayout,
         CanvasX = device.CanvasX,
         CanvasY = device.CanvasY,
@@ -147,6 +148,7 @@ public sealed class LayoutHistory
         device.Groups = state.Groups ?? [];
         device.Calibration = state.Calibration ?? new SegmentCalibration();
         device.SegmentRegions = state.SegmentRegions ?? [];
+        device.ExcludedSegments = state.ExcludedSegments ?? [];
         device.CustomLayout = state.CustomLayout;
         device.CanvasX = state.CanvasX;
         device.CanvasY = state.CanvasY;
@@ -163,6 +165,8 @@ public sealed class LayoutHistory
         public SegmentCalibration Calibration { get; set; } = new();
 
         public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
+
+        public List<int> ExcludedSegments { get; set; } = [];
 
         public CustomSegmentLayout? CustomLayout { get; set; }
 

@@ -1378,9 +1378,12 @@ public sealed class SyncEngine : IAsyncDisposable
                     scene.RenderLinear(dst, _sceneTime);
                 }
 
+                ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
                 var groupLeaders = lighting.SpatialScenes && channels > 1 ? config.Leaders.AsSpan() : default;
                 _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
             }
+
+            ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
             MapAndSubmit(config, channels);
             return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;
         }
@@ -1524,9 +1527,12 @@ public sealed class SyncEngine : IAsyncDisposable
                         }
                     }
                 }
+                ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
                 var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
                 _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
             }
+
+            ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
 
             _lastFrame = frame.Frame;
             _lastFrameSequence = frame.Frame?.Sequence ?? -1;
@@ -1599,6 +1605,40 @@ public sealed class SyncEngine : IAsyncDisposable
             device.Transport == TransportKind.Lan &&
             device.LanMode == LanStreamMode.Razer &&
             channels >= 16;
+
+        private static void ZeroExcludedLinear(bool[]? excludedMask, Vector3[] linear, int channels)
+        {
+            if (excludedMask is null)
+            {
+                return;
+            }
+
+            var limit = Math.Min(channels, Math.Min(excludedMask.Length, linear.Length));
+            for (var i = 0; i < limit; i++)
+            {
+                if (excludedMask[i])
+                {
+                    linear[i] = Vector3.Zero;
+                }
+            }
+        }
+
+        private static void ApplyExcludedMask(bool[]? excludedMask, Rgb[] visualOutput, int channels)
+        {
+            if (excludedMask is null)
+            {
+                return;
+            }
+
+            var limit = Math.Min(channels, Math.Min(excludedMask.Length, visualOutput.Length));
+            for (var i = 0; i < limit; i++)
+            {
+                if (excludedMask[i])
+                {
+                    visualOutput[i] = Rgb.Black;
+                }
+            }
+        }
 
         private void MapAndSubmit(SlotConfig config, int channels)
         {
@@ -1691,7 +1731,8 @@ public sealed class SyncEngine : IAsyncDisposable
             float SpatialBlend,
             Vector2[] SpatialCoords,
             LightingSettings Lighting,
-            LightingScene? ActiveScene)
+            LightingScene? ActiveScene,
+            bool[]? ExcludedMask)
         {
             public static SlotConfig For(DeviceConfig device, ColorSettings? color, LightingSettings lighting, LightingScene? activeScene)
             {
@@ -1712,8 +1753,22 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
-                var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, Math.Max(1, device.EffectiveSegmentCount));
-                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene);
+                var channels = Math.Max(1, device.EffectiveSegmentCount);
+                bool[]? excludedMask = null;
+                if (device.ExcludedSegments is { Count: > 0 })
+                {
+                    foreach (var index in device.ExcludedSegments)
+                    {
+                        if ((uint)index < (uint)channels)
+                        {
+                            excludedMask ??= new bool[channels];
+                            excludedMask[index] = true;
+                        }
+                    }
+                }
+
+                var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
+                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene, excludedMask);
             }
         }
     }

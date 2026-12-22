@@ -1637,4 +1637,120 @@ public class LightingTests
             throw new InvalidOperationException("Simulated DXGI capture failure.");
         }
     }
+
+    [Fact]
+    public async Task SyncEngine_ExcludedSegments_StaysBlackInScreenSyncAndAmbientModes_WhileOverridesStayUnmasked()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(40, 220, 80));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig
+        {
+            Color = new ColorSettings
+            {
+                SyncMode = SyncMode.Part,
+                MinBrightness = 0.15f,
+                SpatialBlend = 0.5f,
+                SmoothingMs = 0,
+                Brightness = 1.0,
+            },
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.ScreenSync,
+                SolidColor = new Rgb(255, 120, 30),
+                SceneId = "ocean",
+                SpatialScenes = true,
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "dev-mask",
+                    Name = "Masked Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Bottom }],
+                    Groups = [new SegmentGroup { Start = 0, Count = 4 }],
+                    ExcludedSegments = [1, 2],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        static bool IsLit(Rgb c) => c.R > 10 || c.G > 10 || c.B > 10;
+
+        async Task<Rgb[]> WaitNextFrameAsync(int framesBefore, Func<Rgb[], bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var match = device.RazerFrames.Skip(framesBefore).LastOrDefault(predicate);
+                if (match is not null)
+                {
+                    return match;
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for expected masked Razer frame.");
+        }
+
+        // 1. Screen Sync (Part mode) with MinBrightness > 0, SpatialBlend > 0, and grouped neighbors: 1 & 2 stay black.
+        var partFrame = await WaitNextFrameAsync(0, f => f.Length == 4 && IsLit(f[0]) && IsLit(f[3]) && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, partFrame[1]);
+        Assert.Equal(Rgb.Black, partFrame[2]);
+
+        // 2. Screen Sync (All mode) with MinBrightness > 0: 1 & 2 stay black.
+        var beforeAll = device.RazerFrames.Count;
+        config.Color.SyncMode = SyncMode.All;
+        engine.UpdateConfig(config);
+        var allFrame = await WaitNextFrameAsync(beforeAll, f => f.Length == 4 && IsLit(f[0]) && IsLit(f[3]) && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, allFrame[1]);
+        Assert.Equal(Rgb.Black, allFrame[2]);
+
+        // 3. Ambient SolidColor: 1 & 2 stay black.
+        var beforeSolid = device.RazerFrames.Count;
+        config.Lighting.Mode = LightingMode.SolidColor;
+        engine.UpdateConfig(config);
+        var solidFrame = await WaitNextFrameAsync(beforeSolid, f => f.Length == 4 && f[0].R > 150 && f[3].R > 150 && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, solidFrame[1]);
+        Assert.Equal(Rgb.Black, solidFrame[2]);
+
+        // 4. Ambient Scene (spatial): 1 & 2 stay black.
+        var beforeScene = device.RazerFrames.Count;
+        config.Lighting.Mode = LightingMode.Scene;
+        engine.UpdateConfig(config);
+        var sceneFrame = await WaitNextFrameAsync(beforeScene, f => f.Length == 4 && IsLit(f[0]) && IsLit(f[3]) && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, sceneFrame[1]);
+        Assert.Equal(Rgb.Black, sceneFrame[2]);
+
+        // 5. TryHandleOverrides (static frame for Step 2 walk) remains unmasked so every hardware segment can be identified.
+        var beforeOverride = device.RazerFrames.Count;
+        Rgb[] walkFrame = [Rgb.Black, Rgb.White, Rgb.Black, Rgb.Black];
+        engine.SetStaticFrame("dev-mask", walkFrame);
+        var overrideFrame = await WaitNextFrameAsync(beforeOverride, f => f.SequenceEqual(walkFrame));
+        Assert.Equal(Rgb.White, overrideFrame[1]);
+
+        await engine.StopAsync();
+    }
 }

@@ -129,6 +129,9 @@ public sealed class DeviceConfig
     /// <summary>Per-segment screen sampling overrides keyed by visual segment index.</summary>
     public List<SegmentRegionMapping> SegmentRegions { get; set; } = [];
 
+    /// <summary>Visual segment indices forced off (black) in Screen Sync and Ambient modes.</summary>
+    public List<int> ExcludedSegments { get; set; } = [];
+
     /// <summary>
     /// Where each segment physically sits when the user arranged them by hand (null: the model's natural shape).
     /// </summary>
@@ -171,6 +174,7 @@ public sealed class DeviceConfig
         copy.Groups = Groups.Select(g => g.Clone()).ToList();
         copy.Calibration = Calibration?.Clone() ?? new SegmentCalibration();
         copy.SegmentRegions = SegmentRegions?.Select(r => r.Clone()).ToList() ?? [];
+        copy.ExcludedSegments = ExcludedSegments is not null ? [.. ExcludedSegments] : [];
         copy.CustomLayout = CustomLayout?.Clone();
         copy.CanvasX = CanvasX;
         copy.CanvasY = CanvasY;

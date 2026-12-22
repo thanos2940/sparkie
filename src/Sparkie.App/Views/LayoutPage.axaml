@@ -257,6 +257,12 @@
                     <NumericUpDown Value="{Binding PerimeterBottom}" Minimum="0" Maximum="255" FormatString="0" />
                   </StackPanel>
                 </Grid>
+                <StackPanel Spacing="2">
+                  <TextBlock Classes="label" Text="Bottom stand gap" />
+                  <NumericUpDown Value="{Binding PerimeterBottomGap}" Minimum="0" Maximum="{Binding PerimeterBottomGapMax}" FormatString="0"
+                                 AutomationProperties.Name="Bottom stand gap"
+                                 ToolTip.Tip="Number of centered bottom-edge segments to keep turned off behind a monitor or TV stand" />
+                </StackPanel>
                 <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding PerimeterTotalText}" />
                 <StackPanel Spacing="4">
                   <TextBlock Classes="label" Text="Segment 1 starts at" />
@@ -429,7 +435,14 @@
               </StackPanel>
 
               <StackPanel Spacing="5" IsEnabled="{Binding HasSelectedSegments}">
-                <TextBlock Classes="label" Margin="0,0,0,2" Text="Area for the selected segments" />
+                <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+                  <TextBlock Classes="label" VerticalAlignment="Center" Text="Area for the selected segments" />
+                  <Button Grid.Column="1" Padding="8,2"
+                          Content="{Binding ToggleExcludeButtonText}"
+                          IsEnabled="{Binding HasSelectedSegments}"
+                          Command="{Binding ToggleExcludeSelectionCommand}"
+                          ToolTip.Tip="Keep the selected segments turned off (black) in Screen Sync and Ambient modes" />
+                </Grid>
                 <Grid ColumnDefinitions="*,5,*,5,*" RowDefinitions="Auto,5,Auto,5,Auto,5,Auto">
                   <Button Grid.Row="0" Grid.Column="0" Classes="regionPreset" ToolTip.Tip="Top-left quarter" AutomationProperties.Name="Top-left quarter"
                           Command="{Binding ApplyRegionPresetCommand}" CommandParameter="TopLeft">
