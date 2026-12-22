@@ -39,7 +39,7 @@ Screen-synced lighting for Govee lights on Windows. Sparkie watches your monitor
 
 Limits worth knowing:
 
-- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, a fast scene takes a few messages to show completely. How many get through depends on the adapter, the distance and how many lights share it; Sparkie finds out for each light while it runs and never sends more (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)).
+- **Bluetooth is slow.** It carries a few dozen small messages per second per light, so on a strip with many segments, a fast scene takes a few messages to show completely. How many get through depends on the adapter, the distance and how many lights share it; Sparkie measures it for each light while it runs and adapts (see [How Sparkie keeps lights in sync](#how-sparkie-keeps-lights-in-sync)).
 - **One Bluetooth connection per light.** A Govee light talks to one device at a time. While syncing, close the Govee Home app on your phone, or turn off the phone's Bluetooth.
 - **Windows can hold a limited number of Bluetooth LE connections at once**, typically around 7 to 10 depending on the adapter.
 - **Protected video** (some streaming apps and browsers) shows as black in every screen capture. In a browser, turning off hardware acceleration often helps. The Live sync page tells you when this is happening.
