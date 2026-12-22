@@ -46,4 +46,32 @@ public sealed class LightingSettings
     public double SceneDirectionDegrees { get; set; }
 
     public LightingSettings Clone() => (LightingSettings)MemberwiseClone();
+
+    /// <summary>
+    /// Returns true when <paramref name="other"/> has the same lighting mode and identical settings for that mode.
+    /// </summary>
+    public bool MatchesForActiveMode(LightingSettings other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        if (Mode != other.Mode)
+        {
+            return false;
+        }
+
+        return Mode switch
+        {
+            LightingMode.ScreenSync => true,
+            LightingMode.SolidColor =>
+                SolidColor == other.SolidColor &&
+                SolidKelvin == other.SolidKelvin &&
+                Math.Abs(Brightness - other.Brightness) <= 1e-6,
+            LightingMode.Scene =>
+                string.Equals(LightingScenes.Find(SceneId).Id, LightingScenes.Find(other.SceneId).Id, StringComparison.Ordinal) &&
+                Math.Abs(Brightness - other.Brightness) <= 1e-6 &&
+                Math.Abs(SceneSpeed - other.SceneSpeed) <= 1e-6 &&
+                SpatialScenes == other.SpatialScenes &&
+                (!SpatialScenes || Math.Abs(SceneDirectionDegrees - other.SceneDirectionDegrees) <= 1e-6),
+            _ => true,
+        };
+    }
 }

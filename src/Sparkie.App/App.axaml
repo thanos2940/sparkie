@@ -687,7 +687,7 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <!-- Light cards on Live sync and Ambient: outer border owns the card frame; upper ToggleButton toggles use and lower row adjusts brightness. -->
+    <!-- Light cards on Live sync and Ambient: outer border owns the card frame; upper ToggleButton toggles use while mode and Light cap rows are siblings. -->
     <Style Selector="Border.lightCardFrame">
       <Setter Property="Background" Value="{StaticResource CardBrush}" />
       <Setter Property="BorderBrush" Value="#3A3F4B" />
@@ -702,11 +702,11 @@
       <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="15,15,0,0" />
-      <Setter Property="Padding" Value="15,15,15,8" />
+      <Setter Property="Padding" Value="15,12,15,12" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="VerticalAlignment" Value="Stretch" />
-      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusAdorner" Value="{x:Null}" />
@@ -749,6 +749,13 @@
     <Style Selector="ToggleButton.lightCard:checked:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.modePill">
+      <Setter Property="Padding" Value="9,3" />
+      <Setter Property="MinHeight" Value="22" />
+      <Setter Property="CornerRadius" Value="11" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Grid.inlineBrightnessRow:disabled">
       <Setter Property="Opacity" Value="0.55" />

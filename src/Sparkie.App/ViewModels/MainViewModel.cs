@@ -1714,6 +1714,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
+        AmbientPage.NotifyEffectiveBrightnessChanged();
         ConfigChanged();
     }
 

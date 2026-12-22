@@ -385,6 +385,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 }
 
                 OnPropertyChanged();
+                NotifyEffectiveBrightnessChanged();
                 OnPropertyChanged(nameof(AmbientHeadline));
                 NotifyOverridePropertiesChanged();
                 NotifyAffectedDevices(affectedDevices);
@@ -405,6 +406,18 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             }
         }
     }
+
+    public double EffectiveBrightnessPercent => _selectedTarget.Device is { } device
+        ? Math.Round(TargetLighting.Brightness * device.Model.Brightness * 100, MidpointRounding.AwayFromZero)
+        : BrightnessPercent;
+
+    public string EffectiveBrightnessText => _selectedTarget.Device is { } device
+        ? $"Effective: {EffectiveBrightnessPercent:0}% ({BrightnessPercent:0}% × {device.BrightnessPercent:0}% cap)"
+        : string.Empty;
+
+    public string EffectiveBrightnessCompactText => _selectedTarget.Device is not null
+        ? $"Effective: {EffectiveBrightnessPercent:0}%"
+        : string.Empty;
 
     public double SceneSpeedPercent
     {
@@ -919,6 +932,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             }
         }
 
+        if (ReferenceEquals(_selectedTarget.Device, device))
+        {
+            NotifyEffectiveBrightnessChanged();
+        }
+
         if ((scope & DeviceChangeScope.LightingState) != 0)
         {
             var matchesSelected = ReferenceEquals(_selectedTarget.Device, device)
@@ -958,7 +976,15 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SceneDirectionDegrees));
         OnPropertyChanged(nameof(SceneDirectionText));
         NotifyOverridePropertiesChanged();
+        NotifyEffectiveBrightnessChanged();
         RefreshSelections();
+    }
+
+    internal void NotifyEffectiveBrightnessChanged()
+    {
+        OnPropertyChanged(nameof(EffectiveBrightnessPercent));
+        OnPropertyChanged(nameof(EffectiveBrightnessText));
+        OnPropertyChanged(nameof(EffectiveBrightnessCompactText));
     }
 
     private void NotifyOverridePropertiesChanged()
