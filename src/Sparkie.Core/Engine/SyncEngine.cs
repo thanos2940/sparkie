@@ -1007,11 +1007,11 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        var specs = new (RectN?[] Zones, int[]? Leaders, int Channels)[slots.Length];
+        var specs = new (RectN?[] Zones, int[]? Leaders, int Channels, DeviceConfig? Device, DevicePhysicalLayout? Layout)[slots.Length];
         for (var i = 0; i < slots.Length; i++)
         {
             var cfg = slots[i].Config;
-            specs[i] = (cfg.Zones, cfg.Leaders, Math.Max(1, cfg.Device.EffectiveSegmentCount));
+            specs[i] = (cfg.Zones, cfg.Leaders, Math.Max(1, cfg.Device.EffectiveSegmentCount), cfg.Device, cfg.PhysicalLayout);
         }
 
         var resolved = ResolveSpatialCoordinates(specs);
@@ -1023,17 +1023,50 @@ public sealed class SyncEngine : IAsyncDisposable
 
     internal static Vector2[][] ResolveSpatialCoordinates(IReadOnlyList<(RectN?[] Zones, int[]? Leaders, int Channels)> slots)
     {
+        var specs = new (RectN?[] Zones, int[]? Leaders, int Channels, DeviceConfig? Device, DevicePhysicalLayout? Layout)[slots.Count];
+        for (var i = 0; i < slots.Count; i++)
+        {
+            var (zones, leaders, channels) = slots[i];
+            specs[i] = (zones, leaders, channels, null, null);
+        }
+
+        return ResolveSpatialCoordinates(specs);
+    }
+
+    internal static Vector2[][] ResolveSpatialCoordinates(
+        IReadOnlyList<(RectN?[] Zones, int[]? Leaders, int Channels, DeviceConfig? Device, DevicePhysicalLayout? Layout)> slots)
+    {
         var result = new Vector2[slots.Count][];
-        var singlePointBuckets = new Dictionary<(int X, int Y), List<(int SlotIndex, float CenterY)>>();
+        var anyRoomTransform = false;
 
         for (var s = 0; s < slots.Count; s++)
         {
-            var (zones, leaders, rawChannels) = slots[s];
+            var (zones, leaders, rawChannels, device, physicalLayout) = slots[s];
             var channels = Math.Max(1, rawChannels);
-            var coords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
-            result[s] = coords;
+            Vector2[] coords;
+            if (device is { HasRoomTransform: true } && RoomTransform.FromDevice(device) is { } transform)
+            {
+                anyRoomTransform = true;
+                var layout = physicalLayout ?? DeviceGeometryBuilder.Build(device);
+                coords = BuildRoomSpatialCoordinates(layout, transform, zones, leaders, channels);
+            }
+            else
+            {
+                coords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
+            }
 
-            if (TryGetSinglePointCenter(coords, out var center))
+            result[s] = coords;
+        }
+
+        if (anyRoomTransform)
+        {
+            NormalizeRoomSpatialCoordinates(result);
+        }
+
+        var singlePointBuckets = new Dictionary<(int X, int Y), List<(int SlotIndex, float CenterY)>>();
+        for (var s = 0; s < result.Length; s++)
+        {
+            if (TryGetSinglePointCenter(result[s], out var center))
             {
                 var key = ((int)Math.Round(center.X * 10000f), (int)Math.Round(center.Y * 10000f));
                 if (!singlePointBuckets.TryGetValue(key, out var bucket))
@@ -1062,6 +1095,163 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         return result;
+    }
+
+    private static Vector2[] BuildRoomSpatialCoordinates(
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        RectN?[] zones,
+        int[]? leaders,
+        int channels)
+    {
+        var coords = new Vector2[channels];
+        var hasCoord = new bool[channels];
+
+        if (channels == 1)
+        {
+            var sum = Vector2.Zero;
+            var count = 0;
+            for (var i = 0; i < layout.Nodes.Count; i++)
+            {
+                var node = layout.Nodes[i];
+                var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
+                var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
+                var (nx, ny) = RoomPlacement.MapLocalPoint(layout, transform, localCx, localCy);
+                sum += new Vector2((float)nx, (float)ny);
+                count++;
+            }
+
+            coords[0] = count > 0
+                ? sum / count
+                : new Vector2((float)transform.X, (float)transform.Y);
+            return coords;
+        }
+
+        for (var i = 0; i < layout.Nodes.Count; i++)
+        {
+            var node = layout.Nodes[i];
+            if ((uint)node.VisualIndex >= (uint)channels)
+            {
+                continue;
+            }
+
+            var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
+            var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
+            var (nx, ny) = RoomPlacement.MapLocalPoint(layout, transform, localCx, localCy);
+            coords[node.VisualIndex] = new Vector2((float)nx, (float)ny);
+            hasCoord[node.VisualIndex] = true;
+        }
+
+        for (var i = 0; i < channels; i++)
+        {
+            if (hasCoord[i])
+            {
+                continue;
+            }
+
+            if (i < zones.Length && zones[i] is RectN z)
+            {
+                coords[i] = ZoneCenter(z);
+                hasCoord[i] = true;
+            }
+            else
+            {
+                coords[i] = new Vector2((float)transform.X, (float)transform.Y);
+            }
+        }
+
+        ApplyGroupCentroids(coords, hasCoord, leaders, channels);
+        return coords;
+    }
+
+    private static void NormalizeRoomSpatialCoordinates(Vector2[][] allCoords)
+    {
+        var minX = 0f;
+        var maxX = 1f;
+        var minY = 0f;
+        var maxY = 1f;
+
+        for (var s = 0; s < allCoords.Length; s++)
+        {
+            var coords = allCoords[s];
+            for (var i = 0; i < coords.Length; i++)
+            {
+                var p = coords[i];
+                if (float.IsFinite(p.X))
+                {
+                    if (p.X < minX) minX = p.X;
+                    if (p.X > maxX) maxX = p.X;
+                }
+
+                if (float.IsFinite(p.Y))
+                {
+                    if (p.Y < minY) minY = p.Y;
+                    if (p.Y > maxY) maxY = p.Y;
+                }
+            }
+        }
+
+        var spanX = maxX - minX;
+        var spanY = maxY - minY;
+        if (MathF.Abs(minX) < 1e-6f && MathF.Abs(spanX - 1f) < 1e-6f &&
+            MathF.Abs(minY) < 1e-6f && MathF.Abs(spanY - 1f) < 1e-6f)
+        {
+            return;
+        }
+
+        var invSpanX = spanX > 1e-6f ? 1f / spanX : 1f;
+        var invSpanY = spanY > 1e-6f ? 1f / spanY : 1f;
+        for (var s = 0; s < allCoords.Length; s++)
+        {
+            var coords = allCoords[s];
+            for (var i = 0; i < coords.Length; i++)
+            {
+                var p = coords[i];
+                var nx = float.IsFinite(p.X) ? (p.X - minX) * invSpanX : 0.5f;
+                var ny = float.IsFinite(p.Y) ? (p.Y - minY) * invSpanY : 0.5f;
+                coords[i] = new Vector2(nx, ny);
+            }
+        }
+    }
+
+    private static void ApplyGroupCentroids(Vector2[] coords, bool[] hasValid, int[]? leaders, int channels)
+    {
+        if (leaders is null)
+        {
+            return;
+        }
+
+        var limit = Math.Min(leaders.Length, channels);
+        var sumValid = new Vector2[limit];
+        var countValid = new int[limit];
+        var sumAll = new Vector2[limit];
+        var countAll = new int[limit];
+
+        for (var i = 0; i < limit; i++)
+        {
+            var leader = leaders[i];
+            if ((uint)leader < (uint)limit)
+            {
+                sumAll[leader] += coords[i];
+                countAll[leader]++;
+                if (hasValid[i])
+                {
+                    sumValid[leader] += coords[i];
+                    countValid[leader]++;
+                }
+            }
+        }
+
+        for (var i = 0; i < limit; i++)
+        {
+            var leader = leaders[i];
+            if ((uint)leader < (uint)limit && countAll[leader] > 1)
+            {
+                coords[i] = countValid[leader] > 0
+                    ? sumValid[leader] / countValid[leader]
+                    : sumAll[leader] / countAll[leader];
+            }
+        }
     }
 
     private static Vector2[] BuildDeviceSpatialCoordinates(RectN?[] zones, int[]? leaders, int channels)
@@ -1108,41 +1298,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
         }
 
-        if (leaders is not null)
-        {
-            var limit = Math.Min(leaders.Length, channels);
-            var sumValid = new Vector2[limit];
-            var countValid = new int[limit];
-            var sumAll = new Vector2[limit];
-            var countAll = new int[limit];
-
-            for (var i = 0; i < limit; i++)
-            {
-                var leader = leaders[i];
-                if ((uint)leader < (uint)limit)
-                {
-                    sumAll[leader] += coords[i];
-                    countAll[leader]++;
-                    if (hasZone[i])
-                    {
-                        sumValid[leader] += coords[i];
-                        countValid[leader]++;
-                    }
-                }
-            }
-
-            for (var i = 0; i < limit; i++)
-            {
-                var leader = leaders[i];
-                if ((uint)leader < (uint)limit && countAll[leader] > 1)
-                {
-                    coords[i] = countValid[leader] > 0
-                        ? sumValid[leader] / countValid[leader]
-                        : sumAll[leader] / countAll[leader];
-                }
-            }
-        }
-
+        ApplyGroupCentroids(coords, hasZone, leaders, channels);
         return coords;
     }
 
@@ -1683,6 +1839,7 @@ public sealed class SyncEngine : IAsyncDisposable
         /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
         internal sealed record SlotConfig(
             DeviceConfig Device,
+            DevicePhysicalLayout PhysicalLayout,
             RectN?[] Zones,
             int[]? Leaders,
             int[] VisualToHardware,
@@ -1713,7 +1870,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
 
                 var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, Math.Max(1, device.EffectiveSegmentCount));
-                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene);
+                return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene);
             }
         }
     }

@@ -190,6 +190,114 @@ public sealed class RoomPlacementUiTests
         Assert.False(layout.IsSelectionLit);
     }
 
+    [AvaloniaFact]
+    public async Task LiveLinkZones_FlipHV_and_SyncAllLights_support_grouped_undo_and_mirror_preview()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+        var lamp = ui.Main.Devices[2];
+
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.False(layout.CanSyncAllLights);
+        Assert.Contains("Spatial live", layout.RoomTransformSummary, StringComparison.Ordinal);
+
+        // 1. Live-link zones: dragging/committing a room transform updates SegmentRegions automatically and Ctrl+Z reverts both.
+        layout.SelectedDevice = lamp;
+        var originalManualArea = new RectN(0.05, 0.05, 0.15, 0.15);
+        lamp.Model.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = originalManualArea }];
+        ui.Main.NotifyDeviceChanged(lamp);
+        UiHarness.Pump();
+
+        layout.IsLiveLinkZones = true;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(1.25, 1.2, 0.9, 0.0)));
+        UiHarness.Pump();
+
+        var liveSynced = Assert.Single(lamp.Model.SegmentRegions);
+        Assert.NotEqual(originalManualArea, liveSynced.Area);
+        Assert.True(liveSynced.Area.Right > 0.95 && liveSynced.Area.Bottom > 0.95);
+
+        // Ctrl+Z undoes both the room transform and the live-linked SegmentRegions in one step.
+        preview.Focus();
+        UiHarness.Pump();
+        ui.Window.KeyPressQwerty(PhysicalKey.Z, RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.False(lamp.Model.HasRoomTransform);
+        Assert.Equal(originalManualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        // 2. Flip H / Flip V mirror segment order in ScreenPreview and projected zones.
+        layout.IsLiveLinkZones = false;
+        layout.SelectedDevice = bars;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(bars.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        UiHarness.Pump();
+
+        // Exit Room Placement briefly to inspect ScreenPreview block rects for segment 0 vs segment 6 (left bar vs right bar).
+        layout.IsRoomPlacementMode = false;
+        UiHarness.Pump();
+        var seg0Before = preview.GetLightBlockRect(bars.Id, 0)!.Value;
+        var seg6Before = preview.GetLightBlockRect(bars.Id, 6)!.Value;
+        Assert.True(seg0Before.Center.X < seg6Before.Center.X);
+
+        layout.IsRoomPlacementMode = true;
+        layout.FlipRoomHorizontalCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsRoomFlippedX);
+        Assert.Contains("Flip H", layout.RoomTransformSummary, StringComparison.Ordinal);
+
+        layout.IsRoomPlacementMode = false;
+        UiHarness.Pump();
+        var seg0AfterH = preview.GetLightBlockRect(bars.Id, 0)!.Value;
+        var seg6AfterH = preview.GetLightBlockRect(bars.Id, 6)!.Value;
+        Assert.True(seg0AfterH.Center.X > seg6AfterH.Center.X, "Flip H should mirror segment positions in ScreenPreview.");
+
+        layout.IsRoomPlacementMode = true;
+        layout.FlipRoomVerticalCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsRoomFlippedY);
+        Assert.Contains("Flip H+V", layout.RoomTransformSummary, StringComparison.Ordinal);
+
+        // 3. Sync all lights projects SegmentRegions for every room-placed light in one action with single-step grouped undo/redo.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(1.25, 1.15, 0.85, 0.0)));
+        UiHarness.Pump();
+
+        Assert.True(layout.CanSyncAllLights);
+        Assert.Empty(strip.Model.SegmentRegions);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.Equal(originalManualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        layout.SyncAllLightsCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+        Assert.Equal(12, bars.Model.SegmentRegions.Count);
+        var bulkLampArea = Assert.Single(lamp.Model.SegmentRegions).Area;
+        Assert.NotEqual(originalManualArea, bulkLampArea);
+        Assert.True(bulkLampArea.Right > 0.95 && bulkLampArea.Bottom > 0.95);
+
+        // Single Ctrl+Z reverts ALL three lights' projected SegmentRegions together.
+        ui.Window.KeyPressQwerty(PhysicalKey.Z, RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.Empty(strip.Model.SegmentRegions);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.Equal(originalManualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        // Single Ctrl+Y reapplies ALL three lights' projected SegmentRegions together.
+        ui.Window.KeyPressQwerty(PhysicalKey.Y, RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+        Assert.Equal(12, bars.Model.SegmentRegions.Count);
+        Assert.Equal(bulkLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static AppConfig MultiLightDeskConfig()
     {
         var config = new AppConfig();

@@ -250,6 +250,235 @@ public class LightingTests
     }
 
     [Fact]
+    public void ResolveSpatialCoordinates_UsesRoomTransforms_WithRotationFlipsOutsideMonitorNormalization_AndFallback()
+    {
+        // A horizontal 4-segment strip with a saved room transform rotated 90 deg and flipped horizontally
+        // must use room-space segment coordinates rather than its screen-sampling zones.
+        var strip = new DeviceConfig
+        {
+            Id = "strip-room",
+            Name = "Room Strip",
+            SegmentCount = 4,
+            CanvasX = 0.5,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+        RectN?[] dummyZones = [RectN.Full, RectN.Full, RectN.Full, RectN.Full];
+
+        var unflipped = SyncEngine.ResolveSpatialCoordinates([(dummyZones, null, 4, strip, null)])[0];
+        Assert.True(unflipped[0].X < unflipped[3].X, "Unflipped horizontal strip should increase left-to-right.");
+
+        strip.CanvasFlipX = true;
+        var flipped = SyncEngine.ResolveSpatialCoordinates([(dummyZones, null, 4, strip, null)])[0];
+        Assert.True(flipped[0].X > flipped[3].X, "FlipX should mirror spatial coordinates right-to-left.");
+        Assert.Equal(unflipped[0].X, flipped[3].X, 4);
+
+        strip.CanvasFlipX = null;
+        strip.CanvasRotationDeg = 90.0;
+        var rotated = SyncEngine.ResolveSpatialCoordinates([(dummyZones, null, 4, strip, null)])[0];
+        Assert.True(MathF.Abs(rotated[3].Y - rotated[0].Y) > 0.2f, "90-degree rotated strip should span vertically in spatial coords.");
+
+        // Moving a lamp outside [0..1] monitor bounds shifts its relative phase against a monitor light without clamping to 1.0.
+        var monitorBulb = new DeviceConfig
+        {
+            Id = "monitor-bulb",
+            Name = "Monitor Bulb",
+            Sku = "H6008",
+            SegmentCount = 1,
+            CanvasX = 0.5,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+        var floorLamp = new DeviceConfig
+        {
+            Id = "floor-lamp",
+            Name = "Floor Lamp",
+            Sku = "H6008",
+            SegmentCount = 1,
+            CanvasX = 1.0,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+
+        var atEdge = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1, monitorBulb, null),
+            ([RectN.Full], null, 1, floorLamp, null),
+        ]);
+        floorLamp.CanvasX = 1.35;
+        var outsideEdge = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1, monitorBulb, null),
+            ([RectN.Full], null, 1, floorLamp, null),
+        ]);
+
+        var edgeDelta = atEdge[1][0].X - atEdge[0][0].X;
+        var outsideDelta = outsideEdge[1][0].X - outsideEdge[0][0].X;
+        Assert.True(outsideDelta > edgeDelta + 0.05f,
+            $"Expected lamp outside monitor edge to increase relative spatial phase separation (edge={edgeDelta:F3}, outside={outsideDelta:F3}).");
+
+        // Mixed: a legacy device without room transform falls back to its screen zone center while sibling uses room transform.
+        var legacyDevice = new DeviceConfig
+        {
+            Id = "legacy",
+            Name = "Legacy",
+            SegmentCount = 1,
+        };
+        var mixed = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([new RectN(0.0, 0.0, 0.2, 1.0)], null, 1, legacyDevice, null),
+            ([RectN.Full], null, 1, floorLamp, null),
+        ]);
+        Assert.True(mixed[0][0].X < 0.2f);
+        Assert.True(mixed[1][0].X > 0.95f);
+
+        // Two single-segment bulbs sharing the exact same room-canvas point are deterministically staggered.
+        var bulbA = new DeviceConfig { Id = "a", Sku = "H6008", SegmentCount = 1, CanvasX = 1.2, CanvasY = 0.6 };
+        var bulbB = new DeviceConfig { Id = "b", Sku = "H6008", SegmentCount = 1, CanvasX = 1.2, CanvasY = 0.6 };
+        var stacked = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1, bulbA, null),
+            ([RectN.Full], null, 1, bulbB, null),
+        ]);
+        Assert.Equal(0.25f, stacked[0][0].X, 4);
+        Assert.Equal(0.75f, stacked[1][0].X, 4);
+        Assert.Equal(stacked[0][0].Y, stacked[1][0].Y, 4);
+    }
+
+    [Fact]
+    public async Task SyncEngine_UpdateConfig_RecomputesSpatialCoordsLive_WhenRoomTransformCommitsOrResets()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var deviceA = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var deviceB = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = deviceA.CommandPort,
+            ScanPort = deviceA.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot[]? latestSnapshots = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count == 2)
+            {
+                Volatile.Write(ref latestSnapshots, [.. snap.Devices]);
+            }
+        };
+
+        // Both bulbs share identical FullScreen zones, so without room transforms their fallback X is staggered,
+        // and moving bulbB's room transform far right via UpdateConfig immediately updates spatial output without restart.
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 0.1,
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "bulb-a",
+                    Name = "Bulb A",
+                    Sku = "H6008",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                    CanvasX = 0.05,
+                    CanvasY = 0.5,
+                },
+                new DeviceConfig
+                {
+                    Id = "bulb-b",
+                    Name = "Bulb B",
+                    Sku = "H6008",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                    CanvasX = 0.08,
+                    CanvasY = 0.5,
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Wait for both bulbs to render nearly identical colours when placed side-by-side at X=0.05 and X=0.08.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var closeInitially = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var snaps = Volatile.Read(ref latestSnapshots);
+            if (snaps is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }])
+            {
+                var a = snaps[0].VisualColors[0];
+                var b = snaps[1].VisualColors[0];
+                if ((a.R + a.G + a.B) > 20 && a.DistanceTo(b) < 25)
+                {
+                    closeInitially = true;
+                    break;
+                }
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.True(closeInitially, "Expected side-by-side room-placed bulbs to render similar spatial colours initially.");
+
+        // Move Bulb B outside the right monitor edge without restarting sync.
+        config.Devices[1].CanvasX = 1.35;
+        engine.UpdateConfig(config);
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var separated = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var snaps = Volatile.Read(ref latestSnapshots);
+            if (snaps is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                snaps[0].VisualColors[0].DistanceTo(snaps[1].VisualColors[0]) > 35)
+            {
+                separated = true;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.True(separated, "Expected UpdateConfig with new room transform to immediately separate spatial scene phases without restarting sync.");
+
+        // Reset both room transforms back to legacy without restarting sync.
+        RoomTransform.Clear(config.Devices[0]);
+        RoomTransform.Clear(config.Devices[1]);
+        engine.UpdateConfig(config);
+        Assert.True(engine.IsRunning);
+        Assert.Equal(0, capture.CreateCount);
+        await engine.StopAsync();
+    }
+
+    [Fact]
     public async Task SyncEngine_SpatialScenes_DifferentiatesLeftRightBulbs_TogglesLiveToPerDevice_WithZeroCapture()
     {
         var ct = TestContext.Current.CancellationToken;

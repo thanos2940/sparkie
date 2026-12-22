@@ -167,9 +167,11 @@ public sealed partial class ScreenPreview
             for (var i = 0; i < layout.Nodes.Count; i++)
             {
                 var node = layout.Nodes[i];
+                var nx = transform.FlipX ? 1.0 - (node.Bounds.X + node.Bounds.W) : node.Bounds.X;
+                var ny = transform.FlipY ? 1.0 - (node.Bounds.Y + node.Bounds.H) : node.Bounds.Y;
                 var segRect = new Rect(
-                    localRect.X + (node.Bounds.X * localRect.Width),
-                    localRect.Y + (node.Bounds.Y * localRect.Height),
+                    localRect.X + (nx * localRect.Width),
+                    localRect.Y + (ny * localRect.Height),
                     Math.Max(3, node.Bounds.W * localRect.Width),
                     Math.Max(3, node.Bounds.H * localRect.Height));
 
@@ -400,7 +402,13 @@ public sealed partial class ScreenPreview
 
                 var nx = screen.Width > 0 ? (newCenterX - screen.X) / screen.Width : _roomEditStart.X;
                 var ny = screen.Height > 0 ? (newCenterY - screen.Y) / screen.Height : _roomEditStart.Y;
-                _roomEditCurrent = new RoomTransform(nx, ny, _roomEditStart.Scale, _roomEditStart.RotationDeg).Clamped();
+                _roomEditCurrent = new RoomTransform(
+                    nx,
+                    ny,
+                    _roomEditStart.Scale,
+                    _roomEditStart.RotationDeg,
+                    _roomEditStart.FlipX,
+                    _roomEditStart.FlipY).Clamped();
                 break;
             }
 
@@ -412,7 +420,9 @@ public sealed partial class ScreenPreview
                     _roomEditStart.X,
                     _roomEditStart.Y,
                     _roomEditStart.Scale * ratio,
-                    _roomEditStart.RotationDeg).Clamped();
+                    _roomEditStart.RotationDeg,
+                    _roomEditStart.FlipX,
+                    _roomEditStart.FlipY).Clamped();
                 break;
             }
 
@@ -429,7 +439,9 @@ public sealed partial class ScreenPreview
                     _roomEditStart.X,
                     _roomEditStart.Y,
                     _roomEditStart.Scale,
-                    nextDeg).Clamped();
+                    nextDeg,
+                    _roomEditStart.FlipX,
+                    _roomEditStart.FlipY).Clamped();
                 break;
             }
         }
@@ -585,5 +597,7 @@ public sealed partial class ScreenPreview
         Math.Abs(a.X - b.X) < 1e-5
         && Math.Abs(a.Y - b.Y) < 1e-5
         && Math.Abs(a.Scale - b.Scale) < 1e-5
-        && Math.Abs(a.RotationDeg - b.RotationDeg) < 1e-4;
+        && Math.Abs(a.RotationDeg - b.RotationDeg) < 1e-4
+        && a.FlipX == b.FlipX
+        && a.FlipY == b.FlipY;
 }

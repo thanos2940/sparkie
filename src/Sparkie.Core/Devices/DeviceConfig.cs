@@ -154,8 +154,18 @@ public sealed class DeviceConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? CanvasRotationDeg { get; set; }
 
+    /// <summary>Optional horizontal mirror flag for this light on the unified room canvas.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanvasFlipX { get; set; }
+
+    /// <summary>Optional vertical mirror flag for this light on the unified room canvas.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanvasFlipY { get; set; }
+
     [JsonIgnore]
-    public bool HasRoomTransform => CanvasX.HasValue || CanvasY.HasValue || CanvasScale.HasValue || CanvasRotationDeg.HasValue;
+    public bool HasRoomTransform =>
+        CanvasX.HasValue || CanvasY.HasValue || CanvasScale.HasValue || CanvasRotationDeg.HasValue ||
+        CanvasFlipX == true || CanvasFlipY == true;
 
     /// <summary>
     /// Optional per-light lighting mode override (null: follows the global <see cref="Config.AppConfig.Lighting"/>).
@@ -176,6 +186,8 @@ public sealed class DeviceConfig
         copy.CanvasY = CanvasY;
         copy.CanvasScale = CanvasScale;
         copy.CanvasRotationDeg = CanvasRotationDeg;
+        copy.CanvasFlipX = CanvasFlipX;
+        copy.CanvasFlipY = CanvasFlipY;
         copy.LightingOverride = LightingOverride?.Clone();
         return copy;
     }
