@@ -458,7 +458,7 @@ public class PipelineSnapshotTests
 
         public void Start() => State = OutputState.Running;
 
-        public void Submit(ReadOnlySpan<Rgb> colors)
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
         {
             var copy = colors.ToArray();
             _lastFrame = copy;

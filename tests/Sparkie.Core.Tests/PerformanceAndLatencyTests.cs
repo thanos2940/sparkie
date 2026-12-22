@@ -1393,6 +1393,338 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         output.WriteLine($"DxgiStagingRing pipelined {delivered.Count} frames with 0 blocking waits, {stillDrawingCount} WasStillDrawing retries, and 0 bytes allocated.");
     }
 
+    [Fact]
+    public void DeviceSlot_ProcessAndProcessLighting_SubmitHasZeroSteadyStateAllocations()
+    {
+        var color = new ColorSettings
+        {
+            Saturation = 1.0,
+            Gamma = 1.0,
+            Brightness = 1.0,
+            SmoothingMs = 0,
+            BlackThreshold = 0,
+            ChromaWeight = 0f,
+            SpatialBlend = 0f,
+            EdgeInset = 0f,
+        };
+
+        var screenDeviceIdentity = new DeviceConfig
+        {
+            Id = "slot-id",
+            Name = "Identity Strip",
+            Sku = "H6054",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 12,
+            LanMode = LanStreamMode.Razer,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, 12)],
+        };
+        var screenDeviceCalibrated = new DeviceConfig
+        {
+            Id = "slot-cal",
+            Name = "Calibrated Strip",
+            Sku = "H6054",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 12,
+            LanMode = LanStreamMode.Razer,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, 12)],
+            Calibration = new SegmentCalibration { Reversed = true },
+        };
+        var ambientDevice = new DeviceConfig
+        {
+            Id = "slot-ambient",
+            Name = "Ambient Strip",
+            Sku = "H6054",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 12,
+            LanMode = LanStreamMode.Razer,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, 12)],
+            Calibration = new SegmentCalibration { Reversed = true },
+        };
+
+        var screenLighting = new LightingSettings { Mode = LightingMode.ScreenSync };
+        var ambientLighting = new LightingSettings { Mode = LightingMode.Scene, SceneId = "sunset", SceneSpeed = 1.0, Brightness = 1.0 };
+        var scene = LightingScenes.Find("sunset");
+
+        var identityOutput = new ZeroAllocTestOutput(screenDeviceIdentity);
+        var calibratedOutput = new ZeroAllocTestOutput(screenDeviceCalibrated);
+        var ambientOutput = new ZeroAllocTestOutput(ambientDevice);
+
+        var identitySlot = new SyncEngine.DeviceSlot(screenDeviceIdentity, identityOutput, "id", []);
+        var identityConfig = SyncEngine.DeviceSlot.SlotConfig.For(screenDeviceIdentity, color, screenLighting, null);
+        var calibratedSlot = new SyncEngine.DeviceSlot(screenDeviceCalibrated, calibratedOutput, "cal", []);
+        var calibratedConfig = SyncEngine.DeviceSlot.SlotConfig.For(screenDeviceCalibrated, color, screenLighting, null);
+        var ambientSlot = new SyncEngine.DeviceSlot(ambientDevice, ambientOutput, "amb", []);
+        var ambientConfig = SyncEngine.DeviceSlot.SlotConfig.For(ambientDevice, color, ambientLighting, scene);
+
+        var frameA = new ScreenFrame(32, 18, Frames.Split(32, 18, new Rgb(255, 0, 0), new Rgb(0, 0, 255)).Bgra, sequence: 1);
+        var frameB = new ScreenFrame(32, 18, Frames.Split(32, 18, new Rgb(0, 255, 0), new Rgb(255, 255, 0)).Bgra, sequence: 2);
+        var samplerA = new FrameSampler();
+        var samplerB = new FrameSampler();
+        samplerA.Load(frameA);
+        samplerB.Load(frameB);
+
+        long processLinearCount = 0;
+
+        // Warmup JIT and internal buffers.
+        for (var i = 0; i < 4; i++)
+        {
+            var sampler = (i & 1) == 0 ? samplerA : samplerB;
+            identitySlot.Process(identityConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
+            calibratedSlot.Process(calibratedConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
+            ambientSlot.ProcessLighting(ambientConfig, 1.0 / 60.0, i / 60.0, null, null, ref processLinearCount);
+        }
+
+        var submitsBefore = identityOutput.SubmitCount + calibratedOutput.SubmitCount + ambientOutput.SubmitCount;
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 120; i++)
+        {
+            var sampler = (i & 1) == 0 ? samplerA : samplerB;
+            identitySlot.Process(identityConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
+            calibratedSlot.Process(calibratedConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
+            ambientSlot.ProcessLighting(ambientConfig, 1.0 / 60.0, i / 60.0, null, null, ref processLinearCount);
+        }
+
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        var submitsAfter = identityOutput.SubmitCount + calibratedOutput.SubmitCount + ambientOutput.SubmitCount;
+
+        Assert.Equal(0, allocAfter - allocBefore);
+        Assert.True(submitsAfter - submitsBefore >= 240, $"Expected alternating frames to submit every tick, got {submitsAfter - submitsBefore}.");
+    }
+
+    [Fact]
+    public void DeviceSlot_Snapshot_CachesUnchangedInstances_HandlesCalibrationResetAndResize()
+    {
+        var color = new ColorSettings
+        {
+            Saturation = 1.0,
+            Gamma = 1.0,
+            Brightness = 1.0,
+            SmoothingMs = 0,
+            BlackThreshold = 0,
+            ChromaWeight = 0f,
+            SpatialBlend = 0f,
+            EdgeInset = 0f,
+        };
+        var lighting = new LightingSettings { Mode = LightingMode.ScreenSync };
+
+        var device = new DeviceConfig
+        {
+            Id = "snap-slot",
+            Name = "Flow Pro",
+            Sku = "H6054",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 4,
+            LanMode = LanStreamMode.Razer,
+            Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, 4)],
+            Calibration = new SegmentCalibration { Reversed = true },
+        };
+
+        var testOutput = new ZeroAllocTestOutput(device);
+        var slot = new SyncEngine.DeviceSlot(device, testOutput, "snap", []);
+        var slotConfig = SyncEngine.DeviceSlot.SlotConfig.For(device, color, lighting, null);
+
+        // Unsubmitted slot publishes empty arrays and caches the snapshot.
+        var emptySnap1 = slot.Snapshot(slotConfig);
+        Assert.Empty(emptySnap1.Colors);
+        Assert.Empty(emptySnap1.VisualColors);
+        Assert.Same(emptySnap1.Colors, emptySnap1.VisualColors);
+        var emptySnap2 = slot.Snapshot(slotConfig);
+        Assert.Same(emptySnap1, emptySnap2);
+
+        // Submit solid red with non-identity calibration: Colors and VisualColors must be distinct arrays.
+        var redFrame = new ScreenFrame(16, 16, Frames.Solid(16, 16, new Rgb(255, 0, 0)).Bgra, sequence: 1);
+        var sampler = new FrameSampler();
+        sampler.Load(redFrame);
+        slot.Process(slotConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, 0.0, null);
+
+        var calSnap1 = slot.Snapshot(slotConfig);
+        Assert.Equal(4, calSnap1.Colors.Count);
+        Assert.NotSame(calSnap1.Colors, calSnap1.VisualColors);
+
+        // Unchanged tick reuses both DeviceSnapshot and VisualColors references with zero allocations.
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var calSnap2 = slot.Snapshot(slotConfig);
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfter - allocBefore);
+        Assert.Same(calSnap1, calSnap2);
+        Assert.Same(calSnap1.VisualColors, calSnap2.VisualColors);
+
+        // Telemetry-only change creates a new DeviceSnapshot but keeps immutable color array references.
+        testOutput.FramesPerSecond = 59.5;
+        var telemetrySnap = slot.Snapshot(slotConfig);
+        Assert.NotSame(calSnap1, telemetrySnap);
+        Assert.Equal(59.5, telemetrySnap.FramesPerSecond);
+        Assert.Same(calSnap1.Colors, telemetrySnap.Colors);
+        Assert.Same(calSnap1.VisualColors, telemetrySnap.VisualColors);
+
+        // Reset calibration to identity while hardware colors stay identical ([Red, Red, Red, Red]):
+        // _submittedIsIdentity flips and _colorVersion increments so VisualColors aliases Colors.
+        var identityDevice = device.Clone();
+        identityDevice.Calibration.Reset();
+        slotConfig = SyncEngine.DeviceSlot.SlotConfig.For(identityDevice, color, lighting, null);
+        slot.Process(slotConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, 0.016, null);
+
+        var identitySnap = slot.Snapshot(slotConfig);
+        Assert.Equal(4, identitySnap.Colors.Count);
+        Assert.Same(identitySnap.Colors, identitySnap.VisualColors);
+        Assert.NotSame(calSnap1.VisualColors, identitySnap.VisualColors);
+
+        // Segment count change safely resizes _submittedHardware and _submittedVisual.
+        var resizedDevice = identityDevice.Clone();
+        resizedDevice.SegmentCount = 8;
+        resizedDevice.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, 8)];
+        resizedDevice.Calibration = new SegmentCalibration { Reversed = true };
+        slotConfig = SyncEngine.DeviceSlot.SlotConfig.For(resizedDevice, color, lighting, null);
+        slot.Process(slotConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, 0.032, null);
+
+        var resizedSnap = slot.Snapshot(slotConfig);
+        Assert.Equal(8, resizedSnap.Colors.Count);
+        Assert.Equal(8, resizedSnap.VisualColors.Count);
+        Assert.NotSame(resizedSnap.Colors, resizedSnap.VisualColors);
+    }
+
+    [Fact]
+    public async Task SyncEngine_SnapshotDevices_ReusesArrayWhenUnchanged_AndPreservesPreviousArrayOnChange()
+    {
+        var color = new ColorSettings
+        {
+            Saturation = 1.0,
+            Gamma = 1.0,
+            Brightness = 1.0,
+            SmoothingMs = 0,
+            BlackThreshold = 0,
+            ChromaWeight = 0f,
+            SpatialBlend = 0f,
+            EdgeInset = 0f,
+        };
+        var lighting = new LightingSettings { Mode = LightingMode.ScreenSync };
+        int[] segmentCounts = [12, 15, 10, 6, 1, 15];
+        var slots = new SyncEngine.SlotEntry[segmentCounts.Length];
+
+        var frameA = new ScreenFrame(32, 18, Frames.Solid(32, 18, new Rgb(200, 40, 20)).Bgra, sequence: 1);
+        var frameB = new ScreenFrame(32, 18, Frames.Solid(32, 18, new Rgb(20, 180, 220)).Bgra, sequence: 2);
+        var samplerA = new FrameSampler();
+        var samplerB = new FrameSampler();
+        samplerA.Load(frameA);
+        samplerB.Load(frameB);
+
+        for (var i = 0; i < segmentCounts.Length; i++)
+        {
+            var dev = new DeviceConfig
+            {
+                Id = $"dev-{i}",
+                Name = $"Light {i}",
+                Sku = "H6054",
+                Transport = TransportKind.Lan,
+                Address = $"127.0.0.{i + 1}",
+                SegmentCount = segmentCounts[i],
+                LanMode = LanStreamMode.Razer,
+                Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, segmentCounts[i])],
+                Calibration = i % 2 == 0 ? new SegmentCalibration() : new SegmentCalibration { Reversed = true },
+            };
+            var devOutput = new ZeroAllocTestOutput(dev);
+            slots[i] = new SyncEngine.SlotEntry(
+                new SyncEngine.DeviceSlot(dev, devOutput, $"k-{i}", []),
+                SyncEngine.DeviceSlot.SlotConfig.For(dev, color, lighting, null));
+            slots[i].Slot.Process(slots[i].Config, samplerA, RectN.Full, color, null, 1.0 / 60.0, 0.0, null);
+        }
+
+        await using var engine = new SyncEngine(new StaticSplitProvider(), static _ => throw new InvalidOperationException(), NullLog.Instance);
+
+        var first = engine.SnapshotDevices(slots);
+        Assert.Equal(6, first.Length);
+
+        var allocBeforeUnchanged = GC.GetAllocatedBytesForCurrentThread();
+        var second = engine.SnapshotDevices(slots);
+        var allocAfterUnchanged = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfterUnchanged - allocBeforeUnchanged);
+        Assert.Same(first, second);
+
+        // Mutating slot 3 must allocate a new DeviceSnapshot[] without modifying `first`.
+        var originalSlot3 = first[3];
+        slots[3].Slot.Process(slots[3].Config, samplerB, RectN.Full, color, null, 1.0 / 60.0, 0.016, null);
+        var third = engine.SnapshotDevices(slots);
+        Assert.NotSame(first, third);
+        Assert.Same(originalSlot3, first[3]);
+        Assert.NotSame(originalSlot3, third[3]);
+        for (var i = 0; i < slots.Length; i++)
+        {
+            if (i != 3)
+            {
+                Assert.Same(first[i], third[i]);
+            }
+        }
+
+        // Measure 6-light steady-state Process() allocations across alternating frames (zero in Submit).
+        for (var i = 0; i < slots.Length; i++)
+        {
+            slots[i].Slot.Process(slots[i].Config, samplerA, RectN.Full, color, null, 1.0 / 60.0, 0.032, null);
+            slots[i].Slot.Process(slots[i].Config, samplerB, RectN.Full, color, null, 1.0 / 60.0, 0.048, null);
+        }
+
+        var allocSubmitBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var frame = 0; frame < 60; frame++)
+        {
+            var s = (frame & 1) == 0 ? samplerA : samplerB;
+            for (var i = 0; i < slots.Length; i++)
+            {
+                slots[i].Slot.Process(slots[i].Config, s, RectN.Full, color, null, 1.0 / 60.0, frame / 60.0, null);
+            }
+        }
+
+        var allocSubmitAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocSubmitAfter - allocSubmitBefore);
+        output.WriteLine($"Six-light 60-frame Process/Submit allocation: {allocSubmitAfter - allocSubmitBefore} B total (0 B/frame); unchanged SnapshotDevices: {allocAfterUnchanged - allocBeforeUnchanged} B.");
+    }
+
+    private sealed class ZeroAllocTestOutput(DeviceConfig device) : ILightOutput
+    {
+        private Rgb[] _pending = new Rgb[device.EffectiveSegmentCount];
+
+        public DeviceConfig Device { get; private set; } = device;
+
+        public OutputState State { get; set; } = OutputState.Running;
+
+        public string Status { get; set; } = "Connected";
+
+        public double FramesPerSecond { get; set; } = 60.0;
+
+        public double PacketsPerSecond { get; set; } = 60.0;
+
+        public int SubmitCount { get; private set; }
+
+        public event EventHandler<string>? AddressChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
+        {
+            if (_pending.Length != colors.Length)
+            {
+                _pending = new Rgb[colors.Length];
+            }
+
+            colors.CopyTo(_pending);
+            SubmitCount++;
+        }
+
+        public void UpdateSettings(DeviceConfig device) => Device = device;
+
+        public Task StopAsync() => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private static async Task StepVirtualTimeAsync(VirtualTimeProvider time, TimeSpan duration, CancellationToken ct, int stepMs = 2)
     {
         var steps = Math.Max(1, (int)Math.Ceiling(duration.TotalMilliseconds / stepMs));

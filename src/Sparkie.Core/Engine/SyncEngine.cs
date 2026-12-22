@@ -55,6 +55,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private string _captureDescription = string.Empty;
     private string? _captureError;
     private string? _captureNotice;
+    private DeviceSnapshot[]? _lastPublishedDevices;
 
     /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
     public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log, IPrecisionTiming? timing = null)
@@ -855,6 +856,7 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         capture?.Dispose();
+        _lastPublishedDevices = null;
     }
 
     internal static double AdvanceSceneTime(double currentPhase, double dt, double speed)
@@ -881,12 +883,7 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        var slots = pipeline.Slots;
-        var devices = new DeviceSnapshot[slots.Length];
-        for (var i = 0; i < slots.Length; i++)
-        {
-            devices[i] = slots[i].Slot.Snapshot(slots[i].Config);
-        }
+        var devices = SnapshotDevices(pipeline.Slots);
 
         // Captures reuse their pixel buffers, so the preview gets its own copy only when the frame changed or a
         // preview page just became visible again.
@@ -916,6 +913,53 @@ public sealed class SyncEngine : IAsyncDisposable
                 _log.Warn(Source, "Preview update failed", ex);
             }
         }
+    }
+
+    internal DeviceSnapshot[] SnapshotDevices(SlotEntry[] slots)
+    {
+        DeviceSnapshot[] devices;
+        if (slots.Length == 0)
+        {
+            devices = [];
+        }
+        else
+        {
+            var previous = _lastPublishedDevices;
+            if (previous is not null && previous.Length == slots.Length)
+            {
+                devices = previous;
+                var copied = false;
+                for (var i = 0; i < slots.Length; i++)
+                {
+                    var snapshot = slots[i].Slot.Snapshot(slots[i].Config);
+                    if (!copied)
+                    {
+                        if (ReferenceEquals(devices[i], snapshot))
+                        {
+                            continue;
+                        }
+
+                        var next = new DeviceSnapshot[slots.Length];
+                        Array.Copy(devices, next, i);
+                        devices = next;
+                        copied = true;
+                    }
+
+                    devices[i] = snapshot;
+                }
+            }
+            else
+            {
+                devices = new DeviceSnapshot[slots.Length];
+                for (var i = 0; i < slots.Length; i++)
+                {
+                    devices[i] = slots[i].Slot.Snapshot(slots[i].Config);
+                }
+            }
+        }
+
+        _lastPublishedDevices = devices;
+        return devices;
     }
 
     private ScreenFrame CopyForPreview(ScreenFrame frame)
@@ -1161,7 +1205,7 @@ public sealed class SyncEngine : IAsyncDisposable
         return true;
     }
 
-    private readonly record struct SlotEntry(DeviceSlot Slot, DeviceSlot.SlotConfig Config);
+    internal readonly record struct SlotEntry(DeviceSlot Slot, DeviceSlot.SlotConfig Config);
 
     private sealed record Pipeline(
         CaptureSettings Capture,
@@ -1172,7 +1216,7 @@ public sealed class SyncEngine : IAsyncDisposable
         SlotEntry[] Slots);
 
     /// <summary>Per-light state owned by the engine thread (immutable slot configs are published via <see cref="Pipeline"/>).</summary>
-    private sealed class DeviceSlot
+    internal sealed class DeviceSlot
     {
         /// <summary>
         /// Colours that stop changing (a paused video, a still desktop) are passed on this many more times, in case a
@@ -1200,11 +1244,18 @@ public sealed class SyncEngine : IAsyncDisposable
         private Vector3[] _zoneLinear = [];
         private Rgb[] _visualOutput = [];
         private Rgb[] _hardwareOutput = [];
-        private Rgb[] _submitted = [];
+        private Rgb[] _submittedHardware = [];
+        private Rgb[] _submittedVisual = [];
+        private bool _submittedIsIdentity = true;
         private int _submittedKelvin;
         private int _submittedBrightnessPercent;
+        private long _colorVersion;
+        private long _lastSnapshotVersion;
+        private Rgb[] _snapshotHardware = [];
+        private Rgb[] _snapshotVisual = [];
+        private DeviceSnapshot? _cachedSnapshot;
+        private SlotConfig? _cachedSnapshotConfig;
         private int _repeats;
-        private volatile PublishedColors _published = PublishedColors.Empty;
         private ScreenFrame? _lastFrame;
         private long _lastFrameSequence = -1;
         private RectN _lastContent;
@@ -1615,26 +1666,39 @@ public sealed class SyncEngine : IAsyncDisposable
 
         private void Submit(Rgb[] visual, Rgb[] hardware, bool isIdentity, int kelvin = 0, int brightnessPercent = 0)
         {
-            var hardwareSame = hardware.AsSpan().SequenceEqual(_submitted) &&
+            var hardwareSame = hardware.AsSpan().SequenceEqual(_submittedHardware) &&
                 kelvin == _submittedKelvin &&
                 brightnessPercent == _submittedBrightnessPercent;
-            var published = _published;
             var visualSame = isIdentity
-                ? ReferenceEquals(published.Hardware, published.Visual) && hardwareSame
-                : !ReferenceEquals(published.Hardware, published.Visual) && visual.AsSpan().SequenceEqual(published.Visual);
+                ? _submittedIsIdentity && hardwareSame
+                : !_submittedIsIdentity && visual.AsSpan().SequenceEqual(_submittedVisual);
 
             if (!hardwareSame || !visualSame)
             {
                 if (!hardwareSame)
                 {
-                    _submitted = (Rgb[])hardware.Clone();
+                    if (_submittedHardware.Length != hardware.Length)
+                    {
+                        _submittedHardware = new Rgb[hardware.Length];
+                    }
+
+                    hardware.AsSpan().CopyTo(_submittedHardware);
                     _submittedKelvin = kelvin;
                     _submittedBrightnessPercent = brightnessPercent;
                 }
 
-                // A new immutable array each time, so snapshots taken on other threads never see a mutated buffer.
-                var visualSnapshot = isIdentity ? _submitted : (Rgb[])visual.Clone();
-                _published = new PublishedColors(_submitted, visualSnapshot);
+                if (!isIdentity)
+                {
+                    if (_submittedVisual.Length != visual.Length)
+                    {
+                        _submittedVisual = new Rgb[visual.Length];
+                    }
+
+                    visual.AsSpan().CopyTo(_submittedVisual);
+                }
+
+                _submittedIsIdentity = isIdentity;
+                _colorVersion++;
             }
 
             if (hardwareSame)
@@ -1656,22 +1720,43 @@ public sealed class SyncEngine : IAsyncDisposable
 
         public DeviceSnapshot Snapshot(SlotConfig config)
         {
-            var published = _published;
-            return new DeviceSnapshot(
+            var state = Output.State;
+            var status = Output.Status;
+            var fps = Output.FramesPerSecond;
+            var pps = Output.PacketsPerSecond;
+
+            if (_colorVersion != _lastSnapshotVersion)
+            {
+                // Immutable arrays cloned only on snapshot publication so UI threads never observe mutated buffers.
+                _snapshotHardware = _submittedHardware.Length == 0 ? [] : (Rgb[])_submittedHardware.Clone();
+                _snapshotVisual = _submittedIsIdentity ? _snapshotHardware : (Rgb[])_submittedVisual.Clone();
+                _lastSnapshotVersion = _colorVersion;
+                _cachedSnapshot = null;
+            }
+
+            if (_cachedSnapshot is { } cached &&
+                ReferenceEquals(config, _cachedSnapshotConfig) &&
+                state == cached.State &&
+                string.Equals(status, cached.Status, StringComparison.Ordinal) &&
+                fps.Equals(cached.FramesPerSecond) &&
+                pps.Equals(cached.PacketsPerSecond))
+            {
+                return cached;
+            }
+
+            var snapshot = new DeviceSnapshot(
                 config.Device.Id,
                 config.Device.Name,
                 config.Zones,
-                published.Hardware,
-                Output.State,
-                Output.Status,
-                Output.FramesPerSecond,
-                Output.PacketsPerSecond,
-                published.Visual);
-        }
-
-        private sealed record PublishedColors(Rgb[] Hardware, Rgb[] Visual)
-        {
-            public static readonly PublishedColors Empty = new([], []);
+                _snapshotHardware,
+                state,
+                status,
+                fps,
+                pps,
+                _snapshotVisual);
+            _cachedSnapshot = snapshot;
+            _cachedSnapshotConfig = config;
+            return snapshot;
         }
 
         /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
