@@ -182,6 +182,39 @@ public class DxgiStagingRingTests
     }
 
     [Fact]
+    public void CompleteNewest_ReturnsTheNewestSlotAndDropsOlderOnes()
+    {
+        var ring = new DxgiStagingRing();
+        Assert.False(ring.TryPeekNewest(out _));
+        Assert.Throws<InvalidOperationException>(() => ring.CompleteNewest());
+
+        // Several rounds, so that the newest slot is the first and the last one in turn.
+        for (var round = 0; round < 5; round++)
+        {
+            Assert.True(ring.TryReserveWriteSlot(protectedContent: true, out var first, queuedAt: 100 + round));
+            Assert.True(ring.TryPeekNewest(out var onlyOne));
+            Assert.Equal(new DxgiStagingSlot(first, ProtectedContent: true, QueuedAt: 100 + round), onlyOne);
+
+            Assert.True(ring.TryReserveWriteSlot(protectedContent: false, out var second, queuedAt: 200 + round));
+            Assert.NotEqual(first, second);
+            Assert.True(ring.TryPeekNewest(out var newest));
+            Assert.Equal(new DxgiStagingSlot(second, ProtectedContent: false, QueuedAt: 200 + round), newest);
+            Assert.True(ring.TryPeekInFlight(out var oldest));
+            Assert.Equal(onlyOne, oldest);
+
+            Assert.Equal(newest, ring.CompleteNewest());
+            Assert.False(ring.HasInFlight);
+            Assert.True(ring.HasFreeSlot);
+            Assert.Equal(DxgiStagingSlotState.Empty, ring.GetSlotState(0));
+            Assert.Equal(DxgiStagingSlotState.Empty, ring.GetSlotState(1));
+
+            // Moves both indices on by one.
+            Assert.True(ring.TryReserveWriteSlot(protectedContent: false, out var single));
+            Assert.Equal(single, ring.CompleteNewest().Index);
+        }
+    }
+
+    [Fact]
     public void InvalidOperations_ThrowExpectedExceptions()
     {
         var ring = new DxgiStagingRing();

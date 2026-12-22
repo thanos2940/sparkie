@@ -27,7 +27,7 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
     public IScreenCapture Create(CaptureSettings settings) =>
         CaptureSelectionPolicy.Create(
             settings,
-            createDxgi: () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
+            createDxgi: () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, log, settings.MonitorId),
             createWgcDisplay: () => WgcScreenCapture.CreateForMonitor(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
             createWgcWindow: () => WgcScreenCapture.CreateForWindow(settings),
             createGdi: () => new GdiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Sparkie.Core.Capture;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -193,7 +194,7 @@ internal sealed class D3D11MipDownscaler : IDisposable
         var desc = sourceTexture.Description;
         metadataChanged = EnsurePrepared(desc.Width, desc.Height, desc.Format);
 
-        if (!_stagingRing.TryReserveWriteSlot(protectedContent, out var writeSlot))
+        if (!_stagingRing.TryReserveWriteSlot(protectedContent, out var writeSlot, Stopwatch.GetTimestamp()))
         {
             return false;
         }
@@ -206,19 +207,18 @@ internal sealed class D3D11MipDownscaler : IDisposable
     }
 
     /// <summary>
-    /// Attempts a non-blocking readback of the oldest in-flight staging texture. Returns null if no frame is
-    /// in flight or the GPU is still drawing.
+    /// Attempts a non-blocking readback of the oldest or the newest in-flight staging texture. Reading the newest one
+    /// drops the older ones. Returns null if no frame is in flight or the GPU is still drawing.
     /// </summary>
-    public ScreenFrame? TryReadbackOldestFrame(out bool protectedContent, out bool sdrWhiteChanged)
+    public ScreenFrame? TryReadback(bool newest, out DxgiStagingSlot slot, out bool sdrWhiteChanged)
     {
-        protectedContent = false;
         sdrWhiteChanged = false;
-        if (!_stagingRing.TryPeekInFlight(out var readSlot))
+        if (!(newest ? _stagingRing.TryPeekNewest(out slot) : _stagingRing.TryPeekInFlight(out slot)))
         {
             return null;
         }
 
-        var staging = _staging[readSlot.Index]!;
+        var staging = _staging[slot.Index]!;
         var mapResult = _context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait, out var mapped);
         if (mapResult.Code == Vortice.DXGI.ResultCode.WasStillDrawing.Code)
         {
@@ -250,8 +250,7 @@ internal sealed class D3D11MipDownscaler : IDisposable
             _context.Unmap(staging, 0);
         }
 
-        protectedContent = readSlot.ProtectedContent;
-        _stagingRing.CompleteReadback();
+        slot = newest ? _stagingRing.CompleteNewest() : _stagingRing.CompleteReadback();
         return new ScreenFrame(_width, _height, pixels, ++_sequence);
     }
 

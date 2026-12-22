@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Logging;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -34,12 +35,17 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private readonly int _width;
     private readonly int _height;
     private readonly bool _hdrOutput;
+    private readonly ILog _log;
+    private readonly DxgiReadback _readback = new();
+    private readonly Func<bool, ScreenFrame?> _tryReadback;
     private string _description;
     private bool _hasFrame;
     private bool _disposed;
 
-    public DxgiScreenCapture(WindowsMonitor monitor, int maxWidth, string? monitorId = null)
+    public DxgiScreenCapture(WindowsMonitor monitor, int maxWidth, ILog log, string? monitorId = null)
     {
+        _log = log;
+        _tryReadback = TryReadback;
         _monitor = monitor;
         _monitorLabel = Monitors.LabelOf(monitor);
         _targetMonitorWatcher = new TargetMonitorWatcher(
@@ -99,12 +105,13 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         ObjectDisposedException.ThrowIf(_disposed, this);
         _targetMonitorWatcher.ThrowIfTargetChanged();
 
-        if (_downscaler.HasFreeSlot)
+        if (_readback.TakeSummary() is { } summary)
         {
-            TryAcquireAndQueueFrame(timeoutMs);
+            _log.Debug("Capture", summary);
         }
 
-        return TryReadbackOldestFrame();
+        var queued = _downscaler.HasFreeSlot && TryAcquireAndQueueFrame(timeoutMs);
+        return _readback.Read(queued, timeoutMs, _tryReadback);
     }
 
     private bool TryAcquireAndQueueFrame(int timeoutMs)
@@ -173,20 +180,22 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         }
     }
 
-    private ScreenFrame? TryReadbackOldestFrame()
+    private ScreenFrame? TryReadback(bool newest)
     {
-        var frame = _downscaler.TryReadbackOldestFrame(out var protectedContent, out var sdrWhiteChanged);
+        var frame = _downscaler.TryReadback(newest, out var slot, out var sdrWhiteChanged);
         if (frame is null)
         {
             return null;
         }
+
+        _readback.Delivered(slot.QueuedAt);
 
         if (sdrWhiteChanged)
         {
             _description = Describe();
         }
 
-        Notice = protectedContent ? ProtectedContentNotice : null;
+        Notice = slot.ProtectedContent ? ProtectedContentNotice : null;
         _hasFrame = true;
         return frame;
     }
