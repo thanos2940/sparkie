@@ -222,12 +222,19 @@
 
       <!-- A downloaded update, for a Sparkie that lives in the tray and rarely shows its window. -->
       <Border Classes="notice" IsVisible="{Binding Main.IsUpdateReadyToInstall}">
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-          <TextBlock Text="{Binding Main.UpdateBannerTitle}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
-                  Command="{Binding RestartAndUpdateCommand}"
-                  ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
-        </Grid>
+        <StackPanel Spacing="6">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <TextBlock Text="{Binding Main.UpdateBannerTitle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
+                    Command="{Binding RestartAndUpdateCommand}"
+                    ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+          </Grid>
+          <TextBlock Name="TrayUpdateErrorText"
+                     Classes="caption error"
+                     Text="{Binding Main.UpdateError}"
+                     IsVisible="{Binding Main.HasUpdateError}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
       </Border>
 
       <Grid ColumnDefinitions="*,*" ColumnSpacing="10">

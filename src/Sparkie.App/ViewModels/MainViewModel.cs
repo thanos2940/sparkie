@@ -535,12 +535,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public string QueuedBannersText => _queuedBannerCount > 0 ? $"+{_queuedBannerCount} more" : string.Empty;
 
-    /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or retryable update failure).</summary>
+    /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or failed/retryable update outcome).</summary>
     public bool CanRetryNotice => _activeNoticeKind switch
     {
         NoticeKind.ConfigSave => true,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
-        NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
+        NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
         _ => false,
     };
 
@@ -548,9 +548,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public string NoticeRetryText => _activeNoticeKind switch
     {
         NoticeKind.LanListen => "Retry now",
-        NoticeKind.UpdateOutcomeRetryable => "Retry update",
+        NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => "Retry update",
         _ => "Retry",
     };
+
+    /// <summary>True when the active notice is an update outcome and there is an update error to show inline.</summary>
+    public bool ShowNoticeUpdateError =>
+        HasUpdateError && _activeNoticeKind is NoticeKind.UpdateOutcomeFailed
+            or NoticeKind.UpdateOutcomeRetryable
+            or NoticeKind.UpdateOutcomeInstalled;
 
     /// <summary>True while a banner retry action is running in the background.</summary>
     [ObservableProperty]
@@ -842,7 +848,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 IsRetryingNotice = false;
             }
         }
-        else if (kind == NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
+        else if (kind is NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
         {
             IsRetryingNotice = true;
             try
@@ -2277,6 +2283,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(HasBanner));
             OnPropertyChanged(nameof(IsUpdateBannerActive));
             OnPropertyChanged(nameof(IsNoticeBannerActive));
+            OnPropertyChanged(nameof(ShowNoticeUpdateError));
         }
 
         if (severityChanged)
