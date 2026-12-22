@@ -268,7 +268,10 @@
                    ItemTemplate="{StaticResource LightRowContentTemplate}"
                    AutomationProperties.Name="Lights" />
 
-        <ScrollViewer IsVisible="{Binding ShowRoomGroups}" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="RoomGroupsScroller"
+                      IsVisible="{Binding ShowRoomGroups}"
+                      HorizontalScrollBarVisibility="Disabled"
+                      KeyDown="OnRoomGroupsKeyDown">
           <ItemsControl ItemsSource="{Binding FilteredRoomGroups}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DeviceRoomGroupViewModel">

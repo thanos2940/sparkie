@@ -1,8 +1,10 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Controls.Shapes;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
@@ -374,6 +376,188 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Null(groupedProblem);
         var deskIds = reloadedGrouped.Devices.Where(d => d.Room == "Desk").Select(d => d.Id).ToArray();
         Assert.Equal(["desk-strip", "desk-bars"], deskIds);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Search_filter_matches_model_name_and_clears_selection_on_zero_matches()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        var deskBars = ui.Main.Devices[0];
+
+        // ModelName ("Flow Plus Light Bars" for H6056) matches search queries.
+        page.SearchQuery = "Flow Plus Light Bars";
+        UiHarness.Pump();
+        var matchedGroup = Assert.Single(page.FilteredRoomGroups);
+        Assert.Same(deskBars, Assert.Single(matchedGroup.Devices));
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.NotNull(page.Editor);
+
+        // Raw SKU queries still match.
+        page.SearchQuery = "h6056";
+        UiHarness.Pump();
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.Single(Assert.Single(page.FilteredRoomGroups).Devices);
+
+        // Zero matches clears SelectedDevice and replaces the editor with the empty-filter prompt.
+        page.SearchQuery = "no-such-model-xyz";
+        UiHarness.Pump();
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Null(page.SelectedDevice);
+        Assert.Null(page.Editor);
+        var visibleTexts = ui.VisibleTexts().ToList();
+        Assert.Contains("No lights match your filter.", visibleTexts);
+        Assert.Contains("No matching lights", visibleTexts);
+        Assert.DoesNotContain("Remove this light", visibleTexts);
+        Assert.DoesNotContain("Select a light", visibleTexts);
+        ui.Screenshot("lights-zero-matches");
+
+        // Clearing the filter restores selection and the editor.
+        page.ClearSearchCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.NotNull(page.Editor);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Removing_filtered_light_selects_visible_neighbor_and_undo_respects_active_filter()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.Main.Devices[3].Room = "Wall";
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        var wallLeft = ui.Main.Devices[2];
+        var wallRight = ui.Main.Devices[3];
+
+        page.SearchQuery = "Wall";
+        UiHarness.Pump();
+        Assert.Same(wallLeft, page.SelectedDevice);
+
+        // Removing the first filtered match selects the remaining visible filtered match, not a hidden Desk light.
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.Same(wallRight, page.SelectedDevice);
+        Assert.Same(wallRight, Assert.Single(Assert.Single(page.FilteredRoomGroups).Devices));
+
+        // Removing the last visible match clears selection instead of jumping to a hidden light.
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.Null(page.SelectedDevice);
+        Assert.Null(page.Editor);
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+
+        // Undo while the filter still matches restores the light in place and re-selects it.
+        page.UndoRemoveCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.NotNull(page.SelectedDevice);
+        Assert.Equal("wall-right", page.SelectedDevice.Id);
+        Assert.Equal("wall-right", ui.Main.Devices[2].Id);
+
+        // If the user changes the filter before clicking Undo, an unmatched restored light is not selected.
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        page.SearchQuery = "Desk";
+        UiHarness.Pump();
+        var deskSelection = page.SelectedDevice;
+        Assert.NotNull(deskSelection);
+        Assert.Equal("Desk", deskSelection.Room);
+
+        page.UndoRemoveCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Contains(ui.Main.Devices, d => d.Id == "wall-right");
+        Assert.Same(deskSelection, page.SelectedDevice);
+        Assert.Equal("Desk", page.SelectedDevice!.Room);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Room_grouped_mode_supports_arrow_home_end_navigation_without_blocking_room_toggles()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.Main.Devices[3].Room = "Wall";
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        Assert.True(page.ShowRoomGroups);
+
+        var deskBars = ui.Main.Devices[0];
+        var deskStrip = ui.Main.Devices[1];
+        var wallLeft = ui.Main.Devices[2];
+        var wallRight = ui.Main.Devices[3];
+        var cornerLamp = ui.Main.Devices[4];
+
+        Button RowButtonFor(DeviceViewModel device) =>
+            ui.Window.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("lightRow") && ReferenceEquals(b.DataContext, device));
+
+        var firstButton = RowButtonFor(deskBars);
+        firstButton.Focus(NavigationMethod.Tab);
+        UiHarness.Pump();
+        Assert.Same(deskBars, page.SelectedDevice);
+
+        // Down within Desk group
+        ui.Window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+        UiHarness.Pump();
+        Assert.Same(deskStrip, page.SelectedDevice);
+        Assert.Same(RowButtonFor(deskStrip), ui.Window.FocusManager?.GetFocusedElement());
+
+        // Down crosses into Wall group
+        ui.Window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+        UiHarness.Pump();
+        Assert.Same(wallLeft, page.SelectedDevice);
+        Assert.Same(RowButtonFor(wallLeft), ui.Window.FocusManager?.GetFocusedElement());
+
+        // End jumps to last visible light (Ungrouped)
+        ui.Window.KeyPress(Key.End, RawInputModifiers.None, PhysicalKey.End, null);
+        UiHarness.Pump();
+        Assert.Same(cornerLamp, page.SelectedDevice);
+        Assert.Same(RowButtonFor(cornerLamp), ui.Window.FocusManager?.GetFocusedElement());
+
+        // Up crosses back from Ungrouped into Wall group
+        ui.Window.KeyPress(Key.Up, RawInputModifiers.None, PhysicalKey.ArrowUp, null);
+        UiHarness.Pump();
+        Assert.Same(wallRight, page.SelectedDevice);
+        Assert.Same(RowButtonFor(wallRight), ui.Window.FocusManager?.GetFocusedElement());
+
+        // Home jumps back to first visible light
+        ui.Window.KeyPress(Key.Home, RawInputModifiers.None, PhysicalKey.Home, null);
+        UiHarness.Pump();
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.Same(RowButtonFor(deskBars), ui.Window.FocusManager?.GetFocusedElement());
+
+        // KeyDown on a room header ToggleSwitch is ignored by grouped navigation and still toggles the room.
+        var wallToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => AutomationProperties.GetName(t) == "Toggle all lights in Wall");
+        wallToggle.Focus(NavigationMethod.Tab);
+        UiHarness.Pump();
+
+        ui.Window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+        UiHarness.Pump();
+        Assert.Same(deskBars, page.SelectedDevice);
+
+        ui.Window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.Space, " ");
+        ui.Window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.Space, " ");
+        UiHarness.Pump();
+        Assert.False(wallLeft.Enabled);
+        Assert.False(wallRight.Enabled);
         Assert.Empty(ui.BindingErrors);
     }
 
