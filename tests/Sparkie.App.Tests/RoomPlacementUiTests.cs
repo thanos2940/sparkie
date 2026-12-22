@@ -483,11 +483,11 @@ public sealed class RoomPlacementUiTests
         layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(bars.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
         UiHarness.Pump();
 
-        // Exit Room Placement briefly to inspect ScreenPreview block rects for segment 0 vs segment 6 (left bar vs right bar).
+        // Exit Room Placement briefly to inspect where ScreenPreview draws segment 0 vs segment 6 (left bar vs right bar).
         layout.IsRoomPlacementMode = false;
         UiHarness.Pump();
-        var seg0Before = preview.GetLightBlockRect(bars.Id, 0)!.Value;
-        var seg6Before = preview.GetLightBlockRect(bars.Id, 6)!.Value;
+        var seg0Before = preview.GetRoomSegmentBounds(bars.Id, 0)!.Value;
+        var seg6Before = preview.GetRoomSegmentBounds(bars.Id, 6)!.Value;
         Assert.True(seg0Before.Center.X < seg6Before.Center.X);
 
         layout.IsRoomPlacementMode = true;
@@ -498,8 +498,8 @@ public sealed class RoomPlacementUiTests
 
         layout.IsRoomPlacementMode = false;
         UiHarness.Pump();
-        var seg0AfterH = preview.GetLightBlockRect(bars.Id, 0)!.Value;
-        var seg6AfterH = preview.GetLightBlockRect(bars.Id, 6)!.Value;
+        var seg0AfterH = preview.GetRoomSegmentBounds(bars.Id, 0)!.Value;
+        var seg6AfterH = preview.GetRoomSegmentBounds(bars.Id, 6)!.Value;
         Assert.True(seg0AfterH.Center.X > seg6AfterH.Center.X, "Flip H should mirror segment positions in ScreenPreview.");
 
         layout.IsRoomPlacementMode = true;
@@ -543,6 +543,167 @@ public sealed class RoomPlacementUiTests
         Assert.Equal(bulkLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
 
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlaced_light_over_monitor_does_not_block_zone_clicks_while_perimeter_blocks_still_switch_lights()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+        var lamp = ui.Main.Devices[2];
+
+        // Put strip segment 0 right in the center of the monitor so it sits directly under the room-placed lamp.
+        strip.Model.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.35, 0.35, 0.30, 0.30) }];
+        ui.Main.NotifyDeviceChanged(strip);
+
+        // Save a room-placed lamp directly over the monitor center (0.5, 0.5); leave side-bars in automatic edge lanes outside the monitor.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+
+        // Switch to Step 3 (Screen areas) outside Room Placement mode with monitor-strip selected.
+        layout.IsRoomPlacementMode = false;
+        layout.SelectedDevice = strip;
+        layout.GoToStepCommand.Execute("ScreenAreas");
+        layout.SelectedSegments = [1];
+        UiHarness.Pump();
+
+        Assert.True(preview.AllowRegionSelection);
+        Assert.False(preview.IsRoomPlacementMode);
+
+        // Overlapping lamp segment inside the monitor must not be registered in _blockHits.
+        Assert.Null(preview.GetLightBlockRect(lamp.Id, 0));
+
+        // Clicking the center of the monitor (where the lamp sits at 0.5, 0.5) must select strip segment 0, NOT switch to the lamp.
+        Assert.True(preview.TryGetScreenRect(out _, out var content));
+        Click(ui.Window, preview, content.Center);
+        Assert.Same(strip, layout.SelectedDevice);
+        Assert.Equal([0], layout.SelectedSegments);
+
+        // Capture visual verification screenshot of Step 3 with a saved room-placed light over (0.5, 0.5).
+        ui.Screenshot("layout-step3-zone-editing-with-room-light");
+
+        // Non-overlapping perimeter blocks outside the monitor must still support single-click light switching.
+        var outsideBarBlock = Enumerable.Range(0, bars.Model.SegmentCount)
+            .Select(i => preview.GetLightBlockRect(bars.Id, i))
+            .FirstOrDefault(r => r.HasValue);
+        Assert.NotNull(outsideBarBlock);
+        Click(ui.Window, preview, outsideBarBlock!.Value.Center);
+        Assert.Same(bars, layout.SelectedDevice);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_clamps_handles_inside_bounds_and_flips_rotation_handle_near_top_edge()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var lamp = ui.Main.Devices[2];
+
+        layout.IsRoomPlacementMode = true;
+        layout.SelectedDevice = lamp;
+        UiHarness.Pump();
+
+        var viewport = new Rect(preview.Bounds.Size);
+        Assert.True(viewport.Width > 200 && viewport.Height > 200);
+
+        // Drag far past each of the four corners: all 4 scale handles + rotation handle must stay inside Bounds.
+        var targets = new Point[]
+        {
+            new(-200, -200),
+            new(viewport.Width + 200, -200),
+            new(viewport.Width + 200, viewport.Height + 200),
+            new(-200, viewport.Height + 200),
+        };
+
+        for (var i = 0; i < targets.Length; i++)
+        {
+            var start = preview.GetRoomDeviceBounds(lamp.Id)!.Value.Center;
+            DragAcross(ui.Window, preview, start, targets[i]);
+            AssertAllHandlesInsideBounds(preview, lamp.Id, viewport);
+
+            if (i == 0)
+            {
+                // Near the top-left edge, the rotation handle must flip to the bottom (inward) edge.
+                var bounds = preview.GetRoomDeviceBounds(lamp.Id)!.Value;
+                var rotate = preview.GetRoomRotateHandle(lamp.Id)!.Value;
+                Assert.True(rotate.Y > bounds.Center.Y, $"Expected top-edge rotation handle to flip below center ({bounds.Center.Y}), got {rotate.Y}");
+                ui.Screenshot("layout-room-placement-top-edge-flip");
+            }
+        }
+
+        // Scale outward past the bottom-left edge: handles must remain clamped inside Bounds.
+        var scaleHandle = preview.GetRoomScaleHandle(lamp.Id, 2)!.Value;
+        DragAcross(ui.Window, preview, scaleHandle, new Point(viewport.Width + 200, viewport.Height + 200));
+        AssertAllHandlesInsideBounds(preview, lamp.Id, viewport);
+
+        // Rotate near the edge: handles must remain clamped inside Bounds.
+        var rotateHandle = preview.GetRoomRotateHandle(lamp.Id)!.Value;
+        DragAcross(ui.Window, preview, rotateHandle, new Point(rotateHandle.X + 80, rotateHandle.Y + 80));
+        AssertAllHandlesInsideBounds(preview, lamp.Id, viewport);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Saving_first_room_transform_keeps_monitor_height_stable_and_room_mode_expands_MaxHeight()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var lamp = ui.Main.Devices[2];
+
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.Equal(380, preview.MaxHeight);
+        Assert.True(preview.TryGetScreenRect(out var screenBefore, out _));
+
+        // Entering Room Placement mode expands MaxHeight so the monitor keeps its full ~300px height alongside the wider room margin.
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        Assert.Equal(460, preview.MaxHeight);
+        Assert.True(preview.TryGetScreenRect(out var screenInRoomMode, out _));
+        Assert.True(
+            Math.Abs(screenBefore.Height - screenInRoomMode.Height) < 3.0,
+            $"Expected monitor height to stay near {screenBefore.Height}px in Room Placement mode, got {screenInRoomMode.Height}px");
+
+        // Commit the first room transform and exit Room Placement mode: monitor dimensions must not jump or shrink.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(1.1, 0.5, 1.0, 0.0)));
+        layout.IsRoomPlacementMode = false;
+        UiHarness.Pump();
+
+        Assert.Equal(380, preview.MaxHeight);
+        Assert.True(preview.TryGetScreenRect(out var screenAfter, out _));
+        Assert.Equal(screenBefore.Width, screenAfter.Width, precision: 2);
+        Assert.Equal(screenBefore.Height, screenAfter.Height, precision: 2);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static void AssertAllHandlesInsideBounds(ScreenPreview preview, string layerId, Rect viewport)
+    {
+        const double cornerHalf = ScreenPreview.HandleSize * 0.5;
+        const double rotateRadius = 5.5;
+
+        for (var c = 0; c < 4; c++)
+        {
+            var pt = preview.GetRoomScaleHandle(layerId, c);
+            Assert.NotNull(pt);
+            var handleRect = new Rect(pt.Value.X - cornerHalf, pt.Value.Y - cornerHalf, ScreenPreview.HandleSize, ScreenPreview.HandleSize);
+            Assert.True(
+                viewport.Contains(handleRect.TopLeft) && viewport.Contains(handleRect.BottomRight),
+                $"Scale handle {c} rect {handleRect} clipped outside viewport {viewport}");
+        }
+
+        var rot = preview.GetRoomRotateHandle(layerId);
+        Assert.NotNull(rot);
+        var rotRect = new Rect(rot.Value.X - rotateRadius, rot.Value.Y - rotateRadius, rotateRadius * 2, rotateRadius * 2);
+        Assert.True(
+            viewport.Contains(rotRect.TopLeft) && viewport.Contains(rotRect.BottomRight),
+            $"Rotate handle rect {rotRect} clipped outside viewport {viewport}");
     }
 
     private static AppConfig MultiLightDeskConfig()
