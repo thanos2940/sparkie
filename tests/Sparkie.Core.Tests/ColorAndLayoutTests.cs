@@ -1,6 +1,7 @@
 using System.Numerics;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
+using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Xunit;
 
@@ -766,5 +767,66 @@ public class SegmentGroupTests
 
         Assert.False(SegmentGroups.TryParseRanges("2", 1, out _, out var singleError));
         Assert.Equal("This light has only segment 1.", singleError);
+    }
+
+    [Fact]
+    public void ExcludedSegments_ResolveVisualZones_NullsExcluded_AndLayoutHistorySupportsUndoRedo()
+    {
+        var device = new DeviceConfig
+        {
+            SegmentCount = 4,
+            Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Top }],
+            SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 1, Area = new RectN(0.2, 0.2, 0.5, 0.5) }],
+            ExcludedSegments = [1, 3],
+        };
+
+        var zones = LayoutBuilder.ResolveVisualZones(device);
+        Assert.Equal(4, zones.Length);
+        Assert.NotNull(zones[0]);
+        Assert.Null(zones[1]);
+        Assert.NotNull(zones[2]);
+        Assert.Null(zones[3]);
+
+        // Single-channel device with segment 0 excluded resolves to [null].
+        var single = new DeviceConfig
+        {
+            SegmentCount = 1,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+            ExcludedSegments = [0],
+        };
+        var singleZones = LayoutBuilder.ResolveVisualZones(single);
+        Assert.Null(Assert.Single(singleZones));
+
+        // LayoutHistory tracks ExcludedSegments across Undo and Redo.
+        var history = new LayoutHistory();
+        history.Reset(device);
+        device.ExcludedSegments = [0, 1, 2];
+        Assert.True(history.Observe(device));
+        Assert.True(history.CanUndo);
+        Assert.True(history.Undo(device));
+        Assert.Equal([1, 3], device.ExcludedSegments);
+        Assert.True(history.CanRedo);
+        Assert.True(history.Redo(device));
+        Assert.Equal([0, 1, 2], device.ExcludedSegments);
+    }
+
+    [Fact]
+    public void PerimeterBottomGapSegments_ReturnsCenteredBottomIndices_AndHandlesEdgeCases()
+    {
+        var cwRuns = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 4, StartCorner.BottomLeft, clockwise: true);
+        // Bottom run starts at 3 + 5 + 3 = 11, count 4 -> indices 11, 12, 13, 14.
+        Assert.Empty(LayoutBuilder.PerimeterBottomGapSegments(cwRuns, 0));
+        Assert.Empty(LayoutBuilder.PerimeterBottomGapSegments(cwRuns, -2));
+        Assert.Equal([12, 13], LayoutBuilder.PerimeterBottomGapSegments(cwRuns, 2));
+        Assert.Equal([12], LayoutBuilder.PerimeterBottomGapSegments(cwRuns, 1));
+        Assert.Equal([11, 12, 13, 14], LayoutBuilder.PerimeterBottomGapSegments(cwRuns, 10));
+
+        var oddRuns = LayoutBuilder.Perimeter(left: 2, top: 4, right: 2, bottom: 5, StartCorner.BottomRight, clockwise: true);
+        // Bottom run is first (Start = 0, Count = 5) -> centered 3 are 1, 2, 3; centered 1 is 2.
+        Assert.Equal([2], LayoutBuilder.PerimeterBottomGapSegments(oddRuns, 1));
+        Assert.Equal([1, 2, 3], LayoutBuilder.PerimeterBottomGapSegments(oddRuns, 3));
+
+        var noBottom = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 0, StartCorner.BottomLeft, clockwise: true);
+        Assert.Empty(LayoutBuilder.PerimeterBottomGapSegments(noBottom, 2));
     }
 }

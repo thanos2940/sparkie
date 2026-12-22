@@ -3,7 +3,7 @@
              xmlns:vm="using:Sparkie.App.ViewModels"
              x:Class="Sparkie.App.Controls.SyncPowerButton"
              x:DataType="vm:MainViewModel">
-  <Button Classes="power" Classes.on="{Binding IsScreenSyncOnlyActive}" HorizontalAlignment="Stretch"
+  <Button Classes="power" Classes.on="{Binding IsScreenSyncActive}" HorizontalAlignment="Stretch"
           Command="{Binding ToggleSyncCommand}" IsEnabled="{Binding !IsBusy}"
           ToolTip.Tip="{Binding PowerButtonToolTip}">
     <StackPanel Orientation="Horizontal" Spacing="10">

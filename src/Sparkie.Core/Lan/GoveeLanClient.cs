@@ -87,7 +87,7 @@ public sealed class GoveeLanClient : IDisposable
     public IReadOnlyCollection<LanDeviceInfo> KnownDevices => _devices.Values.ToArray();
 
     /// <summary>False if UDP port 4002 couldn't be opened exclusively (another app holds it); discovery may miss replies.</summary>
-    public bool ListeningForBroadcasts => _listen is not null && _listenBindMode == ListenBindMode.Exclusive && !_portContested;
+    internal bool ListeningForBroadcasts => _listen is not null && _listenBindMode == ListenBindMode.Exclusive && !_portContested;
 
     /// <summary>True when UDP port 4002 was already held by another process (e.g. Govee Desktop, SignalRGB, OpenRGB).</summary>
     public bool IsListenPortContested => _portContested;

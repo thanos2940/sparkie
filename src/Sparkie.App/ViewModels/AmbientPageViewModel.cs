@@ -11,9 +11,9 @@ namespace Sparkie.App.ViewModels;
 
 public sealed partial class LightingSwatchItemViewModel : ObservableObject
 {
-    private readonly Action<Rgb> _select;
+    private readonly Action<LightingSwatch> _select;
 
-    public LightingSwatchItemViewModel(LightingSwatch model, Action<Rgb> select)
+    public LightingSwatchItemViewModel(LightingSwatch model, Action<LightingSwatch> select)
     {
         Model = model;
         _select = select;
@@ -30,10 +30,12 @@ public sealed partial class LightingSwatchItemViewModel : ObservableObject
 
     public Rgb Rgb => Model.Color;
 
+    public int? Kelvin => Model.Kelvin;
+
     public IBrush Brush { get; }
 
     [RelayCommand]
-    private void Select() => _select(Model.Color);
+    private void Select() => _select(Model);
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; }
@@ -68,13 +70,19 @@ public sealed partial class LightingSceneItemViewModel : ObservableObject
     public partial bool IsSelected { get; set; }
 }
 
-public sealed class AmbientTargetOption(DeviceViewModel? device, string label)
+public sealed class AmbientTargetOption(DeviceViewModel? device, string label, string? roomKey = null, string? roomName = null)
 {
     public DeviceViewModel? Device { get; } = device;
 
+    public string? RoomKey { get; } = roomKey;
+
+    public string? RoomName { get; } = roomName;
+
     public string Label { get; } = label;
 
-    public bool IsAllLights => Device is null;
+    public bool IsAllLights => Device is null && RoomKey is null;
+
+    public bool IsRoom => RoomKey is not null;
 
     public override string ToString() => Label;
 }
@@ -88,8 +96,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private LightingMode _activeAmbientTab = LightingMode.SolidColor;
     private double _hue;
     private double _saturation = 100;
+    private double _kelvin = 4500;
     private string _hexColor = string.Empty;
     private Color? _lastHueColor;
+    private Color? _lastKelvinColor;
     private bool _updatingColor;
 
     public AmbientPageViewModel(MainViewModel main)
@@ -99,6 +109,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         PreviewBrush = Brushes.Transparent;
         HueBrush = Brushes.Red;
         SaturationTrackBrush = Brushes.Transparent;
+        KelvinThumbBrush = Brushes.White;
         RefreshTargets();
 
         if (TargetLighting.Mode == LightingMode.Scene)
@@ -110,7 +121,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         ColorSwatches = [.. LightingScenes.ColorSwatches.Select(s => new LightingSwatchItemViewModel(s, SelectSwatch))];
         Scenes = [.. LightingScenes.All.Select(s => new LightingSceneItemViewModel(s, SelectScene))];
 
-        SyncFromSolidColor(TargetLighting.SolidColor);
+        SyncFromSolidColor(TargetLighting.SolidColor, TargetLighting.SolidKelvin);
+        UpdateKelvinThumbBrush((int)Math.Round(_kelvin));
         RefreshSelections();
     }
 
@@ -130,10 +142,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             }
 
             _selectedTarget = next;
+            IsAmbientAllConfirmationOpen = false;
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsTargetingAllLights));
             OnPropertyChanged(nameof(HasIndividualTarget));
-            OnPropertyChanged(nameof(SelectedTargetHasOverride));
+            NotifyOverridePropertiesChanged();
             SyncControlsFromTarget();
         }
     }
@@ -142,13 +155,24 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public bool HasIndividualTarget => !_selectedTarget.IsAllLights;
 
-    public bool SelectedTargetHasOverride => _selectedTarget.Device?.HasLightingOverride == true;
+    public bool SelectedTargetHasOverride => _selectedTarget.Device is { } device
+        ? device.HasLightingOverride
+        : _selectedTarget.IsRoom && GetSelectedRoomDevices().Any(d => d.HasLightingOverride);
 
     public bool HasAnyOverrides => _main.HasAnyLightingOverrides;
 
-    public int OverrideCount => _main.LightingOverrideCount;
+    public bool ShowResetAllOverrides => IsTargetingAllLights && HasAnyOverrides;
 
-    public string OverrideCountText => $"{OverrideCount} custom";
+    public string ResetAllOverridesText => _main.LightingOverrideCount > 0
+        ? $"Reset all ({_main.LightingOverrideCount})"
+        : "Reset all";
+
+    public bool ShowAmbientAllButton => IsTargetingAllLights && _main.IsMixedActive;
+
+    [ObservableProperty]
+    public partial bool IsAmbientAllConfirmationOpen { get; private set; }
+
+    public string AmbientAllConfirmationText => _main.FormatOverrideClearMessage("Switching all lights to ambient");
 
     public ObservableCollection<LightingSwatchItemViewModel> WhiteSwatches { get; }
 
@@ -156,26 +180,88 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public ObservableCollection<LightingSceneItemViewModel> Scenes { get; }
 
-    private LightingSettings TargetLighting => _selectedTarget.Device?.EffectiveLighting ?? _main.Host.Config.Lighting;
+    private LightingSettings TargetLighting
+    {
+        get
+        {
+            if (_selectedTarget.Device is { } device)
+            {
+                return device.EffectiveLighting;
+            }
 
-    private LightingSettings GetOrCreateEditableLighting()
+            if (_selectedTarget.IsRoom)
+            {
+                var roomDevices = GetSelectedRoomDevices();
+                return (roomDevices.FirstOrDefault(d => d.HasLightingOverride) ?? roomDevices.FirstOrDefault())?.EffectiveLighting
+                    ?? _main.Host.Config.Lighting;
+            }
+
+            return _main.Host.Config.Lighting;
+        }
+    }
+
+    private List<DeviceViewModel> GetSelectedRoomDevices()
+    {
+        if (_selectedTarget.RoomKey is not { } roomKey)
+        {
+            return [];
+        }
+
+        return _main.Devices
+            .Where(d => string.Equals(MainViewModel.NormalizeRoomKey(d.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    private (List<LightingSettings> Lightings, List<DeviceViewModel> Devices) GetOrCreateEditableTargets()
     {
         if (_selectedTarget.Device is { } device)
         {
             device.Model.LightingOverride ??= _main.Host.Config.Lighting.Clone();
-            return device.Model.LightingOverride;
+            return ([device.Model.LightingOverride], [device]);
         }
 
-        return _main.Host.Config.Lighting;
+        if (_selectedTarget.IsRoom)
+        {
+            var roomDevices = GetSelectedRoomDevices();
+            var lightings = new List<LightingSettings>(roomDevices.Count);
+            foreach (var roomDevice in roomDevices)
+            {
+                roomDevice.Model.LightingOverride ??= _main.Host.Config.Lighting.Clone();
+                lightings.Add(roomDevice.Model.LightingOverride);
+            }
+
+            return (lightings, roomDevices);
+        }
+
+        return ([_main.Host.Config.Lighting], []);
     }
 
-    public bool IsAmbientActive => _selectedTarget.Device is { } device
-        ? _main.IsSyncing && device.Enabled && device.IsAmbientEffective
-        : _main.IsAmbientActive;
+    private static void NotifyAffectedDevices(List<DeviceViewModel> devices)
+    {
+        foreach (var device in devices)
+        {
+            device.NotifyLightingModeChanged();
+        }
+    }
 
-    public bool IsAmbientPowerOn => _selectedTarget.Device is { } device
-        ? _main.IsSyncing && device.Enabled && device.IsAmbientEffective
-        : _main.IsAmbientOnlyActive;
+    public bool IsAmbientActive
+    {
+        get
+        {
+            if (_selectedTarget.Device is { } device)
+            {
+                return _main.IsSyncing && device.IsAmbientEffective;
+            }
+
+            if (_selectedTarget.IsRoom)
+            {
+                var roomDevices = GetSelectedRoomDevices();
+                return _main.IsSyncing && roomDevices.Count > 0 && roomDevices.All(d => d.IsAmbientEffective);
+            }
+
+            return _main.IsAmbientActive;
+        }
+    }
 
     public string AmbientPowerText
     {
@@ -183,14 +269,22 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             if (_selectedTarget.Device is { } device)
             {
-                return !_main.IsSyncing || !device.Enabled ? "Ambient off"
+                return !_main.IsSyncing ? "Ambient off"
                     : device.IsAmbientEffective ? "Ambient on"
                     : "Switch to ambient";
             }
 
-            return _main.IsAmbientOnlyActive ? "Ambient on"
-                : _main.IsScreenSyncActive ? "Switch to ambient"
-                : "Ambient off";
+            if (_selectedTarget.IsRoom)
+            {
+                return !_main.IsSyncing ? "Ambient off"
+                    : IsAmbientActive ? "Ambient on"
+                    : "Switch to ambient";
+            }
+
+            return !_main.IsSyncing ? "Ambient off"
+                : _main.IsMixedActive ? "Mixed on"
+                : _main.IsAmbientOnlyActive ? "Ambient on"
+                : "Switch to ambient";
         }
     }
 
@@ -200,15 +294,22 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             if (_selectedTarget.Device is { } device)
             {
-                return !_main.IsSyncing || !device.Enabled ? $"Turn {device.Title} on with ambient lighting"
-                    : device.IsAmbientEffective ? $"Turn {device.Title} off"
-                    : $"Switch {device.Title} to ambient lighting";
+                return !_main.IsSyncing ? $"Turn ambient lighting on for {device.Title}."
+                    : device.IsAmbientEffective ? $"Switch {device.Title} from ambient lighting back to live screen sync."
+                    : $"Switch {device.Title} to ambient lighting.";
             }
 
-            return _main.IsAmbientOnlyActive ? "Turn ambient lighting off and return your lights to normal"
-                : _main.IsMixedMode ? "Switch all lights to ambient lighting"
-                : _main.IsScreenSyncActive ? "Switch your lights from screen sync to ambient lighting"
-                : "Turn ambient lighting on";
+            if (_selectedTarget.RoomName is { } roomName)
+            {
+                return !_main.IsSyncing ? $"Turn ambient lighting on for {roomName}."
+                    : IsAmbientActive ? $"Switch {roomName} from ambient lighting back to live screen sync."
+                    : $"Switch {roomName} to ambient lighting.";
+            }
+
+            return !_main.IsSyncing ? "Turn ambient lighting on for all lights."
+                : _main.IsMixedActive ? "Turn all active lights off and return them to normal."
+                : _main.IsAmbientOnlyActive ? "Turn ambient lighting off and return your lights to normal."
+                : "Switch all lights from live screen sync to ambient lighting.";
         }
     }
 
@@ -221,16 +322,17 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return "Off — turn on to set a colour or scene";
             }
 
-            if (_selectedTarget.Device is { Enabled: false } disabledDevice)
-            {
-                return $"{disabledDevice.Title}: Off — turn on to set a colour or scene";
-            }
-
             var target = TargetLighting;
-            var prefix = _selectedTarget.Device is { } device ? $"{device.Title}: " : string.Empty;
+            var prefix = _selectedTarget.Device is { } device
+                ? $"{device.Title}: "
+                : _selectedTarget.RoomName is { } roomName
+                    ? $"{roomName}: "
+                    : string.Empty;
             return target.Mode switch
             {
-                LightingMode.SolidColor => $"{prefix}Showing solid colour {target.SolidColor.ToHex()} at {BrightnessPercent:0}%",
+                LightingMode.SolidColor => target.SolidKelvin is int kelvin
+                    ? $"{prefix}Showing white {kelvin}K at {BrightnessPercent:0}%"
+                    : $"{prefix}Showing solid colour {target.SolidColor.ToHex()} at {BrightnessPercent:0}%",
                 LightingMode.Scene => $"{prefix}Playing {LightingScenes.Find(target.SceneId).Name} at {BrightnessPercent:0}%",
                 _ => _main.IsMixedMode && IsTargetingAllLights
                     ? _main.SyncHeadline
@@ -276,16 +378,25 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var clamped = Math.Clamp(Math.Round(value) / 100.0, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
             if (Math.Abs(TargetLighting.Brightness - clamped) > 1e-6)
             {
-                var editable = GetOrCreateEditableLighting();
-                editable.Brightness = clamped;
+                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+                foreach (var editable in lightings)
+                {
+                    editable.Brightness = clamped;
+                }
+
                 OnPropertyChanged();
+                NotifyEffectiveBrightnessChanged();
                 OnPropertyChanged(nameof(AmbientHeadline));
-                OnPropertyChanged(nameof(SelectedTargetHasOverride));
                 NotifyOverridePropertiesChanged();
-                _selectedTarget.Device?.NotifyLightingModeChanged();
+                NotifyAffectedDevices(affectedDevices);
                 if (!IsAmbientActive && !_main.IsScreenSyncActive)
                 {
-                    editable.Mode = _activeAmbientTab;
+                    foreach (var editable in lightings)
+                    {
+                        editable.Mode = _activeAmbientTab;
+                    }
+
+                    NotifyAffectedDevices(affectedDevices);
                     _ = EnsureAmbientRunningAsync();
                 }
                 else
@@ -295,6 +406,18 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             }
         }
     }
+
+    public double EffectiveBrightnessPercent => _selectedTarget.Device is { } device
+        ? Math.Round(TargetLighting.Brightness * device.Model.Brightness * 100, MidpointRounding.AwayFromZero)
+        : BrightnessPercent;
+
+    public string EffectiveBrightnessText => _selectedTarget.Device is { } device
+        ? $"Effective: {EffectiveBrightnessPercent:0}% ({BrightnessPercent:0}% × {device.BrightnessPercent:0}% cap)"
+        : string.Empty;
+
+    public string EffectiveBrightnessCompactText => _selectedTarget.Device is not null
+        ? $"Effective: {EffectiveBrightnessPercent:0}%"
+        : string.Empty;
 
     public double SceneSpeedPercent
     {
@@ -309,13 +432,16 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var clamped = Math.Clamp(Math.Round(value) / 100.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
             if (Math.Abs(TargetLighting.SceneSpeed - clamped) > 1e-6)
             {
-                var editable = GetOrCreateEditableLighting();
-                editable.SceneSpeed = clamped;
+                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+                foreach (var editable in lightings)
+                {
+                    editable.SceneSpeed = clamped;
+                }
+
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SceneSpeedText));
-                OnPropertyChanged(nameof(SelectedTargetHasOverride));
                 NotifyOverridePropertiesChanged();
-                _selectedTarget.Device?.NotifyLightingModeChanged();
+                NotifyAffectedDevices(affectedDevices);
                 _main.ConfigChanged();
             }
         }
@@ -330,18 +456,24 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             if (TargetLighting.SpatialScenes != value)
             {
-                var editable = GetOrCreateEditableLighting();
-                editable.SpatialScenes = value;
+                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+                foreach (var editable in lightings)
+                {
+                    editable.SpatialScenes = value;
+                }
+
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SpatialModeText));
-                OnPropertyChanged(nameof(SelectedTargetHasOverride));
                 NotifyOverridePropertiesChanged();
+                NotifyAffectedDevices(affectedDevices);
                 _main.ConfigChanged();
             }
         }
     }
 
     public string SpatialModeText => TargetLighting.SpatialScenes ? "Room sync" : "Per device";
+
+    public string ActiveSceneId => LightingScenes.Find(TargetLighting.SceneId).Id;
 
     public double SceneDirectionDegrees
     {
@@ -366,12 +498,16 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (Math.Abs(TargetLighting.SceneDirectionDegrees - normalized) > 1e-6)
             {
-                var editable = GetOrCreateEditableLighting();
-                editable.SceneDirectionDegrees = normalized;
+                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+                foreach (var editable in lightings)
+                {
+                    editable.SceneDirectionDegrees = normalized;
+                }
+
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SceneDirectionText));
-                OnPropertyChanged(nameof(SelectedTargetHasOverride));
                 NotifyOverridePropertiesChanged();
+                NotifyAffectedDevices(affectedDevices);
                 _main.ConfigChanged();
             }
         }
@@ -430,6 +566,34 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
+    public double Kelvin
+    {
+        get => _kelvin;
+        set
+        {
+            if (!double.IsFinite(value) || _updatingColor)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp((int)Math.Round(value), LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+            if ((int)Math.Round(_kelvin) != clamped || TargetLighting.SolidKelvin != clamped)
+            {
+                _kelvin = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(KelvinText));
+                UpdateKelvinThumbBrush(clamped);
+                var gains = ColorTemperature.ToRgbGains(clamped);
+                var color = Rgb.FromUnit(gains.X, gains.Y, gains.Z);
+                SetSolidColor(color, solidKelvin: clamped);
+            }
+        }
+    }
+
+    public string KelvinText => $"{_kelvin:0}K";
+
+    public bool IsWhiteTemperatureActive => TargetLighting.SolidKelvin.HasValue;
+
     public string HexColor
     {
         get => _hexColor;
@@ -467,6 +631,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     [ObservableProperty]
     public partial IBrush SaturationTrackBrush { get; private set; }
+
+    [ObservableProperty]
+    public partial IBrush KelvinThumbBrush { get; private set; }
 
     public void CommitOrRevertHexColor()
     {
@@ -507,12 +674,27 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     [RelayCommand]
     private void ClearSelectedTargetOverride()
     {
-        if (_selectedTarget.Device is not { } device)
+        var cleared = false;
+        if (_selectedTarget.Device is { } device)
+        {
+            cleared = device.ClearLightingOverride(notify: false);
+        }
+        else if (_selectedTarget.IsRoom)
+        {
+            foreach (var roomDevice in GetSelectedRoomDevices())
+            {
+                if (roomDevice.ClearLightingOverride(notify: false))
+                {
+                    cleared = true;
+                }
+            }
+        }
+        else
         {
             return;
         }
 
-        if (device.ClearLightingOverride(notify: false))
+        if (cleared)
         {
             _main.ConfigChanged();
             if (_main.IsSyncing)
@@ -535,36 +717,114 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private Task RequestAmbientAllAsync()
+    {
+        if (_main.HasAnyLightingOverrides)
+        {
+            OnPropertyChanged(nameof(AmbientAllConfirmationText));
+            IsAmbientAllConfirmationOpen = true;
+            return Task.CompletedTask;
+        }
+
+        IsAmbientAllConfirmationOpen = false;
+        return ConfirmAmbientAllCoreAsync();
+    }
+
+    [RelayCommand]
+    private Task ConfirmAmbientAllAsync()
+    {
+        IsAmbientAllConfirmationOpen = false;
+        return ConfirmAmbientAllCoreAsync();
+    }
+
+    [RelayCommand]
+    private void CancelAmbientAll() => IsAmbientAllConfirmationOpen = false;
+
+    private async Task ConfirmAmbientAllCoreAsync()
+    {
+        await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true);
+        NotifyState();
+    }
+
+    [RelayCommand]
     private async Task ToggleAmbientAsync()
     {
         if (_selectedTarget.Device is { } targetDevice)
         {
-            if (_main.IsSyncing && targetDevice.Enabled && targetDevice.IsAmbientEffective)
+            if (_main.IsSyncing && targetDevice.IsAmbientEffective)
             {
-                targetDevice.Enabled = false;
+                if (_main.Host.Config.Lighting.Mode == LightingMode.ScreenSync)
+                {
+                    targetDevice.ClearLightingOverride(notify: false);
+                }
+                else
+                {
+                    var next = targetDevice.EffectiveLighting.Clone();
+                    next.Mode = LightingMode.ScreenSync;
+                    targetDevice.SetLightingOverride(next, notify: false);
+                }
+
+                _main.ConfigChanged();
                 _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
                 _main.RefreshLightingStatus();
                 SyncControlsFromTarget();
                 return;
             }
 
-            if (!targetDevice.Enabled)
+            var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+            foreach (var editable in lightings)
             {
-                targetDevice.Enabled = true;
-            }
-
-            if (!targetDevice.IsAmbientEffective || TargetLighting.Mode != _activeAmbientTab)
-            {
-                var editable = GetOrCreateEditableLighting();
                 editable.Mode = _activeAmbientTab;
-                targetDevice.NotifyLightingModeChanged();
             }
 
+            NotifyAffectedDevices(affectedDevices);
             await EnsureAmbientRunningAsync();
             return;
         }
 
-        if (_main.IsAmbientOnlyActive)
+        if (_selectedTarget.IsRoom)
+        {
+            var roomDevices = GetSelectedRoomDevices();
+            if (roomDevices.Count == 0)
+            {
+                return;
+            }
+
+            if (_main.IsSyncing && roomDevices.All(d => d.IsAmbientEffective))
+            {
+                foreach (var roomDevice in roomDevices)
+                {
+                    if (_main.Host.Config.Lighting.Mode == LightingMode.ScreenSync)
+                    {
+                        roomDevice.ClearLightingOverride(notify: false);
+                    }
+                    else
+                    {
+                        var next = roomDevice.EffectiveLighting.Clone();
+                        next.Mode = LightingMode.ScreenSync;
+                        roomDevice.SetLightingOverride(next, notify: false);
+                    }
+                }
+
+                _main.ConfigChanged();
+                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                _main.RefreshLightingStatus();
+                SyncControlsFromTarget();
+                return;
+            }
+
+            var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+            foreach (var editable in lightings)
+            {
+                editable.Mode = _activeAmbientTab;
+            }
+
+            NotifyAffectedDevices(affectedDevices);
+            await EnsureAmbientRunningAsync();
+            return;
+        }
+
+        if (_main.IsAmbientOnlyActive || _main.IsMixedActive)
         {
             await _main.StopSyncAsync();
             NotifyState();
@@ -575,19 +835,26 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         NotifyState();
     }
 
-    public void SelectSwatch(Rgb color)
+    public void SelectSwatch(LightingSwatch swatch) => SelectSwatch(swatch.Color, swatch.Kelvin);
+
+    public void SelectSwatch(Rgb color) => SelectSwatch(color, kelvin: null);
+
+    private void SelectSwatch(Rgb color, int? kelvin)
     {
         _activeAmbientTab = LightingMode.SolidColor;
         var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
-        var editable = GetOrCreateEditableLighting();
-        var modeChanged = cleared || editable.Mode != LightingMode.SolidColor;
-        editable.Mode = LightingMode.SolidColor;
-        SetSolidColor(color, activate: false);
+        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+        var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.SolidColor);
+        foreach (var editable in lightings)
+        {
+            editable.Mode = LightingMode.SolidColor;
+        }
+
+        SetSolidColor(color, activate: false, solidKelvin: kelvin);
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
-        OnPropertyChanged(nameof(SelectedTargetHasOverride));
         NotifyOverridePropertiesChanged();
-        _selectedTarget.Device?.NotifyLightingModeChanged();
+        NotifyAffectedDevices(affectedDevices);
         _ = EnsureAmbientRunningAsync(modeChanged);
     }
 
@@ -595,15 +862,20 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         _activeAmbientTab = LightingMode.Scene;
         var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
-        var editable = GetOrCreateEditableLighting();
-        var modeChanged = cleared || editable.Mode != LightingMode.Scene;
-        editable.Mode = LightingMode.Scene;
-        editable.SceneId = LightingScenes.Find(sceneId).Id;
+        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+        var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.Scene);
+        var resolvedSceneId = LightingScenes.Find(sceneId).Id;
+        foreach (var editable in lightings)
+        {
+            editable.Mode = LightingMode.Scene;
+            editable.SceneId = resolvedSceneId;
+        }
+
+        OnPropertyChanged(nameof(ActiveSceneId));
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
-        OnPropertyChanged(nameof(SelectedTargetHasOverride));
         NotifyOverridePropertiesChanged();
-        _selectedTarget.Device?.NotifyLightingModeChanged();
+        NotifyAffectedDevices(affectedDevices);
         RefreshSelections();
         _ = EnsureAmbientRunningAsync(modeChanged);
     }
@@ -611,9 +883,25 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public void RefreshTargets()
     {
         var previousDevice = _selectedTarget.Device;
+        var previousRoomKey = _selectedTarget.RoomKey;
         Targets.Clear();
         Targets.Add(_allLightsTarget);
         AmbientTargetOption? matching = null;
+        foreach (var group in _main.RoomGroups)
+        {
+            if (group.IsUngrouped)
+            {
+                continue;
+            }
+
+            var option = new AmbientTargetOption(null, $"Room: {group.Name}", group.Key, group.Name);
+            Targets.Add(option);
+            if (previousRoomKey is not null && string.Equals(group.Key, previousRoomKey, StringComparison.OrdinalIgnoreCase))
+            {
+                matching = option;
+            }
+        }
+
         foreach (var device in _main.Devices)
         {
             var option = new AmbientTargetOption(device, device.Title);
@@ -631,26 +919,39 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             OnPropertyChanged(nameof(SelectedTarget));
             OnPropertyChanged(nameof(IsTargetingAllLights));
             OnPropertyChanged(nameof(HasIndividualTarget));
-            OnPropertyChanged(nameof(SelectedTargetHasOverride));
+            NotifyOverridePropertiesChanged();
             SyncControlsFromTarget();
         }
     }
 
-    public void OnDeviceModelChanged(DeviceViewModel device)
+    public void OnDeviceModelChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All)
     {
-        var existing = Targets.FirstOrDefault(t => ReferenceEquals(t.Device, device));
-        if (existing is not null && !string.Equals(existing.Label, device.Title, StringComparison.Ordinal))
+        if ((scope & DeviceChangeScope.IdentityRoom) != 0)
         {
-            RefreshTargets();
+            var existing = Targets.FirstOrDefault(t => ReferenceEquals(t.Device, device));
+            if (existing is not null && !string.Equals(existing.Label, device.Title, StringComparison.Ordinal))
+            {
+                RefreshTargets();
+            }
         }
 
         if (ReferenceEquals(_selectedTarget.Device, device))
         {
-            SyncControlsFromTarget();
+            NotifyEffectiveBrightnessChanged();
         }
-        else
+
+        if ((scope & DeviceChangeScope.LightingState) != 0)
         {
-            NotifyOverridePropertiesChanged();
+            var matchesSelected = ReferenceEquals(_selectedTarget.Device, device)
+                || (_selectedTarget.RoomKey is { } roomKey && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase));
+            if (matchesSelected)
+            {
+                SyncControlsFromTarget();
+            }
+            else
+            {
+                NotifyOverridePropertiesChanged();
+            }
         }
     }
 
@@ -661,27 +962,59 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             _activeAmbientTab = TargetLighting.Mode;
         }
 
+        if (IsAmbientAllConfirmationOpen && (!ShowAmbientAllButton || !HasAnyOverrides))
+        {
+            IsAmbientAllConfirmationOpen = false;
+        }
+
         OnPropertyChanged(nameof(IsAmbientActive));
-        OnPropertyChanged(nameof(IsAmbientPowerOn));
         OnPropertyChanged(nameof(AmbientPowerText));
         OnPropertyChanged(nameof(AmbientPowerToolTip));
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
+        OnPropertyChanged(nameof(IsWhiteTemperatureActive));
         OnPropertyChanged(nameof(SpatialScenes));
         OnPropertyChanged(nameof(SpatialModeText));
         OnPropertyChanged(nameof(SceneDirectionDegrees));
         OnPropertyChanged(nameof(SceneDirectionText));
-        OnPropertyChanged(nameof(SelectedTargetHasOverride));
+        OnPropertyChanged(nameof(ActiveSceneId));
         NotifyOverridePropertiesChanged();
+        NotifyEffectiveBrightnessChanged();
         RefreshSelections();
+    }
+
+    internal void NotifyEffectiveBrightnessChanged()
+    {
+        OnPropertyChanged(nameof(EffectiveBrightnessPercent));
+        OnPropertyChanged(nameof(EffectiveBrightnessText));
+        OnPropertyChanged(nameof(EffectiveBrightnessCompactText));
     }
 
     private void NotifyOverridePropertiesChanged()
     {
+        OnPropertyChanged(nameof(SelectedTargetHasOverride));
         OnPropertyChanged(nameof(HasAnyOverrides));
-        OnPropertyChanged(nameof(OverrideCount));
-        OnPropertyChanged(nameof(OverrideCountText));
+        OnPropertyChanged(nameof(ShowResetAllOverrides));
+        OnPropertyChanged(nameof(ResetAllOverridesText));
+        OnPropertyChanged(nameof(ShowAmbientAllButton));
+        OnPropertyChanged(nameof(AmbientAllConfirmationText));
+    }
+
+    public void SyncFromGlobalLighting()
+    {
+        if (IsTargetingAllLights)
+        {
+            SyncControlsFromTarget();
+        }
+        else
+        {
+            NotifyOverridePropertiesChanged();
+            OnPropertyChanged(nameof(IsAmbientActive));
+            OnPropertyChanged(nameof(AmbientPowerText));
+            OnPropertyChanged(nameof(AmbientPowerToolTip));
+            OnPropertyChanged(nameof(AmbientHeadline));
+        }
     }
 
     private void SyncControlsFromTarget()
@@ -692,7 +1025,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             _activeAmbientTab = target.Mode;
         }
 
-        SyncFromSolidColor(target.SolidColor);
+        SyncFromSolidColor(target.SolidColor, target.SolidKelvin);
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(SceneSpeedPercent));
         OnPropertyChanged(nameof(SceneSpeedText));
@@ -728,18 +1061,28 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
 
-        if (IsAmbientActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Scene))
+        if (IsTargetingAllLights)
         {
-            if (IsTargetingAllLights)
+            if (_main.IsAmbientOnlyActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Scene))
             {
                 _ = _main.SetLightingModeAsync(mode, startIfStopped: false);
                 return;
             }
 
-            var editable = GetOrCreateEditableLighting();
-            var modeChanged = editable.Mode != mode;
-            editable.Mode = mode;
-            _selectedTarget.Device?.NotifyLightingModeChanged();
+            NotifyState();
+            return;
+        }
+
+        if (IsAmbientActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Scene))
+        {
+            var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+            var modeChanged = lightings.Any(l => l.Mode != mode);
+            foreach (var editable in lightings)
+            {
+                editable.Mode = mode;
+            }
+
+            NotifyAffectedDevices(affectedDevices);
             _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
             _main.RefreshLightingStatus();
             if (modeChanged && _main.IsSyncing)
@@ -759,25 +1102,35 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         SetSolidColor(color, updateHsb: false);
     }
 
-    private void SetSolidColor(Rgb color, bool updateHsb = true, bool activate = true)
+    private void SetSolidColor(Rgb color, bool updateHsb = true, bool activate = true, int? solidKelvin = null)
     {
         var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
-        var editable = GetOrCreateEditableLighting();
-        editable.SolidColor = color;
-        SyncFromSolidColor(color, updateHsb);
+        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+        foreach (var editable in lightings)
+        {
+            editable.SolidColor = color;
+            editable.SolidKelvin = solidKelvin;
+        }
+
+        SyncFromSolidColor(color, solidKelvin, updateHsb);
         RefreshSwatchSelections();
+        OnPropertyChanged(nameof(IsWhiteTemperatureActive));
         OnPropertyChanged(nameof(AmbientHeadline));
-        OnPropertyChanged(nameof(SelectedTargetHasOverride));
         NotifyOverridePropertiesChanged();
-        _selectedTarget.Device?.NotifyLightingModeChanged();
+        NotifyAffectedDevices(affectedDevices);
         var shouldActivate = activate && (IsTargetingAllLights
             ? (cleared || !IsAmbientActive || TargetLighting.Mode != LightingMode.SolidColor)
-            : (!_main.IsSyncing || editable.Mode != LightingMode.SolidColor));
+            : (!_main.IsSyncing || lightings.Any(l => l.Mode != LightingMode.SolidColor)));
         if (shouldActivate)
         {
             _activeAmbientTab = LightingMode.SolidColor;
-            var modeChanged = cleared || editable.Mode != LightingMode.SolidColor;
-            editable.Mode = LightingMode.SolidColor;
+            var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.SolidColor);
+            foreach (var editable in lightings)
+            {
+                editable.Mode = LightingMode.SolidColor;
+            }
+
+            NotifyAffectedDevices(affectedDevices);
             OnPropertyChanged(nameof(IsSolidMode));
             OnPropertyChanged(nameof(IsSceneMode));
             _ = EnsureAmbientRunningAsync(modeChanged);
@@ -785,19 +1138,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         else
         {
             _main.ConfigChanged();
-            if (cleared)
-            {
-                if (_main.IsSyncing)
-                {
-                    _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-                }
-
-                _main.RefreshLightingStatus();
-            }
         }
     }
 
-    private void SyncFromSolidColor(Rgb color, bool updateHsb = true)
+    private void SyncFromSolidColor(Rgb color, int? solidKelvin = null, bool updateHsb = true)
     {
         _updatingColor = true;
         try
@@ -812,6 +1156,19 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 UpdateHueBrushes();
             }
 
+            if (solidKelvin is int k)
+            {
+                var clampedKelvin = Math.Clamp(k, LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+                if ((int)Math.Round(_kelvin) != clampedKelvin)
+                {
+                    _kelvin = clampedKelvin;
+                    OnPropertyChanged(nameof(Kelvin));
+                    OnPropertyChanged(nameof(KelvinText));
+                }
+
+                UpdateKelvinThumbBrush(clampedKelvin);
+            }
+
             _hexColor = color.ToHex();
             OnPropertyChanged(nameof(HexColor));
             IsHexColorInvalid = false;
@@ -821,6 +1178,20 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             _updatingColor = false;
         }
+    }
+
+    private void UpdateKelvinThumbBrush(int kelvin)
+    {
+        var gains = ColorTemperature.ToRgbGains(kelvin);
+        var rgb = Rgb.FromUnit(gains.X, gains.Y, gains.Z);
+        var color = Color.FromRgb(rgb.R, rgb.G, rgb.B);
+        if (_lastKelvinColor == color)
+        {
+            return;
+        }
+
+        _lastKelvinColor = color;
+        KelvinThumbBrush = new ImmutableSolidColorBrush(color);
     }
 
     private void UpdateHueBrushes()
@@ -855,14 +1226,17 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void RefreshSwatchSelections()
     {
         var solid = TargetLighting.SolidColor;
+        var kelvin = TargetLighting.SolidKelvin;
         foreach (var item in WhiteSwatches)
         {
-            item.IsSelected = item.Rgb == solid;
+            item.IsSelected = kelvin is int activeKelvin
+                ? item.Model.Kelvin == activeKelvin
+                : item.Rgb == solid;
         }
 
         foreach (var item in ColorSwatches)
         {
-            item.IsSelected = item.Rgb == solid;
+            item.IsSelected = kelvin is null && item.Rgb == solid;
         }
     }
 

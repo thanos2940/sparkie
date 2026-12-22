@@ -30,10 +30,4 @@ public sealed class ScreenFrame
     public long Sequence { get; }
 
     public int Stride => Width * 4;
-
-    public Color.Rgb GetPixel(int x, int y)
-    {
-        var i = (y * Width + x) * 4;
-        return new Color.Rgb(Bgra[i + 2], Bgra[i + 1], Bgra[i]);
-    }
 }
