@@ -18,8 +18,12 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # Built first: "dotnet test" alone starts the Core tests while it still compiles the app, on the same few cores.
+      - name: Build
+        run: dotnet build Sparkie.sln -c Release -p:TreatWarningsAsErrors=true
+
       - name: Test
-        run: dotnet test Sparkie.sln -c Release -p:TreatWarningsAsErrors=true
+        run: dotnet test Sparkie.sln -c Release --no-build
 
       - name: Publish Sparkie.exe
         run: dotnet publish src/Sparkie.App -c Release -r win-x64 -o publish -p:TreatWarningsAsErrors=true
