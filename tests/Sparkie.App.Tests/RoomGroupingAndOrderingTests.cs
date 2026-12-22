@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -371,4 +372,91 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Equal(["desk-strip", "desk-bars"], deskIds);
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Room_grouped_light_cards_use_responsive_uniform_grid_and_align_flush_right_on_sync_and_ambient_pages()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+
+        // 3 lights in Desk (fills a full 3-column row at 1280px and wraps 2+1 at 1000px),
+        // 1 light in Wall, and 1 light in Ungrouped to verify single-card groups keep uniform column width.
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Desk";
+        ui.Main.Devices[3].Room = "Wall";
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.HasRoomGroups);
+        Assert.Equal(["Desk", "Wall", "Ungrouped"], ui.Main.RoomGroups.Select(g => g.Name).ToArray());
+
+        foreach (var page in new[] { AppPage.Sync, AppPage.Ambient })
+        {
+            ui.ShowPage(page);
+
+            foreach (var (width, expectedColumns) in new[] { (1280.0, 3), (1000.0, 2) })
+            {
+                ui.Window.Width = width;
+                UiHarness.Pump();
+
+                var list = Assert.Single(ui.Window.GetVisualDescendants().OfType<LightCardList>());
+                var listRect = WindowRect(ui.Window, list);
+
+                var grids = list.GetVisualDescendants()
+                    .OfType<ResponsiveUniformGrid>()
+                    .Where(g => g.IsEffectivelyVisible)
+                    .ToList();
+                Assert.Equal(3, grids.Count);
+                Assert.All(grids, g => Assert.Equal(expectedColumns, g.Columns));
+
+                var allCards = grids.SelectMany(g => g.GetVisualDescendants().OfType<LightCardControl>())
+                    .Select(c => WindowRect(ui.Window, c))
+                    .ToList();
+                Assert.Equal(5, allCards.Count);
+
+                // Every card across all room groups (including single-light groups) has the same column width.
+                var expectedCardWidth = allCards[0].Width;
+                for (var i = 1; i < allCards.Count; i++)
+                {
+                    Assert.True(Math.Abs(allCards[i].Width - expectedCardWidth) < 1.5,
+                        $"{page} @ {width}: unequal card widths {expectedCardWidth:F1} vs {allCards[i].Width:F1}");
+                }
+
+                // Each room grid spans the full LightCardList width, and full rows align flush right.
+                foreach (var grid in grids)
+                {
+                    var gridRect = WindowRect(ui.Window, grid);
+                    Assert.True(Math.Abs(gridRect.Right - listRect.Right) < 2.0,
+                        $"{page} @ {width}: room grid right edge {gridRect.Right:F1} != list right {listRect.Right:F1}");
+
+                    var groupCards = grid.GetVisualDescendants()
+                        .OfType<LightCardControl>()
+                        .Select(c => WindowRect(ui.Window, c))
+                        .ToList();
+                    if (groupCards.Count >= expectedColumns)
+                    {
+                        var lastInFirstRow = groupCards[expectedColumns - 1];
+                        Assert.True(Math.Abs(lastInFirstRow.Right - listRect.Right) < 2.0,
+                            $"{page} @ {width}: first-row card right edge {lastInFirstRow.Right:F1} != list right {listRect.Right:F1}");
+                    }
+                }
+
+                // Inter-group vertical spacing stays at ~24px (compensating for removed card bottom margin).
+                var deskGridRect = WindowRect(ui.Window, grids[0]);
+                var wallHeader = list.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.IsEffectivelyVisible && t.Text == "Wall")
+                    .GetVisualAncestors().OfType<Grid>().First();
+                var wallHeaderRect = WindowRect(ui.Window, wallHeader);
+                var groupGap = wallHeaderRect.Top - deskGridRect.Bottom;
+                Assert.True(groupGap >= 22.0 && groupGap <= 26.0,
+                    $"{page} @ {width}: expected ~24px inter-group gap, got {groupGap:F1}px");
+
+                ui.Screenshot($"rooms-{page.ToString().ToLowerInvariant()}-grid-{(int)width}");
+            }
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static Rect WindowRect(Window window, Visual visual) =>
+        new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
 }
