@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Numerics;
 using System.Text;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
@@ -11,6 +12,7 @@ using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
 using Sparkie.Core.Tests.Fakes;
@@ -1101,6 +1103,37 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         Assert.Equal(expected.G, actual.G, 9);
         Assert.Equal(expected.B, actual.B, 9);
         Assert.Equal(expected.Area, actual.Area, 9);
+    }
+
+    [Fact]
+    public void LightingScenes_AllScenes_ZeroAllocationsPerFrame_InLinearAndSpatialModes()
+    {
+        var dst = new Vector3[20];
+        var coords = new Vector2[20];
+        for (var i = 0; i < coords.Length; i++)
+        {
+            coords[i] = new Vector2((i + 0.5f) / coords.Length, (i % 4) * 0.25f);
+        }
+
+        // Warm up static initializers, delegates, and JIT across every scene in both modes.
+        foreach (var scene in LightingScenes.All)
+        {
+            scene.RenderLinear(dst, 1.0);
+            scene.RenderSpatial(dst, coords, 1.0, 0.75f);
+        }
+
+        foreach (var scene in LightingScenes.All)
+        {
+            var linearBefore = GC.GetAllocatedBytesForCurrentThread();
+            scene.RenderLinear(dst, 2.5);
+            var linearAllocated = GC.GetAllocatedBytesForCurrentThread() - linearBefore;
+            Assert.True(linearAllocated == 0, $"Scene '{scene.Id}' RenderLinear allocated {linearAllocated} bytes.");
+
+            var spatialBefore = GC.GetAllocatedBytesForCurrentThread();
+            scene.RenderSpatial(dst, coords, 2.5, 1.25f);
+            var spatialAllocated = GC.GetAllocatedBytesForCurrentThread() - spatialBefore;
+            Assert.True(spatialAllocated == 0, $"Scene '{scene.Id}' RenderSpatial allocated {spatialAllocated} bytes.");
+        }
     }
 
     [Fact]
