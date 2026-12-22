@@ -607,21 +607,27 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
-    public void OnDeviceModelChanged(DeviceViewModel device)
+    public void OnDeviceModelChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All)
     {
-        var existing = Targets.FirstOrDefault(t => ReferenceEquals(t.Device, device));
-        if (existing is not null && !string.Equals(existing.Label, device.Title, StringComparison.Ordinal))
+        if ((scope & DeviceChangeScope.IdentityRoom) != 0)
         {
-            RefreshTargets();
+            var existing = Targets.FirstOrDefault(t => ReferenceEquals(t.Device, device));
+            if (existing is not null && !string.Equals(existing.Label, device.Title, StringComparison.Ordinal))
+            {
+                RefreshTargets();
+            }
         }
 
-        if (ReferenceEquals(_selectedTarget.Device, device))
+        if ((scope & DeviceChangeScope.LightingState) != 0)
         {
-            SyncControlsFromTarget();
-        }
-        else
-        {
-            OnPropertyChanged(nameof(HasAnyOverrides));
+            if (ReferenceEquals(_selectedTarget.Device, device))
+            {
+                SyncControlsFromTarget();
+            }
+            else
+            {
+                OnPropertyChanged(nameof(HasAnyOverrides));
+            }
         }
     }
 
