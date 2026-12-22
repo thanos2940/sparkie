@@ -39,7 +39,7 @@ public interface IBleLink : IAsyncDisposable
     Task<byte[]?> ReadVersionAsync(CancellationToken ct);
 
     /// <summary>Writes to the Govee write characteristic (2b11) without response.</summary>
-    Task WriteAsync(byte[] data, CancellationToken ct);
+    Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct);
 }
 
 public interface IBleLinkFactory

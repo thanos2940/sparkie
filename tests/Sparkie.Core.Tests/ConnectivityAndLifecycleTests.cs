@@ -1681,7 +1681,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public async ValueTask DisposeAsync()
         {
@@ -1788,7 +1788,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             try
             {
@@ -1828,7 +1828,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>([0x01, 0x02]);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             _ = Task.Run(async () =>
             {
@@ -1884,7 +1884,7 @@ public class ConnectivityAndLifecycleTests
             return Inner.ReadVersionAsync(ct);
         }
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             if (Volatile.Read(ref _readAttempts) <= 1)
             {
@@ -1934,7 +1934,7 @@ public class ConnectivityAndLifecycleTests
             return never.Task;
         }
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             Interlocked.Increment(ref _writes);
             return Task.CompletedTask;
@@ -1983,7 +1983,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -2021,7 +2021,7 @@ public class ConnectivityAndLifecycleTests
             return null;
         }
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -2090,9 +2090,10 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
-            if (data.Length >= 2 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+            var span = data.Span;
+            if (span.Length >= 2 && span[0] == GoveeBle.HeadQuery && span[1] == GoveeBle.CmdKeepAlive)
             {
                 TaskCompletionSource? tcs;
                 lock (_gate)
@@ -2103,9 +2104,9 @@ public class ConnectivityAndLifecycleTests
 
                 tcs?.TrySetResult();
             }
-            else if (data.Length >= 6 && data[0] == GoveeBle.Command && data[1] == GoveeBle.CmdColor)
+            else if (span.Length >= 6 && span[0] == GoveeBle.Command && span[1] == GoveeBle.CmdColor)
             {
-                ColorFrames.Enqueue((new Rgb(data[3], data[4], data[5]), Stopwatch.GetTimestamp()));
+                ColorFrames.Enqueue((new Rgb(span[3], span[4], span[5]), Stopwatch.GetTimestamp()));
             }
 
             return Task.CompletedTask;
@@ -2146,7 +2147,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -2183,7 +2184,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             var start = Stopwatch.GetTimestamp();
             if (writeDelay > TimeSpan.Zero)

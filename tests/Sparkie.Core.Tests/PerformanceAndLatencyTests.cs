@@ -568,6 +568,56 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void BleEncryptedPacketPaths_AllocateZeroBytesPerPacket()
+    {
+        var deviceKey = Convert.FromHexString("ec6078b8e3c2c93151f864038e1e6ee6");
+        var txIvKey = Enumerable.Range(0xA0, 8).Select(i => (byte)i).ToArray();
+        var rxIvKey = Enumerable.Range(0xB0, 8).Select(i => (byte)i).ToArray();
+        using var client = new GoveeBleSession(deviceKey, txIvKey, rxIvKey, GoveeBleCrypto.DefaultTagLength);
+        using var device = new GoveeBleSession(deviceKey, rxIvKey, txIvKey, GoveeBleCrypto.DefaultTagLength);
+
+        Rgb[] razerColors = [new(10, 20, 30), new(40, 50, 60), new(70, 80, 90), new(100, 110, 120)];
+        var maxPlain = Math.Max(GoveeBle.FrameLength, GoveeRazer.FrameSize(razerColors.Length));
+        var plainTx = new byte[maxPlain];
+        var sealedTx = new byte[client.SealedLength(maxPlain)];
+        var sealedNotification = device.Seal(GoveeBle.KeepAlive());
+        var rxPlain = new byte[GoveeBle.FrameLength];
+
+        // JIT warmup for every TX and RX path.
+        GoveeBle.WriteSegmentColor(plainTx, new Rgb(1, 2, 3), 0x7FFFu);
+        client.Seal(plainTx.AsSpan(0, GoveeBle.FrameLength), sealedTx);
+
+        GoveeBle.WriteManualColor(plainTx, new Rgb(4, 5, 6), GoveeBle.ModeManualAlt);
+        client.Seal(plainTx.AsSpan(0, GoveeBle.FrameLength), sealedTx);
+
+        var razerLen = GoveeRazer.WriteFrame(plainTx, razerColors, gradient: true);
+        client.Seal(plainTx.AsSpan(0, razerLen), sealedTx);
+
+        Assert.True(client.TryOpen(sealedNotification, rxPlain, out var openedLen));
+        Assert.Equal(GoveeBle.FrameLength, openedLen);
+
+        const int iterations = 1_000;
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < iterations; i++)
+        {
+            GoveeBle.WriteSegmentColor(plainTx, new Rgb((byte)i, 2, 3), 0x7FFFu);
+            client.Seal(plainTx.AsSpan(0, GoveeBle.FrameLength), sealedTx);
+
+            GoveeBle.WriteManualColor(plainTx, new Rgb(4, (byte)i, 6), GoveeBle.ModeManualAlt);
+            client.Seal(plainTx.AsSpan(0, GoveeBle.FrameLength), sealedTx);
+
+            var written = GoveeRazer.WriteFrame(plainTx, razerColors, gradient: true);
+            client.Seal(plainTx.AsSpan(0, written), sealedTx);
+
+            client.TryOpen(sealedNotification, rxPlain, out _);
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Assert.Equal(0, allocated);
+        output.WriteLine($"Encrypted BLE TX (Segment + Manual + Razer + Seal) & RX (TryOpen) x {iterations}: {allocated} bytes allocated.");
+    }
+
+    [Fact]
     public async Task FiveConcurrentBleDevices_PreserveAntiLagBrightnessAndSingleColorAltCap()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -1490,8 +1540,9 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
+            var copy = data.ToArray();
             var start = time.GetTimestamp();
             if (writeDelay > TimeSpan.Zero)
             {
@@ -1499,8 +1550,8 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             }
 
             var end = time.GetTimestamp();
-            Frames.Enqueue(data);
-            if (data.Length >= 2 && data[0] == GoveeBle.Command && data[1] == GoveeBle.CmdColor)
+            Frames.Enqueue(copy);
+            if (copy.Length >= 2 && copy[0] == GoveeBle.Command && copy[1] == GoveeBle.CmdColor)
             {
                 WriteSpans.Enqueue((start, end));
             }
@@ -1545,7 +1596,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             _writeStarted.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
