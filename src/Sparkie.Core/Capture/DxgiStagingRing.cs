@@ -3,7 +3,7 @@ namespace Sparkie.Core.Capture;
 /// <summary>
 /// Occupancy state of a slot in <see cref="DxgiStagingRing"/>.
 /// </summary>
-public enum DxgiStagingSlotState
+internal enum DxgiStagingSlotState
 {
     Empty,
     InFlight,
@@ -34,22 +34,22 @@ public sealed class DxgiStagingRing
         _slots = new SlotEntry[slotCount];
     }
 
-    public int Capacity => _slots.Length;
+    internal int Capacity => _slots.Length;
 
-    public int InFlightCount => _inFlightCount;
+    internal int InFlightCount => _inFlightCount;
 
     public bool HasFreeSlot => _inFlightCount < _slots.Length;
 
     public bool HasInFlight => _inFlightCount > 0;
 
-    public int ReadIndex => _readIndex;
+    internal int ReadIndex => _readIndex;
 
-    public int WriteIndex => _writeIndex;
+    internal int WriteIndex => _writeIndex;
 
     /// <summary>
     /// Returns the occupancy state of the specified staging slot.
     /// </summary>
-    public DxgiStagingSlotState GetSlotState(int slotIndex) => _slots[slotIndex].State;
+    internal DxgiStagingSlotState GetSlotState(int slotIndex) => _slots[slotIndex].State;
 
     /// <summary>
     /// Returns <c>0</c> when at least one staging slot is already in flight so pending GPU readbacks

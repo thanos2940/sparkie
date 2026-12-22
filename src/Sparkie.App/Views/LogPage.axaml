@@ -11,7 +11,7 @@
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
         <Button x:Name="CopyButton" Content="Copy" Click="OnCopy" IsEnabled="{Binding HasVisibleLines}" />
-        <Button x:Name="ClearButton" Content="Clear" Command="{Binding ClearCommand}" IsEnabled="{Binding HasVisibleLines}" />
+        <Button x:Name="ClearButton" Content="{Binding ClearButtonLabel}" Command="{Binding ClearCommand}" IsEnabled="{Binding HasBufferedLines}" />
         <Button x:Name="OpenFolderButton" Content="Open folder" Command="{Binding OpenFolderCommand}" />
       </StackPanel>
     </Grid>
@@ -30,7 +30,8 @@
                 AutomationProperties.Name="Filter by severity" />
       <CheckBox x:Name="ShowDetailsCheckBox"
                 Grid.Column="2"
-                Content="Show details"
+                Content="Capture debug logs"
+                ToolTip.Tip="Capture debug-level events to the in-memory log and log file. Use the severity filter to show or hide buffered debug entries."
                 IsChecked="{Binding ShowDebug}"
                 VerticalAlignment="Center" />
       <CheckBox x:Name="FollowLatestCheckBox"
@@ -39,6 +40,28 @@
                 IsChecked="{Binding FollowLatest}"
                 VerticalAlignment="Center" />
     </Grid>
+
+    <Border x:Name="ClearConfirmBanner"
+            DockPanel.Dock="Top"
+            Classes="notice"
+            Margin="0,0,0,12"
+            IsVisible="{Binding IsConfirmingClear}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+        <TextBlock x:Name="ClearConfirmText"
+                   Text="{Binding ClearConfirmMessage}"
+                   TextWrapping="Wrap"
+                   VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button x:Name="ConfirmClearButton"
+                  Classes="danger"
+                  Content="Clear all"
+                  Command="{Binding ConfirmClearCommand}" />
+          <Button x:Name="CancelClearButton"
+                  Content="Cancel"
+                  Command="{Binding CancelClearCommand}" />
+        </StackPanel>
+      </Grid>
+    </Border>
 
     <Border x:Name="FolderErrorBanner"
             DockPanel.Dock="Top"
