@@ -62,6 +62,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     private readonly Func<string, ShellLaunchResult> _openFolder;
     private string _searchText = string.Empty;
     private Choice<LogSeverityFilter> _selectedSeverityFilter = DefaultSeverityFilters[0];
+    private bool _isConfirmingClear;
     private bool _disposed;
 
     public LogPageViewModel(
@@ -136,7 +137,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
             _log.MinimumLevel = target;
             OnPropertyChanged();
-            RebuildVisibleLines(notifyScroll: FollowLatest);
         }
     }
 
@@ -158,6 +158,46 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     public bool HasSelectedLine => SelectedLine is not null;
 
     public bool HasVisibleLines => Lines.Count > 0;
+
+    public bool HasBufferedLines => _buffer.Count > 0;
+
+    public bool HasHiddenBufferedLines => _buffer.Count > Lines.Count;
+
+    public string ClearButtonLabel => HasHiddenBufferedLines ? "Clear all" : "Clear";
+
+    public bool IsConfirmingClear
+    {
+        get => _isConfirmingClear;
+        private set
+        {
+            if (SetProperty(ref _isConfirmingClear, value))
+            {
+                OnPropertyChanged(nameof(ClearConfirmMessage));
+            }
+        }
+    }
+
+    public string ClearConfirmMessage
+    {
+        get
+        {
+            var hiddenCount = _buffer.Count - Lines.Count;
+            if (hiddenCount <= 0)
+            {
+                return string.Empty;
+            }
+
+            if (Lines.Count == 0)
+            {
+                return _buffer.Count == 1
+                    ? "Clear the 1 buffered log entry? It is currently hidden by the active filter."
+                    : $"Clear all {_buffer.Count} buffered log entries? They are currently hidden by the active filter.";
+            }
+
+            var hiddenLabel = hiddenCount == 1 ? "1 entry" : $"{hiddenCount} entries";
+            return $"Clear all {_buffer.Count} buffered log entries? This includes {hiddenLabel} hidden by the active filter.";
+        }
+    }
 
     public bool IsEmptyLog => _buffer.Count == 0;
 
@@ -182,7 +222,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
         var diagnostics = _diagnosticsProvider();
         var searchState = string.IsNullOrWhiteSpace(SearchText) ? "(none)" : $"\"{SearchText.Trim()}\"";
-        var showDetailsState = ShowDebug ? "On" : "Off";
+        var captureDebugState = ShowDebug ? "On" : "Off";
 
         var sb = new StringBuilder();
         sb.AppendLine("Sparkie diagnostics");
@@ -191,7 +231,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         sb.Append("Capture: ").AppendLine(diagnostics.CaptureProvider);
         sb.Append("Devices: ").AppendLine(diagnostics.DeviceCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
         sb.Append("Filter: Severity=").Append(SelectedSeverityFilter.Label)
-          .Append(", ShowDetails=").Append(showDetailsState)
+          .Append(", CaptureDebug=").Append(captureDebugState)
           .Append(", Search=").Append(searchState)
           .Append(", Visible=").Append(Lines.Count).Append('/').Append(_buffer.Count)
           .AppendLine();
@@ -210,8 +250,30 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         return sb.ToString();
     }
 
-    [RelayCommand(CanExecute = nameof(HasVisibleLines))]
+    [RelayCommand(CanExecute = nameof(HasBufferedLines))]
     private void Clear()
+    {
+        if (_buffer.Count == 0)
+        {
+            return;
+        }
+
+        if (HasHiddenBufferedLines)
+        {
+            IsConfirmingClear = true;
+            return;
+        }
+
+        ExecuteClear();
+    }
+
+    [RelayCommand]
+    private void ConfirmClear() => ExecuteClear();
+
+    [RelayCommand]
+    private void CancelClear() => IsConfirmingClear = false;
+
+    private void ExecuteClear()
     {
         while (_incoming.TryDequeue(out _))
         {
@@ -220,6 +282,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         _buffer.Clear();
         Lines.Clear();
         SelectedLine = null;
+        IsConfirmingClear = false;
         NotifyListStateChanged();
     }
 
@@ -244,11 +307,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         if (changed)
         {
             RebuildVisibleLines(notifyScroll: FollowLatest);
-        }
-
-        if (_buffer.Count > 0 && Lines.Count == 0 && !ShowDebug)
-        {
-            ShowDebug = true;
         }
     }
 
@@ -327,11 +385,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private bool MatchesFilter(LogLine line)
     {
-        if (!ShowDebug && line.Severity == LogLevel.Debug)
-        {
-            return false;
-        }
-
         var severityMatches = _selectedSeverityFilter.Value switch
         {
             LogSeverityFilter.InfoAndAbove => line.Severity >= LogLevel.Info,
@@ -356,6 +409,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private void RebuildVisibleLines(bool notifyScroll)
     {
+        IsConfirmingClear = false;
         Lines.Clear();
         foreach (var line in _buffer)
         {
@@ -380,7 +434,16 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private void NotifyListStateChanged()
     {
+        if (_isConfirmingClear && !HasHiddenBufferedLines)
+        {
+            IsConfirmingClear = false;
+        }
+
         OnPropertyChanged(nameof(HasVisibleLines));
+        OnPropertyChanged(nameof(HasBufferedLines));
+        OnPropertyChanged(nameof(HasHiddenBufferedLines));
+        OnPropertyChanged(nameof(ClearButtonLabel));
+        OnPropertyChanged(nameof(ClearConfirmMessage));
         OnPropertyChanged(nameof(IsEmptyLog));
         OnPropertyChanged(nameof(IsZeroFilterMatches));
         OnPropertyChanged(nameof(BufferedCount));
