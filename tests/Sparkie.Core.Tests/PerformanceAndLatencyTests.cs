@@ -1474,7 +1474,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             var sampler = (i & 1) == 0 ? samplerA : samplerB;
             identitySlot.Process(identityConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
             calibratedSlot.Process(calibratedConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
-            ambientSlot.ProcessLighting(ambientConfig, 1.0 / 60.0, i / 60.0, null, null, ref processLinearCount);
+            ambientSlot.ProcessLighting(ambientConfig, 1.0 / 60.0, i / 60.0, i / 60.0, null, null, ref processLinearCount);
         }
 
         var submitsBefore = identityOutput.SubmitCount + calibratedOutput.SubmitCount + ambientOutput.SubmitCount;
@@ -1484,7 +1484,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             var sampler = (i & 1) == 0 ? samplerA : samplerB;
             identitySlot.Process(identityConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
             calibratedSlot.Process(calibratedConfig, sampler, RectN.Full, color, null, 1.0 / 60.0, i / 60.0, null);
-            ambientSlot.ProcessLighting(ambientConfig, 1.0 / 60.0, i / 60.0, null, null, ref processLinearCount);
+            ambientSlot.ProcessLighting(ambientConfig, 1.0 / 60.0, i / 60.0, i / 60.0, null, null, ref processLinearCount);
         }
 
         var allocAfter = GC.GetAllocatedBytesForCurrentThread();
