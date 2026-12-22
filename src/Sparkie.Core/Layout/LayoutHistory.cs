@@ -13,17 +13,25 @@ public sealed class LayoutHistory
     public const int DefaultCapacity = 50;
 
     private readonly int _capacity;
-    private readonly LinkedList<State> _undo = new();
-    private readonly Stack<State> _redo = new();
+    private readonly LinkedList<HistoryEntry> _undo = new();
+    private readonly Stack<HistoryEntry> _redo = new();
     private State? _baseline;
     private int _baselineCount;
     private string? _mergeKey;
+
+    private readonly record struct HistoryEntry(State State, long? GroupId);
 
     public LayoutHistory(int capacity = DefaultCapacity) => _capacity = Math.Max(1, capacity);
 
     public bool CanUndo => _undo.Count > 0;
 
     public bool CanRedo => _redo.Count > 0;
+
+    /// <summary>Group id of the next step to undo, or null when ungrouped or empty.</summary>
+    public long? PeekUndoGroupId() => _undo.Last?.Value.GroupId;
+
+    /// <summary>Group id of the next step to redo, or null when ungrouped or empty.</summary>
+    public long? PeekRedoGroupId() => _redo.Count > 0 ? _redo.Peek().GroupId : null;
 
     /// <summary>Starts afresh from <paramref name="device"/>'s layout as it is now, with nothing to undo or redo.</summary>
     public void Reset(DeviceConfig device)
@@ -39,7 +47,7 @@ public sealed class LayoutHistory
     /// segment count starts the history afresh: the older layouts were made for another number of segments.
     /// Returns true when the layout changed.
     /// </summary>
-    public bool Observe(DeviceConfig device, string? mergeKey = null)
+    public bool Observe(DeviceConfig device, string? mergeKey = null, long? groupId = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         if (_baseline is null || device.SegmentCount != _baselineCount)
@@ -53,14 +61,14 @@ public sealed class LayoutHistory
             return false;
         }
 
-        if (mergeKey is null || mergeKey != _mergeKey || _undo.Count == 0)
+        if (groupId is not null || mergeKey is null || mergeKey != _mergeKey || _undo.Count == 0)
         {
-            Push(_baseline);
+            Push(new HistoryEntry(_baseline, groupId));
         }
 
         _redo.Clear();
         _baseline = Capture(device);
-        _mergeKey = mergeKey;
+        _mergeKey = groupId is null ? mergeKey : null;
         return true;
     }
 
@@ -81,9 +89,9 @@ public sealed class LayoutHistory
         }
 
         _undo.RemoveLast();
-        _redo.Push(_baseline!);
-        Restore(device, last.Value);
-        _baseline = last.Value;
+        _redo.Push(new HistoryEntry(_baseline!, last.Value.GroupId));
+        Restore(device, last.Value.State);
+        _baseline = last.Value.State;
         return true;
     }
 
@@ -100,9 +108,9 @@ public sealed class LayoutHistory
             return false;
         }
 
-        Push(_baseline!);
-        Restore(device, next);
-        _baseline = next;
+        Push(new HistoryEntry(_baseline!, next.GroupId));
+        Restore(device, next.State);
+        _baseline = next.State;
         return true;
     }
 
@@ -115,9 +123,9 @@ public sealed class LayoutHistory
         _baselineCount = device.SegmentCount;
     }
 
-    private void Push(State state)
+    private void Push(HistoryEntry entry)
     {
-        _undo.AddLast(state);
+        _undo.AddLast(entry);
         while (_undo.Count > _capacity)
         {
             _undo.RemoveFirst();
@@ -129,11 +137,14 @@ public sealed class LayoutHistory
         Groups: CloneList(device.Groups, static g => g.Clone()),
         Calibration: device.Calibration?.Clone() ?? new SegmentCalibration(),
         SegmentRegions: CloneList(device.SegmentRegions, static r => r.Clone()),
+        ExcludedSegments: device.ExcludedSegments is { Count: > 0 } ? [.. device.ExcludedSegments] : [],
         CustomLayout: device.CustomLayout?.Clone(),
         CanvasX: device.CanvasX,
         CanvasY: device.CanvasY,
         CanvasScale: device.CanvasScale,
-        CanvasRotationDeg: device.CanvasRotationDeg);
+        CanvasRotationDeg: device.CanvasRotationDeg,
+        CanvasFlipX: device.CanvasFlipX,
+        CanvasFlipY: device.CanvasFlipY);
 
     private static void Restore(DeviceConfig device, State state)
     {
@@ -141,11 +152,14 @@ public sealed class LayoutHistory
         device.Groups = CloneList(state.Groups, static g => g.Clone());
         device.Calibration = state.Calibration.Clone();
         device.SegmentRegions = CloneList(state.SegmentRegions, static r => r.Clone());
+        device.ExcludedSegments = state.ExcludedSegments.Count > 0 ? [.. state.ExcludedSegments] : [];
         device.CustomLayout = state.CustomLayout?.Clone();
         device.CanvasX = state.CanvasX;
         device.CanvasY = state.CanvasY;
         device.CanvasScale = state.CanvasScale;
         device.CanvasRotationDeg = state.CanvasRotationDeg;
+        device.CanvasFlipX = state.CanvasFlipX;
+        device.CanvasFlipY = state.CanvasFlipY;
     }
 
     private static List<T> CloneList<T>(List<T>? source, Func<T, T> clone)
@@ -174,11 +188,14 @@ public sealed class LayoutHistory
         List<SegmentGroup> Groups,
         SegmentCalibration Calibration,
         List<SegmentRegionMapping> SegmentRegions,
+        List<int> ExcludedSegments,
         CustomSegmentLayout? CustomLayout,
         double? CanvasX,
         double? CanvasY,
         double? CanvasScale,
-        double? CanvasRotationDeg)
+        double? CanvasRotationDeg,
+        bool? CanvasFlipX,
+        bool? CanvasFlipY)
     {
         public List<SegmentRun> Runs { get; } = Runs;
 
@@ -187,6 +204,8 @@ public sealed class LayoutHistory
         public SegmentCalibration Calibration { get; } = Calibration;
 
         public List<SegmentRegionMapping> SegmentRegions { get; } = SegmentRegions;
+
+        public List<int> ExcludedSegments { get; } = ExcludedSegments;
 
         public CustomSegmentLayout? CustomLayout { get; } = CustomLayout;
 
@@ -198,15 +217,22 @@ public sealed class LayoutHistory
 
         public double? CanvasRotationDeg { get; } = CanvasRotationDeg;
 
+        public bool? CanvasFlipX { get; } = CanvasFlipX;
+
+        public bool? CanvasFlipY { get; } = CanvasFlipY;
+
         public bool Matches(DeviceConfig device) =>
             Nullable.Equals(CanvasX, device.CanvasX) &&
             Nullable.Equals(CanvasY, device.CanvasY) &&
             Nullable.Equals(CanvasScale, device.CanvasScale) &&
             Nullable.Equals(CanvasRotationDeg, device.CanvasRotationDeg) &&
+            Nullable.Equals(CanvasFlipX, device.CanvasFlipX) &&
+            Nullable.Equals(CanvasFlipY, device.CanvasFlipY) &&
             CalibrationEquals(Calibration, device.Calibration) &&
             RunsEqual(Runs, device.Runs) &&
             GroupsEqual(Groups, device.Groups) &&
             RegionsEqual(SegmentRegions, device.SegmentRegions) &&
+            IntListEqualsNonNull(ExcludedSegments, device.ExcludedSegments) &&
             CustomLayoutEquals(CustomLayout, device.CustomLayout);
 
         private static bool RunsEqual(List<SegmentRun> saved, List<SegmentRun>? current)
@@ -267,7 +293,11 @@ public sealed class LayoutHistory
         {
             if (current is null)
             {
-                return saved.IsDefault;
+                return saved.Orientation == DeviceOrientation.Default &&
+                    !saved.FlipHorizontal &&
+                    !saved.FlipVertical &&
+                    !saved.Reversed &&
+                    saved.VisualToHardware is null;
             }
 
             return saved.Orientation == current.Orientation &&
@@ -355,6 +385,25 @@ public sealed class LayoutHistory
             for (var i = 0; i < a.Count; i++)
             {
                 if (a[i] != b[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IntListEqualsNonNull(List<int> saved, List<int>? current)
+        {
+            var count = current?.Count ?? 0;
+            if (saved.Count != count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < saved.Count; i++)
+            {
+                if (saved[i] != current![i])
                 {
                     return false;
                 }

@@ -2,11 +2,14 @@ namespace Sparkie.Core.Capture;
 
 public enum CaptureBackendKind
 {
-    /// <summary>Desktop Duplication when available, otherwise GDI.</summary>
+    /// <summary>Desktop Duplication when available, then Windows Graphics Capture, otherwise GDI.</summary>
     Auto,
 
     /// <summary>DXGI Desktop Duplication: GPU-side downscale, lowest CPU use (Windows 8+).</summary>
     DesktopDuplication,
+
+    /// <summary>Windows Graphics Capture: GPU-side capture for individual windows and rotated monitors (Windows 10 1903+).</summary>
+    WindowsGraphicsCapture,
 
     /// <summary>GDI StretchBlt: slower but works with odd drivers and remote sessions.</summary>
     Gdi,
@@ -19,17 +22,47 @@ public enum CaptureBackendKind
     TestEdges,
 }
 
+public enum CaptureTargetKind
+{
+    /// <summary>Capture an entire display/monitor.</summary>
+    Display,
+
+    /// <summary>Capture a single application window.</summary>
+    Window,
+}
+
 public sealed record MonitorDescriptor(string Id, string Name, int Width, int Height, bool IsPrimary)
 {
     public override string ToString() => $"{Name} ({Width}x{Height}){(IsPrimary ? ", primary" : string.Empty)}";
+}
+
+public sealed record WindowDescriptor(long Handle, string Title, string ProcessName, int Width, int Height)
+{
+    public string Label => string.IsNullOrWhiteSpace(ProcessName)
+        ? Title
+        : $"{Title} — {ProcessName}";
+
+    public override string ToString() => Label;
 }
 
 public sealed class CaptureSettings
 {
     public CaptureBackendKind Backend { get; set; } = CaptureBackendKind.Auto;
 
+    /// <summary>Whether to capture a full display or a single application window.</summary>
+    public CaptureTargetKind TargetKind { get; set; } = CaptureTargetKind.Display;
+
     /// <summary>Monitor id from <see cref="IScreenCaptureProvider.GetMonitors"/>; null means the primary monitor.</summary>
     public string? MonitorId { get; set; }
+
+    /// <summary>Native window handle (HWND) from <see cref="IScreenCaptureProvider.GetWindows"/> when <see cref="TargetKind"/> is <see cref="CaptureTargetKind.Window"/>.</summary>
+    public long WindowHandle { get; set; }
+
+    /// <summary>Process name (e.g. "Cyberpunk2077.exe") used to identify and reattach to a targeted window.</summary>
+    public string? WindowProcessName { get; set; }
+
+    /// <summary>Window title used to display and reattach to a targeted window.</summary>
+    public string? WindowTitle { get; set; }
 
     public int TargetFps { get; set; } = 30;
 
@@ -67,6 +100,8 @@ public interface IScreenCaptureProvider
     IReadOnlyList<CaptureBackendKind> SupportedBackends { get; }
 
     IReadOnlyList<MonitorDescriptor> GetMonitors();
+
+    IReadOnlyList<WindowDescriptor> GetWindows() => [];
 
     IScreenCapture Create(CaptureSettings settings);
 }

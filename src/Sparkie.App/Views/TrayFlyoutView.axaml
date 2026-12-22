@@ -2,36 +2,117 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Sparkie.App.ViewModels"
              xmlns:c="using:Sparkie.App.Controls"
+             xmlns:lighting="using:Sparkie.Core.Lighting"
              x:Class="Sparkie.App.Views.TrayFlyoutView"
              x:DataType="vm:TrayFlyoutViewModel"
              Width="380">
+  <UserControl.Resources>
+    <DataTemplate x:Key="TrayDeviceRowTemplate" x:DataType="vm:DeviceViewModel">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" MinHeight="24">
+          <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                   Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
+                       Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
+                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+          </StackPanel>
+          <Button Grid.Column="2" Classes="overrideBadge" IsVisible="{Binding HasLightingOverride}"
+                  ToolTip.Tip="{Binding LightingModeToolTip}"
+                  AutomationProperties.Name="{Binding Title, StringFormat='Lighting mode for {0}'}">
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <TextBlock Text="{Binding LightingModeBadge}" VerticalAlignment="Center" />
+              <PathIcon Width="8" Height="8" Data="{StaticResource IconChevronDown}" VerticalAlignment="Center" />
+            </StackPanel>
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedRight"
+                          Opened="OnOverrideFlyoutOpened"
+                          Closed="OnOverrideFlyoutClosed">
+                <MenuItem Header="Screen sync"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.ScreenSync}" />
+                <MenuItem Header="Solid colour"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.SolidColor}" />
+                <MenuItem Header="Scene"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.Scene}" />
+                <Separator IsVisible="{Binding HasLightingOverride}" />
+                <MenuItem Header="Follow shared mode"
+                          IsVisible="{Binding HasLightingOverride}"
+                          Command="{Binding ClearLightingOverrideCommand}" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
+          <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+                        ToolTip.Tip="Use or skip this light"
+                        AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
+        </Grid>
+        <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+              Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
+          <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
+                  Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+                  ToolTip.Tip="Brightness for this light"
+                  AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
+          <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
+                     Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+        </Grid>
+      </Grid>
+    </DataTemplate>
+  </UserControl.Resources>
+  <UserControl.Styles>
+    <Style Selector="Border.flyoutSeparator">
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.flyoutSeparator.scrollable">
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+    </Style>
+  </UserControl.Styles>
+
   <!-- The window around this view supplies the Windows 11 system border and rounded corners, so the card is square here. -->
   <Border Background="{StaticResource CardBrush}" Padding="18">
-    <StackPanel Spacing="14">
+    <Grid RowDefinitions="Auto,*,Auto">
 
-      <!-- Header: logo, name and the plain status. -->
-      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-        <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource SubtleFill2Brush}" VerticalAlignment="Center">
-          <Image Source="/Assets/sparkie-256.png" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
-        </Border>
-        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-          <TextBlock Text="Sparkie" FontSize="16" FontWeight="SemiBold" />
-          <TextBlock Classes="caption" Text="{Binding Main.TrayHeadline}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                     ToolTip.Tip="{Binding Main.TrayHeadline}" />
+      <!-- Pinned top header: logo, name/status, mode-aware power button, and live color strip. -->
+      <Border x:Name="HeaderBorder"
+              Grid.Row="0"
+              Classes="flyoutSeparator"
+              BorderThickness="0,0,0,1"
+              Padding="0,0,0,10">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+            <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource SubtleFill2Brush}" VerticalAlignment="Center">
+              <Image Source="/Assets/sparkie-256.png" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+              <TextBlock Text="Sparkie" FontSize="16" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="{Binding Main.TrayHeadline}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                         ToolTip.Tip="{Binding Main.TrayHeadline}" />
+            </StackPanel>
+          </Grid>
+
+          <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
+                  Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                  ToolTip.Tip="{Binding PowerButtonToolTip}">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
+              <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <c:ColorStrip Height="14" Colors="{Binding Main.ScreenStripColors}"
+                        ToolTip.Tip="What your lights are showing right now" />
         </StackPanel>
-      </Grid>
+      </Border>
 
-      <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
-              Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
-              ToolTip.Tip="{Binding PowerButtonToolTip}">
-        <StackPanel Orientation="Horizontal" Spacing="10">
-          <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
-          <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />
-        </StackPanel>
-      </Button>
-
-      <c:ColorStrip Height="14" Colors="{Binding Main.ScreenStripColors}"
-                    ToolTip.Tip="What your lights are showing right now" />
+      <!-- Single unified scrollable body: mode switcher, contextual controls, brightness, and lights. -->
+      <ScrollViewer x:Name="BodyScrollViewer"
+                    Grid.Row="1"
+                    HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto"
+                    Margin="0,0,-12,0">
+        <StackPanel Spacing="14" Margin="0,6,12,6">
 
       <!-- Lighting mode switcher + mode-specific quick controls. -->
       <StackPanel Spacing="8">
@@ -59,7 +140,18 @@
           </RadioButton>
         </Grid>
 
-        <!-- Contextual controls: Part/All in ScreenSync, quick swatches in Solid, scene pills in Scenes. -->
+        <!-- Contextual controls: mixed summary strip, Part/All in ScreenSync, quick swatches in Solid, scene pills in Scenes. -->
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding IsMixedMode}">
+          <TextBlock Classes="caption" Text="{Binding MixedModeSummaryText}" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+          <Button Grid.Column="1" Classes="link" VerticalAlignment="Center"
+                  Command="{Binding ResetAllOverridesCommand}"
+                  AutomationProperties.Name="Reset all lighting overrides"
+                  ToolTip.Tip="Clear all per-light overrides and return every light to the shared mode">
+            <TextBlock Text="Reset all" FontSize="12" FontWeight="SemiBold" />
+          </Button>
+        </Grid>
+
         <Border IsVisible="{Binding IsScreenSyncMode}">
           <c:SyncModeToggle DataContext="{Binding Main.SettingsPage}" GroupName="TraySyncArea" ShowDescriptions="False" />
         </Border>
@@ -125,117 +217,58 @@
       <StackPanel Spacing="6">
         <TextBlock Classes="sliderName" Text="Lights" />
         <TextBlock Classes="caption" Text="No lights yet. Open Sparkie to find them." IsVisible="{Binding !Main.Devices.Count}" />
-        <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Margin="0,0,10,0">
-            <ItemsControl ItemsSource="{Binding Main.FlatDevices}" IsVisible="{Binding Main.ShowFlatDevices}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:DeviceViewModel">
-                  <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
-                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" MinHeight="24">
-                      <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                               Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                                   Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
-                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                      </StackPanel>
-                      <Border Grid.Column="2" Classes="badge" VerticalAlignment="Center" IsVisible="{Binding HasLightingOverride}"
-                              ToolTip.Tip="{Binding LightingModeToolTip}">
-                        <TextBlock Text="{Binding LightingModeBadge}" />
-                      </Border>
-                      <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
-                                    ToolTip.Tip="Use or skip this light"
-                                    AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
-                    </Grid>
-                    <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
-                          Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
-                      <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
-                              Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
-                              ToolTip.Tip="Brightness for this light"
-                              AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
-                      <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
-                                 Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-                    </Grid>
-                  </Grid>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+        <StackPanel>
+            <ItemsControl ItemsSource="{Binding Main.FlatDevices}" IsVisible="{Binding Main.ShowFlatDevices}"
+                          ItemTemplate="{StaticResource TrayDeviceRowTemplate}" />
 
             <ItemsControl ItemsSource="{Binding Main.RoomGroups}" IsVisible="{Binding Main.HasRoomGroups}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:DeviceRoomGroupViewModel">
                   <StackPanel Margin="0,0,0,6">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" MinHeight="26" Margin="0,2,0,2">
-                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        <TextBlock Classes="caption" Text="{Binding CompactCount}" VerticalAlignment="Center" />
-                      </StackPanel>
-                      <ToggleSwitch Grid.Column="1" Classes="bare"
-                                    IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
-                                    VerticalAlignment="Center"
-                                    ToolTip.Tip="{Binding ToggleToolTip}"
-                                    AutomationProperties.Name="{Binding Name, StringFormat='Toggle all lights in {0}'}" />
-                    </Grid>
-                    <ItemsControl ItemsSource="{Binding Devices}">
-                      <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="vm:DeviceViewModel">
-                          <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="8,0,0,4">
-                            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" MinHeight="24">
-                              <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                                       Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
-                              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                                           Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
-                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                              </StackPanel>
-                              <Border Grid.Column="2" Classes="badge" VerticalAlignment="Center" IsVisible="{Binding HasLightingOverride}"
-                                      ToolTip.Tip="{Binding LightingModeToolTip}">
-                                <TextBlock Text="{Binding LightingModeBadge}" />
-                              </Border>
-                              <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
-                                            ToolTip.Tip="Use or skip this light"
-                                            AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
-                            </Grid>
-                            <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
-                                  Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
-                              <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
-                                      Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
-                                      ToolTip.Tip="Brightness for this light"
-                                      AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
-                              <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
-                                         Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-                            </Grid>
-                          </Grid>
-                        </DataTemplate>
-                      </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                    <c:RoomGroupHeader Classes="compact" MinHeight="26" Margin="0,2,0,2" CountText="{Binding CompactCount}" />
+                    <ItemsControl Margin="8,0,0,0" ItemsSource="{Binding Devices}"
+                                  ItemTemplate="{StaticResource TrayDeviceRowTemplate}" />
                   </StackPanel>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
-          </StackPanel>
-        </ScrollViewer>
+        </StackPanel>
       </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
 
-      <!-- A downloaded update, for a Sparkie that lives in the tray and rarely shows its window. -->
-      <Border Classes="notice" IsVisible="{Binding Main.IsUpdateReadyToInstall}">
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-          <TextBlock Text="{Binding Main.UpdateBannerTitle}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
-                  Command="{Binding RestartAndUpdateCommand}"
-                  ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
-        </Grid>
+      <!-- Pinned bottom footer: optional update notice and Open Sparkie / Quit actions. -->
+      <Border x:Name="FooterBorder"
+              Grid.Row="2"
+              Classes="flyoutSeparator"
+              BorderThickness="0,1,0,0"
+              Padding="0,10,0,0">
+        <StackPanel Spacing="10">
+          <!-- A downloaded update, for a Sparkie that lives in the tray and rarely shows its window. -->
+          <Border Classes="notice" IsVisible="{Binding Main.IsUpdateReadyToInstall}">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="{Binding Main.UpdateBannerTitle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
+                        Command="{Binding RestartAndUpdateCommand}"
+                        ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+              </Grid>
+              <TextBlock Name="TrayUpdateErrorText"
+                         Classes="caption error"
+                         Text="{Binding Main.UpdateError}"
+                         IsVisible="{Binding Main.HasUpdateError}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Open Sparkie"
+                    Command="{Binding OpenSparkieCommand}" ToolTip.Tip="Open the main Sparkie window" />
+            <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Quit"
+                    Command="{Binding QuitCommand}" ToolTip.Tip="Stop syncing and close Sparkie" />
+          </Grid>
+        </StackPanel>
       </Border>
-
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Open Sparkie"
-                Command="{Binding OpenSparkieCommand}" ToolTip.Tip="Open the main Sparkie window" />
-        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Quit"
-                Command="{Binding QuitCommand}" ToolTip.Tip="Stop syncing and close Sparkie" />
-      </Grid>
-    </StackPanel>
+    </Grid>
   </Border>
 </UserControl>

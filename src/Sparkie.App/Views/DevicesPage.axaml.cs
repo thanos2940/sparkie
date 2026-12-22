@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
@@ -156,6 +157,57 @@ public partial class DevicesPage : UserControl
         {
             _syncingFlyout = false;
         }
+    }
+
+    private void OnRoomGroupsKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_viewModel is not { ShowRoomGroups: true } || e.KeyModifiers != KeyModifiers.None)
+        {
+            return;
+        }
+
+        var step = e.Key switch
+        {
+            Key.Up => DevicesPageViewModel.GroupedNavigationStep.Previous,
+            Key.Down => DevicesPageViewModel.GroupedNavigationStep.Next,
+            Key.Home => DevicesPageViewModel.GroupedNavigationStep.First,
+            Key.End => DevicesPageViewModel.GroupedNavigationStep.Last,
+            _ => (DevicesPageViewModel.GroupedNavigationStep?)null,
+        };
+        if (step is null)
+        {
+            return;
+        }
+
+        var source = e.Source as Visual;
+        if (source?.FindAncestorOfType<ToggleSwitch>(includeSelf: true) is not null)
+        {
+            return;
+        }
+
+        var currentButton = source?.FindAncestorOfType<Button>(includeSelf: true);
+        if (currentButton is null || !currentButton.Classes.Contains("lightRow"))
+        {
+            return;
+        }
+
+        var target = _viewModel.MoveGroupedSelection(step.Value, currentButton.DataContext as DeviceViewModel);
+        if (target is null)
+        {
+            return;
+        }
+
+        var targetButton = RoomGroupsScroller
+            .GetVisualDescendants()
+            .OfType<Button>()
+            .FirstOrDefault(b => b.Classes.Contains("lightRow") && ReferenceEquals(b.DataContext, target));
+        if (targetButton is not null)
+        {
+            targetButton.Focus(NavigationMethod.Directional);
+            targetButton.BringIntoView();
+        }
+
+        e.Handled = true;
     }
 
     private void HideFlyoutSafely()

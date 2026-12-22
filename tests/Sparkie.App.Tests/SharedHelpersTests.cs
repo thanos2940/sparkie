@@ -96,6 +96,69 @@ public sealed class SharedHelpersTests
         Assert.Equal(["prop:Value", "prop:DerivedA", "prop:DerivedB", "model-changed"], events);
     }
 
+    [Fact]
+    public async Task WizardLifetime_TryClose_cancels_once_and_ignores_subsequent_closes()
+    {
+        using var lifetime = new WizardLifetime();
+        var token = lifetime.Token;
+
+        Assert.False(lifetime.IsClosed);
+        Assert.False(lifetime.IsDisposed);
+        Assert.False(token.IsCancellationRequested);
+
+        Assert.True(lifetime.TryClose());
+        Assert.True(lifetime.IsClosed);
+        Assert.False(lifetime.IsDisposed);
+        Assert.True(token.IsCancellationRequested);
+
+        Assert.False(lifetime.TryClose());
+        Assert.False(await lifetime.TryCloseAsync());
+    }
+
+    [Fact]
+    public async Task WizardLifetime_TryCloseAsync_cancels_once_and_ignores_subsequent_closes()
+    {
+        using var lifetime = new WizardLifetime();
+        var token = lifetime.Token;
+
+        Assert.True(await lifetime.TryCloseAsync());
+        Assert.True(lifetime.IsClosed);
+        Assert.False(lifetime.IsDisposed);
+        Assert.True(token.IsCancellationRequested);
+
+        Assert.False(await lifetime.TryCloseAsync());
+        Assert.False(lifetime.TryClose());
+    }
+
+    [Fact]
+    public async Task WizardLifetime_Dispose_runs_cleanup_before_cancel_and_is_idempotent()
+    {
+        var lifetime = new WizardLifetime();
+        var token = lifetime.Token;
+        var events = new List<string>();
+        using var registration = token.Register(() => events.Add("cancelled"));
+
+        lifetime.Dispose(() =>
+        {
+            Assert.True(lifetime.IsClosed);
+            Assert.True(lifetime.IsDisposed);
+            Assert.False(token.IsCancellationRequested);
+            events.Add("cleanup");
+        });
+
+        Assert.Equal(["cleanup", "cancelled"], events);
+        Assert.True(lifetime.IsClosed);
+        Assert.True(lifetime.IsDisposed);
+        Assert.True(token.IsCancellationRequested);
+
+        // Repeated Dispose and post-dispose close calls must be idempotent and never throw ObjectDisposedException.
+        lifetime.Dispose(() => events.Add("cleanup-again"));
+        lifetime.Dispose();
+        Assert.False(lifetime.TryClose());
+        Assert.False(await lifetime.TryCloseAsync());
+        Assert.Equal(["cleanup", "cancelled"], events);
+    }
+
     [AvaloniaFact]
     public async Task SettingsPageViewModel_raises_all_five_preset_notifications_before_ConfigChanged()
     {

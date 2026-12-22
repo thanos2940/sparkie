@@ -1,0 +1,448 @@
+[
+  {
+    "sku": "H6046",
+    "name": "RGBIC Gaming Light Bars",
+    "segments": 20,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "Two 10-segment bars. OpenRGB reports segments 0-9 on the right bar and 10-19 on the left.",
+    "shape": "DualLightBars"
+  },
+  {
+    "sku": "H6047",
+    "name": "RGBIC Gaming Light Bars with Smart Controller",
+    "segments": 20,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "Assumed to match the H6046; verify with the segment test.",
+    "shape": "DualLightBars"
+  },
+  {
+    "sku": "H6056",
+    "name": "Flow Plus Light Bars",
+    "segments": null,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "LAN control supported. Two bars; count the segments with the segment test, then add one run per bar.",
+    "shape": "DualLightBars"
+  },
+  {
+    "sku": "H6054",
+    "name": "Flow Pro Light Bars",
+    "segments": 12,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "DreamView device. Two 6-segment light bars. If the Govee app offers no LAN Control toggle, use Bluetooth.",
+    "shape": "DualLightBars"
+  },
+  {
+    "sku": "H619A",
+    "name": "RGBIC LED Strip",
+    "segments": 20,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "20 razer segments (OpenRGB).",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H612F",
+    "name": "Strip Light S",
+    "segments": 12,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "12 razer segments (OpenRGB).",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H70B1",
+    "name": "Curtain Lights",
+    "segments": 20,
+    "lanMode": "Razer",
+    "bleMode": null,
+    "notes": "20 razer segments (OpenRGB).",
+    "shape": "CurtainGrid"
+  },
+  {
+    "sku": "H607C",
+    "name": "Floor Lamp 2",
+    "segments": 174,
+    "lanMode": "Razer",
+    "bleMode": null,
+    "notes": "174 razer segments (OpenRGB).",
+    "shape": "FloorLamp"
+  },
+  {
+    "sku": "H6069",
+    "name": "Mini Panel Lights",
+    "segments": 20,
+    "lanMode": "Razer",
+    "bleMode": null,
+    "notes": "20 razer segments for the 20-panel kit (OpenRGB).",
+    "shape": "PanelCluster"
+  },
+  {
+    "sku": "H6022",
+    "name": "Table Lamp 2",
+    "segments": 132,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "Table Lamp 2: 132 razer segments on LAN (OpenRGB), 15 segments on Bluetooth.",
+    "shape": "TableLamp",
+    "bleSegments": 15
+  },
+  {
+    "sku": "H6159",
+    "name": "RGB Strip (single zone)",
+    "segments": 1,
+    "lanMode": "Razer",
+    "bleMode": "SingleColor",
+    "notes": "Single colour; needs ~700 ms after enabling razer mode (OpenRGB).",
+    "razerStartDelayMs": 700,
+    "shape": "SingleZoneBar"
+  },
+  {
+    "sku": "H6199",
+    "name": "DreamView T1 TV Backlight",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "Bluetooth uses the segment colour command (Beshelmek/govee_ble_lights).",
+    "shape": "TvPerimeter"
+  },
+  {
+    "sku": "H617C",
+    "name": "RGBIC LED Strip (10m)",
+    "segments": 15,
+    "lanMode": null,
+    "bleMode": "Segments",
+    "notes": "Bluetooth-only 15-segment RGBIC strip.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H6053",
+    "name": "RGBIC strip",
+    "segments": 15,
+    "lanMode": null,
+    "bleMode": "Segments",
+    "notes": "Segmented Bluetooth model (Beshelmek).",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H6072",
+    "name": "RGBICWW Floor Lamp",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "Segmented Bluetooth model (Beshelmek).",
+    "shape": "FloorLamp"
+  },
+  {
+    "sku": "H6102",
+    "name": "RGBIC strip",
+    "segments": 15,
+    "lanMode": null,
+    "bleMode": "Segments",
+    "notes": "Segmented Bluetooth model (Beshelmek).",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H1270",
+    "name": "RGBIC light",
+    "segments": 15,
+    "lanMode": null,
+    "bleMode": "Segments",
+    "notes": "Encrypted Bluetooth; segment colour command (lasswellt).",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H6127",
+    "name": "RGB strip",
+    "segments": 1,
+    "lanMode": null,
+    "bleMode": "SingleColor",
+    "notes": "Single colour sub-mode 0x02 (egold555).",
+    "shape": "SingleZoneBar"
+  },
+  {
+    "sku": "H615B",
+    "name": "RGB strip",
+    "segments": 1,
+    "lanMode": "ColorWc",
+    "bleMode": "SingleColorAlt",
+    "notes": "Colour command 0x0D (community).",
+    "shape": "SingleZoneBar"
+  },
+  {
+    "sku": "H6008",
+    "name": "Smart LED Bulb",
+    "segments": 1,
+    "lanMode": null,
+    "bleMode": "SingleColorAlt",
+    "notes": "Single colour; Bluetooth colour command 0x0D (LightSync). Try the older command if it doesn't change colour.",
+    "shape": "Bulb"
+  },
+  {
+    "sku": "H6061",
+    "name": "Glide Hexa Light Panels",
+    "segments": 10,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "10-panel hexagonal wall kit with LAN Razer streaming.",
+    "shape": "PanelCluster"
+  },
+  {
+    "sku": "H6062",
+    "name": "Glide Wall Light",
+    "segments": 12,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "Modular wall light bars with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H6066",
+    "name": "Glide Hexa Pro Light Panels",
+    "segments": 10,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "10-panel 3D hexagonal wall kit with LAN Razer streaming.",
+    "shape": "PanelCluster"
+  },
+  {
+    "sku": "H6065",
+    "name": "Glide Y Lights",
+    "segments": 7,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "7-piece Y-shaped modular wall light kit with LAN Razer streaming.",
+    "shape": "PanelCluster"
+  },
+  {
+    "sku": "H6067",
+    "name": "Glide Triangle Light Panels",
+    "segments": 10,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "10-panel triangular wall kit with LAN Razer streaming.",
+    "shape": "PanelCluster"
+  },
+  {
+    "sku": "H61A0",
+    "name": "Neon Rope Light (3m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61A1",
+    "name": "Neon Rope Light (2m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61A2",
+    "name": "Neon Rope Light (5m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61A3",
+    "name": "Neon Rope Light (4m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61A4",
+    "name": "Neon Rope Light (10m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61A5",
+    "name": "Neon Rope Light 2 (3m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC Neon Rope Light 2 with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61C2",
+    "name": "RGBIC Neon Rope Light for Desks (2m)",
+    "segments": 16,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "16 razer segments on LAN, 15 segments on Bluetooth.",
+    "shape": "LedStrip",
+    "bleSegments": 15
+  },
+  {
+    "sku": "H61C3",
+    "name": "RGBIC Neon Rope Light for Desks (3m)",
+    "segments": 16,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "16 razer segments on LAN, 15 segments on Bluetooth.",
+    "shape": "LedStrip",
+    "bleSegments": 15
+  },
+  {
+    "sku": "H61C4",
+    "name": "RGBIC Neon Rope Light for Desks (4m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment desk neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61C5",
+    "name": "RGBIC Neon Rope Light for Desks (5m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment desk neon rope light with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61E1",
+    "name": "LED Strip Light M1 (2m)",
+    "segments": 20,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "20 razer segments (OpenRGB).",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H61E0",
+    "name": "LED Strip Light M1 (5m)",
+    "segments": 50,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "50 razer segments on LAN (OpenRGB), 15 segments on Bluetooth.",
+    "shape": "LedStrip",
+    "bleSegments": 15
+  },
+  {
+    "sku": "H619C",
+    "name": "RGBIC Pro LED Strip (10m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC Pro LED strip with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H619E",
+    "name": "RGBIC Pro LED Strip (20m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC Pro LED strip with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H618A",
+    "name": "RGBIC Basic LED Strip (5m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC LED strip with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H618C",
+    "name": "RGBIC Basic LED Strip (10m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC LED strip with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H618E",
+    "name": "RGBIC Basic LED Strip (20m)",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment RGBIC LED strip with LAN Razer streaming.",
+    "shape": "LedStrip"
+  },
+  {
+    "sku": "H6076",
+    "name": "RGBICW Floor Lamp Basic",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment corner floor lamp with LAN Razer streaming.",
+    "shape": "FloorLamp"
+  },
+  {
+    "sku": "H6079",
+    "name": "Floor Lamp Pro",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment floor lamp with LAN Razer streaming.",
+    "shape": "FloorLamp"
+  },
+  {
+    "sku": "H6078",
+    "name": "Cylinder Floor Lamp",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment cylinder floor lamp with LAN Razer streaming.",
+    "shape": "FloorLamp"
+  },
+  {
+    "sku": "H6099",
+    "name": "TV Backlight 3 Lite",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment TV perimeter backlight with LAN Razer streaming.",
+    "shape": "TvPerimeter"
+  },
+  {
+    "sku": "H605C",
+    "name": "Envisual TV Backlight T2",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment TV perimeter backlight with LAN Razer streaming.",
+    "shape": "TvPerimeter"
+  },
+  {
+    "sku": "H605B",
+    "name": "DreamView T1 Pro TV Backlight",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment TV perimeter backlight with LAN Razer streaming.",
+    "shape": "TvPerimeter"
+  },
+  {
+    "sku": "H6198",
+    "name": "Immersion TV Backlight",
+    "segments": 15,
+    "lanMode": "Razer",
+    "bleMode": "Segments",
+    "notes": "15-segment TV perimeter backlight with LAN Razer streaming.",
+    "shape": "TvPerimeter"
+  }
+]

@@ -1,0 +1,58 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Controls.RoomGroupHeader"
+             x:Name="Root"
+             x:DataType="vm:DeviceRoomGroupViewModel">
+  <UserControl.Styles>
+    <Style Selector="Grid.roomHeader">
+      <Setter Property="ColumnSpacing" Value="12" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact Grid.roomHeader">
+      <Setter Property="ColumnSpacing" Value="8" />
+    </Style>
+    <Style Selector="DockPanel.roomHeaderLabels">
+      <Setter Property="HorizontalSpacing" Value="8" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact DockPanel.roomHeaderLabels">
+      <Setter Property="HorizontalSpacing" Value="6" />
+    </Style>
+    <Style Selector="TextBlock.roomHeaderName">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact TextBlock.roomHeaderName">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Slider.roomBrightness">
+      <Setter Property="Width" Value="120" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact Slider.roomBrightness">
+      <Setter Property="Width" Value="76" />
+    </Style>
+  </UserControl.Styles>
+  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto">
+    <DockPanel Classes="roomHeaderLabels" HorizontalAlignment="Left" VerticalAlignment="Center">
+      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
+      <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+    </DockPanel>
+    <Grid Grid.Column="1" Classes="inlineBrightnessRow" ColumnDefinitions="Auto,Auto" ColumnSpacing="6"
+          VerticalAlignment="Center" IsEnabled="{Binding AnyEnabled}">
+      <Slider Classes="inlineBrightness roomBrightness" Minimum="0" Maximum="100"
+              Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+              IsEnabled="{Binding AnyEnabled}"
+              ToolTip.Tip="{Binding BrightnessToolTip}"
+              AutomationProperties.Name="{Binding Name, StringFormat='Brightness for {0}'}" />
+      <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
+                 Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+    </Grid>
+    <ToggleSwitch Grid.Column="2" Classes="bare"
+                  Classes.partial="{Binding IsPartiallyEnabled}"
+                  IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
+                  VerticalAlignment="Center"
+                  ToolTip.Tip="{Binding ToggleToolTip}"
+                  AutomationProperties.Name="{Binding ToggleAutomationName}" />
+  </Grid>
+</UserControl>

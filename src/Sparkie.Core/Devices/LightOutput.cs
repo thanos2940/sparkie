@@ -36,7 +36,7 @@ public interface ILightOutput : IAsyncDisposable
     /// stay the same are not submitted again and again: outputs refresh the light themselves (keep-alives) and must
     /// start a new connection with the last colours submitted.
     /// </summary>
-    void Submit(ReadOnlySpan<Rgb> colors);
+    void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0);
 
     /// <summary>
     /// Applies settings that take effect without reconnecting (rates, gradient, start options). Settings that
@@ -97,6 +97,15 @@ public abstract class LightOutputBase : ILightOutput
     /// <summary>First reconnect delay. Most drops are transient, so retry quickly before backing off (as bleak-retry-connector does).</summary>
     private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(6);
+
+    private enum LifecycleState
+    {
+        Idle,
+        Running,
+        Stopping,
+        Disposed,
+    }
 
     private readonly Lock _lifecycleGate = new();
     private readonly Lock _frameGate = new();
@@ -104,11 +113,18 @@ public abstract class LightOutputBase : ILightOutput
     private readonly RateCounter _frames = new();
     private readonly RateCounter _packets = new();
     private readonly LogThrottle _throttle = new(TimeSpan.FromSeconds(30));
+    private readonly AsyncLocal<long> _ambientGeneration = new();
     private Rgb[] _pending = [];
+    private int _pendingKelvin;
+    private int _pendingBrightnessPercent;
     private bool _hasPending;
+    private bool _frameSignalDisposed;
+    private LifecycleState _lifecycleState = LifecycleState.Idle;
+    private long _sessionGeneration;
     private CancellationTokenSource? _cts;
     private Task? _run;
-    private bool _disposed;
+    private Task? _stopTask;
+    private volatile bool _disposed;
     private volatile OutputState _state = OutputState.Stopped;
     private volatile string _status = "Stopped";
     private volatile DeviceConfig _device;
@@ -134,6 +150,30 @@ public abstract class LightOutputBase : ILightOutput
 
     public event EventHandler<string>? AddressChanged;
 
+    internal TimeSpan StopTimeout { get; init; } = DefaultStopTimeout;
+
+    internal bool HasActiveRun
+    {
+        get
+        {
+            lock (_lifecycleGate)
+            {
+                return _run is not null;
+            }
+        }
+    }
+
+    internal bool IsFrameSignalDisposed
+    {
+        get
+        {
+            lock (_frameGate)
+            {
+                return _frameSignalDisposed;
+            }
+        }
+    }
+
     protected ILog Log { get; }
 
     protected string Source => Device.Name;
@@ -144,22 +184,24 @@ public abstract class LightOutputBase : ILightOutput
     {
         lock (_lifecycleGate)
         {
-            if (_disposed || _run is not null)
+            if (_disposed || _lifecycleState != LifecycleState.Idle || _run is not null || _stopTask is not null)
             {
                 return;
             }
 
-            _cts = new CancellationTokenSource();
-            var token = _cts.Token;
-            _run = Task.Run(() => RunWithRetriesAsync(token));
+            var generation = ++_sessionGeneration;
+            var cts = new CancellationTokenSource();
+            _lifecycleState = LifecycleState.Running;
+            _cts = cts;
+            _run = Task.Run(() => RunWithRetriesAsync(cts, generation));
         }
     }
 
-    public void Submit(ReadOnlySpan<Rgb> colors)
+    public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
     {
         lock (_frameGate)
         {
-            if (_disposed)
+            if (_disposed || _frameSignalDisposed)
             {
                 return;
             }
@@ -170,6 +212,8 @@ public abstract class LightOutputBase : ILightOutput
             }
 
             colors.CopyTo(_pending);
+            _pendingKelvin = kelvin;
+            _pendingBrightnessPercent = brightnessPercent;
             _hasPending = true;
 
             if (_frameSignal.CurrentCount == 0)
@@ -192,58 +236,54 @@ public abstract class LightOutputBase : ILightOutput
 
     public void UpdateSettings(DeviceConfig device) => _device = device;
 
-    public async Task StopAsync()
+    public Task StopAsync()
     {
         Task? run;
         CancellationTokenSource? cts;
+        long generation;
+        TaskCompletionSource? completion;
         lock (_lifecycleGate)
         {
-            run = _run;
-            cts = _cts;
-            _run = null;
-            _cts = null;
+            var existing = BeginStopLocked(out run, out cts, out generation, out completion);
+            if (existing is not null)
+            {
+                return existing;
+            }
         }
 
-        if (run is null)
-        {
-            return;
-        }
-
-        await cts!.CancelAsync().ConfigureAwait(false);
-        try
-        {
-            await run.WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            Log.Warn(Source, "Timed out while stopping.");
-        }
-        catch (OperationCanceledException)
-        {
-        }
-
-        cts.Dispose();
-        SetState(OutputState.Stopped, "Stopped");
+        _ = StopCoreAsync(run!, cts!, generation, completion!);
+        return completion!.Task;
     }
 
     public async ValueTask DisposeAsync()
     {
+        Task? existing;
+        Task? run;
+        CancellationTokenSource? cts;
+        long generation;
+        TaskCompletionSource? completion;
         lock (_lifecycleGate)
         {
-            if (_disposed)
+            _disposed = true;
+            if (_lifecycleState == LifecycleState.Idle && _run is null && _stopTask is null)
             {
-                return;
+                _lifecycleState = LifecycleState.Disposed;
             }
 
-            _disposed = true;
+            existing = BeginStopLocked(out run, out cts, out generation, out completion);
         }
 
-        await StopAsync().ConfigureAwait(false);
-        lock (_frameGate)
+        if (existing is not null)
         {
-            _frameSignal.Dispose();
+            await existing.ConfigureAwait(false);
+        }
+        else
+        {
+            _ = StopCoreAsync(run!, cts!, generation, completion!);
+            await completion!.Task.ConfigureAwait(false);
         }
 
+        TryDisposeFrameSignalIfDone();
         GC.SuppressFinalize(this);
     }
 
@@ -257,7 +297,16 @@ public abstract class LightOutputBase : ILightOutput
             return true;
         }
 
-        await _frameSignal.WaitAsync(timeout, ct).ConfigureAwait(false);
+        try
+        {
+            await _frameSignal.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+
         return HasPendingFrame;
     }
 
@@ -278,18 +327,23 @@ public abstract class LightOutputBase : ILightOutput
         {
             lock (_frameGate)
             {
-                return _frameSignal.CurrentCount;
+                return _frameSignalDisposed ? 0 : _frameSignal.CurrentCount;
             }
         }
     }
 
     /// <summary>Copies the newest frame into <paramref name="buffer"/> (resized as needed). False if nothing new.</summary>
-    protected bool TryTakeFrame(ref Rgb[] buffer)
+    protected bool TryTakeFrame(ref Rgb[] buffer) => TryTakeFrame(ref buffer, out _, out _);
+
+    /// <summary>Copies the newest frame and optional white-temperature metadata into <paramref name="buffer"/> (resized as needed). False if nothing new.</summary>
+    protected bool TryTakeFrame(ref Rgb[] buffer, out int kelvin, out int brightnessPercent)
     {
         lock (_frameGate)
         {
             if (!_hasPending)
             {
+                kelvin = 0;
+                brightnessPercent = 0;
                 return false;
             }
 
@@ -299,8 +353,10 @@ public abstract class LightOutputBase : ILightOutput
             }
 
             _pending.CopyTo(buffer, 0);
+            kelvin = _pendingKelvin;
+            brightnessPercent = _pendingBrightnessPercent;
             _hasPending = false;
-            if (!_disposed)
+            if (!_disposed && !_frameSignalDisposed)
             {
                 try
                 {
@@ -325,14 +381,27 @@ public abstract class LightOutputBase : ILightOutput
 
     protected void SetState(OutputState state, string status)
     {
-        if (_state == state && _status == status)
+        var currentGeneration = _ambientGeneration.Value;
+        var changed = false;
+        lock (_lifecycleGate)
         {
-            return;
+            if (_lifecycleState != LifecycleState.Running)
+            {
+                return;
+            }
+
+            if (currentGeneration != 0 && currentGeneration != _sessionGeneration)
+            {
+                return;
+            }
+
+            changed = UpdateStateLocked(state, status);
         }
 
-        _state = state;
-        _status = status;
-        StatusChanged?.Invoke(this, EventArgs.Empty);
+        if (changed)
+        {
+            StatusChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     /// <summary>Logs a recurring problem at most once per 30 s per key.</summary>
@@ -396,49 +465,231 @@ public abstract class LightOutputBase : ILightOutput
         }
     }
 
-    private async Task RunWithRetriesAsync(CancellationToken ct)
+    private Task? BeginStopLocked(
+        out Task? run,
+        out CancellationTokenSource? cts,
+        out long generation,
+        out TaskCompletionSource? completion)
     {
-        var delay = FirstRetryDelay;
-        while (!ct.IsCancellationRequested)
+        if (_stopTask is not null)
         {
-            var started = Clock.Elapsed;
+            run = null;
+            cts = null;
+            generation = 0;
+            completion = null;
+            return _stopTask;
+        }
+
+        if (_run is null)
+        {
+            run = null;
+            cts = null;
+            generation = 0;
+            completion = null;
+            return Task.CompletedTask;
+        }
+
+        _lifecycleState = LifecycleState.Stopping;
+        run = _run;
+        cts = _cts;
+        generation = _sessionGeneration;
+        completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _stopTask = completion.Task;
+        return null;
+    }
+
+    private async Task StopCoreAsync(Task run, CancellationTokenSource cts, long generation, TaskCompletionSource completion)
+    {
+        try
+        {
             try
             {
-                SetState(OutputState.Connecting, "Connecting...");
-                OfferLatestFrame();
-                await RunSessionAsync(ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested)
-                {
-                    break;
-                }
+                await cts.CancelAsync().ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (ObjectDisposedException)
             {
-                break;
             }
-            catch (Exception ex)
+
+            try
             {
-                // A session that ran for a while earns a fast reconnect.
-                if (Clock.Elapsed - started > TimeSpan.FromSeconds(30))
+                await run.WaitAsync(StopTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Log.Warn(Source, "Timed out while stopping.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception)
+            {
+                // RunWithRetriesAsync handles session exceptions internally; ignore any unexpected fault during stop.
+            }
+        }
+        finally
+        {
+            var statusChanged = false;
+            lock (_lifecycleGate)
+            {
+                if (ReferenceEquals(_stopTask, completion.Task))
                 {
-                    delay = FirstRetryDelay;
+                    _stopTask = null;
                 }
 
-                WarnThrottled("session:" + ex.GetType().Name + ex.Message, "Connection problem", ex);
-                SetState(OutputState.Retrying, delay < TimeSpan.FromSeconds(1)
-                    ? $"{ex.Message} (retrying)"
-                    : $"{ex.Message} (retrying in {delay.TotalSeconds:0} s)");
+                if (_sessionGeneration == generation)
+                {
+                    if (_disposed)
+                    {
+                        _lifecycleState = LifecycleState.Disposed;
+                    }
+                    else if (_run is null)
+                    {
+                        _lifecycleState = LifecycleState.Idle;
+                    }
+                    else
+                    {
+                        // The run task timed out and is still draining in the background.
+                        _lifecycleState = LifecycleState.Stopping;
+                    }
+
+                    statusChanged = UpdateStateLocked(OutputState.Stopped, "Stopped");
+                }
+            }
+
+            if (statusChanged)
+            {
+                StatusChanged?.Invoke(this, EventArgs.Empty);
+            }
+
+            TryDisposeFrameSignalIfDone();
+            completion.TrySetResult();
+        }
+    }
+
+    private void TryDisposeFrameSignalIfDone()
+    {
+        lock (_lifecycleGate)
+        {
+            if (!_disposed || _run is not null)
+            {
+                return;
+            }
+        }
+
+        lock (_frameGate)
+        {
+            if (_frameSignalDisposed)
+            {
+                return;
+            }
+
+            _frameSignalDisposed = true;
+            _frameSignal.Dispose();
+        }
+    }
+
+    private bool UpdateStateLocked(OutputState state, string status)
+    {
+        if (_state == state && _status == status)
+        {
+            return false;
+        }
+
+        _state = state;
+        _status = status;
+        return true;
+    }
+
+    private void SetSessionState(long generation, OutputState state, string status)
+    {
+        var changed = false;
+        lock (_lifecycleGate)
+        {
+            if (_lifecycleState != LifecycleState.Running || _sessionGeneration != generation)
+            {
+                return;
+            }
+
+            changed = UpdateStateLocked(state, status);
+        }
+
+        if (changed)
+        {
+            StatusChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private async Task RunWithRetriesAsync(CancellationTokenSource cts, long generation)
+    {
+        _ambientGeneration.Value = generation;
+        var ct = cts.Token;
+        try
+        {
+            var delay = FirstRetryDelay;
+            while (!ct.IsCancellationRequested)
+            {
+                var started = Clock.Elapsed;
                 try
                 {
-                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                    SetSessionState(generation, OutputState.Connecting, "Connecting...");
+                    OfferLatestFrame();
+                    await RunSessionAsync(ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     break;
                 }
+                catch (Exception ex)
+                {
+                    // A session that ran for a while earns a fast reconnect.
+                    if (Clock.Elapsed - started > TimeSpan.FromSeconds(30))
+                    {
+                        delay = FirstRetryDelay;
+                    }
 
-                delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, MaxRetryDelay.TotalSeconds));
+                    WarnThrottled("session:" + ex.GetType().Name + ex.Message, "Connection problem", ex);
+                    SetSessionState(generation, OutputState.Retrying, delay < TimeSpan.FromSeconds(1)
+                        ? $"{ex.Message} (retrying)"
+                        : $"{ex.Message} (retrying in {delay.TotalSeconds:0} s)");
+                    try
+                    {
+                        await Task.Delay(delay, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, MaxRetryDelay.TotalSeconds));
+                }
             }
+        }
+        finally
+        {
+            cts.Dispose();
+
+            lock (_lifecycleGate)
+            {
+                if (_sessionGeneration == generation)
+                {
+                    _run = null;
+                    _cts = null;
+                    if (_disposed)
+                    {
+                        _lifecycleState = LifecycleState.Disposed;
+                    }
+                    else if (_stopTask is null)
+                    {
+                        _lifecycleState = LifecycleState.Idle;
+                    }
+                }
+            }
+
+            TryDisposeFrameSignalIfDone();
         }
     }
 }
@@ -466,7 +717,7 @@ public sealed class UnavailableOutput(DeviceConfig device, string reason) : ILig
     {
     }
 
-    public void Submit(ReadOnlySpan<Rgb> colors)
+    public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
     {
     }
 

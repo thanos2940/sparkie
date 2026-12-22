@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Sparkie.Core.Devices;
 using Sparkie.Core.Updates;
 
 namespace Sparkie.Core.Config;
@@ -13,4 +14,5 @@ namespace Sparkie.Core.Config;
 [JsonSerializable(typeof(AppConfig))]
 [JsonSerializable(typeof(UpdateTicket))]
 [JsonSerializable(typeof(UpdateOutcome))]
+[JsonSerializable(typeof(List<ModelCatalog.ModelEntryDto>))]
 internal sealed partial class SparkieJsonContext : JsonSerializerContext;

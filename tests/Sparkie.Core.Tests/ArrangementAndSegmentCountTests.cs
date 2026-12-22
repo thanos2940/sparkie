@@ -414,9 +414,8 @@ public class ArrangementAndSegmentCountTests
 
         // A tile fills the middle of its cell; points off the grid belong to the nearest edge cell.
         var tile = grid.Tile(3, 2);
-        var cell = grid.Cell(3, 2);
-        Assert.Equal(cell.X + (cell.W * 0.1), tile.X, 9);
-        Assert.Equal(cell.H * ArrangeGrid.TileFill, tile.H, 9);
+        Assert.Equal((3 * grid.CellWidth) + (grid.CellWidth * 0.1), tile.X, 9);
+        Assert.Equal(grid.CellHeight * ArrangeGrid.TileFill, tile.H, 9);
         Assert.Equal((3, 2), grid.CellOf(tile));
         Assert.Equal((0, 9), grid.CellAt(-1, 5));
         Assert.Equal((14, 0), grid.CellAt(double.PositiveInfinity, double.NaN));
@@ -590,8 +589,8 @@ public class ArrangementAndSegmentCountTests
         var layout = GridLayout(3);
         var g = layout.Grid;
         layout.Nodes[0].Bounds = g.Tile(5, 5);
-        layout.Nodes[1].Bounds = new RectN(g.Cell(5, 5).X + (g.CellWidth * 0.3), g.Cell(5, 5).Y, g.CellWidth * 0.5, g.CellHeight * 0.5);
-        layout.Nodes[2].Bounds = new RectN(g.Cell(5, 5).X + (g.CellWidth * 0.4), g.Cell(5, 5).Y + (g.CellHeight * 0.4), g.CellWidth * 0.5, g.CellHeight * 0.5);
+        layout.Nodes[1].Bounds = new RectN((5 * g.CellWidth) + (g.CellWidth * 0.3), 5 * g.CellHeight, g.CellWidth * 0.5, g.CellHeight * 0.5);
+        layout.Nodes[2].Bounds = new RectN((5 * g.CellWidth) + (g.CellWidth * 0.4), (5 * g.CellHeight) + (g.CellHeight * 0.4), g.CellWidth * 0.5, g.CellHeight * 0.5);
         layout.FitToGrid([1, 2]);
         Assert.Equal((5, 5), CellOf(layout, 0));
         Assert.NotEqual((5, 5), CellOf(layout, 1));
@@ -973,6 +972,7 @@ public class ArrangementAndSegmentCountTests
             VisualToHardware = [.. Enumerable.Range(0, 20)],
         };
         device.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.1, 0.2, 0.3, 0.4) }];
+        device.ExcludedSegments = [2, 4];
         device.CustomLayout = new CustomSegmentLayout
         {
             AspectRatio = 1.8,
@@ -983,6 +983,8 @@ public class ArrangementAndSegmentCountTests
         device.CanvasY = 0.5;
         device.CanvasScale = 1.1;
         device.CanvasRotationDeg = 15.0;
+        device.CanvasFlipX = false;
+        device.CanvasFlipY = false;
 
         var history = new LayoutHistory();
         history.Reset(device);
@@ -992,9 +994,11 @@ public class ArrangementAndSegmentCountTests
         device.Groups[0].Members!.Add(12);
         device.Calibration.VisualToHardware![0] = 19;
         device.SegmentRegions[0].Area = new RectN(0.5, 0.5, 0.2, 0.2);
+        device.ExcludedSegments.Add(6);
         device.CustomLayout.Nodes[0].Part = "Right";
         device.CustomLayout.Nodes[0].Bounds = new RectN(0.6, 0.6, 0.1, 0.1);
         device.CanvasX = 0.75;
+        device.CanvasFlipX = true;
 
         Assert.True(history.Observe(device));
 
@@ -1002,6 +1006,7 @@ public class ArrangementAndSegmentCountTests
         device.Runs[0].Depth = 0.8;
         device.Groups[0].Members!.Add(15);
         device.Calibration.VisualToHardware![0] = 18;
+        device.ExcludedSegments.Add(8);
         device.CustomLayout.Nodes[0].Part = "Mutated";
 
         // Undo reverts the unreported mutation back to the observed step.
@@ -1009,13 +1014,16 @@ public class ArrangementAndSegmentCountTests
         Assert.Equal(0.5, device.Runs[0].Depth);
         Assert.Equal([1, 7, 12], device.Groups[0].Members!);
         Assert.Equal(19, device.Calibration.VisualToHardware![0]);
+        Assert.Equal([2, 4, 6], device.ExcludedSegments);
         Assert.Equal("Right", device.CustomLayout!.Nodes[0].Part);
         Assert.Equal(0.75, device.CanvasX);
+        Assert.True(device.CanvasFlipX);
 
         // Mutating after Undo must not corrupt the snapshot kept for Redo/Undo.
         device.Runs[0].Depth = 0.95;
         device.Groups[0].Members!.Clear();
         device.Calibration.VisualToHardware![0] = 5;
+        device.ExcludedSegments.Clear();
         device.CustomLayout.Nodes[0].Part = "AfterUndo";
 
         // Undo first reverts that unreported mutation back to the observed step, then back to the original Reset snapshot.
@@ -1023,6 +1031,7 @@ public class ArrangementAndSegmentCountTests
         Assert.Equal(0.5, device.Runs[0].Depth);
         Assert.Equal([1, 7, 12], device.Groups[0].Members!);
         Assert.Equal(19, device.Calibration.VisualToHardware![0]);
+        Assert.Equal([2, 4, 6], device.ExcludedSegments);
         Assert.Equal("Right", device.CustomLayout!.Nodes[0].Part);
 
         Assert.True(history.Undo(device));
@@ -1030,9 +1039,11 @@ public class ArrangementAndSegmentCountTests
         Assert.Equal([1, 7], device.Groups[0].Members!);
         Assert.Equal(0, device.Calibration.VisualToHardware![0]);
         Assert.Equal(new RectN(0.1, 0.2, 0.3, 0.4), device.SegmentRegions[0].Area);
+        Assert.Equal([2, 4], device.ExcludedSegments);
         Assert.Equal("Left", device.CustomLayout!.Nodes[0].Part);
         Assert.Equal(new RectN(0.2, 0.3, 0.1, 0.1), device.CustomLayout.Nodes[0].Bounds);
         Assert.Equal(0.25, device.CanvasX);
+        Assert.False(device.CanvasFlipX);
 
         // Redo restores the observed step cleanly, and mutating after Redo does not corrupt the undo snapshot.
         Assert.True(history.Redo(device));
@@ -1089,10 +1100,19 @@ public class ArrangementAndSegmentCountTests
         device.SegmentRegions[0].Area = new RectN(0.1, 0, 0.5, 0.5);
         Assert.True(history.Observe(device));
 
+        device.ExcludedSegments.Add(3);
+        Assert.True(history.Observe(device));
+
         device.CustomLayout!.GridRows = 20;
         Assert.True(history.Observe(device));
 
         device.CanvasRotationDeg = 30.0;
+        Assert.True(history.Observe(device));
+
+        device.CanvasFlipX = true;
+        Assert.True(history.Observe(device));
+
+        device.CanvasFlipY = true;
         Assert.True(history.Observe(device));
         Assert.False(history.Observe(device));
     }

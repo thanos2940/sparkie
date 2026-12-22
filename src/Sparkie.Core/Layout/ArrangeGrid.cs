@@ -30,9 +30,6 @@ public readonly record struct ArrangeGrid(int Columns, int Rows)
     /// <summary>The cell holding the centre of <paramref name="bounds"/>.</summary>
     public (int Column, int Row) CellOf(RectN bounds) => CellAt(bounds.X + (bounds.W * 0.5), bounds.Y + (bounds.H * 0.5));
 
-    /// <summary>The whole cell at (<paramref name="column"/>, <paramref name="row"/>).</summary>
-    public RectN Cell(int column, int row) => new(column * CellWidth, row * CellHeight, CellWidth, CellHeight);
-
     /// <summary>The middle of the cell at (<paramref name="column"/>, <paramref name="row"/>).</summary>
     public (double X, double Y) CellCentre(int column, int row) => ((column + 0.5) * CellWidth, (row + 0.5) * CellHeight);
 
