@@ -35,7 +35,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Curated quick white and colour swatches shown in Solid mode.</summary>
     public IReadOnlyList<LightingSwatchItemViewModel> QuickSwatches { get; }
 
-    /// <summary>Compact scene presets shown in Scenes mode, promoting the active scene into the fourth slot when outside the first four.</summary>
+    /// <summary>All built-in scene presets from <see cref="LightingScenes.All"/> shown as selectable pills in Scenes mode.</summary>
     public IReadOnlyList<LightingSceneItemViewModel> QuickScenes
     {
         get => _quickScenes;
