@@ -13,8 +13,8 @@
   <ScrollViewer>
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
 
-      <!-- Header: title and plain status, the Details chip, optional Turn off during ambient mode, and the big power button. -->
-      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+      <!-- Header: title and plain status, the Details chip, optional Turn off / Sync all, and the big power button. -->
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Live sync" />
           <TextBlock Classes="muted" Text="{Binding Main.SyncHeadline}" />
@@ -26,13 +26,30 @@
             <TextBlock Text="Details" VerticalAlignment="Center" />
           </StackPanel>
         </ToggleButton>
-        <Button Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0"
+        <Button Grid.Column="2" Name="SyncAllButton" VerticalAlignment="Center" Margin="0,0,10,0"
+                IsVisible="{Binding ShowSyncAllButton}"
+                Command="{Binding RequestSyncAllCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Content="Sync all"
+                ToolTip.Tip="Switch all lights to live screen sync and clear per-light overrides" />
+        <Button Grid.Column="3" VerticalAlignment="Center" Margin="0,0,10,0"
                 IsVisible="{Binding Main.IsAmbientOnlyActive}"
                 Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
                 Content="Turn off"
                 ToolTip.Tip="Turn all lights off and return them to normal" />
-        <c:SyncPowerButton Grid.Column="3" DataContext="{Binding Main}" VerticalAlignment="Center" />
+        <c:SyncPowerButton Grid.Column="4" DataContext="{Binding Main}" VerticalAlignment="Center" />
       </Grid>
+
+      <!-- Inline override-clear confirmation bar for Sync all -->
+      <Border Name="SyncAllConfirmationBar" Classes="banner warning" IsVisible="{Binding IsSyncAllConfirmationOpen}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding SyncAllConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="ConfirmSyncAllButton" Classes="accent" Content="Sync all &amp; clear" VerticalAlignment="Center"
+                  Command="{Binding ConfirmSyncAllCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+          <Button Grid.Column="3" Name="CancelSyncAllButton" Content="Cancel" VerticalAlignment="Center"
+                  Command="{Binding CancelSyncAllCommand}" />
+        </Grid>
+      </Border>
 
       <!-- Problems are always shown, never hidden behind Details. -->
       <TextBlock Classes="error" TextWrapping="Wrap" Text="{Binding Main.CaptureError, StringFormat='Screen capture problem: {0}'}"
