@@ -60,20 +60,18 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private string _apiKey = string.Empty;
     private int _selectedDetailTab;
     private DeviceViewModel? _identifyDevice;
-    private bool _isConfirmingRemove;
     private DeviceConfig? _removedDevice;
     private int _removedDeviceIndex;
-    private string _removedDeviceBannerText = string.Empty;
     private string _searchQuery = string.Empty;
-    private bool _showRoomGroups;
     private DeviceViewModel? _selectedDevice;
     private bool _updatingProjection;
-    private IReadOnlyList<string> _roomSuggestions = [];
 
     public DevicesPageViewModel(MainViewModel main)
     {
         _main = main;
         SelectedDeviceVisualToHardware = [];
+        RoomSuggestions = [];
+        RemovedDeviceBannerText = string.Empty;
         DiscoveryStatus = string.Empty;
         NamesStatus = string.Empty;
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
@@ -192,17 +190,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
 
-    public bool ShowRoomGroups
-    {
-        get => _showRoomGroups;
-        private set
-        {
-            if (SetProperty(ref _showRoomGroups, value))
-            {
-                OnPropertyChanged(nameof(ShowFlatList));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFlatList))]
+    public partial bool ShowRoomGroups { get; private set; }
 
     public bool HasFilteredDevices => FilteredDevices.Count > 0 || FilteredRoomGroups.Count > 0;
 
@@ -211,11 +201,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public bool ShowNoMatches => HasDevices && !HasFilteredDevices;
 
     /// <summary>Distinct existing room names across configured lights for autocomplete suggestions.</summary>
-    public IReadOnlyList<string> RoomSuggestions
-    {
-        get => _roomSuggestions;
-        private set => SetProperty(ref _roomSuggestions, value);
-    }
+    [ObservableProperty]
+    public partial IReadOnlyList<string> RoomSuggestions { get; private set; }
 
     public bool CanMoveSelectedUp => GetReorderTargetIndex(SelectedDevice, -1) >= 0;
 
@@ -712,17 +699,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
-    public bool IsConfirmingRemove
-    {
-        get => _isConfirmingRemove;
-        private set
-        {
-            if (SetProperty(ref _isConfirmingRemove, value))
-            {
-                OnPropertyChanged(nameof(RemoveConfirmMessage));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RemoveConfirmMessage))]
+    public partial bool IsConfirmingRemove { get; private set; }
 
     public string RemoveConfirmMessage => SelectedDevice is { } device
         ? $"Remove \"{device.Title}\"? Its layout and colour calibration will be removed."
@@ -731,11 +710,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>True while a recently removed light can be restored from the top undo banner.</summary>
     public bool HasRemovedDeviceUndo => _removedDevice is not null;
 
-    public string RemovedDeviceBannerText
-    {
-        get => _removedDeviceBannerText;
-        private set => SetProperty(ref _removedDeviceBannerText, value);
-    }
+    [ObservableProperty]
+    public partial string RemovedDeviceBannerText { get; private set; }
 
     internal void SetUndoTimeoutForTesting(TimeSpan timeout) => _undoTimer.Interval = timeout;
 
@@ -1108,7 +1084,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             .OrderBy(r => r, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        if (!suggestions.SequenceEqual(_roomSuggestions, StringComparer.Ordinal))
+        if (!suggestions.SequenceEqual(RoomSuggestions, StringComparer.Ordinal))
         {
             RoomSuggestions = suggestions;
         }

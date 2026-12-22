@@ -112,7 +112,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private ILightOutput? _calibrationOutput;
     private string? _calibrationKey;
     private Rgb? _calibrationReferenceColor;
-    private bool _hasRoomGroups;
 
     /// <summary>The tray strip's colours alternate between two reused arrays: no churn at 30 updates a second, and the
     /// reference still changes each time so the bound ColorStrip redraws.</summary>
@@ -246,17 +245,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Room-grouped devices populated when at least one device has a room tag.</summary>
     public ObservableCollection<DeviceRoomGroupViewModel> RoomGroups { get; } = [];
 
-    public bool HasRoomGroups
-    {
-        get => _hasRoomGroups;
-        private set
-        {
-            if (SetProperty(ref _hasRoomGroups, value))
-            {
-                OnPropertyChanged(nameof(ShowFlatDevices));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFlatDevices))]
+    public partial bool HasRoomGroups { get; private set; }
 
     public bool ShowFlatDevices => Devices.Count > 0 && !HasRoomGroups;
 

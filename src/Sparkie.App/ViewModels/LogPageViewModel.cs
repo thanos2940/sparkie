@@ -62,9 +62,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     private readonly Func<string, ShellLaunchResult> _openFolder;
     private string _searchText = string.Empty;
     private Choice<LogSeverityFilter> _selectedSeverityFilter = DefaultSeverityFilters[0];
-    private bool _followLatest = true;
-    private string? _folderError;
-    private LogLine? _selectedLine;
     private bool _disposed;
 
     public LogPageViewModel(
@@ -79,6 +76,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             : Path.GetDirectoryName(Sparkie.Core.Config.ConfigStore.DefaultPath) ?? string.Empty;
         _diagnosticsProvider = diagnosticsProvider ?? CreateDefaultDiagnostics;
         _openFolder = openFolder ?? ShellLauncher.Open;
+        FollowLatest = true;
 
         foreach (var entry in log.Snapshot().TakeLast(MaxLines))
         {
@@ -142,31 +140,22 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool FollowLatest
+    [ObservableProperty]
+    public partial bool FollowLatest { get; set; }
+
+    partial void OnFollowLatestChanged(bool value)
     {
-        get => _followLatest;
-        set
+        if (value && Lines.Count > 0)
         {
-            if (SetProperty(ref _followLatest, value) && value && Lines.Count > 0)
-            {
-                ScrollToLatestRequested?.Invoke();
-            }
+            ScrollToLatestRequested?.Invoke();
         }
     }
 
-    public LogLine? SelectedLine
-    {
-        get => _selectedLine;
-        set
-        {
-            if (SetProperty(ref _selectedLine, value))
-            {
-                OnPropertyChanged(nameof(HasSelectedLine));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedLine))]
+    public partial LogLine? SelectedLine { get; set; }
 
-    public bool HasSelectedLine => _selectedLine is not null;
+    public bool HasSelectedLine => SelectedLine is not null;
 
     public bool HasVisibleLines => Lines.Count > 0;
 
@@ -178,17 +167,9 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     public int BufferedCount => _buffer.Count;
 
-    public string? FolderError
-    {
-        get => _folderError;
-        private set
-        {
-            if (SetProperty(ref _folderError, value))
-            {
-                OnPropertyChanged(nameof(HasFolderError));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFolderError))]
+    public partial string? FolderError { get; private set; }
 
     public bool HasFolderError => !string.IsNullOrWhiteSpace(FolderError);
 

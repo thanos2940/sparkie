@@ -1,4 +1,5 @@
 using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Controls;
 using Sparkie.Core.Layout;
@@ -11,36 +12,31 @@ namespace Sparkie.App.ViewModels;
 /// </summary>
 public sealed partial class LayoutPageViewModel
 {
-    private bool _isRoomPlacementMode;
     private bool _isLiveLinkZones;
 
     /// <summary>When true, the stage switches to unified 2D Room Placement mode for all visible lights.</summary>
-    public bool IsRoomPlacementMode
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AllowStageRegionSelection))]
+    [NotifyPropertyChangedFor(nameof(StepCaption))]
+    public partial bool IsRoomPlacementMode { get; set; }
+
+    partial void OnIsRoomPlacementModeChanged(bool value)
     {
-        get => _isRoomPlacementMode;
-        set
+        if (value)
         {
-            if (SetProperty(ref _isRoomPlacementMode, value))
+            if (IsWalkPlaying)
             {
-                if (value)
-                {
-                    if (IsWalkPlaying)
-                    {
-                        _ = StopWalkAsync();
-                    }
+                _ = StopWalkAsync();
+            }
 
-                    if (SegmentCalibration is not null)
-                    {
-                        _ = CancelSegmentCalibrationAsync();
-                    }
-                }
-
-                OnPropertyChanged(nameof(AllowStageRegionSelection));
-                OnPropertyChanged(nameof(StepCaption));
-                NotifyRoomPlacement();
-                RequestSelectionLight();
+            if (SegmentCalibration is not null)
+            {
+                _ = CancelSegmentCalibrationAsync();
             }
         }
+
+        NotifyRoomPlacement();
+        RequestSelectionLight();
     }
 
     /// <summary>
