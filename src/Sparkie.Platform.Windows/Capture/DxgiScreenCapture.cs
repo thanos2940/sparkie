@@ -38,14 +38,14 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private readonly int _height;
     private readonly bool _hdrOutput;
     private readonly byte[][] _buffers;
-    private readonly AsyncDisplayRefresher<float?>? _sdrWhiteRefresher;
+    private AsyncDisplayRefresher<float?>? _sdrWhiteRefresher;
     private Format _sourceFormat = Format.Unknown;
     private ID3D11Texture2D? _mipTexture;
     private ID3D11ShaderResourceView? _mipView;
     private readonly ID3D11Texture2D?[] _staging = new ID3D11Texture2D?[DxgiStagingRing.SlotCount];
     private readonly DxgiStagingRing _stagingRing = new();
     private bool _linearMips;
-    private float _sdrWhite = 1f;
+    private float _sdrWhite = ScRgb.DefaultSdrWhite;
     private bool _sdrWhiteRefreshStarted;
     private string _description;
     private long _sequence;
@@ -98,13 +98,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             _width = (int)Math.Max(1, _fullWidth >> (int)_mipLevel);
             _height = (int)Math.Max(1, _fullHeight >> (int)_mipLevel);
             _buffers = [new byte[_width * _height * 4], new byte[_width * _height * 4]];
-            _sdrWhite = _hdrOutput ? ScRgb.DefaultSdrWhite : 1f;
-            _sdrWhiteRefreshStarted = _hdrOutput;
-            _sdrWhiteRefresher = new AsyncDisplayRefresher<float?>(
-                initialValue: null,
-                WhiteLevelRefresh,
-                () => DisplayConfig.TryGetSdrWhiteLevel(_monitor.DeviceName),
-                triggerInitialRefresh: _hdrOutput);
+            InitializeSdrWhiteTracking(_hdrOutput, () => DisplayConfig.TryGetSdrWhiteLevel(_monitor.DeviceName));
             _description = Describe();
         }
         catch
@@ -344,7 +338,26 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         }
     }
 
-    private void RefreshSdrWhite()
+    internal float SdrWhite => _sdrWhite;
+
+    internal AsyncDisplayRefresher<float?>? SdrWhiteRefresher => _sdrWhiteRefresher;
+
+    internal void InitializeSdrWhiteTracking(
+        bool hdrOutput,
+        Func<float?> querySdrWhiteLevel,
+        TimeProvider? timeProvider = null)
+    {
+        _sdrWhite = ScRgb.DefaultSdrWhite;
+        _sdrWhiteRefreshStarted = hdrOutput;
+        _sdrWhiteRefresher = new AsyncDisplayRefresher<float?>(
+            initialValue: null,
+            WhiteLevelRefresh,
+            querySdrWhiteLevel,
+            triggerInitialRefresh: hdrOutput,
+            timeProvider: timeProvider);
+    }
+
+    internal void RefreshSdrWhite()
     {
         if (!_sdrWhiteRefreshStarted)
         {
