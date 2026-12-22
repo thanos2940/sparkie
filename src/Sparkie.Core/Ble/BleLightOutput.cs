@@ -61,6 +61,7 @@ public sealed class BleLightOutput : LightOutputBase
     private readonly IBleLinkFactory _links;
     private readonly SemaphoreSlim? _connectGate;
     private TaskCompletionSource<int?>? _segmentCountRequest;
+    private volatile WakeableTimer? _waitingForFrame;
 
     /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
     public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
@@ -115,6 +116,8 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
+    protected override void OnFrameSubmitted() => _waitingForFrame?.Wake();
+
     protected override async Task RunSessionAsync(CancellationToken ct)
     {
         await using var link = _links.Create(Device.Address.Trim(), Device.EffectiveSegmentCount > 1);
@@ -133,6 +136,29 @@ public sealed class BleLightOutput : LightOutputBase
             }
             catch (ObjectDisposedException)
             {
+            }
+        }
+
+        // Every wait of the running session goes through this timer; a lost link or a stop wakes it.
+        using var timer = new WakeableTimer(TimeProvider);
+        using var wakeOnEnd = sessionCts.Token.UnsafeRegister(static t => ((WakeableTimer)t!).Wake(), timer);
+
+        void ThrowIfEnded()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (lost.Task.IsCompleted)
+            {
+                throw new IOException("Bluetooth connection lost");
+            }
+        }
+
+        async Task DelayUntilAsync(TimeSpan due)
+        {
+            ThrowIfEnded();
+            while (due - Now() is var wait && wait > TimeSpan.Zero)
+            {
+                await timer.WaitAsync(wait).ConfigureAwait(false);
+                ThrowIfEnded();
             }
         }
 
@@ -164,8 +190,16 @@ public sealed class BleLightOutput : LightOutputBase
             var drainUntil = TimeSpan.Zero;
             var drainTriggered = false;
             var adaptivePpsFactor = 1.0;
-            var echoSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var echoCount = 0;
             var replies = new ReplyTracker();
+
+            int ReadEchoCount()
+            {
+                lock (echoGate)
+                {
+                    return echoCount;
+                }
+            }
 
             double ReadAdaptivePpsFactor()
             {
@@ -190,7 +224,6 @@ public sealed class BleLightOutput : LightOutputBase
                 }
 
                 var arrivedAt = Now();
-                TaskCompletionSource? signalToWake = null;
                 TimeSpan? drainLoggedRtt = null;
                 var drainDuration = TimeSpan.Zero;
 
@@ -208,7 +241,7 @@ public sealed class BleLightOutput : LightOutputBase
                         return;
                     }
 
-                    signalToWake = echoSignal;
+                    echoCount++;
                     if (pendingKeepAlives.TryPeek(out var nextOldest))
                     {
                         keepAliveSentAt = nextOldest;
@@ -239,7 +272,7 @@ public sealed class BleLightOutput : LightOutputBase
                     }
                 }
 
-                signalToWake?.TrySetResult();
+                timer.Wake();
                 if (drainLoggedRtt is { } highRtt)
                 {
                     Log.Debug(
@@ -319,7 +352,7 @@ public sealed class BleLightOutput : LightOutputBase
 
             async Task WritePaced(ReadOnlyMemory<byte> frame)
             {
-                await DelayUntilAsync(nextSlot, sessionStart, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
+                await DelayUntilAsync(nextSlot).ConfigureAwait(false);
                 await Write(frame).ConfigureAwait(false);
             }
 
@@ -402,7 +435,7 @@ public sealed class BleLightOutput : LightOutputBase
                         var frameInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(device.MaxFps, 1, 60));
 
                         // One write per slot.
-                        await DelayUntilAsync(nextSlot, sessionStart, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
+                        await DelayUntilAsync(nextSlot).ConfigureAwait(false);
                         if (Interlocked.Exchange(ref _segmentCountRequest, null) is { } countRequest)
                         {
                             countRequest.TrySetResult(await QuerySegmentCountAsync().ConfigureAwait(false));
@@ -415,7 +448,6 @@ public sealed class BleLightOutput : LightOutputBase
                         // even while colour frames are actively streaming. Also serves as an end-to-end RTT / queue-depth probe.
                         if (now - lastKeepAlive >= KeepAliveInterval)
                         {
-                            var probeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                             lock (echoGate)
                             {
                                 var probeSentAt = Now();
@@ -427,7 +459,6 @@ public sealed class BleLightOutput : LightOutputBase
                                 pendingKeepAlives.Enqueue(probeSentAt);
                                 keepAliveSentAt = pendingKeepAlives.Peek();
                                 awaitingKeepAliveEcho = true;
-                                echoSignal = probeSignal;
                             }
 
                             await Write(KeepAliveFrame).ConfigureAwait(false);
@@ -444,7 +475,8 @@ public sealed class BleLightOutput : LightOutputBase
                         // Check queue-drain deadline (from high echo RTT) and hard echo fence (caps buffered lag to < ~250 ms).
                         TimeSpan activeDrainUntil;
                         var resetTakeAfterDrain = false;
-                        Task? fenceSignalTask = null;
+                        var fenced = false;
+                        var fenceEchoCount = 0;
                         var fenceUntil = TimeSpan.Zero;
                         TimeSpan? fenceTimedOutAfter = null;
                         double? fenceTimedOutFactor = null;
@@ -470,7 +502,8 @@ public sealed class BleLightOutput : LightOutputBase
                                 }
                                 else if (awaitingFor >= EchoFenceDelay)
                                 {
-                                    fenceSignalTask = echoSignal.Task;
+                                    fenced = true;
+                                    fenceEchoCount = echoCount;
                                     fenceUntil = keepAliveSentAt + EchoFenceMaxWait;
                                 }
                             }
@@ -492,15 +525,20 @@ public sealed class BleLightOutput : LightOutputBase
                         {
                             var nextKeepAlive = lastKeepAlive + KeepAliveInterval;
                             var wakeAt = activeDrainUntil < nextKeepAlive ? activeDrainUntil : nextKeepAlive;
-                            await DelayUntilAsync(wakeAt, sessionStart, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
+                            await DelayUntilAsync(wakeAt).ConfigureAwait(false);
                             continue;
                         }
 
-                        if (fenceSignalTask is not null)
+                        if (fenced)
                         {
                             var nextKeepAlive = lastKeepAlive + KeepAliveInterval;
                             var wakeAt = fenceUntil < nextKeepAlive ? fenceUntil : nextKeepAlive;
-                            await DelayUntilOrSignalAsync(wakeAt, sessionStart, fenceSignalTask, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
+                            while (wakeAt - Now() is var wait && wait > TimeSpan.Zero && ReadEchoCount() == fenceEchoCount)
+                            {
+                                await timer.WaitAsync(wait).ConfigureAwait(false);
+                                ThrowIfEnded();
+                            }
+
                             lastTake = null;
                             continue;
                         }
@@ -636,27 +674,25 @@ public sealed class BleLightOutput : LightOutputBase
                         if (mode != BleStreamMode.Segments && HasPendingFrame && lastTake is { } last)
                         {
                             // New colours are waiting for the frame-rate cap.
-                            await DelayUntilAsync(last + frameInterval < until ? last + frameInterval : until, sessionStart, lost.Task, sessionCts.Token, ct).ConfigureAwait(false);
+                            await DelayUntilAsync(last + frameInterval < until ? last + frameInterval : until).ConfigureAwait(false);
                             continue;
                         }
 
-                        try
+                        until = until - now < IdleWait ? until : now + IdleWait;
+                        _waitingForFrame = timer;
+                        while (!HasPendingFrame && until - Now() is var idle && idle > TimeSpan.Zero)
                         {
-                            await WaitForFrameAsync(until - now < IdleWait ? until - now : IdleWait, sessionCts.Token).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) when (!ct.IsCancellationRequested && lost.Task.IsCompleted)
-                        {
-                            throw new IOException("Bluetooth connection lost");
+                            await timer.WaitAsync(idle).ConfigureAwait(false);
+                            ThrowIfEnded();
                         }
 
-                        if (lost.Task.IsCompleted)
-                        {
-                            throw new IOException("Bluetooth connection lost");
-                        }
+                        _waitingForFrame = null;
+                        ThrowIfEnded();
                     }
                 }
                 finally
                 {
+                    _waitingForFrame = null;
                     link.Notification -= OnStreamingNotification;
                     if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
                     {
@@ -805,61 +841,6 @@ public sealed class BleLightOutput : LightOutputBase
         }
 
         return false;
-    }
-
-    /// <summary>Waits until <see cref="TimeProvider"/> reaches <paramref name="due"/>; throws if the link drops first.</summary>
-    private async Task DelayUntilAsync(TimeSpan due, long sessionStart, Task lost, CancellationToken sessionToken, CancellationToken ct)
-    {
-        TimeSpan wait;
-        while ((wait = due - TimeProvider.GetElapsedTime(sessionStart)) > TimeSpan.Zero)
-        {
-            // Rounded up and re-checked: timers fire on a coarse clock, a little early or a tick late.
-            var delay = TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds));
-            try
-            {
-                await Task.Delay(delay, TimeProvider, sessionToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested && lost.IsCompleted)
-            {
-                throw new IOException("Bluetooth connection lost");
-            }
-        }
-
-        if (lost.IsCompleted)
-        {
-            throw new IOException("Bluetooth connection lost");
-        }
-    }
-
-    private async Task DelayUntilOrSignalAsync(TimeSpan due, long sessionStart, Task signal, Task lost, CancellationToken sessionToken, CancellationToken ct)
-    {
-        TimeSpan wait;
-        while (!signal.IsCompleted && (wait = due - TimeProvider.GetElapsedTime(sessionStart)) > TimeSpan.Zero)
-        {
-            var delay = TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds));
-            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
-            var timer = Task.Delay(delay, TimeProvider, delayCts.Token);
-            var completed = await Task.WhenAny(timer, signal).ConfigureAwait(false);
-            if (completed == signal)
-            {
-                await delayCts.CancelAsync().ConfigureAwait(false);
-                break;
-            }
-
-            try
-            {
-                await timer.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested && lost.IsCompleted)
-            {
-                throw new IOException("Bluetooth connection lost");
-            }
-        }
-
-        if (lost.IsCompleted)
-        {
-            throw new IOException("Bluetooth connection lost");
-        }
     }
 
     private static string Describe(BleStreamMode mode) => mode switch

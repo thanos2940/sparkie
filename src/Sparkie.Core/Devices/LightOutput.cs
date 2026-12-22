@@ -232,6 +232,8 @@ public abstract class LightOutputBase : ILightOutput
                 }
             }
         }
+
+        OnFrameSubmitted();
     }
 
     public void UpdateSettings(DeviceConfig device) => _device = device;
@@ -288,6 +290,11 @@ public abstract class LightOutputBase : ILightOutput
     }
 
     protected abstract Task RunSessionAsync(CancellationToken ct);
+
+    /// <summary>Called on the submitting thread after new colours arrived, for sessions that don't use <see cref="WaitForFrameAsync"/>.</summary>
+    protected virtual void OnFrameSubmitted()
+    {
+    }
 
     /// <summary>Waits until a new frame is submitted or the timeout passes. True when a frame is waiting.</summary>
     protected async Task<bool> WaitForFrameAsync(TimeSpan timeout, CancellationToken ct)
