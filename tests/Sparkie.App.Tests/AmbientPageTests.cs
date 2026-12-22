@@ -1131,4 +1131,94 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Ambient_kelvin_slider_and_white_swatches_sync_solid_kelvin_and_clear_on_rgb_edits()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var kelvinSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "KelvinSlider");
+        Assert.Equal(LightingSettings.MinKelvin, kelvinSlider.Minimum);
+        Assert.Equal(LightingSettings.MaxKelvin, kelvinSlider.Maximum);
+        Assert.Equal(50, kelvinSlider.TickFrequency);
+        Assert.IsType<LinearGradientBrush>(kelvinSlider.Background);
+        Assert.Equal("White temperature", AutomationProperties.GetName(kelvinSlider));
+
+        // Selecting Neutral 4500K white swatch sets SolidKelvin, syncs slider, and updates headline.
+        vm.WhiteSwatches[3].SelectCommand.Execute(null); // Neutral 4500K
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(4500, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(4500, vm.Kelvin);
+        Assert.Equal("4500K", vm.KelvinText);
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.True(vm.WhiteSwatches[3].IsSelected);
+        Assert.All(vm.WhiteSwatches.Where((_, idx) => idx != 3), s => Assert.False(s.IsSelected));
+        Assert.Equal("Showing white 4500K at 85%", vm.AmbientHeadline);
+        ui.Screenshot("ambient-kelvin-4500k");
+
+        // Scrubbing Kelvin slider updates SolidKelvin and SolidColor via ColorTemperature.ToRgbGains.
+        vm.Kelvin = 3200;
+        UiHarness.Pump();
+        var gains3200 = ColorTemperature.ToRgbGains(3200);
+        var expected3200 = Rgb.FromUnit(gains3200.X, gains3200.Y, gains3200.Z);
+        Assert.Equal(3200, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(expected3200, ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal("3200K", vm.KelvinText);
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("Showing white 3200K at 85%", vm.AmbientHeadline);
+        Assert.All(vm.WhiteSwatches, s => Assert.False(s.IsSelected));
+
+        // Editing Hue clears SolidKelvin.
+        vm.Hue = 200;
+        UiHarness.Pump();
+        Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
+        Assert.False(vm.IsWhiteTemperatureActive);
+
+        // Scrubbing Kelvin back to a preset (6500K) highlights Daylight 6500K.
+        vm.Kelvin = 6500;
+        UiHarness.Pump();
+        Assert.Equal(6500, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.True(vm.WhiteSwatches[4].IsSelected);
+
+        // Editing Saturation clears SolidKelvin.
+        vm.SaturationPercent = 50;
+        UiHarness.Pump();
+        Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
+        Assert.False(vm.IsWhiteTemperatureActive);
+
+        // Selecting Warm White 2700K sets SolidKelvin, then editing Hex clears SolidKelvin.
+        vm.WhiteSwatches[1].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(2700, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(2700, vm.Kelvin);
+        Assert.True(vm.IsWhiteTemperatureActive);
+
+        vm.HexColor = "#22AAFF";
+        UiHarness.Pump();
+        Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
+        Assert.False(vm.IsWhiteTemperatureActive);
+
+        // Selecting a colour preset clears SolidKelvin.
+        vm.Kelvin = 2200;
+        UiHarness.Pump();
+        Assert.Equal(2200, ui.Host.Config.Lighting.SolidKelvin);
+        vm.ColorSwatches[0].SelectCommand.Execute(null); // Coral
+        UiHarness.Pump();
+        Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
+        Assert.False(vm.IsWhiteTemperatureActive);
+
+        // Narrow window width check (1000px) — slider does not clip and zero binding errors.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        var sliderRect = WindowRect(ui.Window, kelvinSlider);
+        Assert.True(sliderRect.Right <= 1000, $"KelvinSlider clips past 1000px: {sliderRect}");
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

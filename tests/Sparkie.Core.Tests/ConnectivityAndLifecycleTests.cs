@@ -1743,7 +1743,7 @@ public class ConnectivityAndLifecycleTests
 
         public void Start() => State = OutputState.Running;
 
-        public void Submit(ReadOnlySpan<Rgb> colors) => _lastFrame = colors.ToArray();
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0) => _lastFrame = colors.ToArray();
 
         public void UpdateSettings(DeviceConfig device) => Device = device;
 
@@ -2382,7 +2382,7 @@ public class ConnectivityAndLifecycleTests
             }
         }
 
-        public void Submit(ReadOnlySpan<Rgb> colors)
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
         {
             lock (_gate)
             {

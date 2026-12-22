@@ -1,6 +1,7 @@
 using System.Net;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
 
@@ -111,7 +112,11 @@ public sealed class LanLightOutput : LightOutputBase
         }
 
         var frame = Array.Empty<Rgb>();
+        var frameKelvin = 0;
+        var frameBrightness = 0;
         var lastSent = Array.Empty<Rgb>();
+        var lastSentKelvin = 0;
+        var lastSentBrightness = 0;
         var lastSendTime = TimeSpan.Zero;
         var nextFrameSlot = TimeSpan.Zero;
         var lastArm = Clock.Elapsed;
@@ -196,7 +201,7 @@ public sealed class LanLightOutput : LightOutputBase
                     await Task.Delay(nextFrameSlot - now, ct).ConfigureAwait(false);
                 }
 
-                var fresh = got && TryTakeFrame(ref frame);
+                var fresh = got && TryTakeFrame(ref frame, out frameKelvin, out frameBrightness);
                 now = Clock.Elapsed;
 
                 // Results of the background checks started below.
@@ -329,17 +334,50 @@ public sealed class LanLightOutput : LightOutputBase
                 }
                 else if (mode == LanStreamMode.ColorWc)
                 {
-                    var color = Average(frame);
-                    if (fresh && lastSent.Length == 1 &&
-                        (color == lastSent[0] || (color.Max > 30 && lastSent[0].DistanceTo(color) <= 1)) &&
-                        now - lastSendTime < keepAlive)
+                    if (frameKelvin > 0)
                     {
-                        continue;
-                    }
+                        var kelvin = Math.Clamp(frameKelvin, LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+                        var targetBrightness = frameBrightness > 0 ? Math.Clamp(frameBrightness, 1, 100) : 100;
+                        if (fresh && lastSentKelvin == kelvin && lastSentBrightness == targetBrightness &&
+                            now - lastSendTime < keepAlive)
+                        {
+                            continue;
+                        }
 
-                    await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
-                    lastSent = [color];
-                    CountPackets();
+                        if (lastSentBrightness != targetBrightness || !fresh)
+                        {
+                            await _lan.SendAsync(ip, GoveeLan.Brightness(targetBrightness), ct).ConfigureAwait(false);
+                            CountPackets();
+                        }
+
+                        await _lan.SendAsync(ip, GoveeLan.ColorWc(Rgb.Black, kelvin), ct).ConfigureAwait(false);
+                        lastSent = [];
+                        lastSentKelvin = kelvin;
+                        lastSentBrightness = targetBrightness;
+                        CountPackets();
+                    }
+                    else
+                    {
+                        var color = Average(frame);
+                        if (fresh && lastSentKelvin == 0 && lastSent.Length == 1 &&
+                            (color == lastSent[0] || (color.Max > 30 && lastSent[0].DistanceTo(color) <= 1)) &&
+                            now - lastSendTime < keepAlive)
+                        {
+                            continue;
+                        }
+
+                        if (lastSentKelvin > 0 && lastSentBrightness != 100)
+                        {
+                            await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
+                            CountPackets();
+                        }
+
+                        await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
+                        lastSent = [color];
+                        lastSentKelvin = 0;
+                        lastSentBrightness = 0;
+                        CountPackets();
+                    }
                 }
                 else
                 {

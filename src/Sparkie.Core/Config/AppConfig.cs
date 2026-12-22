@@ -279,6 +279,11 @@ public static class ConfigStore
         }
 
         lighting.Brightness = FiniteOr(lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+        if (lighting.SolidKelvin is int kelvin)
+        {
+            lighting.SolidKelvin = Math.Clamp(kelvin, LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+        }
+
         lighting.SceneSpeed = FiniteOr(lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
         lighting.SceneId = LightingScenes.Find(lighting.SceneId).Id;
         lighting.SceneDirectionDegrees = NormalizeDegrees(lighting.SceneDirectionDegrees);

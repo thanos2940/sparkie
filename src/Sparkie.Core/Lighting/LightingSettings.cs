@@ -21,10 +21,15 @@ public sealed class LightingSettings
     public const double MaxBrightness = 1.0;
     public const double MinSceneSpeed = 0.25;
     public const double MaxSceneSpeed = 2.5;
+    public const int MinKelvin = 2000;
+    public const int MaxKelvin = 9000;
 
     public LightingMode Mode { get; set; } = LightingMode.ScreenSync;
 
     public Rgb SolidColor { get; set; } = new(255, 168, 92);
+
+    /// <summary>Optional white colour temperature in Kelvin (2000..9000) when SolidColor represents a white temperature; null for RGB colours.</summary>
+    public int? SolidKelvin { get; set; }
 
     /// <summary>Master brightness for generic lighting, 0.05..1.0.</summary>
     public double Brightness { get; set; } = 0.85;

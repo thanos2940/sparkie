@@ -121,6 +121,211 @@ public class LightingTests
     }
 
     [Fact]
+    public void ConfigStore_NormalizesSolidKelvin_PreservesNullAndClampsRange()
+    {
+        var legacy = ConfigStore.Deserialize("{\"schemaVersion\":1}");
+        ConfigStore.Normalize(legacy);
+        Assert.Null(legacy.Lighting.SolidKelvin);
+
+        Assert.Equal([2200, 2700, 3500, 4500, 6500, 8500], LightingScenes.WhiteSwatches.Select(s => s.Kelvin));
+        Assert.All(LightingScenes.ColorSwatches, s => Assert.Null(s.Kelvin));
+
+        var cfg = new AppConfig
+        {
+            Lighting = new LightingSettings { Mode = LightingMode.SolidColor, SolidKelvin = 1200 },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "d1",
+                    Name = "Desk Lamp",
+                    LightingOverride = new LightingSettings { Mode = LightingMode.SolidColor, SolidKelvin = 12000 },
+                },
+            ],
+        };
+
+        ConfigStore.Normalize(cfg);
+        Assert.Equal(LightingSettings.MinKelvin, cfg.Lighting.SolidKelvin);
+        Assert.Equal(LightingSettings.MaxKelvin, cfg.Devices[0].LightingOverride!.SolidKelvin);
+
+        cfg.Lighting.SolidKelvin = 4500;
+        var roundTripped = ConfigStore.Deserialize(ConfigStore.Serialize(cfg));
+        ConfigStore.Normalize(roundTripped);
+        Assert.Equal(4500, roundTripped.Lighting.SolidKelvin);
+        Assert.Equal(LightingSettings.MaxKelvin, roundTripped.Devices[0].LightingOverride!.SolidKelvin);
+    }
+
+    [Fact]
+    public async Task LanLightOutput_ColorWc_EmitsNativeKelvinAndBrightness_AndRestoresRgbOnClear()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var cfg = new DeviceConfig
+        {
+            Id = "bulb1",
+            Name = "Desk Bulb",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.ColorWc,
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            TurnOnWhenSyncStarts = true,
+        };
+
+        await using var output = new LanLightOutput(cfg, client, NullLog.Instance);
+        output.Start();
+
+        // Submit native Kelvin white at 60% brightness.
+        output.Submit([new Rgb(255, 220, 180)], kelvin: 4500, brightnessPercent: 60);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 4500) ||
+                !device.BrightnessValues.Contains(60)))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 4500), device.ColorWcFrames);
+        Assert.Contains(60, device.BrightnessValues);
+
+        // Update Kelvin temperature at the same brightness.
+        output.Submit([new Rgb(255, 255, 255)], kelvin: 6500, brightnessPercent: 60);
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 6500))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 6500), device.ColorWcFrames);
+
+        // Clear Kelvin and send RGB -> restores hardware brightness to 100% and sends RGB colorwc with kelvin=0.
+        var brightnessCountBeforeRgb = device.BrightnessValues.Count;
+        var ocean = new Rgb(42, 168, 248);
+        output.Submit([ocean], kelvin: 0, brightnessPercent: 0);
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == ocean && f.Kelvin == 0))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((ocean, 0), device.ColorWcFrames);
+        Assert.Contains(100, device.BrightnessValues.Skip(brightnessCountBeforeRgb));
+
+        await output.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_SolidKelvin_DrivesColorWcNativeWhite_AndResetsKelvinOnRgbOrScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var gains3500 = ColorTemperature.ToRgbGains(3500);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = Rgb.FromUnit(gains3500.X, gains3500.Y, gains3500.Z),
+                SolidKelvin = 3500,
+                Brightness = 0.70,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "bulb-wc",
+                    Name = "Desk Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 3500) ||
+                !device.BrightnessValues.Contains(70)))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Equal(0, capture.CreateCount);
+        Assert.Contains((Rgb.Black, 3500), device.ColorWcFrames);
+        Assert.Contains(70, device.BrightnessValues);
+
+        // Clearing SolidKelvin switches back to RGB colorwc with kelvin = 0.
+        var framesBeforeRgb = device.ColorWcFrames.Count;
+        config.Lighting.SolidKelvin = null;
+        config.Lighting.SolidColor = new Rgb(42, 168, 248);
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               !device.ColorWcFrames.Skip(framesBeforeRgb).Any(f => f.Kelvin == 0 && f.Color.B > 100))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains(device.ColorWcFrames.Skip(framesBeforeRgb), f => f.Kelvin == 0 && f.Color.B > 100);
+
+        // Re-enabling SolidKelvin and switching to Scene mode resets kelvin to 0.
+        config.Lighting.SolidKelvin = 5000;
+        engine.UpdateConfig(config.Clone());
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 5000))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        var framesBeforeScene = device.ColorWcFrames.Count;
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "ocean";
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               !device.ColorWcFrames.Skip(framesBeforeScene).Any(f => f.Kelvin == 0 && f.Color != Rgb.Black))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains(device.ColorWcFrames.Skip(framesBeforeScene), f => f.Kelvin == 0 && f.Color != Rgb.Black);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
     public void AllScenes_RenderSpatial_ProducesDistinctPhaseOffsetOutputs_ForLeftAndRightBulbs()
     {
         var leftZone = new RectN(0.0, 0.0, 0.2, 1.0);
