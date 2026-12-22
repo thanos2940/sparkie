@@ -250,6 +250,89 @@ public sealed class LanTransportTests : IDisposable
     }
 
     [Fact]
+    public async Task RazerOutput_TransientDrop_DoesNotDisableStatusPolling()
+    {
+        _light.AnswerStatus = false;
+        _light.AnswerDevStatus = true;
+
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(300),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(80),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(100),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        // Simulate a temporary Wi-Fi drop before any status poll succeeds while answering is still true from StartAsync.
+        var devStatusBefore = _light.Commands.Count(c => c == "devStatus");
+        _light.AnswerDevStatus = false;
+
+        // Wait for more than UnansweredPollsBeforeGivingUp (2) unanswered status polls and their devStatus liveness checks.
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => _light.Commands.Count(c => c == "status") >= 3 &&
+                      _light.Commands.Count(c => c == "devStatus") >= devStatusBefore + 3,
+                5000),
+            $"expected >= 3 status polls and liveness probes during drop; status={_light.Commands.Count(c => c == "status")}, devStatus={_light.Commands.Count(c => c == "devStatus")}");
+
+        // Restore reachability and simulate the light having left Razer streaming mode during the outage.
+        var enablesBefore = _light.RazerEnables;
+        _light.RazerArmed = false;
+        _light.AnswerStatus = true;
+        _light.AnswerDevStatus = true;
+
+        // Status polling must still be active and trigger a full 3-enable re-arm.
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables >= enablesBefore + 3 && _light.RazerArmed, 5000),
+            $"expected active status polling to re-arm after transient drop; enables={_light.RazerEnables} (was {enablesBefore}), armed={_light.RazerArmed}");
+    }
+
+    [Fact]
+    public async Task RazerOutput_AnsweringLightWithoutStatusSupport_FallsBackToBlindRearm()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        _light.AnswerStatus = false;
+        _light.AnswerDevStatus = true;
+
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(120),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(80),
+            BlindRearmPeriod = TimeSpan.FromMilliseconds(250),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(100),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+        var enablesAfterStart = _light.RazerEnables;
+
+        // Two unanswered status polls each followed by a fresh devStatus reply should latch statusSupported = false.
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => _light.Commands.Count(c => c == "status") >= 2 &&
+                      _light.Commands.Count(c => c == "devStatus") >= 3,
+                5000),
+            $"expected 2 status polls and 2 follow-up devStatus checks; status={_light.Commands.Count(c => c == "status")}, devStatus={_light.Commands.Count(c => c == "devStatus")}");
+
+        // Give the loop time to process the second devStatus reply and verify blind re-arming is active.
+        await Task.Delay(350, ct);
+        var statusCountAfterLatch = _light.Commands.Count(c => c == "status");
+        Assert.Equal(2, statusCountAfterLatch);
+
+        // Even if status replies are later enabled, polling stays latched off and blind re-arming continues.
+        _light.AnswerStatus = true;
+        await Task.Delay(350, ct);
+        Assert.Equal(2, _light.Commands.Count(c => c == "status"));
+        Assert.True(
+            _light.RazerEnables > enablesAfterStart,
+            $"expected blind re-arm enables after latching statusSupported=false; enables={_light.RazerEnables} (was {enablesAfterStart})");
+    }
+
+    [Fact]
     public async Task RazerOutput_GapReArm_SendsThreeEnablesAndWaitsStartDelay()
     {
         const int startDelayMs = 300;

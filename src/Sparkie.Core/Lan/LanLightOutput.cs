@@ -74,6 +74,10 @@ public sealed class LanLightOutput : LightOutputBase
 
     internal TimeSpan StatusPollPeriod { get; init; } = StatusPollInterval;
 
+    internal TimeSpan BlindRearmPeriod { get; init; } = BlindRearmInterval;
+
+    internal TimeSpan PollReplyTimeoutDuration { get; init; } = PollReplyTimeout;
+
     internal TimeSpan GapRearmPeriod { get; init; } = GapRearm;
 
     internal TimeSpan SilenceBeforeRelocatePeriod { get; init; } = SilenceBeforeRelocate;
@@ -125,6 +129,7 @@ public sealed class LanLightOutput : LightOutputBase
         var keepAlive = mode == LanStreamMode.Razer ? RazerKeepAliveInterval : SlowKeepAliveInterval;
         bool? statusSupported = null;
         var unansweredPolls = 0;
+        var pendingStatusSupportCheck = false;
         var pendingRearm = false;
         var pendingRepaint = false;
         var pendingPtRealDrain = false;
@@ -205,7 +210,30 @@ public sealed class LanLightOutput : LightOutputBase
                 var fresh = got && TryTakeFrame(ref frame);
                 now = Clock.Elapsed;
 
-                // Results of the background checks started below.
+                // Results of the background checks started below. Check alivePoll before statusPoll so a
+                // pre-existing completed devStatus reply is never mistaken for fresh proof after a status timeout.
+                if (alivePoll is { IsCompleted: true })
+                {
+                    var wasPendingStatusSupportCheck = pendingStatusSupportCheck;
+                    pendingStatusSupportCheck = false;
+                    if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
+                    {
+                        Heard(now);
+                        if (wasPendingStatusSupportCheck && statusSupported is null && ++unansweredPolls >= UnansweredPollsBeforeGivingUp)
+                        {
+                            // Only decided after a fresh devStatus reply, so an unreachable light isn't misjudged.
+                            statusSupported = false;
+                            Log.Debug(Source, $"No answer to the streaming status query; re-enabling streaming every {BlindRearmPeriod.TotalSeconds:0} s instead.");
+                        }
+                    }
+                    else if (wasPendingStatusSupportCheck)
+                    {
+                        unansweredPolls = 0;
+                    }
+
+                    alivePoll = null;
+                }
+
                 if (statusPoll is { IsCompleted: true })
                 {
                     var armed = statusPoll.IsCompletedSuccessfully ? statusPoll.Result : null;
@@ -214,6 +242,7 @@ public sealed class LanLightOutput : LightOutputBase
                     {
                         statusSupported = true;
                         unansweredPolls = 0;
+                        pendingStatusSupportCheck = false;
                         Heard(now);
                         if (!on)
                         {
@@ -221,22 +250,16 @@ public sealed class LanLightOutput : LightOutputBase
                             pendingRearm = true;
                         }
                     }
-                    else if (statusSupported is null && answering && ++unansweredPolls >= UnansweredPollsBeforeGivingUp)
+                    else if (statusSupported is null)
                     {
-                        // Only decided while the light answers other queries, so an unreachable light isn't misjudged.
-                        statusSupported = false;
-                        Log.Debug(Source, $"No answer to the streaming status query; re-enabling streaming every {BlindRearmInterval.TotalSeconds:0} s instead.");
+                        // Verify the light is actually reachable before counting this timeout against status support.
+                        pendingStatusSupportCheck = true;
+                        if (alivePoll is null)
+                        {
+                            lastAlivePoll = now;
+                            alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeoutDuration, ct);
+                        }
                     }
-                }
-
-                if (alivePoll is { IsCompleted: true })
-                {
-                    if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
-                    {
-                        Heard(now);
-                    }
-
-                    alivePoll = null;
                 }
 
                 if (relocation is { IsCompleted: true })
@@ -256,6 +279,7 @@ public sealed class LanLightOutput : LightOutputBase
                             ip = found;
                             statusPoll = null;
                             alivePoll = null;
+                            pendingStatusSupportCheck = false;
                             statusSupported = null;
                             unansweredPolls = 0;
                             lastSent = Array.Empty<Rgb>();
@@ -280,18 +304,18 @@ public sealed class LanLightOutput : LightOutputBase
 
                 // Start the next background checks; frames keep flowing while they wait for replies. A light that
                 // isn't answering is asked more often, so its status clears soon after it answers again.
-                if (mode == LanStreamMode.Razer && statusPoll is null && statusSupported != false &&
+                if (mode == LanStreamMode.Razer && statusPoll is null && !pendingStatusSupportCheck && statusSupported != false &&
                     now - lastStatusPoll > (answering ? StatusPollPeriod : QuickPollInterval))
                 {
                     lastStatusPoll = now;
-                    statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeout, ct);
+                    statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeoutDuration, ct);
                 }
 
                 if (alivePoll is null && (mode != LanStreamMode.Razer || statusSupported != true) &&
                     now - lastAlivePoll > (answering ? AlivePollInterval : QuickPollInterval))
                 {
                     lastAlivePoll = now;
-                    alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeout, ct);
+                    alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeoutDuration, ct);
                 }
 
                 if (now - lastReply > SilenceBeforeRelocatePeriod)
@@ -335,7 +359,7 @@ public sealed class LanLightOutput : LightOutputBase
                         lastArm = Clock.Elapsed;
                         pendingRearm = false;
                     }
-                    else if ((statusSupported != true || !answering) && now - lastArm > BlindRearmInterval)
+                    else if ((statusSupported != true || !answering) && now - lastArm > BlindRearmPeriod)
                     {
                         // Re-enabled blindly when the light can't say whether streaming is still on.
                         await _lan.SendAsync(ip, GoveeLan.Razer(GoveeRazer.Enable), ct).ConfigureAwait(false);
