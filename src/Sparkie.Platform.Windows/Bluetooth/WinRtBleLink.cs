@@ -307,15 +307,16 @@ internal sealed class WinRtBleLink : IBleLink
         return result.Value.ToArray();
     }
 
-    public async Task WriteAsync(byte[] data, CancellationToken ct)
+    public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
     {
         var characteristic = _write ?? throw new InvalidOperationException("Not connected.");
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var buffer = ToBuffer(data);
             if (_writeOption == GattWriteOption.WriteWithoutResponse)
             {
-                var status = await characteristic.WriteValueAsync(data.AsBuffer(), GattWriteOption.WriteWithoutResponse).AsTask(ct).ConfigureAwait(false);
+                var status = await characteristic.WriteValueAsync(buffer, GattWriteOption.WriteWithoutResponse).AsTask(ct).ConfigureAwait(false);
                 if (status != GattCommunicationStatus.Success)
                 {
                     if (status == GattCommunicationStatus.ProtocolError)
@@ -328,7 +329,7 @@ internal sealed class WinRtBleLink : IBleLink
             }
             else
             {
-                var result = await characteristic.WriteValueWithResultAsync(data.AsBuffer(), _writeOption).AsTask(ct).ConfigureAwait(false);
+                var result = await characteristic.WriteValueWithResultAsync(buffer, _writeOption).AsTask(ct).ConfigureAwait(false);
                 if (result.Status != GattCommunicationStatus.Success)
                 {
                     if (result.Status == GattCommunicationStatus.ProtocolError)
@@ -346,6 +347,11 @@ internal sealed class WinRtBleLink : IBleLink
             _writeLock.Release();
         }
     }
+
+    private static IBuffer ToBuffer(ReadOnlyMemory<byte> data) =>
+        MemoryMarshal.TryGetArray(data, out var segment) && segment.Array is not null
+            ? segment.Array.AsBuffer(segment.Offset, segment.Count)
+            : data.ToArray().AsBuffer();
 
     public ValueTask DisposeAsync()
     {

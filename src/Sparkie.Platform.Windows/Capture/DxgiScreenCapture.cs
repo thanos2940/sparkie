@@ -20,9 +20,6 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private static readonly FeatureLevel[] FeatureLevels =
         [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0];
 
-    /// <summary>How often the SDR content brightness is re-read, so moving Windows' slider takes effect while syncing.</summary>
-    private static readonly TimeSpan WhiteLevelRefresh = TimeSpan.FromSeconds(2);
-
     private readonly WindowsMonitor _monitor;
     private readonly string _monitorLabel;
     private readonly TargetMonitorWatcher _targetMonitorWatcher;
@@ -31,24 +28,13 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
     private readonly IDXGIOutputDuplication _duplication;
+    private readonly D3D11MipDownscaler _downscaler;
     private readonly uint _fullWidth;
     private readonly uint _fullHeight;
-    private readonly uint _mipLevel;
     private readonly int _width;
     private readonly int _height;
     private readonly bool _hdrOutput;
-    private readonly byte[][] _buffers;
-    private readonly AsyncDisplayRefresher<float?>? _sdrWhiteRefresher;
-    private Format _sourceFormat = Format.Unknown;
-    private ID3D11Texture2D? _mipTexture;
-    private ID3D11ShaderResourceView? _mipView;
-    private readonly ID3D11Texture2D?[] _staging = new ID3D11Texture2D?[DxgiStagingRing.SlotCount];
-    private readonly DxgiStagingRing _stagingRing = new();
-    private bool _linearMips;
-    private float _sdrWhite = 1f;
-    private bool _sdrWhiteRefreshStarted;
     private string _description;
-    private long _sequence;
     private bool _hasFrame;
     private bool _disposed;
 
@@ -66,7 +52,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             var outputDescription = _output.Description;
             if (outputDescription.Rotation is not (ModeRotation.Identity or ModeRotation.Unspecified))
             {
-                throw new NotSupportedException("Rotated displays are captured with GDI.");
+                throw new NotSupportedException("Rotated displays are not supported by Desktop Duplication.");
             }
 
             using (var output6 = _output.QueryInterfaceOrNull<IDXGIOutput6>())
@@ -79,32 +65,22 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             _device = device;
             _context = context;
 
-            _duplication = Duplicate(_output, _device, Supports(_device, Format.R16G16B16A16_Float), _hdrOutput);
+            _duplication = Duplicate(_output, _device, D3D11MipDownscaler.SupportsMipAutogen(_device, Format.R16G16B16A16_Float), _hdrOutput);
             var mode = _duplication.Description.ModeDescription;
-            if (mode.Format != Format.Unknown && !IsSupportedFormat(mode.Format))
+            if (mode.Format != Format.Unknown && !D3D11MipDownscaler.IsSupportedFormat(mode.Format))
             {
                 throw new NotSupportedException($"Unexpected desktop format {mode.Format}.");
             }
 
             _fullWidth = mode.Width;
             _fullHeight = mode.Height;
-
-            var target = (uint)Math.Clamp(maxWidth, 16, 1024);
-            while ((_fullWidth >> (int)_mipLevel) > target && (_fullWidth >> (int)(_mipLevel + 1)) >= 16)
-            {
-                _mipLevel++;
-            }
-
-            _width = (int)Math.Max(1, _fullWidth >> (int)_mipLevel);
-            _height = (int)Math.Max(1, _fullHeight >> (int)_mipLevel);
-            _buffers = [new byte[_width * _height * 4], new byte[_width * _height * 4]];
-            _sdrWhite = _hdrOutput ? ScRgb.DefaultSdrWhite : 1f;
-            _sdrWhiteRefreshStarted = _hdrOutput;
-            _sdrWhiteRefresher = new AsyncDisplayRefresher<float?>(
-                initialValue: null,
-                WhiteLevelRefresh,
+            (_, _width, _height) = D3D11MipDownscaler.ComputeMipDimensions(_fullWidth, _fullHeight, maxWidth);
+            _downscaler = new D3D11MipDownscaler(
+                _device,
+                _context,
+                maxWidth,
                 () => DisplayConfig.TryGetSdrWhiteLevel(_monitor.DeviceName),
-                triggerInitialRefresh: _hdrOutput);
+                _hdrOutput);
             _description = Describe();
         }
         catch
@@ -123,7 +99,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         ObjectDisposedException.ThrowIf(_disposed, this);
         _targetMonitorWatcher.ThrowIfTargetChanged();
 
-        if (_stagingRing.HasFreeSlot)
+        if (_downscaler.HasFreeSlot)
         {
             TryAcquireAndQueueFrame(timeoutMs);
         }
@@ -135,12 +111,11 @@ internal sealed class DxgiScreenCapture : IScreenCapture
     {
         var budgetMs = Math.Max(0, timeoutMs);
         var startTimestamp = Stopwatch.GetTimestamp();
-        var protectedContent = false;
         while (true)
         {
             var elapsedMs = (int)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
             var remainingMs = Math.Max(0, budgetMs - elapsedMs);
-            var acquireTimeoutMs = _stagingRing.GetAcquireTimeoutMs(remainingMs);
+            var acquireTimeoutMs = _downscaler.GetAcquireTimeoutMs(remainingMs);
             var result = _duplication.AcquireNextFrame((uint)acquireTimeoutMs, out var info, out var resource);
             var acquired = false;
             try
@@ -159,9 +134,9 @@ internal sealed class DxgiScreenCapture : IScreenCapture
                 acquired = true;
 
                 // LastPresentTime == 0 means only the mouse moved; the desktop image is unchanged.
-                if (info.LastPresentTime == 0 && (_hasFrame || _stagingRing.HasInFlight))
+                if (info.LastPresentTime == 0 && (_hasFrame || _downscaler.HasInFlight))
                 {
-                    if (_stagingRing.HasInFlight)
+                    if (_downscaler.HasInFlight)
                     {
                         return false;
                     }
@@ -174,16 +149,18 @@ internal sealed class DxgiScreenCapture : IScreenCapture
                     return false;
                 }
 
-                protectedContent = info.ProtectedContentMaskedOut;
                 using var texture = resource!.QueryInterface<ID3D11Texture2D>();
-                var format = texture.Description.Format;
-                if (format != _sourceFormat || _mipTexture is null)
+                if (!_downscaler.QueueFrame(texture, info.ProtectedContentMaskedOut, out var metadataChanged))
                 {
-                    Prepare(format);
+                    throw new InvalidOperationException("Staging ring had no free slot after acquiring a frame.");
                 }
 
-                _context.CopySubresourceRegion(_mipTexture, 0, 0, 0, 0, texture, 0);
-                break;
+                if (metadataChanged)
+                {
+                    _description = Describe();
+                }
+
+                return true;
             }
             finally
             {
@@ -194,61 +171,24 @@ internal sealed class DxgiScreenCapture : IScreenCapture
                 }
             }
         }
-
-        _context.GenerateMips(_mipView);
-        if (!_stagingRing.TryReserveWriteSlot(protectedContent, out var writeSlot))
-        {
-            throw new InvalidOperationException("Staging ring had no free slot after acquiring a frame.");
-        }
-
-        _context.CopySubresourceRegion(_staging[writeSlot]!, 0, 0, 0, 0, _mipTexture, _mipLevel);
-        _context.Flush();
-        return true;
     }
 
     private ScreenFrame? TryReadbackOldestFrame()
     {
-        if (!_stagingRing.TryPeekInFlight(out var readSlot))
+        var frame = _downscaler.TryReadbackOldestFrame(out var protectedContent, out var sdrWhiteChanged);
+        if (frame is null)
         {
             return null;
         }
 
-        var staging = _staging[readSlot.Index]!;
-        var mapResult = _context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait, out var mapped);
-        if (mapResult.Code == Vortice.DXGI.ResultCode.WasStillDrawing.Code)
+        if (sdrWhiteChanged)
         {
-            return null;
+            _description = Describe();
         }
 
-        if (mapResult.Failure)
-        {
-            mapResult.CheckError();
-        }
-
-        // Two buffers in turn: the engine is still reading the previous frame while this one is written.
-        var pixels = _buffers[_sequence & 1];
-        var hdr = _sourceFormat == Format.R16G16B16A16_Float;
-        try
-        {
-            if (hdr)
-            {
-                RefreshSdrWhite();
-                ReadHdr(mapped, pixels);
-            }
-            else
-            {
-                ReadSdr(mapped, pixels);
-            }
-        }
-        finally
-        {
-            _context.Unmap(staging, 0);
-        }
-
-        Notice = readSlot.ProtectedContent ? ProtectedContentNotice : null;
-        _stagingRing.CompleteReadback();
+        Notice = protectedContent ? ProtectedContentNotice : null;
         _hasFrame = true;
-        return new ScreenFrame(_width, _height, pixels, ++_sequence);
+        return frame;
     }
 
     public void Dispose()
@@ -262,155 +202,28 @@ internal sealed class DxgiScreenCapture : IScreenCapture
         DisposeResources();
     }
 
-    /// <summary>(Re)creates the GPU textures for the desktop's pixel format, which is only known once a frame arrives.</summary>
-    private void Prepare(Format source)
-    {
-        DisposeStagingTextures();
-        _stagingRing.Reset();
-        _mipView?.Dispose();
-        _mipTexture?.Dispose();
-        _mipView = null;
-        _mipTexture = null;
-
-        if (!IsSupportedFormat(source))
-        {
-            throw new NotSupportedException($"Unexpected desktop format {source}.");
-        }
-
-        Format mipFormat;
-        if (source == Format.R16G16B16A16_Float)
-        {
-            // scRGB is linear light already, so the mip chain averages light correctly as it is.
-            mipFormat = source;
-            _linearMips = true;
-        }
-        else
-        {
-            // An sRGB view makes the GPU decode, average in linear light, and re-encode each mip level.
-            _linearMips = Supports(_device, Format.B8G8R8A8_UNorm_SRgb);
-            mipFormat = _linearMips ? Format.B8G8R8A8_UNorm_SRgb : Format.B8G8R8A8_UNorm;
-        }
-
-        _mipTexture = _device.CreateTexture2D(new Texture2DDescription
-        {
-            Width = _fullWidth,
-            Height = _fullHeight,
-            MipLevels = _mipLevel + 1,
-            ArraySize = 1,
-            Format = mipFormat,
-            SampleDescription = new SampleDescription(1, 0),
-            Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
-            MiscFlags = ResourceOptionFlags.GenerateMips,
-        });
-        _mipView = _device.CreateShaderResourceView(_mipTexture);
-        var stagingDescription = new Texture2DDescription
-        {
-            Width = (uint)_width,
-            Height = (uint)_height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = mipFormat,
-            SampleDescription = new SampleDescription(1, 0),
-            Usage = ResourceUsage.Staging,
-            CPUAccessFlags = CpuAccessFlags.Read,
-        };
-        for (var i = 0; i < _staging.Length; i++)
-        {
-            _staging[i] = _device.CreateTexture2D(stagingDescription);
-        }
-        _sourceFormat = source;
-        _description = Describe();
-    }
-
-    private unsafe void ReadSdr(MappedSubresource mapped, byte[] pixels)
-    {
-        var rowBytes = _width * 4;
-        var source = (byte*)mapped.DataPointer;
-        for (var y = 0; y < _height; y++)
-        {
-            new ReadOnlySpan<byte>(source + ((nint)y * mapped.RowPitch), rowBytes).CopyTo(pixels.AsSpan(y * rowBytes, rowBytes));
-        }
-    }
-
-    private unsafe void ReadHdr(MappedSubresource mapped, byte[] pixels)
-    {
-        var rowBytes = _width * 4;
-        var source = (byte*)mapped.DataPointer;
-        for (var y = 0; y < _height; y++)
-        {
-            var row = new ReadOnlySpan<Half>(source + ((nint)y * mapped.RowPitch), _width * 4);
-            ScRgb.ToBgra(row, pixels.AsSpan(y * rowBytes, rowBytes), _sdrWhite);
-        }
-    }
-
-    private void RefreshSdrWhite()
-    {
-        if (!_sdrWhiteRefreshStarted)
-        {
-            _sdrWhiteRefreshStarted = true;
-            _sdrWhiteRefresher?.TriggerRefresh();
-        }
-
-        if (_sdrWhiteRefresher?.GetValue() is float white && Math.Abs(_sdrWhite - white) > 0.001f)
-        {
-            _sdrWhite = white;
-            _description = Describe();
-        }
-    }
-
     private string Describe()
     {
         var text = $"Desktop Duplication · {_monitorLabel} · {_fullWidth}×{_fullHeight} → {_width}×{_height}";
-        if (_sourceFormat == Format.R16G16B16A16_Float)
+        if (_downscaler is not null && _downscaler.SourceFormat == Format.R16G16B16A16_Float)
         {
-            return text + $" · HDR, SDR white {_sdrWhite * 80:0} nits";
+            return text + $" · HDR, SDR white {_downscaler.SdrWhite * 80:0} nits";
         }
 
-        return _sourceFormat != Format.Unknown && !_linearMips ? text + " · gamma-space downscale" : text;
-    }
-
-    private void DisposeStagingTextures()
-    {
-        for (var i = 0; i < _staging.Length; i++)
-        {
-            _staging[i]?.Dispose();
-            _staging[i] = null;
-        }
+        return _downscaler is not null && _downscaler.SourceFormat != Format.Unknown && !_downscaler.LinearMips
+            ? text + " · gamma-space downscale"
+            : text;
     }
 
     private void DisposeResources()
     {
-        _sdrWhiteRefresher?.Dispose();
-        DisposeStagingTextures();
-        _stagingRing.Reset();
-        _mipView?.Dispose();
-        _mipTexture?.Dispose();
+        _targetMonitorWatcher?.Dispose();
+        _downscaler?.Dispose();
         _duplication?.Dispose();
         _context?.Dispose();
         _device?.Dispose();
         _output?.Dispose();
         _adapter?.Dispose();
-    }
-
-    /// <summary>Whether <see cref="DxgiScreenCapture"/> can process frames in <paramref name="format"/>.</summary>
-    private static bool IsSupportedFormat(Format format) => format is
-        Format.R16G16B16A16_Float or
-        Format.B8G8R8A8_UNorm or
-        Format.B8G8R8A8_UNorm_SRgb;
-
-    /// <summary>Whether the GPU can render into <paramref name="format"/> and build its mip chain.</summary>
-    private static bool Supports(ID3D11Device device, Format format)
-    {
-        const FormatSupport needed = FormatSupport.Texture2D | FormatSupport.RenderTarget | FormatSupport.MipAutogen;
-        try
-        {
-            return (device.CheckFormatSupport(format) & needed) == needed;
-        }
-        catch (SharpGen.Runtime.SharpGenException)
-        {
-            return false;
-        }
     }
 
     private static IDXGIOutputDuplication Duplicate(IDXGIOutput output, ID3D11Device device, bool acceptHdr, bool isHdrOutput)

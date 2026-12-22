@@ -2,6 +2,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Sparkie.Core.Capture;
 using Sparkie.Platform.Windows.Capture;
 using Xunit;
 
@@ -69,6 +70,173 @@ public sealed class WindowsInteropStructTests
         capture.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => capture.CaptureFrame(0));
+    }
+
+    [Fact]
+    public void DisplayConfig_TryResolveSdrWhiteLevel_continues_across_cloned_targets_on_failure_and_zero()
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 1, HighPart = 0 };
+        DisplayConfig.PathInfo[] paths =
+        [
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 10 },
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 11 },
+            new() { SourceAdapter = adapter, SourceId = 2, TargetAdapter = adapter, TargetId = 20 },
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 12 },
+        ];
+
+        var queriedTargets = new List<uint>();
+        var result = DisplayConfig.TryResolveSdrWhiteLevel(
+            @"\\.\DISPLAY1",
+            paths,
+            tryGetSourceName: (_, sourceId) => sourceId switch
+            {
+                1 => @"\\.\display1", // Case-insensitive match
+                2 => @"\\.\DISPLAY2",
+                _ => null,
+            },
+            tryGetTargetWhiteLevel: (_, targetId) =>
+            {
+                queriedTargets.Add(targetId);
+                return targetId switch
+                {
+                    10 => null,  // Win32 query failed on first cloned target
+                    11 => 0u,    // Zero level on second cloned target
+                    12 => 3000u, // 240 nits (3.0x 80 nits) on third cloned target
+                    _ => 9999u,
+                };
+            });
+
+        Assert.Equal(3.0f, result);
+        Assert.Equal([10u, 11u, 12u], queriedTargets);
+    }
+
+    [Theory]
+    [InlineData(100u, 0.5f)]
+    [InlineData(500u, 0.5f)]
+    [InlineData(1000u, 1.0f)]
+    [InlineData(2500u, 2.5f)]
+    [InlineData(12500u, 12.5f)]
+    [InlineData(20000u, 12.5f)]
+    public void DisplayConfig_TryResolveSdrWhiteLevel_clamps_to_supported_range(uint rawLevel, float expected)
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 2, HighPart = 0 };
+        DisplayConfig.PathInfo[] paths =
+        [
+            new() { SourceAdapter = adapter, SourceId = 0, TargetAdapter = adapter, TargetId = 1 },
+        ];
+
+        var result = DisplayConfig.TryResolveSdrWhiteLevel(
+            @"\\.\DISPLAY1",
+            paths,
+            tryGetSourceName: (_, _) => @"\\.\DISPLAY1",
+            tryGetTargetWhiteLevel: (_, _) => rawLevel);
+
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void DisplayConfig_TryResolveSdrWhiteLevel_returns_null_when_all_matching_targets_fail_or_report_zero()
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 3, HighPart = 0 };
+        DisplayConfig.PathInfo[] paths =
+        [
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 10 },
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 11 },
+            new() { SourceAdapter = adapter, SourceId = 2, TargetAdapter = adapter, TargetId = 20 },
+        ];
+
+        var result = DisplayConfig.TryResolveSdrWhiteLevel(
+            @"\\.\DISPLAY1",
+            paths,
+            tryGetSourceName: (_, sourceId) => sourceId == 1 ? @"\\.\DISPLAY1" : null,
+            tryGetTargetWhiteLevel: (_, targetId) => targetId == 10 ? null : 0u);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task MipDownscaler_keeps_200_nit_default_on_midstream_hdr_switch_until_valid_level_arrives()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider();
+        using var firstQueryStarted = new ManualResetEventSlim(false);
+        using var releaseFirstQuery = new ManualResetEventSlim(false);
+        var queryCount = 0;
+        var completedCount = 0;
+
+        var capture = (D3D11MipDownscaler)RuntimeHelpers.GetUninitializedObject(typeof(D3D11MipDownscaler));
+        capture.InitializeSdrWhiteTracking(
+            hdrOutput: false,
+            querySdrWhiteLevel: () =>
+            {
+                var call = Interlocked.Increment(ref queryCount);
+                try
+                {
+                    if (call == 1)
+                    {
+                        firstQueryStarted.Set();
+                        releaseFirstQuery.Wait(TimeSpan.FromSeconds(5), ct);
+                        return null;
+                    }
+
+                    return 1.0f; // 80 nits explicitly configured by user
+                }
+                finally
+                {
+                    Interlocked.Increment(ref completedCount);
+                }
+            },
+            timeProvider: time);
+
+        try
+        {
+            // SDR startup defaults to 200 nits (2.5f) without firing an unneeded DisplayConfig query.
+            Assert.Equal(ScRgb.DefaultSdrWhite, capture.SdrWhite);
+            Assert.Equal(0, Volatile.Read(ref queryCount));
+
+            // Mid-stream HDR frame triggers the async query and keeps 200 nits while pending.
+            capture.RefreshSdrWhite();
+            Assert.True(firstQueryStarted.Wait(TimeSpan.FromSeconds(5), ct), "Background SDR white query did not start.");
+            Assert.Equal(ScRgb.DefaultSdrWhite, capture.SdrWhite);
+
+            // When the first query returns null, fallback stays at 200 nits.
+            releaseFirstQuery.Set();
+            await WaitUntilAsync(() => Volatile.Read(ref completedCount) == 1 && !capture.SdrWhiteRefresher!.IsRefreshing, ct);
+            capture.RefreshSdrWhite();
+            Assert.Equal(ScRgb.DefaultSdrWhite, capture.SdrWhite);
+
+            // Once Windows reports an explicit 80-nit level (1.0f), _sdrWhite updates accordingly.
+            time.Advance(TimeSpan.FromSeconds(3));
+            capture.RefreshSdrWhite();
+            await WaitUntilAsync(() => Volatile.Read(ref completedCount) == 2 && !capture.SdrWhiteRefresher!.IsRefreshing, ct);
+            capture.RefreshSdrWhite();
+            Assert.Equal(1.0f, capture.SdrWhite);
+        }
+        finally
+        {
+            capture.SdrWhiteRefresher?.Dispose();
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!predicate())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for background SDR white refresh.");
+            await Task.Delay(5, ct);
+        }
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.TicksPerSecond * 100;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
     }
 
     private static void WriteUtf16AtOffset<T>(ref T value, int byteOffset, string text, string? trailingGarbage)

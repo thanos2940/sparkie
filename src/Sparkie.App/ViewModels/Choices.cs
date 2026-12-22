@@ -63,6 +63,7 @@ public static class Choices
     [
         new(CaptureBackendKind.Auto, "Automatic"),
         new(CaptureBackendKind.DesktopDuplication, "Desktop Duplication (fast, GPU)"),
+        new(CaptureBackendKind.WindowsGraphicsCapture, "Windows Graphics Capture (GPU)"),
         new(CaptureBackendKind.Gdi, "GDI (compatible)"),
         new(CaptureBackendKind.TestRainbow, "Test pattern: rainbow"),
         new(CaptureBackendKind.TestEdges, "Test pattern: coloured edges"),

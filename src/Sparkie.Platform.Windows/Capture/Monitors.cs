@@ -5,7 +5,7 @@ using Sparkie.Core.Capture;
 namespace Sparkie.Platform.Windows.Capture;
 
 /// <summary>A connected display, in physical pixels (the app is per-monitor DPI aware).</summary>
-internal sealed record WindowsMonitor(string DeviceName, int Left, int Top, int Width, int Height, bool IsPrimary)
+internal sealed record WindowsMonitor(string DeviceName, int Left, int Top, int Width, int Height, bool IsPrimary, IntPtr Handle = default)
 {
     public MonitorDescriptor ToDescriptor(int index) =>
         new(DeviceName, $"Display {index + 1}", Width, Height, IsPrimary);
@@ -43,7 +43,7 @@ internal static class Monitors
             if (NativeMethods.GetMonitorInfo(monitor, ref info))
             {
                 var r = info.Monitor;
-                result.Add(new WindowsMonitor(info.GetDeviceName(), r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, (info.Flags & MonitorInfoPrimary) != 0));
+                result.Add(new WindowsMonitor(info.GetDeviceName(), r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, (info.Flags & MonitorInfoPrimary) != 0, monitor));
             }
         }
 

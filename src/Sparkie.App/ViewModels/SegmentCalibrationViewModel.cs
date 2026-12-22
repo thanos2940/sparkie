@@ -21,10 +21,8 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     private readonly int?[] _assigned;
     private readonly List<(int VisualIndex, int HardwareIndex)> _clicks = [];
     private int _currentStep;
-    private readonly CancellationTokenSource _lifetimeCts = new();
+    private readonly WizardLifetime _lifetime = new();
     private CancellationTokenSource? _sweepCts;
-    private bool _closed;
-    private bool _disposed;
 
     public SegmentCalibrationViewModel(
         MainViewModel main,
@@ -91,12 +89,12 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task AssignVisualNodeAsync(int visualIndex)
     {
-        if (_closed || _disposed || IsSweeping || IsComplete || (uint)visualIndex >= (uint)SegmentCount)
+        if (_lifetime.IsClosed || IsSweeping || IsComplete || (uint)visualIndex >= (uint)SegmentCount)
         {
             return;
         }
 
-        var lifetimeToken = _lifetimeCts.Token;
+        var lifetimeToken = _lifetime.Token;
         if (_assigned[visualIndex] is not null)
         {
             IsHintError = true;
@@ -124,7 +122,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task StepBackAsync()
     {
-        if (_closed || IsSweeping || _clicks.Count == 0)
+        if (_lifetime.IsClosed || IsSweeping || _clicks.Count == 0)
         {
             return;
         }
@@ -143,12 +141,12 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task AutoCompleteRemainingAsync()
     {
-        if (_closed || _disposed || !CanAutoComplete || !TryGetAutoCompleteDelta(out var delta))
+        if (_lifetime.IsClosed || !CanAutoComplete || !TryGetAutoCompleteDelta(out var delta))
         {
             return;
         }
 
-        var lifetimeToken = _lifetimeCts.Token;
+        var lifetimeToken = _lifetime.Token;
         var cursor = _clicks[^1].VisualIndex;
         while (_currentStep < SegmentCount)
         {
@@ -183,12 +181,12 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task VerifySweepAsync()
     {
-        if (_closed || _disposed || !CanVerifySweep)
+        if (_lifetime.IsClosed || !CanVerifySweep)
         {
             return;
         }
 
-        var lifetimeToken = _lifetimeCts.Token;
+        var lifetimeToken = _lifetime.Token;
         var v2h = new int[SegmentCount];
         for (var v = 0; v < SegmentCount; v++)
         {
@@ -217,7 +215,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
                 await Task.Delay(_sweepDelay, sweepToken);
             }
 
-            if (!_closed && !_disposed && !lifetimeToken.IsCancellationRequested)
+            if (!_lifetime.IsClosed && !lifetimeToken.IsCancellationRequested)
             {
                 Array.Clear(frame);
                 await _main.RunStaticFrameAsync(Device, frame, ct: lifetimeToken);
@@ -243,15 +241,9 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
     [RelayCommand]
     private async Task SaveAsync()
     {
-        if (_closed || !IsComplete)
+        if (!IsComplete || !await _lifetime.TryCloseAsync())
         {
             return;
-        }
-
-        _closed = true;
-        if (!_disposed)
-        {
-            await _lifetimeCts.CancelAsync();
         }
 
         CancelSweep();
@@ -281,15 +273,9 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
     private bool TryAbortAndRestoreSnapshot()
     {
-        if (_closed)
+        if (!_lifetime.TryClose())
         {
             return false;
-        }
-
-        _closed = true;
-        if (!_disposed)
-        {
-            _lifetimeCts.Cancel();
         }
 
         CancelSweep();
@@ -297,19 +283,7 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
         return true;
     }
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _closed = true;
-        _disposed = true;
-        CancelSweep();
-        _lifetimeCts.Cancel();
-        _lifetimeCts.Dispose();
-    }
+    public void Dispose() => _lifetime.Dispose(CancelSweep);
 
     private void RestoreOriginalSnapshot()
     {
@@ -319,12 +293,12 @@ public sealed partial class SegmentCalibrationViewModel : ObservableObject, IDis
 
     private Task LightStepAsync(int hardwareIndex)
     {
-        if (_closed || _disposed || (uint)hardwareIndex >= (uint)SegmentCount)
+        if (_lifetime.IsClosed || (uint)hardwareIndex >= (uint)SegmentCount)
         {
             return Task.CompletedTask;
         }
 
-        var lifetimeToken = _lifetimeCts.Token;
+        var lifetimeToken = _lifetime.Token;
         if (lifetimeToken.IsCancellationRequested)
         {
             return Task.CompletedTask;

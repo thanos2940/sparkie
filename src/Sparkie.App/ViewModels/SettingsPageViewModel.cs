@@ -15,20 +15,23 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class SettingsPageViewModel : ViewModelBase
 {
     private readonly MainViewModel _main;
+    private readonly Func<string, ShellLaunchResult>? _openFolder;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
     private ColorSettings? _colorResetSnapshot;
 
-    public SettingsPageViewModel(MainViewModel main)
+    public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
         _main = main;
+        _openFolder = openFolder;
         StartupProblem = main.Host.Platform.Startup?.StartupProblem;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
+        RefreshWindows();
     }
 
     [ObservableProperty]
@@ -36,6 +39,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     [ObservableProperty]
     public partial bool ShowAdvancedColour { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFolderError))]
+    public partial string? FolderError { get; private set; }
+
+    public bool HasFolderError => !string.IsNullOrWhiteSpace(FolderError);
 
     public MainViewModel Main => _main;
 
@@ -50,6 +59,94 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     {
         get => Monitors.FirstOrDefault(m => m.Value == Capture.MonitorId) ?? Monitors[0];
         set => Set(Capture.MonitorId, value?.Value, v => Capture.MonitorId = v);
+    }
+
+    public CaptureTargetKind TargetKind
+    {
+        get => Capture.TargetKind;
+        set
+        {
+            if (Capture.TargetKind == value)
+            {
+                return;
+            }
+
+            Capture.TargetKind = value;
+            if (value == CaptureTargetKind.Window)
+            {
+                RefreshWindows();
+                if (Capture.WindowHandle == 0 &&
+                    string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
+                    Windows.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
+                {
+                    Capture.WindowHandle = firstWindow.Handle;
+                    Capture.WindowProcessName = firstWindow.ProcessName;
+                    Capture.WindowTitle = firstWindow.Title;
+                }
+            }
+
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsDisplayTarget));
+            OnPropertyChanged(nameof(IsWindowTarget));
+            OnPropertyChanged(nameof(Window));
+            OnModelChanged();
+        }
+    }
+
+    /// <summary>For a two-way bound RadioButton: setting false is ignored so the other button decides.</summary>
+    public bool IsDisplayTarget
+    {
+        get => TargetKind == CaptureTargetKind.Display;
+        set
+        {
+            if (value)
+            {
+                TargetKind = CaptureTargetKind.Display;
+            }
+        }
+    }
+
+    /// <summary>For a two-way bound RadioButton: setting false is ignored so the other button decides.</summary>
+    public bool IsWindowTarget
+    {
+        get => TargetKind == CaptureTargetKind.Window;
+        set
+        {
+            if (value)
+            {
+                TargetKind = CaptureTargetKind.Window;
+            }
+        }
+    }
+
+    public IReadOnlyList<Choice<WindowDescriptor?>> Windows { get; private set; } = [];
+
+    public bool HasWindows { get; private set; }
+
+    public Choice<WindowDescriptor?> Window
+    {
+        get => FindSelectedWindowChoice();
+        set
+        {
+            var selected = value?.Value;
+            if (selected is null)
+            {
+                return;
+            }
+
+            if (Capture.WindowHandle == selected.Handle &&
+                string.Equals(Capture.WindowProcessName, selected.ProcessName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Capture.WindowTitle, selected.Title, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Capture.WindowHandle = selected.Handle;
+            Capture.WindowProcessName = selected.ProcessName;
+            Capture.WindowTitle = selected.Title;
+            OnPropertyChanged();
+            OnModelChanged();
+        }
     }
 
     public Choice<CaptureBackendKind> Backend
@@ -83,9 +180,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     private static bool IsTestPatternBackend(CaptureBackendKind kind) =>
         kind is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
-
-    [RelayCommand]
-    private void ExitTestPattern() => UseLiveScreen();
 
     public double TargetFps
     {
@@ -502,7 +596,93 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void OpenSettingsFolder() => ShellLauncher.Open(Path.GetDirectoryName(ConfigPath) ?? ConfigPath);
+    private void RefreshWindows()
+    {
+        var choices = new List<Choice<WindowDescriptor?>>();
+        try
+        {
+            foreach (var window in _main.Host.Platform.Capture.GetWindows())
+            {
+                choices.Add(new Choice<WindowDescriptor?>(window, window.Label));
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            _main.Host.Log.Warn("Capture", "Couldn't list windows", ex);
+        }
+
+        if ((Capture.WindowHandle != 0 || !string.IsNullOrWhiteSpace(Capture.WindowTitle)) &&
+            !choices.Any(c => MatchesCaptureWindow(c.Value)))
+        {
+            var savedTitle = string.IsNullOrWhiteSpace(Capture.WindowTitle) ? "Saved window" : Capture.WindowTitle;
+            var saved = new WindowDescriptor(
+                Capture.WindowHandle,
+                savedTitle,
+                Capture.WindowProcessName ?? string.Empty,
+                0,
+                0);
+            choices.Insert(0, new Choice<WindowDescriptor?>(saved, $"{saved.Label} (not open)"));
+        }
+
+        HasWindows = choices.Count > 0;
+        if (choices.Count == 0)
+        {
+            choices.Add(new Choice<WindowDescriptor?>(null, "No capturable windows found"));
+        }
+
+        Windows = choices;
+        OnPropertyChanged(nameof(Windows));
+        OnPropertyChanged(nameof(HasWindows));
+        OnPropertyChanged(nameof(Window));
+    }
+
+    private Choice<WindowDescriptor?> FindSelectedWindowChoice()
+    {
+        var exact = Windows.FirstOrDefault(c => MatchesCaptureWindow(c.Value));
+        return exact ?? Windows[0];
+    }
+
+    private bool MatchesCaptureWindow(WindowDescriptor? window)
+    {
+        if (window is null)
+        {
+            return false;
+        }
+
+        if (Capture.WindowHandle != 0 && window.Handle == Capture.WindowHandle)
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
+            string.Equals(window.Title, Capture.WindowTitle, StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(Capture.WindowProcessName) ||
+             string.Equals(window.ProcessName, Capture.WindowProcessName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    [RelayCommand]
+    private void OpenSettingsFolder()
+    {
+        var folder = Path.GetDirectoryName(ConfigPath) ?? ConfigPath;
+        var result = (_openFolder ?? _main.OpenShell)(folder);
+        if (result.Succeeded)
+        {
+            FolderError = null;
+            return;
+        }
+
+        var reason = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "Unknown error" : result.ErrorMessage;
+        FolderError = $"Couldn't open settings folder ({folder}): {reason}";
+        _main.Host.Log.Warn("Settings", FolderError);
+    }
+
+    [RelayCommand]
+    private void DismissFolderError() => FolderError = null;
 
     protected override void OnModelChanged()
     {

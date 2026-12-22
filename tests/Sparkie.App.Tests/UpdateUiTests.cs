@@ -327,7 +327,7 @@ public sealed class UpdateUiTests
     }
 
     [AvaloniaFact]
-    public async Task Failed_update_outcome_renders_in_error_severity_with_view_log_action()
+    public async Task Failed_update_outcome_renders_in_error_severity_with_retry_and_view_log_actions()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
 
@@ -340,9 +340,80 @@ public sealed class UpdateUiTests
         UiHarness.Pump();
 
         Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
-        Assert.False(ui.Main.CanRetryNotice);
+        Assert.True(ui.Main.CanRetryNotice);
+        Assert.Equal("Retry update", ui.Main.NoticeRetryText);
         Assert.True(ui.Main.ShowNoticeLogAction);
-        Assert.Contains("Sparkie 9.9.9 wasn't installed. The file is in use by another process.", ui.VisibleTexts());
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("Sparkie 9.9.9 wasn't installed. The file is in use by another process.", texts);
+        Assert.Contains("Retry update", texts);
+        Assert.Contains("View log", texts);
+        AssertNoBindingErrors(ui);
+
+        // Copies that cannot replace themselves do not offer a retry button.
+        await using var nonInstallable = UiHarness.Create(UiTests.DemoConfig(), canInstallUpdates: false);
+        nonInstallable.Main.ShowUpdateOutcome(new UpdateOutcome
+        {
+            Status = UpdateInstallStatus.Failed,
+            ToVersion = "9.9.9",
+            Message = "The file is in use by another process.",
+        });
+        UiHarness.Pump();
+
+        Assert.Equal(BannerSeverity.Error, nonInstallable.Main.BannerSeverity);
+        Assert.False(nonInstallable.Main.CanRetryNotice);
+        Assert.True(nonInstallable.Main.ShowNoticeLogAction);
+        AssertNoBindingErrors(nonInstallable);
+    }
+
+    [AvaloniaFact]
+    public async Task Failed_update_outcome_retry_shows_check_error_inline_in_notice_banner_and_recovers_on_retry()
+    {
+        var handler = new FakeReleaseHandler
+        {
+            ReleaseException = new HttpRequestException("The remote server returned an error."),
+        };
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler);
+        var restarts = 0;
+        ui.Main.RestartForUpdateRequested += () => restarts++;
+
+        Directory.CreateDirectory(ui.Host.Updater.UpdatesDirectory);
+        File.WriteAllBytes(ui.Host.Updater.StagedPathFor(Latest), handler.Exe);
+
+        ui.Main.ShowUpdateOutcome(new UpdateOutcome
+        {
+            Status = UpdateInstallStatus.Failed,
+            ToVersion = "9.9.9",
+            Message = "The file is in use by another process.",
+        });
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsNoticeBannerActive);
+        Assert.False(ui.Main.ShowNoticeUpdateError);
+
+        // First retry fails the update check: notice banner stays active and displays UpdateError inline.
+        await ui.Main.RetryNoticeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsNoticeBannerActive);
+        Assert.True(ui.Main.HasUpdateError);
+        Assert.True(ui.Main.ShowNoticeUpdateError);
+        Assert.Contains("Couldn't check for updates:", ui.Main.UpdateError);
+        Assert.Contains(ui.Main.UpdateError!, ui.VisibleTexts());
+        Assert.Equal(0, restarts);
+
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("banner-error-update-retry-failed");
+        }
+
+        // Subsequent retry succeeds: clears stale UpdateError and starts the staged update.
+        handler.ReleaseException = null;
+        await ui.Main.RetryNoticeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasUpdateError);
+        Assert.False(ui.Main.ShowNoticeUpdateError);
+        Assert.Equal(1, restarts);
         AssertNoBindingErrors(ui);
     }
 
@@ -477,7 +548,7 @@ public sealed class UpdateUiTests
 
             flyout.RestartAndUpdateCommand.Execute(null);
             UiHarness.Pump();
-            Assert.Equal(1, closed);
+            Assert.Equal(0, closed);
             Assert.Equal(1, restarts);
             AssertNoBindingErrors(ui);
         }
@@ -485,6 +556,166 @@ public sealed class UpdateUiTests
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_flyout_stays_open_and_shows_error_when_installer_launch_fails()
+    {
+        var handler = new FakeReleaseHandler();
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler);
+        var shouldStartSucceed = false;
+        var flyoutHidden = 0;
+        var windowOpened = 0;
+
+        ui.Main.RestartForUpdateRequested += () =>
+        {
+            if (shouldStartSucceed)
+            {
+                flyoutHidden++;
+            }
+            else
+            {
+                ui.Main.UpdateCouldNotStart("Access is denied.");
+            }
+        };
+
+        var flyout = new TrayFlyoutViewModel(ui.Main, () => windowOpened++, () => { });
+        var closeRequested = 0;
+        flyout.CloseRequested += () => closeRequested++;
+        var view = new TrayFlyoutView { DataContext = flyout };
+        var window = new Window { Content = view, Width = 380, Height = 760 };
+        window.Show();
+        try
+        {
+            await ui.Main.CheckForUpdatesAsync(silent: true);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+            UiHarness.Pump();
+
+            // Installer fails to launch: flyout stays open, MainWindow is not opened, and error appears in update card.
+            flyout.RestartAndUpdateCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.Equal(0, closeRequested);
+            Assert.Equal(0, flyoutHidden);
+            Assert.Equal(0, windowOpened);
+            Assert.True(window.IsVisible);
+            Assert.True(ui.Main.HasUpdateError);
+            Assert.Equal("Couldn't start the update: Access is denied.", ui.Main.UpdateError);
+            Assert.Contains("Couldn't start the update: Access is denied.", UiHarness.VisibleTexts(view));
+
+            if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+            {
+                ui.Screenshot(window, "tray-flyout-update-error");
+            }
+
+            // Subsequent retry succeeds: stale UpdateError clears and QuitCoreAsync hides the flyout.
+            shouldStartSucceed = true;
+            flyout.RestartAndUpdateCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.HasUpdateError);
+            Assert.Equal(1, flyoutHidden);
+            Assert.Equal(0, windowOpened);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task OpenReleaseNotes_failure_logs_warning_surfaces_UpdateError_and_clears_on_success()
+    {
+        var handler = new FakeReleaseHandler();
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler, canInstallUpdates: false);
+
+        await ui.Main.CheckForUpdatesAsync(silent: false);
+        UiHarness.Pump();
+        Assert.True(ui.Main.HasReleaseNotes);
+
+        string? launchedUrl = null;
+        var launchResult = ShellLaunchResult.Fail("No browser registered.");
+        ui.Main.OpenShell = target =>
+        {
+            launchedUrl = target;
+            return launchResult;
+        };
+
+        ui.Main.OpenReleaseNotesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal("https://example.test/releases/v9.9.9", launchedUrl);
+        Assert.True(ui.Main.HasUpdateError);
+        Assert.Contains("Couldn't open release notes: No browser registered.", ui.Main.UpdateError);
+        Assert.Contains("Couldn't open release notes: No browser registered.", ui.VisibleTexts());
+        Assert.Contains(ui.Host.Log.Snapshot(), e =>
+            e.Level == Sparkie.Core.Logging.LogLevel.Warning
+            && e.Source == "App"
+            && e.Message.Contains("No browser registered.", StringComparison.Ordinal));
+
+        // Subsequent successful launch clears stale UpdateError.
+        launchResult = ShellLaunchResult.Ok;
+        ui.Main.OpenReleaseNotesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasUpdateError);
+        Assert.Null(ui.Main.UpdateError);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task OpenSettingsFolder_failure_logs_warning_shows_dismissible_banner_and_clears_on_success()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Settings);
+        ui.ScrollToEnd();
+
+        string? launchedFolder = null;
+        var launchResult = ShellLaunchResult.Fail("Directory not found.");
+        ui.Main.OpenShell = target =>
+        {
+            launchedFolder = target;
+            return launchResult;
+        };
+
+        Assert.False(ui.Main.SettingsPage.HasFolderError);
+        ui.Main.SettingsPage.OpenSettingsFolderCommand.Execute(null);
+        UiHarness.Pump();
+        ui.ScrollToEnd();
+
+        var expectedFolder = Path.GetDirectoryName(ui.ConfigPath)!;
+        Assert.Equal(expectedFolder, launchedFolder);
+        Assert.True(ui.Main.SettingsPage.HasFolderError);
+        Assert.Contains(expectedFolder, ui.Main.SettingsPage.FolderError);
+        Assert.Contains("Directory not found.", ui.Main.SettingsPage.FolderError);
+        Assert.Contains(ui.Main.SettingsPage.FolderError!, ui.VisibleTexts());
+        Assert.Contains(ui.Host.Log.Snapshot(), e =>
+            e.Level == Sparkie.Core.Logging.LogLevel.Warning
+            && e.Source == "Settings"
+            && e.Message.Contains("Directory not found.", StringComparison.Ordinal));
+
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("settings-folder-error");
+        }
+
+        // Dismiss clears the inline banner.
+        ui.Main.SettingsPage.DismissFolderErrorCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.SettingsPage.HasFolderError);
+
+        // Failing again re-shows it, and a subsequent successful launch clears it.
+        ui.Main.SettingsPage.OpenSettingsFolderCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.HasFolderError);
+
+        launchResult = ShellLaunchResult.Ok;
+        ui.Main.SettingsPage.OpenSettingsFolderCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.SettingsPage.HasFolderError);
+        Assert.Null(ui.Main.SettingsPage.FolderError);
+        AssertNoBindingErrors(ui);
     }
 
     [Fact]
@@ -556,6 +787,9 @@ public sealed class UpdateUiTests
 
         public byte[] Exe { get; set; } = Program;
 
+        /// <summary>Optional exception thrown when fetching the latest release.</summary>
+        public Exception? ReleaseException { get; set; }
+
         /// <summary>Holds the release check until released, to inspect in-progress status text.</summary>
         public TaskCompletionSource? ReleaseGate { get; init; }
 
@@ -572,6 +806,11 @@ public sealed class UpdateUiTests
                 if (ReleaseGate is { } releaseGate)
                 {
                     await releaseGate.Task.WaitAsync(cancellationToken);
+                }
+
+                if (ReleaseException is { } releaseException)
+                {
+                    throw releaseException;
                 }
 
                 return Text(ReleaseJson(), "application/json");
