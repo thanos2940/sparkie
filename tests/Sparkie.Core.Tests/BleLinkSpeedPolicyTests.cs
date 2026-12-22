@@ -1,0 +1,72 @@
+using Sparkie.Core.Ble;
+using Xunit;
+
+namespace Sparkie.Core.Tests;
+
+public sealed class BleLinkSpeedPolicyTests
+{
+    private readonly BleLinkSpeedPolicy _policy = new();
+    private readonly object _first = new();
+    private readonly object _second = new();
+    private readonly object _third = new();
+
+    [Fact]
+    public void A_light_counts_as_soon_as_it_is_found()
+    {
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 2);
+        Assert.Equal(2, _policy.CountLights(TimeSpan.Zero));
+
+        _policy.Found(_third, 3);
+
+        Assert.Equal(3, _policy.CountLights(TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void A_dropped_light_still_counts_while_it_reconnects()
+    {
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 2);
+        _policy.Found(_third, 3);
+        var dropped = TimeSpan.FromMinutes(10);
+
+        Assert.True(_policy.Closed(_third, dropped));
+
+        Assert.Equal(3, _policy.CountLights(dropped + BleLinkSpeedPolicy.CountAfterLoss - TimeSpan.FromSeconds(1)));
+        Assert.Equal(2, _policy.CountLights(dropped + BleLinkSpeedPolicy.CountAfterLoss));
+    }
+
+    [Fact]
+    public void A_light_that_came_back_counts_once_and_stays()
+    {
+        _policy.Found(_first, 1);
+        _policy.Closed(_first, TimeSpan.Zero);
+        _policy.Found(_second, 1);
+
+        Assert.Equal(1, _policy.CountLights(TimeSpan.Zero));
+        Assert.Equal(1, _policy.CountLights(BleLinkSpeedPolicy.CountAfterLoss * 2));
+    }
+
+    [Fact]
+    public void Closing_an_old_link_late_does_not_end_the_new_one()
+    {
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 1);
+
+        _policy.Closed(_first, TimeSpan.Zero);
+
+        Assert.Equal(1, _policy.CountLights(BleLinkSpeedPolicy.CountAfterLoss * 2));
+    }
+
+    [Fact]
+    public void Closing_a_link_twice_or_before_it_found_its_light_does_nothing()
+    {
+        Assert.False(_policy.Closed(_first, TimeSpan.Zero));
+
+        _policy.Found(_first, 1);
+        Assert.True(_policy.Closed(_first, TimeSpan.Zero));
+        Assert.False(_policy.Closed(_first, TimeSpan.FromMinutes(1)));
+
+        Assert.Equal(0, _policy.CountLights(BleLinkSpeedPolicy.CountAfterLoss));
+    }
+}

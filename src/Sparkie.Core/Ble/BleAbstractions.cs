@@ -11,6 +11,12 @@ public interface IBleLink : IAsyncDisposable
     /// <summary>Negotiated BLE connection interval in milliseconds when reported by the host platform; null when unknown.</summary>
     double? ConnectionIntervalMs => null;
 
+    /// <summary>How long the host waits for a silent light before it gives the connection up, in milliseconds; null when unknown.</summary>
+    double? LinkTimeoutMs => null;
+
+    /// <summary>Why the host platform says the connection ended; null while it is up or when unknown.</summary>
+    string? DisconnectReason => null;
+
     /// <summary>True while any Bluetooth link on the adapter is actively establishing a GATT connection.</summary>
     bool IsRadioConnecting => false;
 

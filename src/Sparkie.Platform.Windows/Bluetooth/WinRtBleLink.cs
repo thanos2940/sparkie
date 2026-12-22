@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Sparkie.Core.Ble;
@@ -28,13 +29,6 @@ internal sealed class WinRtBleLink : IBleLink
     /// <summary>A weak link can drop a moment after connecting (homebridge-govee checks after 500 ms); check before streaming.</summary>
     private static readonly TimeSpan SettleTime = TimeSpan.FromMilliseconds(300);
 
-    /// <summary>
-    /// Maximum active BLE lights before switching all links to <see cref="BluetoothLEPreferredConnectionParameters.Balanced"/>.
-    /// Microsoft warns <see cref="BluetoothLEPreferredConnectionParameters.ThroughputOptimized"/> reduces how many connections
-    /// the radio can hold at once; with 3+ lights, two fast strips otherwise starve the remaining link into disconnects.
-    /// </summary>
-    private const int MaxFastLinks = 2;
-
     private enum PreferredMode
     {
         None,
@@ -53,6 +47,7 @@ internal sealed class WinRtBleLink : IBleLink
 
     private static readonly Lock ActiveLinksGate = new();
     private static readonly HashSet<WinRtBleLink> ActiveLinks = [];
+    private static readonly BleLinkSpeedPolicy SpeedPolicy = new();
     private static long s_rebalanceGeneration;
     private static int s_connectingLinks;
 
@@ -71,6 +66,8 @@ internal sealed class WinRtBleLink : IBleLink
     private PreferredMode _appliedMode;
     private long _appliedGeneration;
     private double _connectionIntervalMs;
+    private double _linkTimeoutMs;
+    private volatile string? _disconnectReason;
     private ulong _address;
     private bool _prepared;
     private bool _reachedWithCachedServices;
@@ -90,6 +87,10 @@ internal sealed class WinRtBleLink : IBleLink
     public string Address { get; }
 
     public double? ConnectionIntervalMs => Volatile.Read(ref _connectionIntervalMs) is > 0 and var ms ? ms : null;
+
+    public double? LinkTimeoutMs => Volatile.Read(ref _linkTimeoutMs) is > 0 and var ms ? ms : null;
+
+    public string? DisconnectReason => _disconnectReason;
 
     public bool IsRadioConnecting => Volatile.Read(ref s_connectingLinks) > 0;
 
@@ -157,6 +158,9 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         _prepared = true;
+
+        // The lights already connected make room before this one connects.
+        Rebalance(_ => SpeedPolicy.Found(this, address));
     }
 
     public async Task ConnectAsync(CancellationToken ct)
@@ -248,7 +252,7 @@ internal sealed class WinRtBleLink : IBleLink
                 await SubscribeAsync(_notify, ct).ConfigureAwait(false);
             }
 
-            RegisterActiveLinkAndRebalance();
+            Rebalance(_ => ActiveLinks.Add(this));
             try
             {
                 await Task.Delay(SettleTime, ct).ConfigureAwait(false);
@@ -717,61 +721,59 @@ internal sealed class WinRtBleLink : IBleLink
         }
     }
 
-    private void RegisterActiveLinkAndRebalance()
+    private void UnregisterActiveLinkAndRebalance()
     {
-        WinRtBleLink[] snapshot;
-        int activeCount;
+        ReleasePreferredParameters();
+        var counted = false;
+        Rebalance(now =>
+        {
+            ActiveLinks.Remove(this);
+            counted = SpeedPolicy.Closed(this, now);
+        });
+        if (counted)
+        {
+            _ = RebalanceLaterAsync();
+        }
+    }
+
+    /// <summary>Once this light doesn't count any more, the others may go back to the fast mode.</summary>
+    private static async Task RebalanceLaterAsync()
+    {
+        await Task.Delay(BleLinkSpeedPolicy.CountAfterLoss + TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+        Rebalance(null);
+    }
+
+    /// <summary>
+    /// Changes who is connected or about to connect, then gives every connected light the mode that fits. With up to two
+    /// lights, strips ask for the fast mode; with more, all use the balanced one (see <see cref="BleLinkSpeedPolicy"/>).
+    /// </summary>
+    /// <param name="change">Gets the current time.</param>
+    private static void Rebalance(Action<TimeSpan>? change)
+    {
+        WinRtBleLink[] links;
+        int lights;
         long generation;
         lock (ActiveLinksGate)
         {
-            ActiveLinks.Add(this);
-            activeCount = ActiveLinks.Count;
+            var now = Stopwatch.GetElapsedTime(0);
+            change?.Invoke(now);
+            lights = SpeedPolicy.CountLights(now);
             generation = ++s_rebalanceGeneration;
-            snapshot = [.. ActiveLinks];
+            links = [.. ActiveLinks];
         }
 
-        RebalanceLinks(snapshot, activeCount, generation);
-    }
-
-    private void UnregisterActiveLinkAndRebalance()
-    {
-        WinRtBleLink[]? snapshot = null;
-        var activeCount = 0;
-        long generation = 0;
-        lock (ActiveLinksGate)
-        {
-            if (ActiveLinks.Remove(this))
-            {
-                activeCount = ActiveLinks.Count;
-                generation = ++s_rebalanceGeneration;
-                snapshot = [.. ActiveLinks];
-            }
-        }
-
-        ReleasePreferredParameters();
-        if (snapshot is { Length: > 0 })
-        {
-            RebalanceLinks(snapshot, activeCount, generation);
-        }
-    }
-
-    private static void RebalanceLinks(WinRtBleLink[] links, int activeCount, long generation)
-    {
-        // With <= 2 active BLE lights, multi-segment strips get ThroughputOptimized; with 3+ active lights on one
-        // adapter, move every link to Balanced so two fast strips don't starve a third light into supervision timeouts.
-        var allowFast = activeCount <= MaxFastLinks;
         foreach (var link in links)
         {
-            var target = !allowFast
+            var target = lights > BleLinkSpeedPolicy.MaxFastLights
                 ? PreferredMode.Balanced
                 : link._preferHighThroughput
                     ? PreferredMode.ThroughputOptimized
                     : PreferredMode.None;
-            link.ApplyPreferredParameters(target, activeCount, generation);
+            link.ApplyPreferredParameters(target, lights, generation);
         }
     }
 
-    private void ApplyPreferredParameters(PreferredMode target, int activeCount, long generation)
+    private void ApplyPreferredParameters(PreferredMode target, int lights, long generation)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
@@ -809,7 +811,7 @@ internal sealed class WinRtBleLink : IBleLink
                     ? BluetoothLEPreferredConnectionParameters.ThroughputOptimized
                     : BluetoothLEPreferredConnectionParameters.Balanced;
                 var request = _device.RequestPreferredConnectionParameters(parameters);
-                _log.Debug(Source, $"{Address}: {target} connection parameters {request.Status} ({activeCount} active Bluetooth light(s)).");
+                _log.Debug(Source, $"{Address}: {target} connection parameters {request.Status} ({lights} Bluetooth light(s)).");
                 if (request.Status == BluetoothLEPreferredConnectionParametersRequestStatus.Success)
                 {
                     _connectionRequest = request;
@@ -864,6 +866,7 @@ internal sealed class WinRtBleLink : IBleLink
                 var intervalMs = parameters.ConnectionInterval * 1.25;
                 var previous = Volatile.Read(ref _connectionIntervalMs);
                 Volatile.Write(ref _connectionIntervalMs, intervalMs);
+                Volatile.Write(ref _linkTimeoutMs, parameters.LinkTimeout * 10.0);
                 if (logAlways || Math.Abs(previous - intervalMs) >= 0.5)
                 {
                     _log.Debug(
@@ -905,6 +908,7 @@ internal sealed class WinRtBleLink : IBleLink
     {
         if (Interlocked.Exchange(ref _disconnectRaised, 1) == 0)
         {
+            _disconnectReason = reason;
             _log.Debug(Source, $"{Address}: {reason}.");
             Disconnected?.Invoke();
         }
