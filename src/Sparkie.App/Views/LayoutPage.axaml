@@ -142,10 +142,36 @@
                         IsEnabled="{Binding CanSyncZonesFromPosition}"
                         Command="{Binding SyncZonesFromPositionCommand}"
                         ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
-                <Button Margin="0,0,0,4" Padding="9,4" Content="Reset position"
+                <Button Margin="0,0,10,4" Padding="9,4" Content="Reset position"
                         IsEnabled="{Binding HasRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
                         ToolTip.Tip="Return this light to automatic edge placement" />
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,10,4" VerticalAlignment="Center">
+                  <TextBlock Classes="caption" Text="Scale (%)" VerticalAlignment="Center" />
+                  <NumericUpDown x:Name="RoomScaleNumeric"
+                                 Width="128"
+                                 Value="{Binding RoomScalePercent}"
+                                 Minimum="20"
+                                 Maximum="200"
+                                 Increment="5"
+                                 FormatString="0"
+                                 IsEnabled="{Binding CanFlipRoomTransform}"
+                                 AutomationProperties.Name="Light scale percent"
+                                 ToolTip.Tip="Scale the selected light (+ / - keys)" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,4" VerticalAlignment="Center">
+                  <TextBlock Classes="caption" Text="Rotation (°)" VerticalAlignment="Center" />
+                  <NumericUpDown x:Name="RoomRotationNumeric"
+                                 Width="128"
+                                 Value="{Binding RoomRotationDegrees}"
+                                 Minimum="-180"
+                                 Maximum="180"
+                                 Increment="5"
+                                 FormatString="0"
+                                 IsEnabled="{Binding CanFlipRoomTransform}"
+                                 AutomationProperties.Name="Light rotation degrees"
+                                 ToolTip.Tip="Rotate the selected light ([ / ] keys; hold Shift for 15°)" />
+                </StackPanel>
               </WrapPanel>
               <Border Classes="notice" IsVisible="{Binding NeedsSyncZonesConfirm}">
                 <Grid ColumnDefinitions="*,Auto">
