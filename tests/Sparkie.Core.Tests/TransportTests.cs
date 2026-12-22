@@ -1014,7 +1014,7 @@ public sealed class EngineTests : IDisposable
         });
 
         var snapshots = 0;
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.SnapshotReady += _ => Interlocked.Increment(ref snapshots);
         engine.Start(config);
 
@@ -1045,7 +1045,7 @@ public sealed class EngineTests : IDisposable
         device.SegmentCount = 4;
         device.Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }];
 
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
         Rgb red = new(255, 0, 0), blue = new(0, 0, 255);
         Assert.NotNull(await _light.WaitForRazerFrameAsync(f => f.SequenceEqual([red, red, blue, blue]), TimeSpan.FromSeconds(5)));
@@ -1070,7 +1070,7 @@ public sealed class EngineTests : IDisposable
         device.Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }];
         SegmentGroups.Combine(device.Groups, 1, 2);
 
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         var normal = await _light.WaitForRazerFrameAsync(f => f.Length == 4 && f[0].R > f[0].B && f[3].B > f[3].R, TimeSpan.FromSeconds(5));
@@ -1100,7 +1100,7 @@ public sealed class EngineTests : IDisposable
         device.Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }];
         SegmentGroups.Merge(device.Groups, [1, 4]);
 
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         var normal = await _light.WaitForRazerFrameAsync(f => f.Length == 6 && f[0].R > f[0].B && f[5].B > f[5].R, TimeSpan.FromSeconds(5));
@@ -1122,7 +1122,7 @@ public sealed class EngineTests : IDisposable
     public async Task StillScreen_IsNotResentEveryFrame_ButKeptAlive()
     {
         var config = TwoSegmentConfig();
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
         await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(5));
 
@@ -1137,7 +1137,7 @@ public sealed class EngineTests : IDisposable
     public async Task ChangingScreen_IsSentEveryFrame()
     {
         var config = TwoSegmentConfig();
-        await using var engine = new SyncEngine(new SplitScreenProvider { Alternate = true }, new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(alternate: true, initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
         await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(5));
         var before = _light.RazerFrames.Count;
@@ -1150,7 +1150,7 @@ public sealed class EngineTests : IDisposable
     {
         var config = TwoSegmentConfig();
         config.Devices.Clear();
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         EngineSnapshot? latest = null;
         engine.SnapshotReady += s => Volatile.Write(ref latest, s);
         engine.PreviewFrames = false;
@@ -1168,7 +1168,7 @@ public sealed class EngineTests : IDisposable
     {
         var config = TwoSegmentConfig();
         config.Devices.Clear();
-        await using var engine = new SyncEngine(new SplitScreenProvider { Alternate = true }, new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(alternate: true, initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         var given = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
         int fresh = 0, reused = 0, wrong = 0;
         engine.SnapshotReady += s =>
@@ -1206,7 +1206,7 @@ public sealed class EngineTests : IDisposable
     {
         var config = new AppConfig();
         config.Devices.Add(new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:01", Runs = [new SegmentRun()] });
-        await using var engine = new SyncEngine(new SplitScreenProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
         var output = Assert.Single(engine.Outputs);
         Assert.Equal(OutputState.Unavailable, output.State);
@@ -1240,33 +1240,6 @@ public sealed class EngineTests : IDisposable
     {
         var i = ((y * frame.Width) + x) * 4;
         return new Rgb(frame.Bgra[i + 2], frame.Bgra[i + 1], frame.Bgra[i]);
-    }
-
-    private sealed class SplitScreenProvider : IScreenCaptureProvider
-    {
-        /// <summary>Swap the halves every frame, so the colours never settle.</summary>
-        public bool Alternate { get; init; }
-
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [];
-
-        public IScreenCapture Create(CaptureSettings settings) => new Capture(Alternate);
-
-        private sealed class Capture(bool alternate) : IScreenCapture
-        {
-            private int _count;
-
-            public string Description => "split";
-
-            public ScreenFrame? CaptureFrame(int timeoutMs) => alternate && (++_count & 1) == 0
-                ? Frames.Split(32, 18, new Rgb(0, 0, 255), new Rgb(255, 0, 0))
-                : Frames.Split(32, 18, new Rgb(255, 0, 0), new Rgb(0, 0, 255));
-
-            public void Dispose()
-            {
-            }
-        }
     }
 }
 

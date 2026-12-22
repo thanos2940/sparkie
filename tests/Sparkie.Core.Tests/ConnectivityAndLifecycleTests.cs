@@ -1979,48 +1979,19 @@ public class ConnectivityAndLifecycleTests
         }
     }
 
-    private sealed class DelegateBluetoothPlatform(Func<string, bool, IBleLink> create) : IBluetoothPlatform, IBleLinkFactory
+    private sealed class SlowDisposeBleLink(TaskCompletionSource disposing, Task releaseDispose) : BleLinkStubBase
     {
-        public IBleLinkFactory Links => this;
-
-        public IBleLink Create(string address, bool highThroughput) => create(address, highThroughput);
-
-        public IBleScanner CreateScanner() => throw new NotSupportedException();
-
-        public Task<string?> CheckAvailabilityAsync() => Task.FromResult<string?>(null);
-    }
-
-    private sealed class SlowDisposeBleLink(TaskCompletionSource disposing, Task releaseDispose) : IBleLink
-    {
-        public string Address => "A4:C1:38:00:00:01";
-
-        public int MaxWriteLength => 20;
+        public override string Address => "A4:C1:38:00:00:01";
 
         public bool Connected { get; private set; }
 
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public Task ConnectAsync(CancellationToken ct)
+        public override Task ConnectAsync(CancellationToken ct)
         {
             Connected = true;
             return Task.CompletedTask;
         }
 
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
-
-        public async ValueTask DisposeAsync()
+        public override async ValueTask DisposeAsync()
         {
             disposing.TrySetResult();
             await releaseDispose;
@@ -2097,35 +2068,9 @@ public class ConnectivityAndLifecycleTests
         }
     }
 
-    private sealed class HangingWriteBleLink(TaskCompletionSource writeCancelled) : IBleLink, IBleLinkFactory
+    private sealed class HangingWriteBleLink(TaskCompletionSource writeCancelled) : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
-
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public override async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             try
             {
@@ -2137,48 +2082,26 @@ public class ConnectivityAndLifecycleTests
                 throw;
             }
         }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class DisconnectDuringHandshakeBleLink : IBleLink, IBleLinkFactory
+    private sealed class DisconnectDuringHandshakeBleLink : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
+        public override int MaxWriteLength => 244;
 
-        public int MaxWriteLength => 244;
+        public override Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>([0x01, 0x02]);
 
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected;
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>([0x01, 0x02]);
-
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             _ = Task.Run(async () =>
             {
                 await Task.Delay(30);
-                Disconnected?.Invoke();
+                RaiseDisconnected();
             });
             return Task.CompletedTask;
         }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class TransientVersionReadErrorBleLink : IBleLink, IBleLinkFactory
+    private sealed class TransientVersionReadErrorBleLink : BleLinkStubBase
     {
         private int _readAttempts;
         private int _writesDuringFailedAttempt;
@@ -2187,31 +2110,31 @@ public class ConnectivityAndLifecycleTests
 
         public int WritesDuringFailedAttempt => Volatile.Read(ref _writesDuringFailedAttempt);
 
-        public string Address => Inner.Address;
+        public override string Address => Inner.Address;
 
-        public int MaxWriteLength => Inner.MaxWriteLength;
+        public override int MaxWriteLength => Inner.MaxWriteLength;
 
-        public event Action<byte[]>? Notification
+        public override event Action<byte[]>? Notification
         {
             add => Inner.Notification += value;
             remove => Inner.Notification -= value;
         }
 
-        public event Action? Disconnected
+        public override event Action? Disconnected
         {
             add => Inner.Disconnected += value;
             remove => Inner.Disconnected -= value;
         }
 
-        public IBleLink Create(string address, bool highThroughput)
+        public override IBleLink Create(string address, bool highThroughput)
         {
             Inner.Create(address, highThroughput);
             return this;
         }
 
-        public Task ConnectAsync(CancellationToken ct) => Inner.ConnectAsync(ct);
+        public override Task ConnectAsync(CancellationToken ct) => Inner.ConnectAsync(ct);
 
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        public override Task<byte[]?> ReadVersionAsync(CancellationToken ct)
         {
             if (Interlocked.Increment(ref _readAttempts) == 1)
             {
@@ -2221,7 +2144,7 @@ public class ConnectivityAndLifecycleTests
             return Inner.ReadVersionAsync(ct);
         }
 
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             if (Volatile.Read(ref _readAttempts) <= 1)
             {
@@ -2231,136 +2154,60 @@ public class ConnectivityAndLifecycleTests
             return Inner.WriteAsync(data, ct);
         }
 
-        public ValueTask DisposeAsync() => Inner.DisposeAsync();
+        public override ValueTask DisposeAsync() => Inner.DisposeAsync();
     }
 
-    private sealed class DisconnectDuringVersionReadBleLink : IBleLink, IBleLinkFactory
+    private sealed class DisconnectDuringVersionReadBleLink : BleLinkStubBase
     {
         private int _writes;
 
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 244;
+        public override int MaxWriteLength => 244;
 
         public int Writes => Volatile.Read(ref _writes);
 
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected;
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        public override Task<byte[]?> ReadVersionAsync(CancellationToken ct)
         {
             var never = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _ = Task.Run(async () =>
             {
                 await Task.Delay(30);
-                Disconnected?.Invoke();
+                RaiseDisconnected();
             });
             return never.Task;
         }
 
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             Interlocked.Increment(ref _writes);
             return Task.CompletedTask;
         }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class SlowPrepareBleLink(TaskCompletionSource prepareStarted) : IBleLink, IBleLinkFactory
+    private sealed class SlowPrepareBleLink(TaskCompletionSource prepareStarted) : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
-
         public int Connects;
 
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public async Task PrepareAsync(CancellationToken ct)
+        public override async Task PrepareAsync(CancellationToken ct)
         {
             prepareStarted.TrySetResult();
             await Task.Delay(TimeSpan.FromSeconds(10), ct);
         }
 
-        public Task ConnectAsync(CancellationToken ct)
+        public override Task ConnectAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref Connects);
             return Task.CompletedTask;
         }
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class SlowNegotiateBleLink(TaskCompletionSource negotiateStarted, Task releaseNegotiate) : IBleLink, IBleLinkFactory
+    private sealed class SlowNegotiateBleLink(TaskCompletionSource negotiateStarted, Task releaseNegotiate) : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
-
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
-
-        public async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        public override async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
         {
             negotiateStarted.TrySetResult();
             await releaseNegotiate.WaitAsync(ct);
             return null;
         }
-
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class BodyTimeoutHandler : HttpMessageHandler
@@ -2381,32 +2228,14 @@ public class ConnectivityAndLifecycleTests
         }
     }
 
-    private sealed class EchoControllableBleLink : IBleLink, IBleLinkFactory
+    private sealed class EchoControllableBleLink : BleLinkStubBase
     {
         private readonly object _gate = new();
         private TaskCompletionSource? _nextKeepAlive;
 
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
-
         public int Connects;
 
         public ConcurrentQueue<(Rgb Color, long Timestamp)> ColorFrames { get; } = new();
-
-        public event Action<byte[]>? Notification;
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
 
         public Task PrepareNextKeepAliveSignal()
         {
@@ -2417,17 +2246,15 @@ public class ConnectivityAndLifecycleTests
             }
         }
 
-        public void RaiseKeepAliveEcho() => Notification?.Invoke(GoveeBle.KeepAlive());
+        public void RaiseKeepAliveEcho() => RaiseNotification(GoveeBle.KeepAlive());
 
-        public Task ConnectAsync(CancellationToken ct)
+        public override Task ConnectAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref Connects);
             return Task.CompletedTask;
         }
 
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             var span = data.Span;
             if (span.Length >= 2 && span[0] == GoveeBle.HeadQuery && span[1] == GoveeBle.CmdKeepAlive)
@@ -2448,80 +2275,22 @@ public class ConnectivityAndLifecycleTests
 
             return Task.CompletedTask;
         }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class ControlledConnectBleLink(TaskCompletionSource connectingStarted, Task releaseConnect) : IBleLink, IBleLinkFactory
+    private sealed class ControlledConnectBleLink(TaskCompletionSource connectingStarted, Task releaseConnect) : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
-
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public async Task ConnectAsync(CancellationToken ct)
+        public override async Task ConnectAsync(CancellationToken ct)
         {
             connectingStarted.TrySetResult();
             await releaseConnect.WaitAsync(ct);
         }
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class SlowWriteBleLink(TimeSpan writeDelay) : IBleLink, IBleLinkFactory
+    private sealed class SlowWriteBleLink(TimeSpan writeDelay) : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
-
-        public double? ConnectionIntervalMs { get; init; }
-
         public ConcurrentQueue<(long Start, long End)> WriteSpans { get; } = new();
 
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public override async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             var start = Stopwatch.GetTimestamp();
             if (writeDelay > TimeSpan.Zero)
@@ -2532,8 +2301,6 @@ public class ConnectivityAndLifecycleTests
             var end = Stopwatch.GetTimestamp();
             WriteSpans.Enqueue((start, end));
         }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     [Fact]

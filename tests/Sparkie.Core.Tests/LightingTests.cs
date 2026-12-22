@@ -242,7 +242,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         var gains3500 = ColorTemperature.ToRgbGains(3500);
@@ -582,7 +582,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         DeviceSnapshot[]? latestSnapshots = null;
@@ -712,7 +712,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         DeviceSnapshot[]? latestSnapshots = null;
@@ -823,7 +823,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         var config = new AppConfig
@@ -987,7 +987,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         DeviceSnapshot? latestSnapshot = null;
@@ -1146,7 +1146,7 @@ public class LightingTests
         // Rgb(30, 30, 30) at Brightness 0.05 produces 1.5 per channel in 8-bit space,
         // which dithers across adjacent 1 and 2 values when spatialDither is enabled (>= 16 Razer segments).
         var dimGray = new Rgb(30, 30, 30);
-        var capture = new CountingCaptureProvider(dimGray);
+        var capture = CountingCapture(dimGray);
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         var config = new AppConfig
@@ -1230,7 +1230,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         var timing = new CountingPrecisionTiming();
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance, timing);
 
@@ -1404,7 +1404,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         var timing = new CountingPrecisionTiming();
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance, timing);
 
@@ -1455,11 +1455,11 @@ public class LightingTests
         client.Start();
 
         var bleLink = new FakeBleLink { Sku = "H6199", EchoKeepAlives = true };
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         var timing = new CountingPrecisionTiming();
         await using var engine = new SyncEngine(
             capture,
-            new LightOutputFactory(client, new SingleLinkBluetoothPlatform(bleLink), NullLog.Instance),
+            new LightOutputFactory(client, new DelegateBluetoothPlatform(bleLink), NullLog.Instance),
             NullLog.Instance,
             timing);
 
@@ -1575,15 +1575,6 @@ public class LightingTests
         }
     }
 
-    private sealed class SingleLinkBluetoothPlatform(IBleLinkFactory links) : IBluetoothPlatform
-    {
-        public IBleLinkFactory Links => links;
-
-        public IBleScanner CreateScanner() => throw new NotSupportedException();
-
-        public Task<string?> CheckAvailabilityAsync() => Task.FromResult<string?>(null);
-    }
-
     [Fact]
     public async Task SyncEngine_AmbientLighting_IgnoresDeviceRelativeBrightness_WhilePreservingOtherAdjustments()
     {
@@ -1602,7 +1593,7 @@ public class LightingTests
         client.Start();
 
         var darkGrey = new Rgb(64, 64, 64);
-        var capture = new CountingCaptureProvider(darkGrey);
+        var capture = CountingCapture(darkGrey);
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         EngineSnapshot? latestSnapshot = null;
@@ -1829,7 +1820,7 @@ public class LightingTests
 
         var screenGreen = new Rgb(0, 240, 0);
         var lampWarm = new Rgb(255, 100, 20);
-        var capture = new CountingCaptureProvider(screenGreen);
+        var capture = CountingCapture(screenGreen);
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         var config = new AppConfig
@@ -2031,7 +2022,7 @@ public class LightingTests
         client.Start();
 
         var screenGreen = new Rgb(0, 255, 0);
-        var capture = new CountingCaptureProvider(screenGreen);
+        var capture = CountingCapture(screenGreen);
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         EngineSnapshot? latestSnapshot = null;
@@ -2195,7 +2186,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         EngineSnapshot? latestSnapshot = null;
@@ -2305,7 +2296,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         DeviceSnapshot? latestSnapshot = null;
@@ -2461,7 +2452,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        var capture = CountingCapture(new Rgb(0, 255, 0));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         DeviceSnapshot[]? latestSnapshots = null;
@@ -2555,51 +2546,14 @@ public class LightingTests
         Assert.True(v.X + v.Y + v.Z > 0.001f, $"{sceneId} rendered pure black.");
     }
 
-    private sealed class CountingCaptureProvider(Rgb color) : IScreenCaptureProvider
-    {
-        public int CreateCount { get; private set; }
-        public int DisposeCount => Volatile.Read(ref _disposeCount);
-        private int _disposeCount;
-
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [new("m1", "Monitor", 16, 9, true)];
-
-        public IScreenCapture Create(CaptureSettings settings)
-        {
-            CreateCount++;
-            return new SolidScreenCapture(color, () => Interlocked.Increment(ref _disposeCount));
-        }
-
-        private sealed class SolidScreenCapture(Rgb color, Action onDispose) : IScreenCapture
-        {
-            private long _seq;
-            private int _disposed;
-            public string Description => "Solid";
-
-            public ScreenFrame? CaptureFrame(int timeoutMs)
-            {
-                var bgra = new byte[16 * 9 * 4];
-                for (var i = 0; i < bgra.Length; i += 4)
-                {
-                    bgra[i] = color.B;
-                    bgra[i + 1] = color.G;
-                    bgra[i + 2] = color.R;
-                    bgra[i + 3] = 255;
-                }
-
-                return new ScreenFrame(16, 9, bgra, ++_seq);
-            }
-
-            public void Dispose()
-            {
-                if (Interlocked.Exchange(ref _disposed, 1) == 0)
-                {
-                    onDispose();
-                }
-            }
-        }
-    }
+    private static FakeScreenCaptureProvider CountingCapture(Rgb color) =>
+        FakeScreenCaptureProvider.Solid(
+            color,
+            width: 16,
+            height: 9,
+            description: "Solid",
+            incrementSequence: true,
+            monitors: [new("m1", "Monitor", 16, 9, true)]);
 
     private sealed class FailingCaptureProvider : IScreenCaptureProvider
     {
@@ -2695,7 +2649,7 @@ public class LightingTests
         });
         client.Start();
 
-        var capture = new CountingCaptureProvider(new Rgb(40, 220, 80));
+        var capture = CountingCapture(new Rgb(40, 220, 80));
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         var config = new AppConfig
