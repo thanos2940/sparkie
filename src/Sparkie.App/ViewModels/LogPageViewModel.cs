@@ -170,8 +170,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     public bool HasVisibleLines => Lines.Count > 0;
 
-    public bool HasBufferedLines => _buffer.Count > 0;
-
     public bool IsEmptyLog => _buffer.Count == 0;
 
     public bool IsZeroFilterMatches => _buffer.Count > 0 && Lines.Count == 0;
@@ -402,7 +400,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     private void NotifyListStateChanged()
     {
         OnPropertyChanged(nameof(HasVisibleLines));
-        OnPropertyChanged(nameof(HasBufferedLines));
         OnPropertyChanged(nameof(IsEmptyLog));
         OnPropertyChanged(nameof(IsZeroFilterMatches));
         OnPropertyChanged(nameof(BufferedCount));

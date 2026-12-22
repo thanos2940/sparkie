@@ -495,15 +495,6 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ClearAllOverrides()
-    {
-        if (_main.ClearAllLightingOverrides())
-        {
-            SyncControlsFromTarget();
-        }
-    }
-
-    [RelayCommand]
     private async Task ToggleAmbientAsync()
     {
         if (_selectedTarget.Device is { } targetDevice)

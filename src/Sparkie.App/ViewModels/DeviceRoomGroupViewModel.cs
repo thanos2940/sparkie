@@ -37,8 +37,6 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public int EnabledCount => Devices.Count(d => d.Enabled);
 
-    public int TotalCount => Devices.Count;
-
     /// <summary>
     /// True when every light in the room is enabled. Clicking the toggle turns all lights off when all are on,
     /// or turns all lights on when any light is off.
@@ -54,8 +52,6 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
             }
         }
     }
-
-    public bool AnyEnabled => Devices.Any(d => d.Enabled);
 
     public string CountSummary
     {
@@ -87,9 +83,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
     public void RefreshState()
     {
         OnPropertyChanged(nameof(EnabledCount));
-        OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(IsAllEnabled));
-        OnPropertyChanged(nameof(AnyEnabled));
         OnPropertyChanged(nameof(CountSummary));
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));
