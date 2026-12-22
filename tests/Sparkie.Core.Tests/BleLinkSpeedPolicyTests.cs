@@ -69,4 +69,18 @@ public sealed class BleLinkSpeedPolicyTests
 
         Assert.Equal(0, _policy.CountLights(BleLinkSpeedPolicy.CountAfterLoss));
     }
+
+    [Fact]
+    public void A_light_that_was_stopped_on_purpose_stops_counting_at_once()
+    {
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 2);
+        _policy.Found(_third, 3);
+        var stopped = TimeSpan.FromMinutes(1);
+
+        Assert.False(_policy.Closed(_second, stopped, keepCounting: false));
+        Assert.False(_policy.Closed(_third, stopped, keepCounting: false));
+
+        Assert.Equal(1, _policy.CountLights(stopped));
+    }
 }

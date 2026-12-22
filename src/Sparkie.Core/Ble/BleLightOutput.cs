@@ -185,7 +185,7 @@ public sealed class BleLightOutput : LightOutputBase
             // Decides how fast this light gets messages, from how long it takes to answer AA 01.
             var flow = new BleFlowController(
                 nextSlot,
-                Device.BlePacketsPerSecond,
+                EffectiveSetting(Device),
                 link.ConnectionIntervalMs,
                 new BleFlowTimes
                 {
@@ -396,13 +396,13 @@ public sealed class BleLightOutput : LightOutputBase
                         var now = Now();
                         if (stats.IsSummaryDue(now))
                         {
-                            Log.Debug(Source, stats.Summarize(now, flow.TakeSummary(), device.BlePacketsPerSecond));
+                            Log.Debug(Source, stats.Summarize(now, flow.TakeSummary(now), device.BlePacketsPerSecond));
                         }
 
                         // Govee BLE firmware drops connections after ~10-55 s without periodic AA 01 keep-alives,
                         // even while colour frames are actively streaming. Their answers also tell how fast this light
                         // can take messages, so a busy one gets AA 01 more often.
-                        var topSpeed = _topSpeed.At(TimeProvider.GetElapsedTime(0), device.BlePacketsPerSecond);
+                        var topSpeed = _topSpeed.At(TimeProvider.GetElapsedTime(0), EffectiveSetting(device));
                         var step = flow.Next(now, topSpeed, link.ConnectionIntervalMs, SiblingState(link));
                         if (step.Action == BleFlowAction.SendCheck)
                         {
@@ -615,9 +615,10 @@ public sealed class BleLightOutput : LightOutputBase
             {
                 Log.Info(Source, stats.DescribeLoss(Now(), flow, link, SiblingState(link) != BleSibling.None));
                 var dropped = TimeProvider.GetElapsedTime(0);
-                if (_topSpeed.Dropped(dropped, Device.BlePacketsPerSecond))
+                var effectiveSetting = EffectiveSetting(Device);
+                if (_topSpeed.Dropped(dropped, effectiveSetting))
                 {
-                    Log.Info(Source, $"The light keeps dropping its connection, so it gets at most {_topSpeed.At(dropped, Device.BlePacketsPerSecond):0} messages/s for now.");
+                    Log.Info(Source, $"The light keeps dropping its connection, so it gets at most {_topSpeed.At(dropped, effectiveSetting):0} messages/s for now.");
                 }
 
                 throw;
@@ -632,6 +633,15 @@ public sealed class BleLightOutput : LightOutputBase
             link.Disconnected -= OnDisconnected;
         }
     }
+
+    /// <summary>
+    /// Highest message rate this light can actually use: full-frame modes are already capped by <see cref="DeviceConfig.MaxFps"/>
+    /// (+1/s for keep-alives), so drop-based slowdowns start from that ceiling instead of an unreachable packet setting.
+    /// </summary>
+    private static double EffectiveSetting(DeviceConfig device) =>
+        device.BleMode == BleStreamMode.Segments
+            ? device.BlePacketsPerSecond
+            : Math.Min(device.BlePacketsPerSecond, Math.Clamp(device.MaxFps, 1, 60) + 1);
 
     /// <param name="rateShare">Share of the light's messages-per-second setting that it gets right now.</param>
     private static void ApplyCongestionTolerance(SegmentScheduler scheduler, double rateShare)

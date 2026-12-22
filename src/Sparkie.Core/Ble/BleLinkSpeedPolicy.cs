@@ -27,11 +27,22 @@ internal sealed class BleLinkSpeedPolicy
         _countUntil.Remove(address);
     }
 
-    /// <summary>The link was closed. Does nothing for a link that never found its light, or that was closed before.</summary>
-    public bool Closed(object link, TimeSpan now)
+    /// <summary>
+    /// The link was closed. Does nothing for a link that never found its light, or that was closed before.
+    /// When <paramref name="keepCounting"/> is true (an unexpected drop or failed connect), the light still counts for
+    /// <see cref="CountAfterLoss"/> so sibling links don't switch back to fast mode while it reconnects; an intentional
+    /// stop clears it immediately.
+    /// </summary>
+    public bool Closed(object link, TimeSpan now, bool keepCounting = true)
     {
         if (!_links.Remove(link, out var address))
         {
+            return false;
+        }
+
+        if (!keepCounting)
+        {
+            _countUntil.Remove(address);
             return false;
         }
 
