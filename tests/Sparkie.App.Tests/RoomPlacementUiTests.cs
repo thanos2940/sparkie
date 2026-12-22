@@ -190,6 +190,180 @@ public sealed class RoomPlacementUiTests
         Assert.False(layout.IsSelectionLit);
     }
 
+    [AvaloniaFact]
+    public async Task RoomPlacement_clamps_handles_for_max_scale_TvPerimeter_and_edge_placed_lights_and_accepts_pointer_drags()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        var strip = ui.Main.Devices[0];
+        var lamp = ui.Main.Devices[2];
+        var viewport = new Rect(preview.Bounds.Size);
+
+        // Scale TvPerimeter light to maximum (2.0x) where raw handles fall well outside the 380px viewport.
+        layout.SelectedDevice = strip;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, RoomTransform.MaxScale, 0.0)));
+        UiHarness.Pump();
+
+        for (var corner = 0; corner < 4; corner++)
+        {
+            var handle = preview.GetRoomScaleHandle(strip.Id, corner);
+            Assert.NotNull(handle);
+            Assert.True(viewport.Contains(handle.Value), $"Expected TvPerimeter corner {corner} {handle.Value} inside {viewport}.");
+            Assert.True(preview.HitTest(handle.Value), $"Expected HitTest to accept TvPerimeter corner {corner} at {handle.Value}.");
+        }
+
+        var stripRotate = preview.GetRoomRotateHandle(strip.Id);
+        Assert.NotNull(stripRotate);
+        Assert.True(viewport.Contains(stripRotate.Value), $"Expected TvPerimeter rotate handle {stripRotate.Value} inside {viewport}.");
+        Assert.True(preview.HitTest(stripRotate.Value), $"Expected HitTest to accept TvPerimeter rotate handle at {stripRotate.Value}.");
+
+        ui.Screenshot("layout-room-placement-clamped-max-scale");
+
+        // Drag the clamped rotation handle and verify the TvPerimeter light rotates.
+        DragAcross(ui.Window, preview, stripRotate.Value, new Point(stripRotate.Value.X + 45, stripRotate.Value.Y + 15));
+        Assert.True(Math.Abs(strip.Model.CanvasRotationDeg ?? 0.0) > 5.0,
+            $"Expected TvPerimeter rotation drag to change angle, got {strip.Model.CanvasRotationDeg}.");
+
+        // Drag a clamped scale corner inward toward the center and verify scale decreases from 2.0x.
+        var stripCorner = preview.GetRoomScaleHandle(strip.Id, 0)!.Value;
+        var stripCenter = preview.GetRoomDeviceBounds(strip.Id)!.Value.Center;
+        var inwardTarget = new Point(
+            stripCenter.X + ((stripCorner.X - stripCenter.X) * 0.55),
+            stripCenter.Y + ((stripCorner.Y - stripCenter.Y) * 0.55));
+        DragAcross(ui.Window, preview, stripCorner, inwardTarget);
+        Assert.True(strip.Model.CanvasScale < 1.85,
+            $"Expected TvPerimeter inward corner drag to reduce scale below 1.85, got {strip.Model.CanvasScale}.");
+
+        // Place the desk lamp at the top-left edge and verify all handles stay clickable and draggable.
+        layout.SelectedDevice = lamp;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(
+            lamp.Id,
+            new RoomTransform(RoomTransform.MinCanvasX, RoomTransform.MinCanvasY, 1.0, 0.0)));
+        UiHarness.Pump();
+
+        for (var corner = 0; corner < 4; corner++)
+        {
+            var handle = preview.GetRoomScaleHandle(lamp.Id, corner);
+            Assert.NotNull(handle);
+            Assert.True(viewport.Contains(handle.Value), $"Expected edge lamp corner {corner} {handle.Value} inside {viewport}.");
+            Assert.True(preview.HitTest(handle.Value), $"Expected HitTest to accept edge lamp corner {corner} at {handle.Value}.");
+        }
+
+        var lampRotate = preview.GetRoomRotateHandle(lamp.Id);
+        Assert.NotNull(lampRotate);
+        Assert.True(viewport.Contains(lampRotate.Value), $"Expected edge lamp rotate handle {lampRotate.Value} inside {viewport}.");
+        Assert.True(preview.HitTest(lampRotate.Value), $"Expected HitTest to accept edge lamp rotate handle at {lampRotate.Value}.");
+
+        DragAcross(ui.Window, preview, lampRotate.Value, new Point(lampRotate.Value.X + 40, lampRotate.Value.Y + 10));
+        Assert.True(Math.Abs(lamp.Model.CanvasRotationDeg ?? 0.0) > 5.0,
+            $"Expected edge lamp rotation drag to change angle, got {lamp.Model.CanvasRotationDeg}.");
+
+        var lampBrCorner = preview.GetRoomScaleHandle(lamp.Id, 2)!.Value;
+        DragAcross(ui.Window, preview, lampBrCorner, new Point(lampBrCorner.X + 40, lampBrCorner.Y + 40));
+        Assert.True(lamp.Model.CanvasScale > 1.15,
+            $"Expected edge lamp corner drag to increase scale above 1.15, got {lamp.Model.CanvasScale}.");
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_numeric_controls_shortcuts_and_undo_redo_stay_synchronized()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var strip = ui.Main.Devices[0];
+
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        var scaleNumeric = ui.Window.GetVisualDescendants().OfType<NumericUpDown>().Single(n => n.Name == "RoomScaleNumeric");
+        var rotationNumeric = ui.Window.GetVisualDescendants().OfType<NumericUpDown>().Single(n => n.Name == "RoomRotationNumeric");
+
+        Assert.Equal(100m, layout.RoomScalePercent);
+        Assert.Equal(0m, layout.RoomRotationDegrees);
+        Assert.Equal(100m, scaleNumeric.Value);
+        Assert.Equal(0m, rotationNumeric.Value);
+
+        // Re-assigning the same value must not push a redundant undo entry or create a room transform.
+        layout.RoomScalePercent = 100m;
+        layout.RoomRotationDegrees = 0m;
+        UiHarness.Pump();
+        Assert.False(strip.Model.HasRoomTransform);
+        Assert.False(layout.CanUndo);
+
+        // Setting numeric properties commits room transform changes and synchronizes the controls.
+        layout.RoomScalePercent = 165m;
+        layout.RoomRotationDegrees = 30m;
+        UiHarness.Pump();
+        Assert.Equal(1.65, strip.Model.CanvasScale!.Value, precision: 3);
+        Assert.Equal(30.0, strip.Model.CanvasRotationDeg!.Value, precision: 2);
+        Assert.Equal(165m, scaleNumeric.Value);
+        Assert.Equal(30m, rotationNumeric.Value);
+
+        // Keyboard shortcuts adjust scale and rotation when focus is on the preview (outside text inputs).
+        preview.Focus();
+        UiHarness.Pump();
+
+        ui.Window.KeyPressQwerty(PhysicalKey.Equal, RawInputModifiers.Shift);
+        UiHarness.Pump();
+        Assert.Equal(170m, layout.RoomScalePercent);
+        Assert.Equal(170m, scaleNumeric.Value);
+
+        ui.Window.KeyPressQwerty(PhysicalKey.Minus, RawInputModifiers.None);
+        UiHarness.Pump();
+        Assert.Equal(165m, layout.RoomScalePercent);
+
+        ui.Window.KeyPressQwerty(PhysicalKey.BracketRight, RawInputModifiers.None);
+        UiHarness.Pump();
+        Assert.Equal(35m, layout.RoomRotationDegrees);
+        Assert.Equal(35m, rotationNumeric.Value);
+
+        ui.Window.KeyPressQwerty(PhysicalKey.BracketLeft, RawInputModifiers.Shift);
+        UiHarness.Pump();
+        Assert.Equal(20m, layout.RoomRotationDegrees);
+        Assert.Equal(20m, rotationNumeric.Value);
+
+        // Focusing the NumericUpDown text box must NOT trigger room placement keyboard shortcuts.
+        var rotationTextBox = rotationNumeric.GetVisualDescendants().OfType<TextBox>().First();
+        rotationTextBox.Focus();
+        UiHarness.Pump();
+        ui.Window.KeyPressQwerty(PhysicalKey.BracketRight, RawInputModifiers.None);
+        ui.Window.KeyPressQwerty(PhysicalKey.Equal, RawInputModifiers.Shift);
+        UiHarness.Pump();
+        Assert.Equal(20m, layout.RoomRotationDegrees);
+        Assert.Equal(165m, layout.RoomScalePercent);
+
+        // Undo and Redo keep RoomScalePercent, RoomRotationDegrees, and NumericUpDown values synchronized.
+        preview.Focus();
+        UiHarness.Pump();
+        ui.Window.KeyPressQwerty(PhysicalKey.Z, RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.Equal(35m, layout.RoomRotationDegrees);
+        Assert.Equal(35m, rotationNumeric.Value);
+
+        ui.Window.KeyPressQwerty(PhysicalKey.Y, RawInputModifiers.Control);
+        UiHarness.Pump();
+        Assert.Equal(20m, layout.RoomRotationDegrees);
+        Assert.Equal(20m, rotationNumeric.Value);
+
+        // Reset returns numeric controls to default values.
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(100m, layout.RoomScalePercent);
+        Assert.Equal(0m, layout.RoomRotationDegrees);
+        Assert.Equal(100m, scaleNumeric.Value);
+        Assert.Equal(0m, rotationNumeric.Value);
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static AppConfig MultiLightDeskConfig()
     {
         var config = new AppConfig();

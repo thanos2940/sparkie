@@ -51,6 +51,61 @@ public sealed partial class LayoutPageViewModel
     /// <summary>True when the selected light's placed room position can be projected onto screen sampling zones.</summary>
     public bool CanSyncZonesFromPosition => SelectedDevice is not null;
 
+    private const double RoomScaleStep = 0.05;
+    private const double RoomRotationStepDeg = 5.0;
+    private const double RoomRotationCoarseStepDeg = 15.0;
+
+    /// <summary>Selected light's scale percentage (20–200) for numeric controls in Room Placement mode.</summary>
+    public decimal? RoomScalePercent
+    {
+        get => SelectedDevice is { } device
+            ? (decimal)Math.Round(ResolveRoomTransform(device).Scale * 100.0)
+            : null;
+        set
+        {
+            if (value is not { } raw || SelectedDevice is not { } device)
+            {
+                return;
+            }
+
+            var clampedPercent = Math.Clamp((double)raw, RoomTransform.MinScale * 100.0, RoomTransform.MaxScale * 100.0);
+            var current = ResolveRoomTransform(device);
+            var currentPercent = Math.Round(current.Scale * 100.0);
+            if (Math.Abs(clampedPercent - currentPercent) < 1e-4)
+            {
+                return;
+            }
+
+            ApplyRoomTransform(device, new RoomTransform(current.X, current.Y, clampedPercent / 100.0, current.RotationDeg));
+        }
+    }
+
+    /// <summary>Selected light's rotation in degrees (-180 to 180) for numeric controls in Room Placement mode.</summary>
+    public decimal? RoomRotationDegrees
+    {
+        get => SelectedDevice is { } device
+            ? (decimal)RoomTransform.NormalizeAngle(Math.Round(ResolveRoomTransform(device).RotationDeg))
+            : null;
+        set
+        {
+            if (value is not { } raw || SelectedDevice is not { } device)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp((double)raw, -180.0, 180.0);
+            var normalized = RoomTransform.NormalizeAngle(clamped);
+            var current = ResolveRoomTransform(device);
+            var currentRounded = RoomTransform.NormalizeAngle(Math.Round(current.RotationDeg));
+            if (Math.Abs(normalized - currentRounded) < 1e-4)
+            {
+                return;
+            }
+
+            ApplyRoomTransform(device, new RoomTransform(current.X, current.Y, current.Scale, normalized));
+        }
+    }
+
     /// <summary>Compact readout of the selected light's current room-space placement.</summary>
     public string RoomTransformSummary
     {
@@ -81,12 +136,32 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
-        // Ensure undo history has the pre-edit baseline before mutating the model.
-        HistoryOf(device);
-        edit.Transform.ApplyTo(device.Model);
-        _main.NotifyDeviceChanged(device);
-        NotifyRoomPlacement();
+        ApplyRoomTransform(device, edit.Transform);
     }
+
+    /// <summary>Increases the selected light's room placement scale by 5%.</summary>
+    [RelayCommand]
+    private void IncreaseRoomScale() => StepRoomScale(RoomScaleStep);
+
+    /// <summary>Decreases the selected light's room placement scale by 5%.</summary>
+    [RelayCommand]
+    private void DecreaseRoomScale() => StepRoomScale(-RoomScaleStep);
+
+    /// <summary>Rotates the selected light clockwise by 5° in Room Placement mode.</summary>
+    [RelayCommand]
+    private void RotateRoomClockwise() => StepRoomRotation(RoomRotationStepDeg);
+
+    /// <summary>Rotates the selected light counter-clockwise by 5° in Room Placement mode.</summary>
+    [RelayCommand]
+    private void RotateRoomCounterClockwise() => StepRoomRotation(-RoomRotationStepDeg);
+
+    /// <summary>Rotates the selected light clockwise by 15° in Room Placement mode.</summary>
+    [RelayCommand]
+    private void RotateRoomClockwiseCoarse() => StepRoomRotation(RoomRotationCoarseStepDeg);
+
+    /// <summary>Rotates the selected light counter-clockwise by 15° in Room Placement mode.</summary>
+    [RelayCommand]
+    private void RotateRoomCounterClockwiseCoarse() => StepRoomRotation(-RoomRotationCoarseStepDeg);
 
     /// <summary>
     /// Explicitly projects the selected light's placed room-space segment centers onto normalized [0..1]
@@ -135,10 +210,68 @@ public sealed partial class LayoutPageViewModel
         NotifyRoomPlacement();
     }
 
+    private RoomTransform ResolveRoomTransform(DeviceViewModel device)
+    {
+        if (RoomTransform.FromDevice(device.Model) is { } saved)
+        {
+            return saved;
+        }
+
+        var layout = DeviceGeometryBuilder.Build(device.Model);
+        var zones = LayoutBuilder.ResolveVisualZones(device.Model);
+        var index = Math.Max(0, Devices.IndexOf(device));
+        return RoomPlacement.DefaultTransform(layout, zones, index, _main.Preview.AspectRatio);
+    }
+
+    private void StepRoomScale(double deltaScale)
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var current = ResolveRoomTransform(device);
+        var next = new RoomTransform(current.X, current.Y, current.Scale + deltaScale, current.RotationDeg).Clamped();
+        if (Math.Abs(next.Scale - current.Scale) < 1e-5)
+        {
+            return;
+        }
+
+        ApplyRoomTransform(device, next);
+    }
+
+    private void StepRoomRotation(double deltaDeg)
+    {
+        if (SelectedDevice is not { } device)
+        {
+            return;
+        }
+
+        var current = ResolveRoomTransform(device);
+        var next = new RoomTransform(current.X, current.Y, current.Scale, current.RotationDeg + deltaDeg).Clamped();
+        if (Math.Abs(next.RotationDeg - current.RotationDeg) < 1e-4)
+        {
+            return;
+        }
+
+        ApplyRoomTransform(device, next);
+    }
+
+    private void ApplyRoomTransform(DeviceViewModel device, RoomTransform transform)
+    {
+        // Ensure undo history has the pre-edit baseline before mutating the model.
+        HistoryOf(device);
+        transform.ApplyTo(device.Model);
+        _main.NotifyDeviceChanged(device);
+        NotifyRoomPlacement();
+    }
+
     private void NotifyRoomPlacement()
     {
         OnPropertyChanged(nameof(HasRoomTransform));
         OnPropertyChanged(nameof(CanSyncZonesFromPosition));
         OnPropertyChanged(nameof(RoomTransformSummary));
+        OnPropertyChanged(nameof(RoomScalePercent));
+        OnPropertyChanged(nameof(RoomRotationDegrees));
     }
 }

@@ -14,6 +14,9 @@ public sealed partial class ScreenPreview
     private const double RoomRotateHandleRadius = 5.5;
     private const double RoomScaleHandleHitRadius = 7.0;
     private const double RoomViewportInset = 12.0;
+    private const double RoomHandleViewportInset = 10.0;
+    private const double RoomRotateMinCenterDistance = 14.0;
+    private const double RoomCornerMinCenterDistance = 12.0;
 
     private static readonly IBrush RoomBackdropBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x13, 0x16, 0x1E), 0.78);
     private static readonly IPen RoomBackdropPen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.20), 1);
@@ -226,7 +229,7 @@ public sealed partial class ScreenPreview
 
         // Compute rotated corners and rotation handle in control coordinates for handles and hit-testing.
         var frameRect = localRect.Inflate(4);
-        var corners = new Point[]
+        var rawCorners = new Point[]
         {
             matrix.Transform(frameRect.TopLeft),
             matrix.Transform(frameRect.TopRight),
@@ -234,9 +237,27 @@ public sealed partial class ScreenPreview
             matrix.Transform(frameRect.BottomLeft),
         };
         var topMid = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top));
-        var rotateHandle = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top - RoomRotateStem));
+        var rawRotateHandle = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top - RoomRotateStem));
+        var bottomMid = matrix.Transform(new Point(frameRect.Center.X, frameRect.Bottom));
+        var flippedRotateHandle = matrix.Transform(new Point(frameRect.Center.X, frameRect.Bottom + RoomRotateStem));
 
-        var aabb = BoundsOf(corners);
+        var handleViewport = GetRoomHandleViewport(Bounds.Size);
+        var corners = new Point[rawCorners.Length];
+        for (var c = 0; c < rawCorners.Length; c++)
+        {
+            corners[c] = ClampCornerHandle(centerPx, rawCorners[c], handleViewport);
+        }
+
+        var (rotateStemStart, rotateHandle) = ResolveRotateHandle(
+            centerPx,
+            topMid,
+            rawRotateHandle,
+            bottomMid,
+            flippedRotateHandle,
+            rad,
+            handleViewport);
+
+        var aabb = BoundsOf(rawCorners);
         _roomHits.Add(new RoomHit(
             layer.Id,
             transform,
@@ -257,7 +278,7 @@ public sealed partial class ScreenPreview
                     context.DrawRectangle(RoomSelectedFramePen, frameRect, 4);
                 }
 
-                context.DrawLine(RoomRotateStemPen, topMid, rotateHandle);
+                context.DrawLine(RoomRotateStemPen, rotateStemStart, rotateHandle);
                 context.DrawEllipse(HandleBrush, HandlePen, rotateHandle, RoomRotateHandleRadius, RoomRotateHandleRadius);
 
                 for (var c = 0; c < corners.Length; c++)
@@ -579,6 +600,191 @@ public sealed partial class ScreenPreview
         }
 
         return new Rect(minX, minY, Math.Max(0, maxX - minX), Math.Max(0, maxY - minY));
+    }
+
+    private static Rect GetRoomHandleViewport(Size bounds)
+    {
+        var w = Math.Max(0, bounds.Width);
+        var h = Math.Max(0, bounds.Height);
+        var insetX = Math.Min(RoomHandleViewportInset, w * 0.5);
+        var insetY = Math.Min(RoomHandleViewportInset, h * 0.5);
+        return new Rect(insetX, insetY, Math.Max(0, w - (2 * insetX)), Math.Max(0, h - (2 * insetY)));
+    }
+
+    private static bool IsInsideInclusive(Rect rect, Point point) =>
+        point.X >= rect.Left
+        && point.X <= rect.Right
+        && point.Y >= rect.Top
+        && point.Y <= rect.Bottom;
+
+    private static Point ClampPoint(Point point, Rect rect) => new(
+        Math.Clamp(point.X, rect.Left, rect.Right),
+        Math.Clamp(point.Y, rect.Top, rect.Bottom));
+
+    private static Point ClampCornerHandle(Point centerPx, Point rawCorner, Rect viewport)
+    {
+        if (IsInsideInclusive(viewport, rawCorner))
+        {
+            return rawCorner;
+        }
+
+        var directClamped = ClampPoint(rawCorner, viewport);
+        if (!IsInsideInclusive(viewport, centerPx))
+        {
+            return directClamped;
+        }
+
+        var dx = rawCorner.X - centerPx.X;
+        var dy = rawCorner.Y - centerPx.Y;
+        var t = 1.0;
+
+        if (dx < -1e-9 && rawCorner.X < viewport.Left)
+        {
+            t = Math.Min(t, (viewport.Left - centerPx.X) / dx);
+        }
+        else if (dx > 1e-9 && rawCorner.X > viewport.Right)
+        {
+            t = Math.Min(t, (viewport.Right - centerPx.X) / dx);
+        }
+
+        if (dy < -1e-9 && rawCorner.Y < viewport.Top)
+        {
+            t = Math.Min(t, (viewport.Top - centerPx.Y) / dy);
+        }
+        else if (dy > 1e-9 && rawCorner.Y > viewport.Bottom)
+        {
+            t = Math.Min(t, (viewport.Bottom - centerPx.Y) / dy);
+        }
+
+        if (t <= 0)
+        {
+            return directClamped;
+        }
+
+        var projected = ClampPoint(new Point(centerPx.X + (dx * t), centerPx.Y + (dy * t)), viewport);
+        if (Distance(projected, centerPx) < RoomCornerMinCenterDistance
+            && Distance(directClamped, centerPx) > Distance(projected, centerPx))
+        {
+            return directClamped;
+        }
+
+        return projected;
+    }
+
+    private static (Point StemStart, Point Handle) ResolveRotateHandle(
+        Point centerPx,
+        Point topMid,
+        Point rawRotateHandle,
+        Point bottomMid,
+        Point flippedRotateHandle,
+        double rad,
+        Rect viewport)
+    {
+        if (IsInsideInclusive(viewport, rawRotateHandle))
+        {
+            return (topMid, rawRotateHandle);
+        }
+
+        if (IsInsideInclusive(viewport, flippedRotateHandle))
+        {
+            var stemStart = IsInsideInclusive(viewport, bottomMid)
+                ? bottomMid
+                : ClampCornerHandle(centerPx, bottomMid, viewport);
+            return (stemStart, flippedRotateHandle);
+        }
+
+        // Both top and bottom handles fall outside the inset viewport: place inward along the top-mid axis.
+        var upX = Math.Sin(rad);
+        var upY = -Math.Cos(rad);
+        var origin = centerPx;
+
+        if (!TryIntersectLineWithRect(origin, upX, upY, viewport, out var sMin, out var sMax))
+        {
+            origin = ClampPoint(centerPx, viewport);
+            if (!TryIntersectLineWithRect(origin, upX, upY, viewport, out sMin, out sMax))
+            {
+                return (origin, origin);
+            }
+        }
+
+        var span = Math.Max(0, sMax - sMin);
+        var inward = Math.Min(RoomRotateStem, span);
+        var edgeS = sMax;
+        var handleS = sMax - inward;
+
+        var visibleEdge = ClampPoint(new Point(origin.X + (upX * edgeS), origin.Y + (upY * edgeS)), viewport);
+        var handle = ClampPoint(new Point(origin.X + (upX * handleS), origin.Y + (upY * handleS)), viewport);
+
+        if (Distance(handle, centerPx) < RoomRotateMinCenterDistance)
+        {
+            var topEdge = ClampPoint(new Point(origin.X + (upX * sMax), origin.Y + (upY * sMax)), viewport);
+            var bottomEdge = ClampPoint(new Point(origin.X + (upX * sMin), origin.Y + (upY * sMin)), viewport);
+
+            if (Distance(topEdge, centerPx) >= RoomRotateMinCenterDistance)
+            {
+                visibleEdge = topEdge;
+                var candidateS = Math.Max(sMax - RoomRotateStem, sMin);
+                var candidate = ClampPoint(new Point(origin.X + (upX * candidateS), origin.Y + (upY * candidateS)), viewport);
+                handle = Distance(candidate, centerPx) >= RoomRotateMinCenterDistance ? candidate : topEdge;
+            }
+            else if (Distance(bottomEdge, centerPx) >= RoomRotateMinCenterDistance)
+            {
+                visibleEdge = bottomEdge;
+                var candidateS = Math.Min(sMin + RoomRotateStem, sMax);
+                var candidate = ClampPoint(new Point(origin.X + (upX * candidateS), origin.Y + (upY * candidateS)), viewport);
+                handle = Distance(candidate, centerPx) >= RoomRotateMinCenterDistance ? candidate : bottomEdge;
+            }
+            else
+            {
+                handle = Distance(topEdge, centerPx) >= Distance(bottomEdge, centerPx) ? topEdge : bottomEdge;
+                visibleEdge = handle;
+            }
+        }
+
+        return (visibleEdge, handle);
+    }
+
+    private static bool TryIntersectLineWithRect(
+        Point origin,
+        double dirX,
+        double dirY,
+        Rect rect,
+        out double sMin,
+        out double sMax)
+    {
+        sMin = double.NegativeInfinity;
+        sMax = double.PositiveInfinity;
+
+        if (!ClipAxis(origin.X, dirX, rect.Left, rect.Right, ref sMin, ref sMax))
+        {
+            return false;
+        }
+
+        if (!ClipAxis(origin.Y, dirY, rect.Top, rect.Bottom, ref sMin, ref sMax))
+        {
+            return false;
+        }
+
+        return sMin <= sMax && double.IsFinite(sMin) && double.IsFinite(sMax);
+    }
+
+    private static bool ClipAxis(double origin, double dir, double min, double max, ref double sMin, ref double sMax)
+    {
+        if (Math.Abs(dir) < 1e-12)
+        {
+            return origin >= min && origin <= max;
+        }
+
+        var t0 = (min - origin) / dir;
+        var t1 = (max - origin) / dir;
+        if (t0 > t1)
+        {
+            (t0, t1) = (t1, t0);
+        }
+
+        sMin = Math.Max(sMin, t0);
+        sMax = Math.Min(sMax, t1);
+        return sMin <= sMax;
     }
 
     private static bool SameTransform(RoomTransform a, RoomTransform b) =>

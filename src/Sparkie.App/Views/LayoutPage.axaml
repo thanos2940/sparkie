@@ -128,10 +128,36 @@
                         IsEnabled="{Binding CanUndo}"
                         Command="{Binding UndoCommand}"
                         ToolTip.Tip="Undo the last change (Ctrl+Z)" />
-                <Button Margin="0,0,0,4" Padding="9,4" Content="Redo"
+                <Button Margin="0,0,10,4" Padding="9,4" Content="Redo"
                         IsEnabled="{Binding CanRedo}"
                         Command="{Binding RedoCommand}"
                         ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,10,4" VerticalAlignment="Center">
+                  <TextBlock Classes="caption" Text="Scale (%)" VerticalAlignment="Center" />
+                  <NumericUpDown x:Name="RoomScaleNumeric"
+                                 Width="128"
+                                 Value="{Binding RoomScalePercent}"
+                                 Minimum="20"
+                                 Maximum="200"
+                                 Increment="5"
+                                 FormatString="0"
+                                 IsEnabled="{Binding CanSyncZonesFromPosition}"
+                                 AutomationProperties.Name="Light scale percent"
+                                 ToolTip.Tip="Scale the selected light (+ / - keys)" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,4" VerticalAlignment="Center">
+                  <TextBlock Classes="caption" Text="Rotation (°)" VerticalAlignment="Center" />
+                  <NumericUpDown x:Name="RoomRotationNumeric"
+                                 Width="128"
+                                 Value="{Binding RoomRotationDegrees}"
+                                 Minimum="-180"
+                                 Maximum="180"
+                                 Increment="5"
+                                 FormatString="0"
+                                 IsEnabled="{Binding CanSyncZonesFromPosition}"
+                                 AutomationProperties.Name="Light rotation degrees"
+                                 ToolTip.Tip="Rotate the selected light ([ / ] keys; hold Shift for 15°)" />
+                </StackPanel>
               </WrapPanel>
             </StackPanel>
 
