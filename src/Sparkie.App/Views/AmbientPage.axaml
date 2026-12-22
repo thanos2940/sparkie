@@ -114,20 +114,37 @@
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
 
       <!-- Header -->
-      <Grid ColumnDefinitions="*,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Ambient lighting" />
           <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" />
         </StackPanel>
-        <Button Grid.Column="1" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
+        <Button Grid.Column="1" Name="AmbientAllButton" VerticalAlignment="Center" Margin="16,0,10,0"
+                IsVisible="{Binding ShowAmbientAllButton}"
+                Command="{Binding RequestAmbientAllCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Content="Ambient all"
+                ToolTip.Tip="Switch all lights to ambient lighting and clear per-light overrides" />
+        <Button Grid.Column="2" Name="AmbientPowerButton" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
                 Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                ToolTip.Tip="Turn solid colour or scene lighting on or off">
+                ToolTip.Tip="{Binding AmbientPowerToolTip}">
           <StackPanel Orientation="Horizontal" Spacing="10">
             <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
             <TextBlock Text="{Binding AmbientPowerText}" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
       </Grid>
+
+      <!-- Inline override-clear confirmation bar for Ambient all -->
+      <Border Name="AmbientAllConfirmationBar" Classes="banner warning" IsVisible="{Binding IsAmbientAllConfirmationOpen}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding AmbientAllConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="ConfirmAmbientAllButton" Classes="accent" Content="Ambient all &amp; clear" VerticalAlignment="Center"
+                  Command="{Binding ConfirmAmbientAllCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+          <Button Grid.Column="3" Name="CancelAmbientAllButton" Content="Cancel" VerticalAlignment="Center"
+                  Command="{Binding CancelAmbientAllCommand}" />
+        </Grid>
+      </Border>
 
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
@@ -161,6 +178,11 @@
                   IsVisible="{Binding SelectedTargetHasOverride}"
                   Command="{Binding ClearSelectedTargetOverrideCommand}"
                   ToolTip.Tip="Clear custom ambient mode for this room or light and follow the shared mode" />
+          <Button Name="ResetAllOverridesButton"
+                  Content="{Binding ResetAllOverridesText}"
+                  IsVisible="{Binding ShowResetAllOverrides}"
+                  Command="{Binding ClearAllOverridesCommand}"
+                  ToolTip.Tip="Clear all custom per-light modes and follow the shared mode" />
         </StackPanel>
       </WrapPanel>
 

@@ -1021,8 +1021,8 @@ public sealed class RoomGroupingAndOrderingTests
             Assert.True(syncDot.IsVisible);
             Assert.True(ambientDot.IsVisible);
             Assert.False(turnOffButton.IsVisible);
-            Assert.Equal("Sync on", ui.Main.PowerButtonText);
-            Assert.Contains("Sync on", UiHarness.VisibleTexts(syncPowerButton));
+            Assert.Equal("Mixed on", ui.Main.PowerButtonText);
+            Assert.Contains("Mixed on", UiHarness.VisibleTexts(syncPowerButton));
             Assert.True(flyoutVm.IsMixedMode);
 
             ui.Main.FlushSave();

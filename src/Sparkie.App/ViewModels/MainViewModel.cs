@@ -390,11 +390,39 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool HasAnyLightingOverrides => Devices.Any(static d => d.HasLightingOverride);
 
+    public int LightingOverrideCount => Devices.Count(static d => d.HasLightingOverride);
+
     public bool HasScreenSyncLights => EffectiveLightingSummary.ScreenSyncCount > 0;
 
     public bool HasAmbientLights => EffectiveLightingSummary.AmbientCount > 0;
 
     public bool IsMixedMode => EffectiveLightingSummary.IsMixed;
+
+    /// <summary>
+    /// True when the engine is running with both screen sync and ambient lights active. Unlike <see cref="IsMixedMode"/>,
+    /// solid colour lights next to scene lights don't count: the Live sync button still switches those to sync.
+    /// </summary>
+    public bool IsMixedActive => IsScreenSyncActive && IsAmbientActive;
+
+    public string FormatOverrideClearMessage(string targetAction)
+    {
+        var overridden = new List<string>();
+        foreach (var device in Devices)
+        {
+            if (device.HasLightingOverride)
+            {
+                overridden.Add(device.Title);
+            }
+        }
+
+        return overridden.Count switch
+        {
+            0 => $"{targetAction}.",
+            1 => $"{targetAction} will clear 1 custom override ({overridden[0]}).",
+            2 => $"{targetAction} will clear 2 custom overrides ({overridden[0]}, {overridden[1]}).",
+            _ => $"{targetAction} will clear {overridden.Count} custom overrides.",
+        };
+    }
 
     public LightingMode? ActiveLightingMode
     {
@@ -439,15 +467,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : IsScreenSyncActive ? "Stop sync"
         : "Stop ambient";
 
-    /// <summary>The Live sync power button's label: "Sync on" when screen sync is active, "Switch to sync" during ambient lighting, or "Sync off" when idle.</summary>
-    public string PowerButtonText => IsScreenSyncActive ? "Sync on"
-        : IsAmbientActive ? "Switch to sync"
-        : "Sync off";
+    /// <summary>The Live sync power button's label: "Mixed on" when sync and ambient lights run together, "Sync on" when screen sync is active, "Switch to sync" during ambient-only lighting, or "Sync off" when idle.</summary>
+    public string PowerButtonText => !IsSyncing ? "Sync off"
+        : IsMixedActive ? "Mixed on"
+        : IsScreenSyncActive ? "Sync on"
+        : "Switch to sync";
 
-    /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting screen sync toggle vs. switching from ambient.</summary>
-    public string PowerButtonToolTip => IsAmbientActive
-        ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
-        : "Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)";
+    /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting the exact action across idle, screen-sync, ambient-only, and mixed states.</summary>
+    public string PowerButtonToolTip => !IsSyncing
+        ? (HasScreenSyncLights && HasAmbientLights
+            ? "Turn lighting on. (Ctrl+Shift+S)"
+            : "Turn screen sync on. (Ctrl+Shift+S)")
+        : IsMixedActive
+            ? "Turn all active lights off and return them to normal. (Ctrl+Shift+S)"
+            : IsAmbientOnlyActive
+                ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
+                : "Turn screen sync off and return your lights to normal. (Ctrl+Shift+S)";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -2687,9 +2722,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         OnPropertyChanged(nameof(EffectiveLightingSummary));
         OnPropertyChanged(nameof(HasAnyLightingOverrides));
+        OnPropertyChanged(nameof(LightingOverrideCount));
         OnPropertyChanged(nameof(HasScreenSyncLights));
         OnPropertyChanged(nameof(HasAmbientLights));
         OnPropertyChanged(nameof(IsMixedMode));
+        OnPropertyChanged(nameof(IsMixedActive));
         OnPropertyChanged(nameof(ActiveLightingMode));
         OnPropertyChanged(nameof(IsScreenSyncActive));
         OnPropertyChanged(nameof(IsAmbientActive));
@@ -2702,6 +2739,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
+        SyncPage?.NotifyState();
     }
 
     private void UpdateSyncSummary()
