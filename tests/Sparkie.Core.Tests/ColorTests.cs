@@ -338,21 +338,18 @@ public class CalibrationPresetsTests
             Assert.False(string.IsNullOrWhiteSpace(step.TargetControlHint));
             Assert.NotEmpty(step.Swatches);
             Assert.All(step.Swatches, sw => Assert.False(string.IsNullOrWhiteSpace(sw.Label)));
-            Assert.Same(step, CalibrationPresets.FindById(step.Id.ToUpperInvariant()));
         }
 
-        Assert.Null(CalibrationPresets.FindById("nonexistent"));
-
         // Verify expected reference swatches for each of the 5 steps.
-        Assert.Equal(Rgb.White, steps[0].PrimaryColor);
-        Assert.Equal(new Rgb(128, 128, 128), steps[1].PrimaryColor);
-        Assert.InRange(steps[2].PrimaryColor.Max, 1, 20);
+        Assert.Equal(Rgb.White, steps[0].Swatches[0].Color);
+        Assert.Equal(new Rgb(128, 128, 128), steps[1].Swatches[0].Color);
+        Assert.InRange(steps[2].Swatches[0].Color.Max, 1, 20);
         Assert.Equal(4, steps[3].Swatches.Count);
         Assert.Contains(steps[3].Swatches, s => s.Color == new Rgb(255, 0, 0));
         Assert.Contains(steps[3].Swatches, s => s.Color == new Rgb(0, 255, 0));
         Assert.Contains(steps[3].Swatches, s => s.Color == new Rgb(0, 0, 255));
         Assert.Contains(steps[3].Swatches, s => s.Color == new Rgb(255, 255, 0));
-        Assert.True(steps[4].PrimaryColor.R > steps[4].PrimaryColor.G && steps[4].PrimaryColor.G > steps[4].PrimaryColor.B);
+        Assert.True(steps[4].Swatches[0].Color.R > steps[4].Swatches[0].Color.G && steps[4].Swatches[0].Color.G > steps[4].Swatches[0].Color.B);
     }
 }
 

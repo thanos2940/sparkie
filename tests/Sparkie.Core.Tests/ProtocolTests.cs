@@ -232,4 +232,92 @@ public class GoveeBleCryptoTests
         Assert.False(GoveeBleCrypto.RequiresEncryption([0x02, 0x01]));
         Assert.False(GoveeBleCrypto.RequiresEncryption([]));
     }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(12)]
+    public void Session_SpanSealAndTryOpen_MatchArrayOverloads(int tagLength)
+    {
+        var deviceKey = Convert.FromHexString(DeviceKey);
+        var rxIvKey = Enumerable.Range(0xB0, 8).Select(i => (byte)i).ToArray();
+        using var arrayClient = new GoveeBleSession(deviceKey, TxIvKey, rxIvKey, tagLength);
+        using var spanClient = new GoveeBleSession(deviceKey, TxIvKey, rxIvKey, tagLength);
+        using var device = new GoveeBleSession(deviceKey, rxIvKey, TxIvKey, tagLength);
+
+        byte[][] frames =
+        [
+            GoveeBle.Power(true),
+            GoveeBle.SegmentColor(new Rgb(255, 128, 64), 0x7FFFu),
+            GoveeBle.ManualColor(new Rgb(10, 20, 30), GoveeBle.ModeManualAlt),
+            GoveeRazer.Frame([new Rgb(1, 2, 3), new Rgb(4, 5, 6), new Rgb(7, 8, 9)], gradient: true),
+        ];
+
+        Span<byte> sealedBuffer = stackalloc byte[128];
+        Span<byte> openedBuffer = stackalloc byte[128];
+
+        foreach (var frame in frames)
+        {
+            var expectedSealed = arrayClient.Seal(frame);
+            Assert.Equal(expectedSealed.Length, spanClient.SealedLength(frame.Length));
+
+            var sealedWritten = spanClient.Seal(frame, sealedBuffer);
+            Assert.Equal(expectedSealed.Length, sealedWritten);
+            Assert.Equal(expectedSealed, sealedBuffer[..sealedWritten].ToArray());
+
+            var expectedOpened = device.Open(expectedSealed);
+            Assert.True(device.TryOpen(sealedBuffer[..sealedWritten], openedBuffer, out var openedWritten));
+            Assert.Equal(expectedOpened.Length, openedWritten);
+            Assert.Equal(expectedOpened, openedBuffer[..openedWritten].ToArray());
+        }
+    }
+
+    [Fact]
+    public void Session_SpanSeal_RejectsShortDestinationWithoutAdvancingCounter()
+    {
+        var reply = GoveeBleCrypto.ParseHandshakeResponse(Convert.FromHexString(Response));
+        using var session = GoveeBleSession.FromHandshake(TxIvKey, reply);
+        var plain = GoveeBle.Power(true);
+        var shortDest = new byte[session.SealedLength(plain.Length) - 1];
+
+        Assert.Throws<ArgumentException>(() => session.Seal(plain, shortDest));
+
+        // Counter must still be 1 on the next valid seal (matches Seal1 reference vector).
+        Span<byte> validDest = stackalloc byte[session.SealedLength(plain.Length)];
+        var written = session.Seal(plain, validDest);
+        Assert.Equal(Seal1, Convert.ToHexStringLower(validDest[..written]));
+    }
+
+    [Fact]
+    public void Session_TryOpen_ReturnsFalseForShortPacketShortDestinationAndBadTag()
+    {
+        var reply = GoveeBleCrypto.ParseHandshakeResponse(Convert.FromHexString(Response));
+        using var session = GoveeBleSession.FromHandshake(TxIvKey, reply);
+        var validPacket = Convert.FromHexString(Notification);
+        Span<byte> dest = stackalloc byte[64];
+
+        // Packet shorter than counter + tag.
+        Assert.False(session.TryOpen(validPacket.AsSpan(0, GoveeBleCrypto.CounterLength + reply.TagLength - 1), dest, out var written));
+        Assert.Equal(0, written);
+
+        // Destination shorter than plaintext.
+        Assert.False(session.TryOpen(validPacket, dest[..(GoveeBle.FrameLength - 1)], out written));
+        Assert.Equal(0, written);
+
+        // Tampered authentication tag.
+        var badTag = validPacket.ToArray();
+        badTag[^1] ^= 0xFF;
+        Assert.False(session.TryOpen(badTag, dest, out written));
+        Assert.Equal(0, written);
+
+        // Tampered counter (AAD).
+        var badCounter = validPacket.ToArray();
+        badCounter[3] ^= 0x01;
+        Assert.False(session.TryOpen(badCounter, dest, out written));
+        Assert.Equal(0, written);
+
+        // Valid packet succeeds and matches reference vector.
+        Assert.True(session.TryOpen(validPacket, dest, out written));
+        Assert.Equal(GoveeBle.FrameLength, written);
+        Assert.Equal("aa010100000000000000000000000000000000aa", Convert.ToHexStringLower(dest[..written]));
+    }
 }

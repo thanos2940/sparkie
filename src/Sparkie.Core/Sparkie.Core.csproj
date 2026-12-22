@@ -5,6 +5,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Devices/models.json" LogicalName="Sparkie.Core.Devices.models.json" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Sparkie.Core.Tests" />
     <InternalsVisibleTo Include="Sparkie.Platform.Windows" />
     <InternalsVisibleTo Include="Sparkie.App.Tests" />

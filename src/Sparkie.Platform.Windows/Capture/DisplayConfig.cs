@@ -20,36 +20,77 @@ internal static partial class DisplayConfig
     {
         try
         {
-            foreach (var path in ActivePaths())
-            {
-                var source = new SourceDeviceName
-                {
-                    Header = new Header { Type = GetSourceName, Size = (uint)Unsafe.SizeOf<SourceDeviceName>(), AdapterId = path.SourceAdapter, Id = path.SourceId },
-                };
-                if (DisplayConfigGetDeviceInfo(ref source) != ErrorSuccess ||
-                    !string.Equals(source.GetViewGdiDeviceName(), gdiDeviceName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var white = new SdrWhiteLevel
-                {
-                    Header = new Header { Type = GetSdrWhiteLevel, Size = (uint)Unsafe.SizeOf<SdrWhiteLevel>(), AdapterId = path.TargetAdapter, Id = path.TargetId },
-                };
-                if (DisplayConfigGetDeviceInfo(ref white) != ErrorSuccess || white.Level == 0)
-                {
-                    return null;
-                }
-
-                // Windows reports it in thousandths of 80 nits; its slider spans 80 to 480 nits.
-                return Math.Clamp(white.Level / 1000f, 0.5f, 12.5f);
-            }
+            return TryResolveSdrWhiteLevel(
+                gdiDeviceName,
+                ActivePaths(),
+                TryGetSourceDeviceName,
+                TryGetTargetSdrWhiteLevel);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
+            return null;
+        }
+    }
+
+    internal static float? TryResolveSdrWhiteLevel(
+        string gdiDeviceName,
+        ReadOnlySpan<PathInfo> paths,
+        Func<Luid, uint, string?> tryGetSourceName,
+        Func<Luid, uint, uint?> tryGetTargetWhiteLevel)
+    {
+        foreach (var path in paths)
+        {
+            var sourceName = tryGetSourceName(path.SourceAdapter, path.SourceId);
+            if (sourceName is null ||
+                !string.Equals(sourceName, gdiDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (tryGetTargetWhiteLevel(path.TargetAdapter, path.TargetId) is not uint level || level == 0)
+            {
+                continue;
+            }
+
+            // Windows reports it in thousandths of 80 nits; its slider spans 80 to 480 nits.
+            return Math.Clamp(level / 1000f, 0.5f, 12.5f);
         }
 
         return null;
+    }
+
+    private static string? TryGetSourceDeviceName(Luid adapterId, uint sourceId)
+    {
+        var source = new SourceDeviceName
+        {
+            Header = new Header
+            {
+                Type = GetSourceName,
+                Size = (uint)Unsafe.SizeOf<SourceDeviceName>(),
+                AdapterId = adapterId,
+                Id = sourceId,
+            },
+        };
+        return DisplayConfigGetDeviceInfo(ref source) == ErrorSuccess
+            ? source.GetViewGdiDeviceName()
+            : null;
+    }
+
+    private static uint? TryGetTargetSdrWhiteLevel(Luid adapterId, uint targetId)
+    {
+        var white = new SdrWhiteLevel
+        {
+            Header = new Header
+            {
+                Type = GetSdrWhiteLevel,
+                Size = (uint)Unsafe.SizeOf<SdrWhiteLevel>(),
+                AdapterId = adapterId,
+                Id = targetId,
+            },
+        };
+        return DisplayConfigGetDeviceInfo(ref white) == ErrorSuccess
+            ? white.Level
+            : null;
     }
 
     private static PathInfo[] ActivePaths()
@@ -103,7 +144,7 @@ internal static partial class DisplayConfig
 
     /// <summary>DISPLAYCONFIG_PATH_INFO: only the ids are read.</summary>
     [StructLayout(LayoutKind.Explicit, Size = 72)]
-    private struct PathInfo
+    internal struct PathInfo
     {
         [FieldOffset(0)]
         public Luid SourceAdapter;

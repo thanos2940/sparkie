@@ -12,13 +12,32 @@ public partial class TrayFlyoutWindow : Window
 {
     private TrayFlyoutViewModel? _viewModel;
     private TrayFlyoutAnchor? _anchor;
+    private int _openChildFlyoutCount;
 
     public TrayFlyoutWindow()
     {
         InitializeComponent();
-        Deactivated += (_, _) => HideFlyout();
+        Deactivated += (_, _) =>
+        {
+            if (_openChildFlyoutCount == 0)
+            {
+                HideFlyout();
+            }
+        };
         Opened += (_, _) => TrayFlyoutNative.UseRoundedCorners(this);
         SizeChanged += OnSizeChanged;
+    }
+
+    /// <summary>Tracks an open child popup (such as a row override MenuFlyout) so focus moving to it does not hide the tray flyout.</summary>
+    internal void NotifyChildFlyoutOpened() => _openChildFlyoutCount++;
+
+    /// <summary>Releases a tracked child popup once it closes.</summary>
+    internal void NotifyChildFlyoutClosed()
+    {
+        if (_openChildFlyoutCount > 0)
+        {
+            _openChildFlyoutCount--;
+        }
     }
 
     /// <summary>Set by the app when quitting so <see cref="Window.Close()"/> really closes instead of hiding.</summary>
@@ -73,6 +92,7 @@ public partial class TrayFlyoutWindow : Window
 
     public void HideFlyout()
     {
+        _openChildFlyoutCount = 0;
         if (IsVisible)
         {
             Hide();
@@ -113,7 +133,7 @@ public partial class TrayFlyoutWindow : Window
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.Key == Key.Escape)
+        if (e.Key == Key.Escape && _openChildFlyoutCount == 0)
         {
             e.Handled = true;
             HideFlyout();
