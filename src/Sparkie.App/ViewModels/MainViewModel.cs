@@ -234,6 +234,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         CurrentPage = Devices.Count == 0 ? AppPage.Lights : AppPage.Sync;
         RebuildLayers();
         UpdatePreviewDemand();
+        UpdateLogPageActive();
     }
 
     public AppHost Host { get; }
@@ -299,6 +300,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         UpdatePreviewDemand();
+        UpdateLogPageActive();
         if (IsPreviewPageVisible)
         {
             RebuildLayers();
@@ -682,6 +684,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     partial void OnIsWindowVisibleChanged(bool value)
     {
         UpdatePreviewDemand();
+        UpdateLogPageActive();
         if (!value)
         {
             // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
@@ -2786,6 +2789,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Screen copies are only made for the pages that show them (Sync and Layout) while the window is open.</summary>
     private void UpdatePreviewDemand() =>
         Host.Engine.PreviewFrames = IsPreviewPageVisible;
+
+    /// <summary>Log flushing only runs while the Logs page is actually visible.</summary>
+    private void UpdateLogPageActive() =>
+        LogPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Log);
 
     private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {

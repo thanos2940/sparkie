@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Threading;
@@ -44,6 +46,7 @@ public sealed record LogLine(string Time, string Level, string Source, string Me
 public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 {
     internal const int MaxLines = 1500;
+    internal static readonly TimeSpan DefaultSearchDebounce = TimeSpan.FromMilliseconds(150);
 
     private static readonly IReadOnlyList<Choice<LogSeverityFilter>> DefaultSeverityFilters =
     [
@@ -55,12 +58,17 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private readonly MemoryLog _log;
     private readonly ConcurrentQueue<LogEntry> _incoming = new();
-    private readonly List<LogLine> _buffer = [];
+    private readonly Queue<LogLine> _buffer = new(MaxLines);
+    private readonly LogLineCollection _lines = [];
     private readonly DispatcherTimer _flush;
+    private readonly DispatcherTimer _searchDebounce;
+    private readonly TimeSpan _searchDebounceInterval;
     private readonly string _logFolder;
     private readonly Func<LogDiagnosticSnapshot> _diagnosticsProvider;
     private readonly Func<string, ShellLaunchResult> _openFolder;
     private string _searchText = string.Empty;
+    private string _trimmedSearch = string.Empty;
+    private bool _searchPending;
     private Choice<LogSeverityFilter> _selectedSeverityFilter = DefaultSeverityFilters[0];
     private bool _followLatest = true;
     private string? _folderError;
@@ -71,7 +79,8 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         MemoryLog log,
         string? logFolder = null,
         Func<LogDiagnosticSnapshot>? diagnosticsProvider = null,
-        Func<string, ShellLaunchResult>? openFolder = null)
+        Func<string, ShellLaunchResult>? openFolder = null,
+        TimeSpan? searchDebounce = null)
     {
         _log = log;
         _logFolder = !string.IsNullOrWhiteSpace(logFolder)
@@ -79,23 +88,36 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             : Path.GetDirectoryName(Sparkie.Core.Config.ConfigStore.DefaultPath) ?? string.Empty;
         _diagnosticsProvider = diagnosticsProvider ?? CreateDefaultDiagnostics;
         _openFolder = openFolder ?? ShellLauncher.Open;
+        _searchDebounceInterval = searchDebounce ?? DefaultSearchDebounce;
 
         foreach (var entry in log.Snapshot().TakeLast(MaxLines))
         {
-            _buffer.Add(LogLine.From(entry));
+            _buffer.Enqueue(LogLine.From(entry));
         }
 
         RebuildVisibleLines(notifyScroll: false);
 
         _flush = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _flush.Tick += OnFlushTick;
-        _flush.Start();
-        log.EntryAdded += _incoming.Enqueue;
+
+        _searchDebounce = new DispatcherTimer
+        {
+            Interval = _searchDebounceInterval > TimeSpan.Zero ? _searchDebounceInterval : DefaultSearchDebounce,
+        };
+        _searchDebounce.Tick += OnSearchDebounceTick;
+
+        log.EntryAdded += OnLogEntryAdded;
     }
 
     internal event Action? ScrollToLatestRequested;
 
-    public ObservableCollection<LogLine> Lines { get; } = [];
+    public ObservableCollection<LogLine> Lines => _lines;
+
+    internal bool IsFlushTimerEnabled => _flush.IsEnabled;
+
+    internal bool IsSearchDebounceTimerEnabled => _searchDebounce.IsEnabled;
+
+    internal int PendingIncomingCount => _incoming.Count;
 
     public IReadOnlyList<Choice<LogSeverityFilter>> SeverityFilters { get; } = DefaultSeverityFilters;
 
@@ -107,6 +129,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             var next = value ?? DefaultSeverityFilters[0];
             if (SetProperty(ref _selectedSeverityFilter, next))
             {
+                CancelPendingSearch();
                 RebuildVisibleLines(notifyScroll: FollowLatest);
             }
         }
@@ -118,10 +141,33 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         set
         {
             var next = value ?? string.Empty;
-            if (SetProperty(ref _searchText, next))
+            if (!SetProperty(ref _searchText, next))
             {
-                RebuildVisibleLines(notifyScroll: FollowLatest);
+                return;
             }
+
+            var nextTrimmed = next.Trim();
+            if (string.Equals(_trimmedSearch, nextTrimmed, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _trimmedSearch = nextTrimmed;
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_searchDebounceInterval <= TimeSpan.Zero)
+            {
+                CancelPendingSearch();
+                RebuildVisibleLines(notifyScroll: FollowLatest);
+                return;
+            }
+
+            _searchPending = true;
+            _searchDebounce.Stop();
+            _searchDebounce.Start();
         }
     }
 
@@ -138,6 +184,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
             _log.MinimumLevel = target;
             OnPropertyChanged();
+            CancelPendingSearch();
             RebuildVisibleLines(notifyScroll: FollowLatest);
         }
     }
@@ -147,7 +194,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         get => _followLatest;
         set
         {
-            if (SetProperty(ref _followLatest, value) && value && Lines.Count > 0)
+            if (SetProperty(ref _followLatest, value) && value && _lines.Count > 0)
             {
                 ScrollToLatestRequested?.Invoke();
             }
@@ -168,13 +215,13 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     public bool HasSelectedLine => _selectedLine is not null;
 
-    public bool HasVisibleLines => Lines.Count > 0;
+    public bool HasVisibleLines => _lines.Count > 0;
 
     public bool HasBufferedLines => _buffer.Count > 0;
 
     public bool IsEmptyLog => _buffer.Count == 0;
 
-    public bool IsZeroFilterMatches => _buffer.Count > 0 && Lines.Count == 0;
+    public bool IsZeroFilterMatches => _buffer.Count > 0 && _lines.Count == 0;
 
     public int BufferedCount => _buffer.Count;
 
@@ -196,13 +243,14 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     public string AllText()
     {
-        if (Lines.Count == 0)
+        FlushPendingSearch(notifyScroll: false);
+        if (_lines.Count == 0)
         {
             return string.Empty;
         }
 
         var diagnostics = _diagnosticsProvider();
-        var searchState = string.IsNullOrWhiteSpace(SearchText) ? "(none)" : $"\"{SearchText.Trim()}\"";
+        var searchState = _trimmedSearch.Length == 0 ? "(none)" : $"\"{_trimmedSearch}\"";
         var showDetailsState = ShowDebug ? "On" : "Off";
 
         var sb = new StringBuilder();
@@ -214,18 +262,18 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         sb.Append("Filter: Severity=").Append(SelectedSeverityFilter.Label)
           .Append(", ShowDetails=").Append(showDetailsState)
           .Append(", Search=").Append(searchState)
-          .Append(", Visible=").Append(Lines.Count).Append('/').Append(_buffer.Count)
+          .Append(", Visible=").Append(_lines.Count).Append('/').Append(_buffer.Count)
           .AppendLine();
         sb.AppendLine("---");
 
-        for (var i = 0; i < Lines.Count; i++)
+        for (var i = 0; i < _lines.Count; i++)
         {
             if (i > 0)
             {
                 sb.AppendLine();
             }
 
-            sb.Append(Lines[i]);
+            sb.Append(_lines[i]);
         }
 
         return sb.ToString();
@@ -234,12 +282,13 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(HasVisibleLines))]
     private void Clear()
     {
+        CancelPendingSearch();
         while (_incoming.TryDequeue(out _))
         {
         }
 
         _buffer.Clear();
-        Lines.Clear();
+        _lines.Clear();
         SelectedLine = null;
         NotifyListStateChanged();
     }
@@ -247,10 +296,13 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ResetFilters()
     {
-        var changed = false;
+        var hadPendingSearch = _searchPending;
+        CancelPendingSearch();
+        var changed = hadPendingSearch;
         if (!string.IsNullOrEmpty(_searchText))
         {
             _searchText = string.Empty;
+            _trimmedSearch = string.Empty;
             OnPropertyChanged(nameof(SearchText));
             changed = true;
         }
@@ -267,7 +319,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             RebuildVisibleLines(notifyScroll: FollowLatest);
         }
 
-        if (_buffer.Count > 0 && Lines.Count == 0 && !ShowDebug)
+        if (_buffer.Count > 0 && _lines.Count == 0 && !ShowDebug)
         {
             ShowDebug = true;
         }
@@ -299,43 +351,141 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        _searchPending = false;
         _flush.Stop();
         _flush.Tick -= OnFlushTick;
-        _log.EntryAdded -= _incoming.Enqueue;
+        _searchDebounce.Stop();
+        _searchDebounce.Tick -= OnSearchDebounceTick;
+        _log.EntryAdded -= OnLogEntryAdded;
+    }
+
+    internal void SetActive(bool active)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (active)
+        {
+            _flush.Start();
+            if (_searchPending)
+            {
+                DrainIncomingToBufferOnly();
+                FlushPendingSearch(notifyScroll: FollowLatest);
+            }
+            else
+            {
+                Flush();
+            }
+        }
+        else
+        {
+            _flush.Stop();
+            _searchDebounce.Stop();
+        }
+    }
+
+    internal void FlushSearch() => FlushPendingSearch(notifyScroll: FollowLatest);
+
+    private void OnLogEntryAdded(LogEntry entry)
+    {
+        _incoming.Enqueue(entry);
+        while (_incoming.Count > MaxLines && _incoming.TryDequeue(out _))
+        {
+        }
     }
 
     private void OnFlushTick(object? sender, EventArgs e) => Flush();
 
+    private void OnSearchDebounceTick(object? sender, EventArgs e) =>
+        FlushPendingSearch(notifyScroll: FollowLatest);
+
+    private void CancelPendingSearch()
+    {
+        _searchPending = false;
+        _searchDebounce.Stop();
+    }
+
+    private void FlushPendingSearch(bool notifyScroll)
+    {
+        _searchDebounce.Stop();
+        if (!_searchPending)
+        {
+            return;
+        }
+
+        _searchPending = false;
+        if (!_disposed)
+        {
+            RebuildVisibleLines(notifyScroll: notifyScroll);
+        }
+    }
+
+    private void DrainIncomingToBufferOnly()
+    {
+        while (_incoming.TryDequeue(out var entry))
+        {
+            _buffer.Enqueue(LogLine.From(entry));
+        }
+
+        while (_buffer.Count > MaxLines)
+        {
+            _buffer.Dequeue();
+        }
+    }
+
     internal void Flush()
     {
         var bufferAdded = false;
-        var visibleAdded = false;
-        var visibleRemoved = false;
+        List<LogLine>? addedVisible = null;
 
         while (_incoming.TryDequeue(out var entry))
         {
             var line = LogLine.From(entry);
-            _buffer.Add(line);
+            _buffer.Enqueue(line);
             bufferAdded = true;
             if (MatchesFilter(line))
             {
-                Lines.Add(line);
-                visibleAdded = true;
+                addedVisible ??= [];
+                addedVisible.Add(line);
             }
         }
 
+        var removedFromExisting = 0;
+        var removedFromNew = 0;
         while (bufferAdded && _buffer.Count > MaxLines)
         {
-            var removed = _buffer[0];
-            _buffer.RemoveAt(0);
-            if (Lines.Count > 0 && ReferenceEquals(Lines[0], removed))
+            var removed = _buffer.Dequeue();
+            if (removedFromExisting < _lines.Count && ReferenceEquals(_lines[removedFromExisting], removed))
             {
-                Lines.RemoveAt(0);
-                visibleRemoved = true;
+                removedFromExisting++;
+            }
+            else if (addedVisible is not null
+                && removedFromNew < addedVisible.Count
+                && ReferenceEquals(addedVisible[removedFromNew], removed))
+            {
+                removedFromNew++;
             }
         }
 
-        if (bufferAdded || visibleAdded || visibleRemoved)
+        if (addedVisible is not null && removedFromNew > 0)
+        {
+            addedVisible.RemoveRange(0, removedFromNew);
+        }
+
+        if (removedFromExisting > 0)
+        {
+            _lines.RemoveRange(0, removedFromExisting);
+        }
+
+        var visibleAdded = addedVisible is { Count: > 0 };
+        if (visibleAdded)
+        {
+            _lines.AddRange(addedVisible!);
+        }
+
+        if (bufferAdded || visibleAdded || removedFromExisting > 0)
         {
             NotifyListStateChanged();
         }
@@ -365,35 +515,43 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        var query = _searchText.Trim();
-        if (query.Length == 0)
+        if (_trimmedSearch.Length == 0)
         {
             return true;
         }
 
-        return line.Source.Contains(query, StringComparison.OrdinalIgnoreCase)
-            || line.Message.Contains(query, StringComparison.OrdinalIgnoreCase);
+        return line.Source.Contains(_trimmedSearch, StringComparison.OrdinalIgnoreCase)
+            || line.Message.Contains(_trimmedSearch, StringComparison.OrdinalIgnoreCase);
     }
 
     private void RebuildVisibleLines(bool notifyScroll)
     {
-        Lines.Clear();
+        var filtered = new List<LogLine>(_buffer.Count);
+        var selected = _selectedLine;
+        var selectedVisible = false;
+
         foreach (var line in _buffer)
         {
             if (MatchesFilter(line))
             {
-                Lines.Add(line);
+                filtered.Add(line);
+                if (selected is not null && (ReferenceEquals(line, selected) || line.Equals(selected)))
+                {
+                    selectedVisible = true;
+                }
             }
         }
 
-        if (SelectedLine is not null && !Lines.Contains(SelectedLine))
+        _lines.ReplaceAll(filtered);
+
+        if (selected is not null && !selectedVisible)
         {
             SelectedLine = null;
         }
 
         NotifyListStateChanged();
 
-        if (notifyScroll && Lines.Count > 0)
+        if (notifyScroll && _lines.Count > 0)
         {
             ScrollToLatestRequested?.Invoke();
         }
@@ -414,4 +572,60 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         RuntimeInformation.OSDescription,
         "Unknown",
         0);
+
+    private sealed class LogLineCollection : ObservableCollection<LogLine>
+    {
+        private static readonly PropertyChangedEventArgs CountPropertyChanged = new(nameof(Count));
+        private static readonly PropertyChangedEventArgs IndexerPropertyChanged = new("Item[]");
+        private static readonly NotifyCollectionChangedEventArgs ResetCollectionChanged =
+            new(NotifyCollectionChangedAction.Reset);
+
+        public void AddRange(List<LogLine> items)
+        {
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            CheckReentrancy();
+            var startIndex = Count;
+            ((List<LogLine>)Items).AddRange(items);
+            OnPropertyChanged(CountPropertyChanged);
+            OnPropertyChanged(IndexerPropertyChanged);
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(
+                NotifyCollectionChangedAction.Add,
+                items,
+                startIndex));
+        }
+
+        public void RemoveRange(int index, int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            CheckReentrancy();
+            var list = (List<LogLine>)Items;
+            var removed = list.GetRange(index, count);
+            list.RemoveRange(index, count);
+            OnPropertyChanged(CountPropertyChanged);
+            OnPropertyChanged(IndexerPropertyChanged);
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(
+                NotifyCollectionChangedAction.Remove,
+                removed,
+                index));
+        }
+
+        public void ReplaceAll(List<LogLine> items)
+        {
+            CheckReentrancy();
+            var list = (List<LogLine>)Items;
+            list.Clear();
+            list.AddRange(items);
+            OnPropertyChanged(CountPropertyChanged);
+            OnPropertyChanged(IndexerPropertyChanged);
+            OnCollectionChanged(ResetCollectionChanged);
+        }
+    }
 }
