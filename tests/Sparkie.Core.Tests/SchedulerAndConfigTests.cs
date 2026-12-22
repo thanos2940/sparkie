@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
@@ -618,5 +619,105 @@ public class ConfigTests
         var device = Assert.Single(loaded.Devices);
         Assert.Equal("Desk", device.Room);
         Assert.Equal(2, device.SortOrder);
+    }
+
+    [Fact]
+    public void SourceGeneratedJson_UsesCamelCaseStringEnums_SupportsCommentsAndTrailingCommas_AndBacksJsonOptions()
+    {
+        Assert.Same(SparkieJsonContext.Default, ConfigStore.JsonOptions.TypeInfoResolver);
+
+        var config = new AppConfig
+        {
+            Capture = new Capture.CaptureSettings
+            {
+                Backend = Capture.CaptureBackendKind.DesktopDuplication,
+                TargetFps = 60,
+                LetterboxDetection = true,
+            },
+            Color = new ColorSettings
+            {
+                Transition = TransitionStyle.Blend,
+                SyncMode = SyncMode.All,
+            },
+            Lighting = new Lighting.LightingSettings
+            {
+                Mode = Lighting.LightingMode.Scene,
+                SceneId = "aurora",
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "d-wire",
+                    Name = "Wire Test",
+                    Sku = "H6056",
+                    Transport = TransportKind.Ble,
+                    LanMode = LanStreamMode.PtRealSegments,
+                    BleMode = BleStreamMode.SingleColorAlt,
+                    BleEncryption = BleEncryptionMode.On,
+                    Calibration = new SegmentCalibration { Orientation = DeviceOrientation.Rotated90 },
+                    Runs =
+                    [
+                        new SegmentRun
+                        {
+                            Start = 0,
+                            Count = 6,
+                            Edge = EdgePreset.Custom,
+                            CustomArea = new RectN(0.1, 0.2, 0.3, 0.4),
+                            CustomAxis = RunAxis.Vertical,
+                        },
+                    ],
+                },
+            ],
+        };
+
+        var json = ConfigStore.Serialize(config);
+        Assert.Contains("\n  \"schemaVersion\": 1,", json, StringComparison.Ordinal);
+        Assert.Contains("\"backend\": \"DesktopDuplication\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"transition\": \"Blend\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"syncMode\": \"All\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"mode\": \"Scene\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"transport\": \"Ble\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"lanMode\": \"PtRealSegments\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"bleMode\": \"SingleColorAlt\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"bleEncryption\": \"On\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"orientation\": \"Rotated90\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"edge\": \"Custom\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"customAxis\": \"Vertical\"", json, StringComparison.Ordinal);
+        Assert.Equal(json, JsonSerializer.Serialize(config, ConfigStore.JsonOptions));
+
+        const string legacyWithCommentsAndTrailingCommas = """
+            {
+              // Hand-edited legacy config with comments and trailing commas
+              "schemaVersion": 1,
+              "capture": {
+                "backend": "Gdi",
+                "targetFps": 45,
+              },
+              "color": {
+                /* Block comment */
+                "transition": "Blend",
+                "saturation": 1.6,
+              },
+              "devices": [
+                {
+                  "id": "legacy-1",
+                  "name": "Old Strip",
+                  "transport": "Ble",
+                  "bleMode": "SingleColorAlt",
+                },
+              ],
+            }
+            """;
+
+        var loaded = ConfigStore.Deserialize(legacyWithCommentsAndTrailingCommas);
+        Assert.Equal(Capture.CaptureBackendKind.Gdi, loaded.Capture.Backend);
+        Assert.Equal(45, loaded.Capture.TargetFps);
+        Assert.Equal(TransitionStyle.Blend, loaded.Color.Transition);
+        Assert.Equal(1.6, loaded.Color.Saturation);
+        var device = Assert.Single(loaded.Devices);
+        Assert.Equal("legacy-1", device.Id);
+        Assert.Equal(TransportKind.Ble, device.Transport);
+        Assert.Equal(BleStreamMode.SingleColorAlt, device.BleMode);
     }
 }

@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
@@ -56,23 +55,16 @@ public sealed class AppConfig
 
 public static class ConfigStore
 {
-    public static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter() },
-        ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-    };
+    public static readonly JsonSerializerOptions JsonOptions = SparkieJsonContext.Default.Options;
 
     public static string DefaultDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Sparkie");
 
     public static string DefaultPath => Path.Combine(DefaultDirectory, "config.json");
 
-    public static string Serialize(AppConfig config) => JsonSerializer.Serialize(config, JsonOptions);
+    public static string Serialize(AppConfig config) => JsonSerializer.Serialize(config, SparkieJsonContext.Default.AppConfig);
 
-    public static AppConfig Deserialize(string json) => JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? new AppConfig();
+    public static AppConfig Deserialize(string json) => JsonSerializer.Deserialize(json, SparkieJsonContext.Default.AppConfig) ?? new AppConfig();
 
     /// <summary>Loads the config; a corrupt file is set aside (config.json.broken) and defaults are returned.</summary>
     public static AppConfig Load(string path, out string? problem) =>

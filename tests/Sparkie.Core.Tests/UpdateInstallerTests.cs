@@ -316,6 +316,100 @@ public sealed class UpdateInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Ticket_and_outcome_preserve_camelCase_string_enum_wire_format_and_read_legacy_payloads()
+    {
+        var ticket = Ticket(startHidden: true, resumeSync: true);
+        UpdateInstaller.WriteTicket(UpdateFiles.Instance, _ticketPath, ticket);
+        var ticketJson = File.ReadAllText(_ticketPath);
+        Assert.Contains("\n  \"stagedPath\":", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"targetPath\":", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"processId\": 4242", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"fromVersion\": \"0.1.2\"", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"toVersion\": \"0.2.0\"", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"relaunch\": true", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"allowElevation\": true", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"startHidden\": true", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"resumeSync\": true", ticketJson, StringComparison.Ordinal);
+        Assert.Contains("\"outcomePath\":", ticketJson, StringComparison.Ordinal);
+
+        // Legacy ticket written by an older version (missing optional flags, plus unknown extra fields).
+        var legacyTicketJson = $$"""
+            {
+              "stagedPath": "{{_staged.Replace("\\", "\\\\", StringComparison.Ordinal)}}",
+              "targetPath": "{{_target.Replace("\\", "\\\\", StringComparison.Ordinal)}}",
+              "processId": 9876,
+              "fromVersion": "0.1.0",
+              "toVersion": "0.3.1",
+              "relaunch": false,
+              "unknownFutureField": "ignored"
+            }
+            """;
+        File.WriteAllText(_ticketPath, legacyTicketJson);
+        var legacyTicket = UpdateInstaller.ReadTicket(UpdateFiles.Instance, _ticketPath);
+        Assert.NotNull(legacyTicket);
+        Assert.Equal(_staged, legacyTicket.StagedPath);
+        Assert.Equal(_target, legacyTicket.TargetPath);
+        Assert.Equal(9876, legacyTicket.ProcessId);
+        Assert.Equal("0.1.0", legacyTicket.FromVersion);
+        Assert.Equal("0.3.1", legacyTicket.ToVersion);
+        Assert.False(legacyTicket.Relaunch);
+        Assert.True(legacyTicket.AllowElevation);
+        Assert.False(legacyTicket.StartHidden);
+        Assert.False(legacyTicket.ResumeSync);
+
+        // Every UpdateInstallStatus serializes as its string name in camelCase JSON and round-trips.
+        foreach (var status in Enum.GetValues<UpdateInstallStatus>())
+        {
+            var outcome = new UpdateOutcome
+            {
+                Status = status,
+                FromVersion = "0.2.0",
+                ToVersion = "0.3.1",
+                Message = status == UpdateInstallStatus.Installed ? null : "detail",
+                StartHidden = true,
+                ResumeSync = true,
+                WrittenAt = Now,
+            };
+            UpdateInstaller.WriteOutcome(UpdateFiles.Instance, _outcomePath, outcome);
+            var outcomeJson = File.ReadAllText(_outcomePath);
+            Assert.Contains($"\"status\": \"{status}\"", outcomeJson, StringComparison.Ordinal);
+            Assert.Contains("\"fromVersion\": \"0.2.0\"", outcomeJson, StringComparison.Ordinal);
+            Assert.Contains("\"toVersion\": \"0.3.1\"", outcomeJson, StringComparison.Ordinal);
+            Assert.Contains("\"startHidden\": true", outcomeJson, StringComparison.Ordinal);
+            Assert.Contains("\"resumeSync\": true", outcomeJson, StringComparison.Ordinal);
+            Assert.Contains("\"writtenAt\":", outcomeJson, StringComparison.Ordinal);
+
+            var readOutcome = UpdateInstaller.TakeOutcome(UpdateFiles.Instance, _outcomePath);
+            Assert.NotNull(readOutcome);
+            Assert.Equal(status, readOutcome.Status);
+            Assert.Equal("0.2.0", readOutcome.FromVersion);
+            Assert.Equal("0.3.1", readOutcome.ToVersion);
+            Assert.Equal(outcome.Message, readOutcome.Message);
+            Assert.Equal(Now, readOutcome.WrittenAt);
+        }
+
+        // Legacy outcome payload with camelCase keys and string enum value.
+        const string legacyOutcomeJson = """
+            {
+              "status": "NeedsPermission",
+              "fromVersion": "0.1.0",
+              "toVersion": "0.2.0",
+              "message": "Protected folder",
+              "writtenAt": "2026-12-14T10:00:00+00:00",
+              "extraField": 123
+            }
+            """;
+        File.WriteAllText(_outcomePath, legacyOutcomeJson);
+        var legacyOutcome = UpdateInstaller.TakeOutcome(UpdateFiles.Instance, _outcomePath);
+        Assert.NotNull(legacyOutcome);
+        Assert.Equal(UpdateInstallStatus.NeedsPermission, legacyOutcome.Status);
+        Assert.Equal("0.1.0", legacyOutcome.FromVersion);
+        Assert.Equal("0.2.0", legacyOutcome.ToVersion);
+        Assert.Equal("Protected folder", legacyOutcome.Message);
+        Assert.Equal(Now, legacyOutcome.WrittenAt);
+    }
+
+    [Fact]
     public void The_real_file_system_knows_a_folder_it_can_write_to()
     {
         Assert.True(UpdateFiles.Instance.CanWrite(_root.FullName));
