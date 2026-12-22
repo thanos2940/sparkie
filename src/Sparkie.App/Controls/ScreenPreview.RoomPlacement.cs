@@ -28,6 +28,7 @@ public sealed partial class ScreenPreview
     private string? _roomEditLayerId;
     private RoomTransform _roomEditStart;
     private RoomTransform _roomEditCurrent;
+    private RoomTransform _roomEditLastPreview;
     private Point _roomEditCenterPx;
     private double _roomScaleStartDist;
     private double _roomRotateStartAngle;
@@ -353,6 +354,7 @@ public sealed partial class ScreenPreview
         _roomEditLayerId = hit.LayerId;
         _roomEditStart = hit.Transform;
         _roomEditCurrent = hit.Transform;
+        _roomEditLastPreview = hit.Transform;
         _roomEditCenterPx = hit.CenterPx;
         _roomScaleStartDist = Math.Max(8.0, Distance(pos, hit.CenterPx));
         _roomRotateStartAngle = Math.Atan2(pos.Y - hit.CenterPx.Y, pos.X - hit.CenterPx.X) * (180.0 / Math.PI);
@@ -434,6 +436,12 @@ public sealed partial class ScreenPreview
             }
         }
 
+        if (!SameTransform(_roomEditLastPreview, _roomEditCurrent))
+        {
+            _roomEditLastPreview = _roomEditCurrent;
+            EmitRoomTransformPreview(new RoomTransformEdit(_roomEditLayerId, _roomEditCurrent));
+        }
+
         InvalidateVisual();
         e.Handled = true;
     }
@@ -470,6 +478,18 @@ public sealed partial class ScreenPreview
             {
                 RoomTransformCommittedCommand.Execute(commit);
             }
+        }
+        else
+        {
+            EmitRoomTransformPreview(null);
+        }
+    }
+
+    private void EmitRoomTransformPreview(RoomTransformEdit? edit)
+    {
+        if (RoomTransformPreviewCommand?.CanExecute(edit) == true)
+        {
+            RoomTransformPreviewCommand.Execute(edit);
         }
     }
 

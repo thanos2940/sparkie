@@ -225,7 +225,7 @@ public sealed partial class LayoutPageViewModel
     {
         if (value)
         {
-            IsRoomPlacementMode = false;
+            ExitRoomPlacementMode();
         }
         else
         {

@@ -179,6 +179,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         SaveStatus = string.Empty;
         _confirmReapply = false;
         NeedsReapplyConfirm = false;
+        _liveRoomTransform = null;
+        ClearSyncZonesConfirm();
 
         _selectedSegments = [];
         OnPropertyChanged(nameof(SelectedSegments));
@@ -499,6 +501,8 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             IsArrangeMode = false;
         }
 
+        ExitRoomPlacementMode();
+
         if (newValue == LayoutStep.ScreenAreas)
         {
             RequestIdleSnapshot();
@@ -555,6 +559,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
                 IsArrangeMode = false;
             }
 
+            ExitRoomPlacementMode();
             CurrentStep = parsed;
         }
     }
@@ -727,6 +732,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         await StopWalkAsync();
         IsArrangeMode = false;
+        ExitRoomPlacementMode();
         if (_pendingCancelTask is { IsCompleted: false } pending)
         {
             await pending;
@@ -1049,6 +1055,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         if (SegmentCalibration is not null && SegmentCalibration.Device == device)
         {
+            ExitRoomPlacementMode();
             CurrentStep = LayoutStep.Orientation;
             return;
         }
@@ -1056,6 +1063,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         // The wizard lives on step 2, next to the walk; the two never drive the light at the same time.
         CurrentStep = LayoutStep.Orientation;
         IsArrangeMode = false;
+        ExitRoomPlacementMode();
         await StopWalkAsync();
         if (_pendingCancelTask is { IsCompleted: false } pending)
         {

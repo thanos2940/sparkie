@@ -110,6 +110,10 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     public static readonly StyledProperty<bool> IsRoomPlacementModeProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(IsRoomPlacementMode));
 
+    /// <summary>Executed with a <see cref="RoomTransformEdit"/> while a light is actively dragged, scaled, or rotated in Room Placement mode, or null when the live preview ends.</summary>
+    public static readonly StyledProperty<ICommand?> RoomTransformPreviewCommandProperty =
+        AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformPreviewCommand));
+
     /// <summary>Executed with a <see cref="RoomTransformEdit"/> when a light is moved, scaled, or rotated in Room Placement mode.</summary>
     public static readonly StyledProperty<ICommand?> RoomTransformCommittedCommandProperty =
         AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformCommittedCommand));
@@ -453,6 +457,12 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         set => SetValue(IsRoomPlacementModeProperty, value);
     }
 
+    public ICommand? RoomTransformPreviewCommand
+    {
+        get => GetValue(RoomTransformPreviewCommandProperty);
+        set => SetValue(RoomTransformPreviewCommandProperty, value);
+    }
+
     public ICommand? RoomTransformCommittedCommand
     {
         get => GetValue(RoomTransformCommittedCommandProperty);
@@ -735,6 +745,11 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        if (_roomEditLayerId is not null)
+        {
+            EmitRoomTransformPreview(null);
+        }
+
         _mode = DragMode.None;
         _roomEditLayerId = null;
         _roomDragged = false;

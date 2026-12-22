@@ -1,4 +1,5 @@
 using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Controls;
 using Sparkie.Core.Layout;
@@ -12,6 +13,12 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class LayoutPageViewModel
 {
     private bool _isRoomPlacementMode;
+    private RoomTransformEdit? _liveRoomTransform;
+    private bool _confirmSyncZones;
+
+    /// <summary>True when syncing zones from room position would overwrite existing custom screen areas and awaits confirmation.</summary>
+    [ObservableProperty]
+    public partial bool NeedsSyncZonesConfirm { get; private set; }
 
     /// <summary>When true, the stage switches to unified 2D Room Placement mode for all visible lights.</summary>
     public bool IsRoomPlacementMode
@@ -33,6 +40,11 @@ public sealed partial class LayoutPageViewModel
                         _ = CancelSegmentCalibrationAsync();
                     }
                 }
+                else
+                {
+                    _liveRoomTransform = null;
+                    ClearSyncZonesConfirm();
+                }
 
                 OnPropertyChanged(nameof(AllowStageRegionSelection));
                 OnPropertyChanged(nameof(StepCaption));
@@ -41,6 +53,19 @@ public sealed partial class LayoutPageViewModel
             }
         }
     }
+
+    /// <summary>Exits Room Placement mode and clears any pending zone-sync confirmation banner.</summary>
+    private void ExitRoomPlacementMode()
+    {
+        ClearSyncZonesConfirm();
+        if (IsRoomPlacementMode)
+        {
+            IsRoomPlacementMode = false;
+        }
+    }
+
+    [RelayCommand]
+    private void ExitRoomPlacement() => ExitRoomPlacementMode();
 
     /// <summary>True when the stage allows drawing/resizing screen sampling regions (Step 3 outside Room Placement mode).</summary>
     public bool AllowStageRegionSelection => IsScreenAreasStep && !IsRoomPlacementMode;
@@ -61,7 +86,11 @@ public sealed partial class LayoutPageViewModel
                 return string.Empty;
             }
 
-            if (RoomTransform.FromDevice(device.Model) is not { } t)
+            var transform = _liveRoomTransform is { } live && live.LayerId == device.Id
+                ? live.Transform
+                : RoomTransform.FromDevice(device.Model);
+
+            if (transform is not { } t)
             {
                 return "Auto-placed";
             }
@@ -72,12 +101,22 @@ public sealed partial class LayoutPageViewModel
         }
     }
 
+    /// <summary>Updates the live readout during an active drag, scale, or rotation without recording undo history.</summary>
+    [RelayCommand]
+    private void PreviewRoomTransform(RoomTransformEdit? edit)
+    {
+        _liveRoomTransform = edit;
+        OnPropertyChanged(nameof(RoomTransformSummary));
+    }
+
     /// <summary>Commits a move, scale, or rotation made on <see cref="ScreenPreview"/> in Room Placement mode.</summary>
     [RelayCommand]
     private void CommitRoomTransform(RoomTransformEdit? edit)
     {
+        _liveRoomTransform = null;
         if (edit is null || Devices.FirstOrDefault(d => d.Id == edit.LayerId) is not { } device)
         {
+            OnPropertyChanged(nameof(RoomTransformSummary));
             return;
         }
 
@@ -100,12 +139,19 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        if (HasCustomRegions && !_confirmSyncZones)
+        {
+            NeedsSyncZonesConfirm = true;
+            return;
+        }
+
         var index = Devices.IndexOf(device);
         var projected = RoomPlacement.ProjectSegmentRegions(
             device.Model,
             _main.Preview.AspectRatio,
             Math.Max(0, index));
 
+        ClearSyncZonesConfirm();
         if (projected.Count == 0)
         {
             return;
@@ -118,6 +164,29 @@ public sealed partial class LayoutPageViewModel
         UpdateSummary();
         SyncRegionSlidersFromSelection();
         _main.NotifyDeviceChanged(device);
+    }
+
+    [RelayCommand]
+    private void ConfirmSyncZones()
+    {
+        _confirmSyncZones = true;
+        try
+        {
+            SyncZonesFromPosition();
+        }
+        finally
+        {
+            _confirmSyncZones = false;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelSyncZones() => ClearSyncZonesConfirm();
+
+    private void ClearSyncZonesConfirm()
+    {
+        _confirmSyncZones = false;
+        NeedsSyncZonesConfirm = false;
     }
 
     /// <summary>Clears the selected light's room-space transform so it returns to legacy auto-slotting.</summary>

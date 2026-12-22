@@ -69,6 +69,7 @@ public sealed partial class LayoutPageViewModel
         }
 
         _lastEdgePreset = null;
+        ClearSyncZonesConfirm();
 
         // The runs, merged segments and arrangement are new objects now: rebuild everything that shows them.
         RebuildRuns();
