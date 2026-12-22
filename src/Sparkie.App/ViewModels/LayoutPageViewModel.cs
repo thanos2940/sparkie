@@ -88,6 +88,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         CurrentStep = LayoutStep.Shape;
         ShapePreset = ShapePresetKind.StripAround;
         SaveStatus = string.Empty;
+        SyncZonesStatus = string.Empty;
         SnapToGrid = true;
         ArrangeStatus = string.Empty;
         RangeError = string.Empty;
@@ -181,6 +182,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         SaveStatus = string.Empty;
         _confirmReapply = false;
         NeedsReapplyConfirm = false;
+        ClearRoomPlacementFeedback();
 
         _selectedSegments = [];
         OnPropertyChanged(nameof(SelectedSegments));
@@ -540,6 +542,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             IsArrangeMode = false;
         }
 
+        if (IsRoomPlacementMode)
+        {
+            IsRoomPlacementMode = false;
+        }
+
         if (newValue == LayoutStep.ScreenAreas)
         {
             RequestIdleSnapshot();
@@ -582,9 +589,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     };
 
     /// <summary>Helper text in the Step 3 card reflecting whether dragging on the screen can draw a custom area.</summary>
-    public string ScreenDrawHint => HasSelectedSegments
-        ? "Drag on the screen to draw a custom area for the selected segments."
-        : "Pick one or more segments first, then drag on the screen to draw a custom area.";
+    public string ScreenDrawHint => IsRoomPlacementMode
+        ? "Room placement is active. Exit room placement to draw screen areas."
+        : HasSelectedSegments
+            ? "Drag on the screen to draw a custom area for the selected segments."
+            : "Pick one or more segments first, then drag on the screen to draw a custom area.";
 
     [RelayCommand]
     private void GoToStep(string? step)
@@ -594,6 +603,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             if (IsArrangeMode)
             {
                 IsArrangeMode = false;
+            }
+
+            if (IsRoomPlacementMode)
+            {
+                IsRoomPlacementMode = false;
             }
 
             CurrentStep = parsed;
@@ -768,6 +782,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         await StopWalkAsync();
         IsArrangeMode = false;
+        IsRoomPlacementMode = false;
         if (_pendingCancelTask is { IsCompleted: false } pending)
         {
             await pending;
@@ -1090,6 +1105,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         if (SegmentCalibration is not null && SegmentCalibration.Device == device)
         {
+            IsRoomPlacementMode = false;
             CurrentStep = LayoutStep.Orientation;
             return;
         }
@@ -1097,6 +1113,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         // The wizard lives on step 2, next to the walk; the two never drive the light at the same time.
         CurrentStep = LayoutStep.Orientation;
         IsArrangeMode = false;
+        IsRoomPlacementMode = false;
         await StopWalkAsync();
         if (_pendingCancelTask is { IsCompleted: false } pending)
         {
@@ -1368,10 +1385,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void NotifyCustomRegionsChanged(DeviceViewModel device)
     {
+        if (!HasCustomRegions)
+        {
+            NeedsSyncZonesConfirm = false;
+        }
+
         OnPropertyChanged(nameof(HasCustomRegions));
         OnPropertyChanged(nameof(HasExcludedSegments));
         OnPropertyChanged(nameof(IsSelectionExcluded));
         OnPropertyChanged(nameof(ToggleExcludeButtonText));
+        OnPropertyChanged(nameof(SyncZonesConfirmText));
         UpdateSummary();
         SyncRegionSlidersFromSelection();
         _main.NotifyDeviceChanged(device);

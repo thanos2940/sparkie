@@ -13,11 +13,13 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class LayoutPageViewModel
 {
     private bool _isLiveLinkZones;
+    private RoomTransformEdit? _liveRoomTransform;
 
     /// <summary>When true, the stage switches to unified 2D Room Placement mode for all visible lights.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AllowStageRegionSelection))]
     [NotifyPropertyChangedFor(nameof(StepCaption))]
+    [NotifyPropertyChangedFor(nameof(ScreenDrawHint))]
     public partial bool IsRoomPlacementMode { get; set; }
 
     partial void OnIsRoomPlacementModeChanged(bool value)
@@ -34,6 +36,10 @@ public sealed partial class LayoutPageViewModel
                 _ = CancelSegmentCalibrationAsync();
             }
         }
+        else
+        {
+            ClearRoomPlacementFeedback();
+        }
 
         NotifyRoomPlacement();
         RequestSelectionLight();
@@ -47,6 +53,19 @@ public sealed partial class LayoutPageViewModel
     {
         get => _isLiveLinkZones;
         set => SetProperty(ref _isLiveLinkZones, value);
+    }
+
+    /// <summary>Live 2D room-space transform streamed from <see cref="ScreenPreview"/> during an active pointer drag.</summary>
+    public RoomTransformEdit? LiveRoomTransform
+    {
+        get => _liveRoomTransform;
+        set
+        {
+            if (SetProperty(ref _liveRoomTransform, value))
+            {
+                OnPropertyChanged(nameof(RoomTransformSummary));
+            }
+        }
     }
 
     /// <summary>True when the stage allows drawing/resizing screen sampling regions (Step 3 outside Room Placement mode).</summary>
@@ -65,7 +84,32 @@ public sealed partial class LayoutPageViewModel
     public bool CanFlipRoomTransform => SelectedDevice is not null;
 
     /// <summary>True when the selected light's placed room position can be projected onto screen sampling zones.</summary>
-    public bool CanSyncZonesFromPosition => SelectedDevice is not null;
+    public bool CanSyncZonesFromPosition => SelectedDevice is not null && !NeedsSyncZonesConfirm;
+
+    /// <summary>True while waiting for the user to confirm replacing custom screen areas with projected room zones.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSyncZonesFromPosition), nameof(SyncZonesConfirmText))]
+    public partial bool NeedsSyncZonesConfirm { get; private set; }
+
+    /// <summary>Inline prompt shown when syncing zones from room position would replace existing custom regions.</summary>
+    public string SyncZonesConfirmText
+    {
+        get
+        {
+            var count = SelectedDevice?.Model.SegmentRegions.Count ?? 0;
+            return count == 1
+                ? "Replace 1 custom screen area with projected zones?"
+                : $"Replace {count} custom screen areas with projected zones?";
+        }
+    }
+
+    /// <summary>Concise status message shown in the stage toolbar after projecting zones from room position.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSyncZonesStatus))]
+    public partial string SyncZonesStatus { get; private set; }
+
+    /// <summary>True when a post-sync zone projection status message is displayed in the stage toolbar.</summary>
+    public bool HasSyncZonesStatus => SyncZonesStatus.Length > 0;
 
     /// <summary>True when at least one light has a saved room transform that can be bulk-projected to screen zones.</summary>
     public bool CanSyncAllLights => Devices.Any(d => d.Model.HasRoomTransform);
@@ -80,7 +124,11 @@ public sealed partial class LayoutPageViewModel
                 return string.Empty;
             }
 
-            if (RoomTransform.FromDevice(device.Model) is not { } t)
+            RoomTransform? active = _liveRoomTransform is { } live && live.LayerId == device.Id
+                ? live.Transform.Clamped()
+                : RoomTransform.FromDevice(device.Model);
+
+            if (active is not { } t)
             {
                 return "Auto-placed · Spatial live";
             }
@@ -99,6 +147,10 @@ public sealed partial class LayoutPageViewModel
         }
     }
 
+    /// <summary>Exits unified 2D Room Placement mode so step-specific stage interactions resume immediately.</summary>
+    [RelayCommand]
+    private void ExitRoomPlacement() => IsRoomPlacementMode = false;
+
     /// <summary>Commits a move, scale, or rotation made on <see cref="ScreenPreview"/> in Room Placement mode.</summary>
     [RelayCommand]
     private void CommitRoomTransform(RoomTransformEdit? edit)
@@ -107,6 +159,9 @@ public sealed partial class LayoutPageViewModel
         {
             return;
         }
+
+        LiveRoomTransform = null;
+        SyncZonesStatus = string.Empty;
 
         // Ensure undo history has the pre-edit baseline before mutating the model.
         HistoryOf(device);
@@ -140,6 +195,7 @@ public sealed partial class LayoutPageViewModel
             ? current with { FlipX = !current.FlipX }
             : current with { FlipY = !current.FlipY };
 
+        SyncZonesStatus = string.Empty;
         HistoryOf(device);
         next.ApplyTo(device.Model);
         if (IsLiveLinkZones)
@@ -153,7 +209,7 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>
     /// Explicitly projects the selected light's placed room-space segment centers onto normalized [0..1]
-    /// <see cref="SegmentRegionMapping"/> entries without silently overwriting manual edits during drags.
+    /// <see cref="SegmentRegionMapping"/> entries, prompting inline first when custom regions already exist.
     /// </summary>
     [RelayCommand]
     private void SyncZonesFromPosition()
@@ -163,6 +219,33 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        if (HasCustomRegions)
+        {
+            SyncZonesStatus = string.Empty;
+            NeedsSyncZonesConfirm = true;
+            return;
+        }
+
+        ApplySyncZonesFromPosition(device);
+    }
+
+    /// <summary>Confirms replacing existing custom screen areas with projected room-space zones.</summary>
+    [RelayCommand]
+    private void ConfirmSyncZones()
+    {
+        NeedsSyncZonesConfirm = false;
+        if (SelectedDevice is { } device)
+        {
+            ApplySyncZonesFromPosition(device);
+        }
+    }
+
+    /// <summary>Dismisses the inline zone replacement confirmation without changing custom screen areas.</summary>
+    [RelayCommand]
+    private void CancelSyncZones() => NeedsSyncZonesConfirm = false;
+
+    private void ApplySyncZonesFromPosition(DeviceViewModel device)
+    {
         HistoryOf(device);
         if (!ApplyProjectedRegions(device))
         {
@@ -174,6 +257,10 @@ public sealed partial class LayoutPageViewModel
         UpdateSummary();
         SyncRegionSlidersFromSelection();
         _main.NotifyDeviceChanged(device);
+        var count = device.Model.SegmentRegions.Count;
+        SyncZonesStatus = count == 1
+            ? "Updated 1 segment zone from room position."
+            : $"Updated {count} segment zones from room position.";
     }
 
     /// <summary>
@@ -189,6 +276,8 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        NeedsSyncZonesConfirm = false;
+        var updated = 0;
         AsGroupedStep(() =>
         {
             foreach (var device in targets)
@@ -199,6 +288,7 @@ public sealed partial class LayoutPageViewModel
                     continue;
                 }
 
+                updated++;
                 if (device == SelectedDevice)
                 {
                     _lastEdgePreset = null;
@@ -212,6 +302,9 @@ public sealed partial class LayoutPageViewModel
         UpdateSummary();
         SyncRegionSlidersFromSelection();
         NotifyRoomPlacement();
+        SyncZonesStatus = updated == 0 ? string.Empty
+            : updated == 1 ? "Updated the zones of 1 light from its room position."
+            : $"Updated the zones of {updated} lights from their room positions.";
     }
 
     /// <summary>Clears the selected light's room-space transform so it returns to legacy auto-slotting.</summary>
@@ -223,6 +316,7 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        SyncZonesStatus = string.Empty;
         HistoryOf(device);
         RoomTransform.Clear(device.Model);
         _main.NotifyDeviceChanged(device);
@@ -239,7 +333,7 @@ public sealed partial class LayoutPageViewModel
         var layout = DeviceGeometryBuilder.Build(device.Model);
         var zones = LayoutBuilder.ResolveVisualZones(device.Model);
         var index = Math.Max(0, Devices.IndexOf(device));
-        return RoomPlacement.DefaultTransform(layout, zones, index, _main.Preview.AspectRatio);
+        return RoomPlacement.DefaultTransform(layout, zones, index, StageAspectRatio);
     }
 
     private bool ApplyProjectedRegions(DeviceViewModel device)
@@ -247,7 +341,7 @@ public sealed partial class LayoutPageViewModel
         var index = Devices.IndexOf(device);
         var projected = RoomPlacement.ProjectSegmentRegions(
             device.Model,
-            _main.Preview.AspectRatio,
+            StageAspectRatio,
             Math.Max(0, index));
 
         if (projected.Count == 0)
@@ -259,6 +353,13 @@ public sealed partial class LayoutPageViewModel
         return true;
     }
 
+    private void ClearRoomPlacementFeedback()
+    {
+        LiveRoomTransform = null;
+        NeedsSyncZonesConfirm = false;
+        SyncZonesStatus = string.Empty;
+    }
+
     private void NotifyRoomPlacement()
     {
         OnPropertyChanged(nameof(HasRoomTransform));
@@ -268,5 +369,6 @@ public sealed partial class LayoutPageViewModel
         OnPropertyChanged(nameof(CanSyncZonesFromPosition));
         OnPropertyChanged(nameof(CanSyncAllLights));
         OnPropertyChanged(nameof(RoomTransformSummary));
+        OnPropertyChanged(nameof(SyncZonesConfirmText));
     }
 }

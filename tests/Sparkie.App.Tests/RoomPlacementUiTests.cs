@@ -154,13 +154,259 @@ public sealed class RoomPlacementUiTests
         var unchanged = Assert.Single(lamp.Model.SegmentRegions);
         Assert.Equal(manualArea, unchanged.Area);
 
-        // Clicking "Sync zones from position" projects the placed position onto SegmentRegions (bottom-right).
+        // Clicking "Sync zones from position" with existing custom regions opens the inline confirmation without overwriting yet.
         layout.SyncZonesFromPositionCommand.Execute(null);
         UiHarness.Pump();
 
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.Contains("1 custom screen area", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.Equal(manualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        // Cancelling keeps custom regions intact.
+        layout.CancelSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.Equal(manualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        // Re-triggering and confirming replaces SegmentRegions and shows the post-sync status with Undo.
+        layout.SyncZonesFromPositionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+
+        layout.ConfirmSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(layout.NeedsSyncZonesConfirm);
         var synced = Assert.Single(lamp.Model.SegmentRegions);
         Assert.NotEqual(manualArea, synced.Area);
         Assert.True(synced.Area.Right > 0.95 && synced.Area.Bottom > 0.95, $"Expected bottom-right zone, got {synced.Area}");
+        Assert.True(layout.HasSyncZonesStatus);
+        Assert.Contains("1 segment zone", layout.SyncZonesStatus, StringComparison.Ordinal);
+        Assert.True(layout.CanUndo);
+
+        // Clicking Undo restores the manual region and clears the status strip.
+        layout.UndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(manualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+        Assert.False(layout.HasSyncZonesStatus);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_auto_exits_on_step_transitions_and_Step2_actions()
+    {
+        var config = MultiLightDeskConfig();
+        config.Devices[0].Transport = TransportKind.Lan;
+        config.Devices[0].Address = "LAN";
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+
+        // Switching from Step 1 -> Step 2 -> Step 3 via CurrentStep and GoToStepCommand always exits room placement.
+        layout.CurrentStep = LayoutStep.Shape;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        Assert.True(preview.IsRoomPlacementMode);
+
+        layout.GoToStepCommand.Execute(nameof(LayoutStep.Orientation));
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.False(preview.IsRoomPlacementMode);
+
+        // Switching to Step 3 restores AllowStageRegionSelection immediately.
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        Assert.False(layout.AllowStageRegionSelection);
+
+        layout.GoToStepCommand.Execute(nameof(LayoutStep.ScreenAreas));
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.True(layout.AllowStageRegionSelection);
+        Assert.True(preview.AllowRegionSelection);
+
+        // Re-clicking Step 3 while room placement is active on Step 3 also exits room placement.
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        Assert.False(layout.AllowStageRegionSelection);
+
+        layout.GoToStepCommand.Execute(nameof(LayoutStep.ScreenAreas));
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.True(layout.AllowStageRegionSelection);
+
+        // Direct CurrentStep assignment also exits room placement.
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        layout.CurrentStep = LayoutStep.Orientation;
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+
+        // Starting PlayWalkAsync while room placement is active exits room placement.
+        layout.WalkStepDelay = TimeSpan.FromMilliseconds(20);
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        await layout.PlayWalkCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.False(preview.IsRoomPlacementMode);
+        await layout.StopWalkAsync();
+
+        // Starting StartSegmentCalibrationAsync while room placement is active exits room placement.
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        await layout.StartSegmentCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.False(preview.IsRoomPlacementMode);
+        await layout.CancelSegmentCalibrationAsync();
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_has_single_Undo_Redo_pair_and_Step3_exit_notice()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var strip = ui.Main.Devices[0];
+
+        // Add custom regions on the strip so we can also capture the inline confirmation banner screenshot.
+        strip.Model.SegmentRegions = Enumerable.Range(0, 12)
+            .Select(i => new SegmentRegionMapping { SegmentIndex = i, Area = new RectN(0.05, 0.05, 0.2, 0.2) })
+            .ToList();
+        ui.Main.NotifyDeviceChanged(strip);
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        // Exactly one visible Undo button and one visible Redo button on the Layout page.
+        var visibleButtons = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible)
+            .ToList();
+        Assert.Single(visibleButtons, b => string.Equals(b.Content as string, "Undo", StringComparison.Ordinal));
+        Assert.Single(visibleButtons, b => string.Equals(b.Content as string, "Redo", StringComparison.Ordinal));
+
+        // Step 3 ScreenDrawHint explains room placement is active and offers Exit room placement link.
+        Assert.Contains("Room placement is active", layout.ScreenDrawHint, StringComparison.Ordinal);
+        var exitButton = Assert.Single(visibleButtons, b => string.Equals(b.Content as string, "Exit room placement", StringComparison.Ordinal));
+
+        // Trigger inline confirmation notice and capture screenshot for visual verification.
+        layout.SyncZonesFromPositionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.Contains("12 custom screen areas", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        ui.Screenshot("layout-room-placement-inline-feedback");
+
+        // Clicking the Exit room placement link exits room placement and restores Step 3 drawing.
+        exitButton.Command!.Execute(exitButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.False(layout.IsRoomPlacementMode);
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(layout.AllowStageRegionSelection);
+        Assert.DoesNotContain("Room placement is active", layout.ScreenDrawHint, StringComparison.Ordinal);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_streams_live_transform_summary_during_drag_and_commits_single_undo_step()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var lamp = ui.Main.Devices[2];
+
+        layout.SelectedDevice = lamp;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        Assert.StartsWith("Auto-placed", layout.RoomTransformSummary, StringComparison.Ordinal);
+        Assert.False(layout.CanUndo);
+
+        // Start dragging the lamp without releasing the mouse button yet.
+        var startLocal = preview.GetRoomDeviceBounds(lamp.Id)!.Value.Center;
+        var midLocal = new Point(startLocal.X + 40, startLocal.Y - 20);
+        var endLocal = new Point(startLocal.X + 80, startLocal.Y - 40);
+
+        preview.BringIntoView();
+        UiHarness.Pump();
+        var pStart = preview.TranslatePoint(startLocal, ui.Window)!.Value;
+        var pMid = preview.TranslatePoint(midLocal, ui.Window)!.Value;
+        var pEnd = preview.TranslatePoint(endLocal, ui.Window)!.Value;
+
+        ui.Window.MouseDown(pStart, MouseButton.Left);
+        UiHarness.Pump();
+
+        // First move: RoomTransformSummary updates live while model and undo stack remain untouched.
+        ui.Window.MouseMove(pMid);
+        UiHarness.Pump();
+        var midSummary = layout.RoomTransformSummary;
+        Assert.DoesNotContain("Auto-placed", midSummary, StringComparison.Ordinal);
+        Assert.NotNull(layout.LiveRoomTransform);
+        Assert.False(lamp.Model.HasRoomTransform);
+        Assert.False(layout.CanUndo);
+
+        // Second move: RoomTransformSummary updates continuously before pointer release.
+        ui.Window.MouseMove(pEnd);
+        UiHarness.Pump();
+        var endSummary = layout.RoomTransformSummary;
+        Assert.NotEqual(midSummary, endSummary);
+        Assert.False(lamp.Model.HasRoomTransform);
+        Assert.False(layout.CanUndo);
+
+        // Pointer release clears LiveRoomTransform and commits a single undo step.
+        ui.Window.MouseUp(pEnd, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.Null(layout.LiveRoomTransform);
+        Assert.True(lamp.Model.HasRoomTransform);
+        Assert.Equal(endSummary, layout.RoomTransformSummary);
+        Assert.True(layout.CanUndo);
+
+        // A single Undo returns the lamp to auto-placed (proving no intermediate undo snapshots were pushed).
+        layout.UndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(lamp.Model.HasRoomTransform);
+        Assert.StartsWith("Auto-placed", layout.RoomTransformSummary, StringComparison.Ordinal);
+        Assert.False(layout.CanUndo);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SyncZonesFromPosition_uses_StageAspectRatio_when_different_from_Preview_AspectRatio()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var lamp = ui.Main.Devices[2];
+        layout.SelectedDevice = lamp;
+
+        // Place the lamp off-center and wait for the idle snapshot on Step 3 (or force an ultrawide preview aspect vs stage aspect).
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        var waited = await UiHarness.WaitUntilAsync(() => layout.StageFrame is not null, Timeout);
+        Assert.True(waited, "Expected Step 3 idle snapshot to load.");
+
+        // Diverge Main.Preview.AspectRatio from StageAspectRatio (which comes from the idle snapshot while Screen Sync is inactive).
+        ui.Main.Preview.AspectRatio = 32.0 / 9.0;
+        Assert.NotEqual(ui.Main.Preview.AspectRatio, layout.StageAspectRatio);
+
+        layout.IsRoomPlacementMode = true;
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(0.35, 0.25, 1.0, 0.0)));
+        UiHarness.Pump();
+
+        // Sync without custom regions applies directly using StageAspectRatio.
+        layout.SyncZonesFromPositionCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(layout.HasSyncZonesStatus);
+
+        var expected = RoomPlacement.ProjectSegmentRegions(lamp.Model, layout.StageAspectRatio, 2);
+        var actual = Assert.Single(lamp.Model.SegmentRegions);
+        Assert.Equal(expected[0].Area, actual.Area);
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -275,6 +521,7 @@ public sealed class RoomPlacementUiTests
         layout.SyncAllLightsCommand.Execute(null);
         UiHarness.Pump();
 
+        Assert.Equal("Updated the zones of 3 lights from their room positions.", layout.SyncZonesStatus);
         Assert.Equal(15, strip.Model.SegmentRegions.Count);
         Assert.Equal(12, bars.Model.SegmentRegions.Count);
         var bulkLampArea = Assert.Single(lamp.Model.SegmentRegions).Area;
