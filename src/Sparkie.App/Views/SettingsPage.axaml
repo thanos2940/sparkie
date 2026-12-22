@@ -10,14 +10,35 @@
 
       <Border Classes="card">
         <StackPanel Spacing="8">
-          <TextBlock Classes="h2" Text="Screen capture" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="h2" Text="Screen capture" VerticalAlignment="Center" />
+            <Border Grid.Column="1" Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource CardBorderBrush}"
+                    BorderThickness="1" CornerRadius="10" Padding="3">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <RadioButton Classes="segment" GroupName="CaptureSource" Padding="14,4" CornerRadius="8"
+                             Content="Display" IsChecked="{Binding IsDisplayTarget}"
+                             AutomationProperties.Name="Display capture source" />
+                <RadioButton Classes="segment" GroupName="CaptureSource" Padding="14,4" CornerRadius="8"
+                             Content="Window" IsChecked="{Binding IsWindowTarget}"
+                             AutomationProperties.Name="Window capture source" />
+              </StackPanel>
+            </Border>
+          </Grid>
           <Grid ColumnDefinitions="*,16,Auto">
-            <StackPanel>
+            <StackPanel IsVisible="{Binding IsDisplayTarget}">
               <TextBlock Classes="label" Text="Display" />
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}"
                           AutomationProperties.Name="Display" />
                 <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" />
+              </Grid>
+            </StackPanel>
+            <StackPanel IsVisible="{Binding IsWindowTarget}">
+              <TextBlock Classes="label" Text="Window" />
+              <Grid ColumnDefinitions="*,Auto">
+                <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Windows}" SelectedItem="{Binding Window}"
+                          IsEnabled="{Binding HasWindows}" AutomationProperties.Name="Window" />
+                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshWindowsCommand}" />
               </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
@@ -44,14 +65,16 @@
               <Grid ColumnDefinitions="*,16,*">
                 <StackPanel>
                   <TextBlock Classes="label" Text="Capture method" />
-                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}"
+                            AutomationProperties.Name="Capture method" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Classes="label" Text="Sampling resolution" />
-                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}"
+                            AutomationProperties.Name="Sampling resolution" />
                 </StackPanel>
               </Grid>
-              <TextBlock Classes="caption" Text="The screen is shrunk on the graphics card before sampling, so capture costs little even at 4K. Protected video (some streaming apps) shows as black in any screen capture; turning off hardware acceleration in the browser often helps." />
+              <TextBlock Classes="caption" Text="Windows Graphics Capture samples individual windows and rotated monitors on the graphics card with low CPU use. Protected video (some streaming apps) shows as black in any screen capture; turning off hardware acceleration in the browser often helps." />
             </StackPanel>
           </Expander>
         </StackPanel>
