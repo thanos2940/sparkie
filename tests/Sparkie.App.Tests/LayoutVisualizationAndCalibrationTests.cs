@@ -162,7 +162,7 @@ public sealed class LayoutVisualizationAndCalibrationTests
 
         // Reset restores identity
         layoutVm.ResetCalibrationCommand.Execute(null);
-        Assert.True(bars.Model.Calibration.IsDefault);
+        AssertDefaultCalibration(bars.Model.Calibration);
         Assert.Equal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], layoutVm.VisualToHardware);
         AssertNoBindingErrors(ui);
     }
@@ -256,8 +256,7 @@ public sealed class LayoutVisualizationAndCalibrationTests
         // Cancel restores pre-calibration snapshot and stops DeviceTestRunner
         await cal.CancelCommand.ExecuteAsync(null);
         Assert.False(layoutVm.IsSegmentCalibrationActive);
-        Assert.Null(barsVm.Model.Calibration.VisualToHardware);
-        Assert.True(barsVm.Model.Calibration.IsDefault);
+        AssertDefaultCalibration(barsVm.Model.Calibration);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Tests.Output is null, Timeout));
 
         // Re-start with an initial FlipHorizontal snapshot, complete & Save
@@ -673,6 +672,15 @@ public sealed class LayoutVisualizationAndCalibrationTests
             Capture = { Backend = CaptureBackendKind.TestEdges },
             Devices = [h6054, h6199, h617c, h6022Ble, h6022Lan, h6008],
         };
+    }
+
+    private static void AssertDefaultCalibration(SegmentCalibration calibration)
+    {
+        Assert.Equal(DeviceOrientation.Default, calibration.Orientation);
+        Assert.False(calibration.FlipHorizontal);
+        Assert.False(calibration.FlipVertical);
+        Assert.False(calibration.Reversed);
+        Assert.Null(calibration.VisualToHardware);
     }
 
     private static void AssertNoBindingErrors(UiHarness ui) =>

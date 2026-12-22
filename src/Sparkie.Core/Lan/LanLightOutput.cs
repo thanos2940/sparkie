@@ -66,7 +66,7 @@ public sealed class LanLightOutput : LightOutputBase
     }
 
     /// <summary>Where colours are being sent; differs from the configured address once the light was found elsewhere.</summary>
-    public IPAddress? CurrentAddress => _address;
+    internal IPAddress? CurrentAddress => _address;
 
     internal TimeSpan RazerKeepAliveInterval { get; init; } = RazerKeepAlive;
 
