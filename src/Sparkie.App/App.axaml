@@ -1006,6 +1006,37 @@
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
     </Style>
+    <Style Selector="Button.overrideBadge">
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="7,2" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="#66FFA94D" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.overrideBadge:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.overrideBadge:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.overrideBadge:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
     <Style Selector="Button.danger">
       <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
       <Setter Property="FocusAdorner" Value="{x:Null}" />

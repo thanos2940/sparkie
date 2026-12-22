@@ -30,6 +30,27 @@ public enum AppPage
     Log,
 }
 
+/// <summary>Effective lighting mode distribution across enabled addressed devices (or global mode when none are active).</summary>
+public readonly record struct EffectiveLightingSummary(int ScreenSyncCount, int SolidColorCount, int SceneCount)
+{
+    public int AmbientCount => SolidColorCount + SceneCount;
+
+    public int TotalCount => ScreenSyncCount + SolidColorCount + SceneCount;
+
+    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && SceneCount == 0;
+
+    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && SceneCount == 0;
+
+    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0;
+
+    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformScene;
+
+    public LightingMode? UniformMode => IsUniformScreenSync ? LightingMode.ScreenSync
+        : IsUniformSolidColor ? LightingMode.SolidColor
+        : IsUniformScene ? LightingMode.Scene
+        : null;
+}
+
 public enum BannerSeverity
 {
     Info,
@@ -337,9 +358,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         UpdateSyncSummary();
     }
 
-    private (int ScreenSyncCount, int AmbientCount) CountEffectiveModes()
+    private EffectiveLightingSummary CountEffectiveModes()
     {
-        int sync = 0, ambient = 0;
+        int sync = 0, solid = 0, scene = 0;
         foreach (var device in Devices)
         {
             if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
@@ -347,38 +368,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 continue;
             }
 
-            if (device.EffectiveLightingMode == LightingMode.ScreenSync)
+            switch (device.EffectiveLightingMode)
             {
-                sync++;
-            }
-            else
-            {
-                ambient++;
+                case LightingMode.SolidColor:
+                    solid++;
+                    break;
+                case LightingMode.Scene:
+                    scene++;
+                    break;
+                default:
+                    sync++;
+                    break;
             }
         }
 
-        if (sync == 0 && ambient == 0)
+        if (sync == 0 && solid == 0 && scene == 0)
         {
-            return Host.Config.Lighting.Mode == LightingMode.ScreenSync ? (1, 0) : (0, 1);
+            return Host.Config.Lighting.Mode switch
+            {
+                LightingMode.SolidColor => new EffectiveLightingSummary(0, 1, 0),
+                LightingMode.Scene => new EffectiveLightingSummary(0, 0, 1),
+                _ => new EffectiveLightingSummary(1, 0, 0),
+            };
         }
 
-        return (sync, ambient);
+        return new EffectiveLightingSummary(sync, solid, scene);
     }
+
+    public EffectiveLightingSummary EffectiveLightingSummary => CountEffectiveModes();
 
     public bool HasAnyLightingOverrides => Devices.Any(static d => d.HasLightingOverride);
 
-    public bool HasScreenSyncLights => CountEffectiveModes().ScreenSyncCount > 0;
+    public bool HasScreenSyncLights => EffectiveLightingSummary.ScreenSyncCount > 0;
 
-    public bool HasAmbientLights => CountEffectiveModes().AmbientCount > 0;
+    public bool HasAmbientLights => EffectiveLightingSummary.AmbientCount > 0;
 
-    public bool IsMixedMode
-    {
-        get
-        {
-            var (sync, ambient) = CountEffectiveModes();
-            return sync > 0 && ambient > 0;
-        }
-    }
+    public bool IsMixedMode => EffectiveLightingSummary.IsMixed;
 
     public LightingMode? ActiveLightingMode
     {
@@ -389,13 +414,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 return null;
             }
 
-            var (sync, ambient) = CountEffectiveModes();
-            if (sync > 0 && ambient == 0)
+            var summary = EffectiveLightingSummary;
+            if (summary.UniformMode is { } uniform)
             {
-                return LightingMode.ScreenSync;
+                return uniform;
             }
 
-            if (ambient > 0 && sync == 0)
+            if (summary.AmbientCount > 0 && summary.ScreenSyncCount == 0)
             {
                 var firstAmbient = Devices.FirstOrDefault(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address));
                 return firstAmbient?.EffectiveLightingMode ?? Host.Config.Lighting.Mode;
@@ -790,7 +815,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     [RelayCommand]
     private Task TurnOffAsync() => StopSyncAsync();
 
-    /// <summary>Tray power action: turns active lighting (screen sync or ambient) off, or starts screen sync when idle.</summary>
+    /// <summary>Tray power action: turns active lighting off, or starts lighting when idle while preserving the current mode and per-light overrides.</summary>
     [RelayCommand]
     private Task ToggleLightingAsync()
     {
@@ -799,7 +824,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        return SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+        return StartSyncAsync();
     }
 
     [RelayCommand]
@@ -2689,6 +2714,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void NotifyModeStateChanged()
     {
+        OnPropertyChanged(nameof(EffectiveLightingSummary));
         OnPropertyChanged(nameof(HasAnyLightingOverrides));
         OnPropertyChanged(nameof(HasScreenSyncLights));
         OnPropertyChanged(nameof(HasAmbientLights));
@@ -2701,6 +2727,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(SyncStateText));
+        OnPropertyChanged(nameof(TrayPowerButtonText));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
@@ -2721,7 +2748,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         var active = Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
         var running = active.Count(d => d.State == OutputState.Running);
-        var (syncCount, ambientCount) = CountEffectiveModes();
+        var summary = CountEffectiveModes();
+        var syncCount = summary.ScreenSyncCount;
+        var ambientCount = summary.AmbientCount;
         var isMixed = syncCount > 0 && ambientCount > 0;
         var lighting = Host.Config.Lighting;
 

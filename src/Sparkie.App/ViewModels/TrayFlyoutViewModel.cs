@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Color;
 using Sparkie.Core.Lighting;
 
 namespace Sparkie.App.ViewModels;
@@ -13,7 +14,6 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
     private readonly Action _openWindow;
     private readonly Action _quit;
-    private IReadOnlyList<LightingSceneItemViewModel> _quickScenes;
     private bool _disposed;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
@@ -22,8 +22,9 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _openWindow = openWindow;
         _quit = quit;
 
-        QuickSwatches = BuildQuickSwatches(main.AmbientPage);
-        _quickScenes = [.. main.AmbientPage.Scenes];
+        QuickSwatches = BuildQuickSwatches(SelectGlobalSwatch);
+        QuickScenes = [.. LightingScenes.All.Select(scene => new LightingSceneItemViewModel(scene, SelectGlobalScene))];
+        RefreshSelections();
 
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
@@ -32,24 +33,45 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public MainViewModel Main { get; }
 
-    /// <summary>Curated quick white and colour swatches shown in Solid mode.</summary>
+    /// <summary>Tray-owned quick white and colour swatches shown in Solid mode (always target global lighting).</summary>
     public IReadOnlyList<LightingSwatchItemViewModel> QuickSwatches { get; }
 
-    /// <summary>Compact scene presets shown in Scenes mode, promoting the active scene into the fourth slot when outside the first four.</summary>
-    public IReadOnlyList<LightingSceneItemViewModel> QuickScenes
-    {
-        get => _quickScenes;
-        private set => SetProperty(ref _quickScenes, value);
-    }
+    /// <summary>Tray-owned scene presets shown in Scenes mode (always target global lighting).</summary>
+    public IReadOnlyList<LightingSceneItemViewModel> QuickScenes { get; }
 
     /// <summary>Raised before the flyout hands off to the app, so the window can hide itself first.</summary>
     public event Action? CloseRequested;
 
-    public bool IsMixedMode => Main.IsMixedMode;
+    public bool IsMixedMode => Main.EffectiveLightingSummary.IsMixed;
+
+    public string MixedModeSummaryText
+    {
+        get
+        {
+            var summary = Main.EffectiveLightingSummary;
+            var parts = new List<string>(3);
+            if (summary.ScreenSyncCount > 0)
+            {
+                parts.Add($"{summary.ScreenSyncCount} on Live sync");
+            }
+
+            if (summary.SolidColorCount > 0)
+            {
+                parts.Add($"{summary.SolidColorCount} on Solid");
+            }
+
+            if (summary.SceneCount > 0)
+            {
+                parts.Add($"{summary.SceneCount} on Scenes");
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
 
     public bool IsScreenSyncMode
     {
-        get => !Main.IsMixedMode && Main.Host.Config.Lighting.Mode == LightingMode.ScreenSync;
+        get => Main.EffectiveLightingSummary.IsUniformScreenSync;
         set
         {
             if (value)
@@ -61,7 +83,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public bool IsSolidColorMode
     {
-        get => !Main.IsMixedMode && Main.Host.Config.Lighting.Mode == LightingMode.SolidColor;
+        get => Main.EffectiveLightingSummary.IsUniformSolidColor;
         set
         {
             if (value)
@@ -73,7 +95,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public bool IsSceneMode
     {
-        get => !Main.IsMixedMode && Main.Host.Config.Lighting.Mode == LightingMode.Scene;
+        get => Main.EffectiveLightingSummary.IsUniformScene;
         set
         {
             if (value)
@@ -83,10 +105,12 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Mode-aware power button label: "Sync on/off" in screen sync, "Ambient on/off" in ambient or mixed modes.</summary>
-    public string PowerButtonText => IsScreenSyncMode
-        ? (Main.IsSyncing ? "Sync on" : "Sync off")
-        : (Main.IsSyncing ? "Ambient on" : "Ambient off");
+    /// <summary>Mode-aware power button label: "Sync on/off", "Ambient on/off", or "Mixed on/off" derived from effective light modes.</summary>
+    public string PowerButtonText => IsMixedMode
+        ? (Main.IsSyncing ? "Mixed on" : "Mixed off")
+        : IsScreenSyncMode
+            ? (Main.IsSyncing ? "Sync on" : "Sync off")
+            : (Main.IsSyncing ? "Ambient on" : "Ambient off");
 
     public string PowerButtonToolTip => IsMixedMode
         ? "Turn mixed lighting on or off. When it is off your lights go back to normal."
@@ -94,28 +118,52 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             ? "Turn screen sync on or off. When it is off your lights go back to normal."
             : "Turn ambient lighting on or off. When it is off your lights go back to normal.";
 
-    /// <summary>Mode-aware brightness: edits ColorSettings.Brightness in ScreenSync/Mixed and LightingSettings.Brightness in ambient-only modes.</summary>
+    private bool UsesScreenSyncBrightness => Main.EffectiveLightingSummary.ScreenSyncCount > 0;
+
+    /// <summary>Mode-aware global brightness: edits ColorSettings.Brightness when screen sync lights are active and global LightingSettings.Brightness in ambient-only modes.</summary>
     public double BrightnessPercent
     {
-        get => (IsScreenSyncMode || IsMixedMode) ? Main.SettingsPage.BrightnessPercent : Main.AmbientPage.BrightnessPercent;
+        get => UsesScreenSyncBrightness
+            ? Main.SettingsPage.BrightnessPercent
+            : Math.Round(Main.Host.Config.Lighting.Brightness * 100);
         set
         {
-            if (IsScreenSyncMode || IsMixedMode)
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
+            if (UsesScreenSyncBrightness)
             {
                 Main.SettingsPage.BrightnessPercent = value;
+                return;
             }
-            else
+
+            var clamped = Math.Clamp(Math.Round(value) / 100.0, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            if (Math.Abs(Main.Host.Config.Lighting.Brightness - clamped) > 1e-6)
             {
-                Main.AmbientPage.BrightnessPercent = value;
+                Main.Host.Config.Lighting.Brightness = clamped;
+                OnPropertyChanged();
+                Main.AmbientPage.SyncFromGlobalLighting();
+                if (!Main.IsSyncing)
+                {
+                    Main.ConfigChanged();
+                    _ = Main.StartSyncAsync();
+                }
+                else
+                {
+                    Main.ConfigChanged();
+                    Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
+                }
             }
         }
     }
 
-    public string BrightnessToolTip => (IsScreenSyncMode || IsMixedMode)
+    public string BrightnessToolTip => UsesScreenSyncBrightness
         ? "How bright the synced colours are"
         : "How bright the ambient lighting is";
 
-    /// <summary>Turns lighting off or back on while preserving the current <see cref="LightingMode"/>.</summary>
+    /// <summary>Turns lighting off or back on while preserving the current <see cref="LightingMode"/> and per-light overrides.</summary>
     [RelayCommand]
     private Task TogglePowerAsync()
     {
@@ -125,6 +173,15 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
 
         return Main.StartSyncAsync();
+    }
+
+    [RelayCommand]
+    private void ResetAllOverrides()
+    {
+        if (Main.ClearAllLightingOverrides())
+        {
+            Main.AmbientPage.SyncFromGlobalLighting();
+        }
     }
 
     [RelayCommand]
@@ -166,11 +223,53 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void SetLightingMode(LightingMode mode) =>
         _ = Main.SetLightingModeAsync(mode, startIfStopped: false);
 
+    private void SelectGlobalSwatch(Rgb color)
+    {
+        var cleared = Main.ClearAllLightingOverrides(notify: false);
+        var lighting = Main.Host.Config.Lighting;
+        var modeChanged = cleared || lighting.Mode != LightingMode.SolidColor;
+        lighting.Mode = LightingMode.SolidColor;
+        lighting.SolidColor = color;
+        ApplyGlobalAmbientEdit(modeChanged);
+    }
+
+    private void SelectGlobalScene(string sceneId)
+    {
+        var cleared = Main.ClearAllLightingOverrides(notify: false);
+        var lighting = Main.Host.Config.Lighting;
+        var modeChanged = cleared || lighting.Mode != LightingMode.Scene;
+        lighting.Mode = LightingMode.Scene;
+        lighting.SceneId = LightingScenes.Find(sceneId).Id;
+        ApplyGlobalAmbientEdit(modeChanged);
+    }
+
+    private void ApplyGlobalAmbientEdit(bool modeChanged)
+    {
+        Main.ConfigChanged();
+        if (!Main.IsSyncing)
+        {
+            _ = Main.StartSyncAsync();
+        }
+        else
+        {
+            Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
+            Main.RefreshLightingStatus();
+            if (modeChanged)
+            {
+                Main.NotifySyncStateChanged();
+            }
+        }
+
+        Main.AmbientPage.SyncFromGlobalLighting();
+        NotifyModeState();
+    }
+
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (string.IsNullOrEmpty(e.PropertyName)
             || e.PropertyName is nameof(MainViewModel.IsSyncing)
                 or nameof(MainViewModel.LightingMode)
+                or nameof(MainViewModel.EffectiveLightingSummary)
                 or nameof(MainViewModel.IsMixedMode)
                 or nameof(MainViewModel.IsScreenSyncActive)
                 or nameof(MainViewModel.IsAmbientActive))
@@ -186,7 +285,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
-            && (IsScreenSyncMode || IsMixedMode))
+            && UsesScreenSyncBrightness)
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }
@@ -195,17 +294,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
-            && !IsScreenSyncMode && !IsMixedMode)
+            && !UsesScreenSyncBrightness)
         {
             OnPropertyChanged(nameof(BrightnessPercent));
         }
 
-        RefreshQuickScenes();
+        RefreshSelections();
     }
 
     private void NotifyModeState()
     {
         OnPropertyChanged(nameof(IsMixedMode));
+        OnPropertyChanged(nameof(MixedModeSummaryText));
         OnPropertyChanged(nameof(IsScreenSyncMode));
         OnPropertyChanged(nameof(IsSolidColorMode));
         OnPropertyChanged(nameof(IsSceneMode));
@@ -213,15 +313,41 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
-        RefreshQuickScenes();
+        RefreshSelections();
     }
 
-    private void RefreshQuickScenes()
+    private void RefreshSelections()
     {
-        var updated = BuildQuickScenes(Main.AmbientPage, Main.Host.Config.Lighting.SceneId);
-        if (!updated.SequenceEqual(_quickScenes))
+        var active = Main.Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
+
+        var solidColor = Main.Host.Config.Lighting.SolidColor;
+        if (IsSolidColorMode && active.Count > 0)
         {
-            QuickScenes = updated;
+            var firstSolid = active[0].EffectiveLighting.SolidColor;
+            if (active.All(d => d.EffectiveLighting.SolidColor == firstSolid))
+            {
+                solidColor = firstSolid;
+            }
+        }
+
+        foreach (var swatch in QuickSwatches)
+        {
+            swatch.IsSelected = swatch.Rgb == solidColor;
+        }
+
+        var sceneId = LightingScenes.Find(Main.Host.Config.Lighting.SceneId).Id;
+        if (IsSceneMode && active.Count > 0)
+        {
+            var firstScene = LightingScenes.Find(active[0].EffectiveLighting.SceneId).Id;
+            if (active.All(d => string.Equals(LightingScenes.Find(d.EffectiveLighting.SceneId).Id, firstScene, StringComparison.OrdinalIgnoreCase)))
+            {
+                sceneId = firstScene;
+            }
+        }
+
+        foreach (var scene in QuickScenes)
+        {
+            scene.IsSelected = string.Equals(scene.Id, sceneId, StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -238,29 +364,26 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
     }
 
-    private static List<LightingSwatchItemViewModel> BuildQuickSwatches(AmbientPageViewModel ambient)
+    private static List<LightingSwatchItemViewModel> BuildQuickSwatches(Action<Rgb> select)
     {
         var result = new List<LightingSwatchItemViewModel>(8);
-        AddIfPresent(ambient.WhiteSwatches, "Warm White");
-        AddIfPresent(ambient.WhiteSwatches, "Soft White");
-        AddIfPresent(ambient.WhiteSwatches, "Daylight");
-        AddIfPresent(ambient.ColorSwatches, "Coral");
-        AddIfPresent(ambient.ColorSwatches, "Amber");
-        AddIfPresent(ambient.ColorSwatches, "Emerald");
-        AddIfPresent(ambient.ColorSwatches, "Ocean");
-        AddIfPresent(ambient.ColorSwatches, "Violet");
+        AddIfPresent(LightingScenes.WhiteSwatches, "Warm White");
+        AddIfPresent(LightingScenes.WhiteSwatches, "Soft White");
+        AddIfPresent(LightingScenes.WhiteSwatches, "Daylight");
+        AddIfPresent(LightingScenes.ColorSwatches, "Coral");
+        AddIfPresent(LightingScenes.ColorSwatches, "Amber");
+        AddIfPresent(LightingScenes.ColorSwatches, "Emerald");
+        AddIfPresent(LightingScenes.ColorSwatches, "Ocean");
+        AddIfPresent(LightingScenes.ColorSwatches, "Violet");
         return result;
 
-        void AddIfPresent(IEnumerable<LightingSwatchItemViewModel> source, string name)
+        void AddIfPresent(IEnumerable<LightingSwatch> source, string name)
         {
             var match = source.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
             if (match is not null)
             {
-                result.Add(match);
+                result.Add(new LightingSwatchItemViewModel(match, select));
             }
         }
     }
-
-    private static List<LightingSceneItemViewModel> BuildQuickScenes(AmbientPageViewModel ambient, string? activeSceneId) =>
-        [.. ambient.Scenes];
 }

@@ -504,15 +504,52 @@ public sealed class TrayFlyoutTests
             UiHarness.Pump();
 
             Assert.True(vm.IsMixedMode);
-            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.Equal("Mixed on", vm.PowerButtonText);
+            Assert.Equal("2 on Live sync · 1 on Solid", vm.MixedModeSummaryText);
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Main.TrayHeadline == "Mixed · 2 lights syncing · 1 ambient", Timeout),
                 "TrayHeadline: " + ui.Main.TrayHeadline);
-            Assert.Contains("Solid", UiHarness.VisibleTexts(view));
+            var mixedTexts = UiHarness.VisibleTexts(view).ToList();
+            Assert.Contains("Mixed on", mixedTexts);
+            Assert.Contains("2 on Live sync · 1 on Solid", mixedTexts);
+            Assert.Contains("Reset all", mixedTexts);
+            Assert.Contains("Solid", mixedTexts);
             Assert.False(ui.Host.Engine.PreviewFrames);
             ui.Screenshot(window, "tray-flyout-mixed");
 
-            // Picking a global mode button ("Scenes") clears per-light overrides and applies uniformly.
+            // Stopping while mixed shows "Mixed off" and preserves overrides.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+            Assert.Equal("Mixed off", vm.PowerButtonText);
+            Assert.True(desk.HasLightingOverride);
+
+            // Resuming restores "Mixed on" with overrides intact.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsMixedMode, Timeout));
+            UiHarness.Pump();
+            Assert.Equal("Mixed on", vm.PowerButtonText);
+
+            // Reset all button clears all overrides and returns to shared Live sync mode.
+            var resetAllBtn = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("link") && UiHarness.VisibleTexts(b).Contains("Reset all"));
+            Assert.Same(vm.ResetAllOverridesCommand, resetAllBtn.Command);
+            resetAllBtn.Command!.Execute(null);
+            UiHarness.Pump();
+            Assert.False(vm.IsMixedMode);
+            Assert.True(vm.IsScreenSyncMode);
+            Assert.Equal("Sync on", vm.PowerButtonText);
+            Assert.False(ui.Main.HasAnyLightingOverrides);
+
+            // Re-apply override, then pick a global mode button ("Scenes") to verify it also clears per-light overrides uniformly.
+            desk.SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.80,
+            });
+            UiHarness.Pump();
+            Assert.True(vm.IsMixedMode);
+
             var scenesBtn = view.GetVisualDescendants().OfType<RadioButton>()
                 .Single(r => r.GroupName == "TrayLightingMode" && r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
             scenesBtn.IsChecked = true;
@@ -1264,6 +1301,230 @@ public sealed class TrayFlyoutTests
         finally
         {
             window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task All_overridden_lights_drive_tray_mode_power_label_and_ambient_brightness()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        config.Color.Brightness = 0.90;
+        config.Lighting.Brightness = 0.55;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+
+            // Override every enabled light to SolidColor while global Host.Config.Lighting.Mode stays ScreenSync.
+            foreach (var device in ui.Main.Devices)
+            {
+                device.SetLightingOverride(new LightingSettings
+                {
+                    Mode = LightingMode.SolidColor,
+                    SolidColor = new Rgb(255, 180, 90),
+                    Brightness = 0.55,
+                });
+            }
+
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.False(vm.IsMixedMode);
+            Assert.False(vm.IsScreenSyncMode);
+            Assert.True(vm.IsSolidColorMode);
+            Assert.False(vm.IsSceneMode);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
+
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            Assert.Equal(55, vm.BrightnessPercent);
+            Assert.Equal(55, slider.Value);
+
+            slider.Value = 40;
+            UiHarness.Pump();
+            Assert.Equal(0.40, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.90, ui.Host.Config.Color.Brightness, 3);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_swatches_scenes_and_brightness_update_global_lighting_even_when_ambient_page_targets_one_light()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.SolidColor;
+        config.Lighting.Brightness = 0.70;
+        config.Lighting.SolidColor = new Rgb(255, 255, 255);
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            // Target only Desk Lamp on the Ambient page.
+            var deskTarget = ui.Main.AmbientPage.Targets.Single(t => ReferenceEquals(t.Device, ui.Main.Devices[2]));
+            ui.Main.AmbientPage.SelectedTarget = deskTarget;
+            UiHarness.Pump();
+            Assert.True(ui.Main.AmbientPage.HasIndividualTarget);
+
+            // 1. Clicking a tray swatch updates global lighting across all lights (not just Desk Lamp).
+            var warmWhite = vm.QuickSwatches.Single(s => s.Name == "Warm White");
+            warmWhite.SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+            Assert.Equal(warmWhite.Rgb, ui.Host.Config.Lighting.SolidColor);
+            Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
+            Assert.True(warmWhite.IsSelected);
+
+            // 2. Adjusting tray brightness updates global Lighting.Brightness without creating a Desk Lamp override.
+            var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            slider.Value = 48;
+            UiHarness.Pump();
+            Assert.Equal(0.48, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
+
+            // 3. Clicking a tray scene updates global Lighting.SceneId across all lights (not just Desk Lamp).
+            var sunset = vm.QuickScenes.Single(s => s.Id == "sunset");
+            sunset.SelectCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("sunset", ui.Host.Config.Lighting.SceneId);
+            Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
+            Assert.True(sunset.IsSelected);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Native_tray_toggle_from_idle_preserves_mode_and_per_light_overrides()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        config.Devices[2].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 160, 80),
+            Brightness = 0.75,
+        };
+
+        await using var ui = UiHarness.Create(config);
+        Assert.False(ui.Main.IsSyncing);
+        Assert.NotNull(ui.Main.Devices[2].Model.LightingOverride);
+
+        // Start from native tray menu while idle -> preserves per-light overrides and starts mixed lighting.
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsMixedMode);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.NotNull(ui.Main.Devices[2].Model.LightingOverride);
+        Assert.Equal(LightingMode.SolidColor, ui.Main.Devices[2].EffectiveLightingMode);
+
+        // Stop and start again -> overrides remain intact.
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.NotNull(ui.Main.Devices[2].Model.LightingOverride);
+
+        await ui.Main.ToggleLightingCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsMixedMode);
+        Assert.NotNull(ui.Main.Devices[2].Model.LightingOverride);
+
+        await ui.Main.StopSyncAsync();
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Interactive_override_badge_menu_switches_and_clears_overrides_without_hiding_tray_flyout()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Office";
+        config.Devices[1].Room = "Office";
+        config.Devices[2].Room = "Office";
+
+        await using var ui = UiHarness.Create(config);
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+        try
+        {
+            flyout.Show();
+            flyout.Activate();
+            UiHarness.Pump();
+
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+
+            var desk = ui.Main.Devices[2];
+            desk.SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.80,
+            });
+            UiHarness.Pump();
+
+            // Room-grouped template renders an interactive override pill button with MenuFlyout.
+            var badgeButton = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("overrideBadge") && b.IsEffectivelyVisible);
+            Assert.Equal($"Lighting mode for {desk.Title}", AutomationProperties.GetName(badgeButton));
+            var menuFlyout = Assert.IsType<MenuFlyout>(badgeButton.Flyout);
+
+            // Opening the child MenuFlyout must prevent focus loss from hiding the parent TrayFlyoutWindow.
+            menuFlyout.ShowAt(badgeButton);
+            UiHarness.Pump();
+            RaisePlatformDeactivated(flyout);
+            UiHarness.Pump();
+            Assert.True(flyout.IsVisible);
+
+            // Switch Desk Lamp override from Solid to Scene via the menu item.
+            var menuItems = menuFlyout.Items.OfType<MenuItem>().ToList();
+            var sceneItem = menuItems.Single(m => Equals(m.Header, "Scene"));
+            sceneItem.Command!.Execute(sceneItem.CommandParameter);
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.Scene, desk.EffectiveLightingMode);
+            Assert.True(desk.HasLightingOverride);
+
+            // Clear override via "Follow shared mode" -> returns all lights to Live sync.
+            var clearItem = menuItems.Single(m => Equals(m.Header, "Follow shared mode"));
+            clearItem.Command!.Execute(clearItem.CommandParameter);
+            UiHarness.Pump();
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsScreenSyncMode);
+            Assert.Equal("Sync on", vm.PowerButtonText);
+
+            // Closing the child MenuFlyout restores normal deactivation hiding on TrayFlyoutWindow.
+            menuFlyout.Hide();
+            UiHarness.Pump();
+            RaisePlatformDeactivated(flyout);
+            UiHarness.Pump();
+            Assert.False(flyout.IsVisible);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
         }
     }
 }
