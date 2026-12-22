@@ -202,6 +202,14 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     private float[]? _glowBlurA;
     private float[]? _glowBlurB;
     private byte[]? _glowPixels;
+    private readonly List<(RectN Zone, Rgb Color)> _glowCacheEntries = [];
+    private Rect _glowCacheScreen;
+    private Rect _glowCacheContent;
+    private bool _glowCacheShowGlow;
+    private bool _glowCacheShowAverageGlow;
+    private IReadOnlyList<PreviewLayer>? _glowCacheLayers;
+    private bool _glowCacheValid;
+    private bool _glowCacheHasImage;
     private ScreenFrame? _bitmapFrame;
     private long _bitmapUploadCount;
     private readonly List<Rect> _groupBuffer = [];
@@ -240,6 +248,8 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     internal bool HasGlowBitmapForTesting => _glowBitmap is not null;
 
     internal int LastGlowDrawCallCountForTesting { get; private set; }
+
+    internal long GlowRecomputeCountForTesting { get; private set; }
 
     /// <summary>What a press on the preview turned into.</summary>
     private enum DragMode
@@ -1156,6 +1166,10 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 }
             }
         }
+        else if (change.Property == ShowGlowProperty || change.Property == ShowAverageGlowProperty)
+        {
+            InvalidateGlowCache();
+        }
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -1174,6 +1188,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _bitmap = null;
         _glowBitmap?.Dispose();
         _glowBitmap = null;
+        InvalidateGlowCache();
         _bitmapFrame = null;
     }
 
@@ -1696,6 +1711,95 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         context.DrawText(_firstBadgeText, new Point(centre.X - (_firstBadgeText.Width / 2), centre.Y - (_firstBadgeText.Height / 2)));
     }
 
+    private void InvalidateGlowCache()
+    {
+        _glowCacheValid = false;
+        _glowCacheHasImage = false;
+        _glowCacheLayers = null;
+        _glowCacheEntries.Clear();
+    }
+
+    private bool IsGlowCacheMatch(Rect screen, Rect content, IReadOnlyList<PreviewLayer> layers)
+    {
+        if (!_glowCacheValid
+            || (_glowCacheHasImage && _glowBitmap is null)
+            || _glowCacheScreen != screen
+            || _glowCacheContent != content
+            || _glowCacheShowGlow != ShowGlow
+            || _glowCacheShowAverageGlow != ShowAverageGlow
+            || !ReferenceEquals(_glowCacheLayers, layers))
+        {
+            return false;
+        }
+
+        var matched = 0;
+        var cachedCount = _glowCacheEntries.Count;
+        for (var li = 0; li < layers.Count; li++)
+        {
+            var layer = layers[li];
+            if (!layer.Enabled || layer.Colors is not { Count: > 0 } colors)
+            {
+                continue;
+            }
+
+            var count = Math.Min(layer.Zones.Count, colors.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var rgb = colors[i];
+                if (layer.Zones[i] is not RectN zone || rgb.Max < 6)
+                {
+                    continue;
+                }
+
+                if (matched >= cachedCount)
+                {
+                    return false;
+                }
+
+                var entry = _glowCacheEntries[matched++];
+                if (entry.Zone != zone || entry.Color != rgb)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return matched == cachedCount;
+    }
+
+    private void UpdateGlowCacheSnapshot(Rect screen, Rect content, IReadOnlyList<PreviewLayer> layers, bool hasImage)
+    {
+        _glowCacheScreen = screen;
+        _glowCacheContent = content;
+        _glowCacheShowGlow = ShowGlow;
+        _glowCacheShowAverageGlow = ShowAverageGlow;
+        _glowCacheLayers = layers;
+        _glowCacheHasImage = hasImage;
+        _glowCacheValid = true;
+        _glowCacheEntries.Clear();
+
+        for (var li = 0; li < layers.Count; li++)
+        {
+            var layer = layers[li];
+            if (!layer.Enabled || layer.Colors is not { Count: > 0 } colors)
+            {
+                continue;
+            }
+
+            var count = Math.Min(layer.Zones.Count, colors.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var rgb = colors[i];
+                if (layer.Zones[i] is not RectN zone || rgb.Max < 6)
+                {
+                    continue;
+                }
+
+                _glowCacheEntries.Add((zone, rgb));
+            }
+        }
+    }
+
     /// <summary>
     /// Light spilling around the monitor, as the lights behind it would cast it: each zone near an edge glows along
     /// that edge in the colour sent to it (a zone covering most of the screen glows all round). The bezel and screen
@@ -1707,6 +1811,20 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         if (glowBounds.Width <= 0 || glowBounds.Height <= 0)
         {
             LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        if (IsGlowCacheMatch(screen, content, layers))
+        {
+            if (!_glowCacheHasImage)
+            {
+                LastGlowDrawCallCountForTesting = 0;
+                return;
+            }
+
+            using var cachedClip = context.PushClip(new Rect(Bounds.Size));
+            context.DrawImage(_glowBitmap!, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+            LastGlowDrawCallCountForTesting = 1;
             return;
         }
 
@@ -1809,6 +1927,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
         if (!anySegment)
         {
+            UpdateGlowCacheSnapshot(screen, content, layers, hasImage: false);
             LastGlowDrawCallCountForTesting = 0;
             return;
         }
@@ -1873,6 +1992,9 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 Marshal.Copy(pixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
             }
         }
+
+        UpdateGlowCacheSnapshot(screen, content, layers, hasImage: true);
+        GlowRecomputeCountForTesting++;
 
         using var clip = context.PushClip(new Rect(Bounds.Size));
         context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
