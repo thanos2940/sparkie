@@ -694,43 +694,15 @@
                                     </Border>
 
                                     <!-- Primary per-light sliders -->
-                                    <Grid Margin="9,0" ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" IsVisible="{Binding ShowPrimaryLightSliders}">
-                                      <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" SharedSizeGroup="CalLabel" MinWidth="128" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
-                                      </Grid.ColumnDefinitions>
-                                      <Grid.Styles>
-                                        <Style Selector="Slider">
-                                          <Setter Property="MinHeight" Value="30" />
-                                          <Setter Property="Margin" Value="0,-5" />
-                                        </Style>
-                                      </Grid.Styles>
-
-                                      <TextBlock Grid.Row="0" Text="Warmth" VerticalAlignment="Center" IsVisible="{Binding ShowWarmthControl}" />
-                                      <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding Device.ColorTemperatureK}" IsVisible="{Binding ShowWarmthControl}" AutomationProperties.Name="Warmth" />
-                                      <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding Device.ColorTemperatureText}" IsVisible="{Binding ShowWarmthControl}" />
-
-                                      <TextBlock Grid.Row="1" Text="Gamma" VerticalAlignment="Center" IsVisible="{Binding ShowGammaControl}" />
-                                      <Slider Grid.Row="1" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Device.Gamma}" IsVisible="{Binding ShowGammaControl}" AutomationProperties.Name="Gamma" />
-                                      <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding Device.Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding ShowGammaControl}" />
-
-                                      <TextBlock Grid.Row="2" Text="Brightness" VerticalAlignment="Center" IsVisible="{Binding ShowBrightnessControl}" />
-                                      <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BrightnessPercent}" IsVisible="{Binding ShowBrightnessControl}" AutomationProperties.Name="Brightness" />
-                                      <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding Device.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowBrightnessControl}" />
-
-                                      <TextBlock Grid.Row="3" Text="Red" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.RedGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Red" />
-                                      <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Device.RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-
-                                      <TextBlock Grid.Row="4" Text="Green" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.GreenGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Green" />
-                                      <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding Device.GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-
-                                      <TextBlock Grid.Row="5" Text="Blue" VerticalAlignment="Center" IsVisible="{Binding ShowRgbGainControls}" />
-                                      <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Device.BlueGainPercent}" IsVisible="{Binding ShowRgbGainControls}" AutomationProperties.Name="Blue" />
-                                      <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding Device.BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding ShowRgbGainControls}" />
-                                    </Grid>
+                                    <c:DeviceCalibrationSliders Classes="dense"
+                                                                Margin="9,0"
+                                                                IsVisible="{Binding ShowPrimaryLightSliders}"
+                                                                Device="{Binding Device}"
+                                                                ShowWarmth="{Binding ShowWarmthControl}"
+                                                                ShowBrightness="{Binding ShowBrightnessControl}"
+                                                                ShowRelativeBrightness="False"
+                                                                ShowGamma="{Binding ShowGammaControl}"
+                                                                ShowRgbGains="{Binding ShowRgbGainControls}" />
 
                                     <!-- Global settings subsection (Steps 3 to 5) -->
                                     <Border IsVisible="{Binding ShowGlobalControlsSection}"
