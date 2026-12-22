@@ -1641,6 +1641,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ConfigChanged();
     }
 
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for every light in the given room in one batch.</summary>
+    public void SetRoomBrightness(string roomKey, double brightnessPercent)
+    {
+        if (!double.IsFinite(brightnessPercent))
+        {
+            return;
+        }
+
+        var normalizedKey = NormalizeRoomKey(roomKey);
+        var brightness = Math.Clamp(Math.Round(brightnessPercent) / 100.0, 0.0, 1.0);
+        var changed = false;
+        foreach (var device in Devices)
+        {
+            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
+                device.SetBrightnessSilent(brightness))
+            {
+                changed = true;
+            }
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        RefreshRoomGroupStates();
+        LightsPage.RefreshRoomGroupStates();
+        ConfigChanged();
+    }
+
     internal static string NormalizeRoomKey(string? room) => (room ?? string.Empty).Trim();
 
     internal static List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> BuildRoomGroups(IEnumerable<DeviceViewModel> devices)
@@ -1686,11 +1716,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    private void SyncRoomGroups()
+    private bool SyncRoomGroups()
     {
         var hasAnyRoom = Devices.Any(d => d.HasRoom);
         if (!hasAnyRoom)
         {
+            var structureChanged = RoomGroups.Count > 0 || HasRoomGroups;
             if (RoomGroups.Count > 0)
             {
                 RoomGroups.Clear();
@@ -1699,7 +1730,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             SyncCollectionInPlace(FlatDevices, Devices);
             HasRoomGroups = false;
             OnPropertyChanged(nameof(ShowFlatDevices));
-            return;
+            return structureChanged;
         }
 
         if (FlatDevices.Count > 0)
@@ -1708,21 +1739,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var desired = BuildRoomGroups(Devices);
+        bool groupsChanged;
         if (MatchesCurrentRoomGroups(desired))
         {
             RefreshRoomGroupStates();
+            groupsChanged = false;
         }
         else
         {
             RoomGroups.Clear();
             foreach (var (key, name, isUngrouped, members) in desired)
             {
-                RoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => SetRoomEnabled(group.Key, enabled)));
+                RoomGroups.Add(new DeviceRoomGroupViewModel(
+                    key,
+                    name,
+                    isUngrouped,
+                    members,
+                    (group, enabled) => SetRoomEnabled(group.Key, enabled),
+                    (group, brightness) => SetRoomBrightness(group.Key, brightness)));
             }
+
+            groupsChanged = true;
         }
 
         HasRoomGroups = true;
         OnPropertyChanged(nameof(ShowFlatDevices));
+        return groupsChanged;
     }
 
     private bool MatchesCurrentRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
@@ -2377,7 +2419,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private void OnDeviceChanged(DeviceViewModel device)
     {
         _zones.Remove(device.Id);
-        SyncRoomGroups();
+        if (SyncRoomGroups())
+        {
+            AmbientPage.RefreshTargets();
+        }
+
         ConfigChanged();
         LayoutPage.OnDeviceModelChanged(device);
         LightsPage.OnDeviceModelChanged(device);

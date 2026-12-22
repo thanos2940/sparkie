@@ -148,12 +148,12 @@
                     MaxWidth="220"
                     ItemsSource="{Binding Targets}"
                     SelectedItem="{Binding SelectedTarget}"
-                    AutomationProperties.Name="Apply to light"
-                    ToolTip.Tip="Choose whether to update all lights or set a custom mode for one light" />
+                    AutomationProperties.Name="Apply to room or light"
+                    ToolTip.Tip="Choose whether to update all lights, a room, or one light" />
           <Button Content="Reset"
                   IsVisible="{Binding SelectedTargetHasOverride}"
                   Command="{Binding ClearSelectedTargetOverrideCommand}"
-                  ToolTip.Tip="Clear this light's custom mode and follow the shared mode" />
+                  ToolTip.Tip="Clear custom ambient mode for this room or light and follow the shared mode" />
         </StackPanel>
       </WrapPanel>
 

@@ -371,4 +371,145 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Equal(["desk-strip", "desk-bars"], deskIds);
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Room_brightness_sliders_dim_room_in_one_batch_follow_enabled_state_and_are_accessible_across_all_views()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        var deskBars = ui.Main.Devices[0];
+        var monitorStrip = ui.Main.Devices[1];
+        var wallLeft = ui.Main.Devices[2];
+        var wallRight = ui.Main.Devices[3];
+        var cornerLamp = ui.Main.Devices[4];
+
+        deskBars.Room = "Desk";
+        monitorStrip.Room = "Desk";
+        wallLeft.Room = "Wall";
+        wallRight.Room = "Wall";
+        deskBars.BrightnessPercent = 60;
+        monitorStrip.BrightnessPercent = 80;
+        wallLeft.BrightnessPercent = 40;
+        wallRight.BrightnessPercent = 40;
+        cornerLamp.BrightnessPercent = 100;
+        ui.Main.FlushSave();
+        UiHarness.Pump();
+
+        var desk = Assert.Single(ui.Main.RoomGroups, g => g.Name == "Desk");
+        var wall = Assert.Single(ui.Main.RoomGroups, g => g.Name == "Wall");
+
+        // Rounded mean of enabled lights: (60 + 80) / 2 = 70.
+        Assert.Equal(70, desk.BrightnessPercent);
+        Assert.Equal(40, wall.BrightnessPercent);
+
+        // When one light is disabled, mean reflects enabled lights only (60).
+        monitorStrip.Enabled = false;
+        UiHarness.Pump();
+        Assert.Equal(60, desk.BrightnessPercent);
+        Assert.True(desk.AnyEnabled);
+
+        // When all lights in the room are disabled, mean falls back to all lights ((60 + 80) / 2 = 70) and AnyEnabled is false.
+        deskBars.Enabled = false;
+        UiHarness.Pump();
+        Assert.False(desk.AnyEnabled);
+        Assert.Equal(70, desk.BrightnessPercent);
+
+        // Re-enable Desk and verify batch dimming updates all lights in Desk in one save pass.
+        desk.ToggleRoomCommand.Execute(null);
+        ui.Main.FlushSave();
+        UiHarness.Pump();
+
+        var saveTransitions = 0;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+        desk.BrightnessPercent = 50;
+        UiHarness.Pump();
+
+        Assert.Equal(50, deskBars.BrightnessPercent);
+        Assert.Equal(50, monitorStrip.BrightnessPercent);
+        Assert.Equal(50, desk.BrightnessPercent);
+        Assert.Equal(40, wallLeft.BrightnessPercent);
+        Assert.Equal(40, wallRight.BrightnessPercent);
+        Assert.Equal(100, cornerLamp.BrightnessPercent);
+        Assert.Equal(1, saveTransitions);
+
+        // 1. SyncPage (LightCardList) room brightness slider accessibility, value binding, and IsEnabled binding.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        var syncDeskSlider = Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<Slider>(),
+            s => AutomationProperties.GetName(s) == "Brightness for Desk");
+        Assert.Equal(50, syncDeskSlider.Value);
+        Assert.True(syncDeskSlider.IsEnabled);
+
+        syncDeskSlider.Value = 75;
+        UiHarness.Pump();
+        Assert.Equal(75, deskBars.BrightnessPercent);
+        Assert.Equal(75, monitorStrip.BrightnessPercent);
+        ui.Screenshot("rooms-sync-brightness");
+
+        desk.ToggleRoomCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(syncDeskSlider.IsEnabled);
+        desk.ToggleRoomCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(syncDeskSlider.IsEnabled);
+
+        // 2. DevicesPage (Lights) room brightness slider accessibility, value binding, and IsEnabled binding.
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+        var lightsWallSlider = Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<Slider>(),
+            s => AutomationProperties.GetName(s) == "Brightness for Wall");
+        Assert.Equal(40, lightsWallSlider.Value);
+        Assert.True(lightsWallSlider.IsEnabled);
+
+        lightsWallSlider.Value = 35;
+        UiHarness.Pump();
+        Assert.Equal(35, wallLeft.BrightnessPercent);
+        Assert.Equal(35, wallRight.BrightnessPercent);
+        ui.Screenshot("rooms-lights-brightness");
+
+        wall.ToggleRoomCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(lightsWallSlider.IsEnabled);
+        wall.ToggleRoomCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(lightsWallSlider.IsEnabled);
+
+        // 3. TrayFlyoutView room brightness slider accessibility, value binding, and IsEnabled binding.
+        var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
+        var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
+        var flyoutWindow = new Window
+        {
+            Width = 380,
+            SizeToContent = SizeToContent.Height,
+            Content = flyoutView,
+        };
+        flyoutWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            var trayDeskSlider = Assert.Single(
+                flyoutView.GetVisualDescendants().OfType<Slider>(),
+                s => AutomationProperties.GetName(s) == "Brightness for Desk");
+            Assert.Equal(75, trayDeskSlider.Value);
+            Assert.True(trayDeskSlider.IsEnabled);
+
+            trayDeskSlider.Value = 65;
+            UiHarness.Pump();
+            Assert.Equal(65, deskBars.BrightnessPercent);
+            Assert.Equal(65, monitorStrip.BrightnessPercent);
+            ui.Screenshot(flyoutWindow, "rooms-tray-brightness");
+
+            desk.ToggleRoomCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(trayDeskSlider.IsEnabled);
+        }
+        finally
+        {
+            flyoutWindow.Close();
+            flyoutVm.Dispose();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
 }

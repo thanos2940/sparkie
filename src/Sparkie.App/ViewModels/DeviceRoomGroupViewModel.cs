@@ -4,24 +4,27 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace Sparkie.App.ViewModels;
 
-/// <summary>A named room (or "Ungrouped") grouping lights in sort order with a one-click batch enable toggle.</summary>
+/// <summary>A named room (or "Ungrouped") grouping lights in sort order with a one-click batch enable toggle and brightness slider.</summary>
 public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 {
     public const string UngroupedName = "Ungrouped";
 
     private readonly Action<DeviceRoomGroupViewModel, bool> _setEnabled;
+    private readonly Action<DeviceRoomGroupViewModel, double>? _setBrightness;
 
     public DeviceRoomGroupViewModel(
         string key,
         string name,
         bool isUngrouped,
         IEnumerable<DeviceViewModel> devices,
-        Action<DeviceRoomGroupViewModel, bool> setEnabled)
+        Action<DeviceRoomGroupViewModel, bool> setEnabled,
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null)
     {
         Key = key;
         Name = name;
         IsUngrouped = isUngrouped;
         _setEnabled = setEnabled;
+        _setBrightness = setBrightness;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
     }
 
@@ -57,6 +60,59 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public bool AnyEnabled => Devices.Any(d => d.Enabled);
 
+    /// <summary>
+    /// Rounded mean brightness (0–100) of enabled lights in this room, or all lights when none are enabled.
+    /// Setting updates every light in the room in one batch.
+    /// </summary>
+    public double BrightnessPercent
+    {
+        get
+        {
+            if (Devices.Count == 0)
+            {
+                return 0;
+            }
+
+            var sum = 0.0;
+            var count = 0;
+            foreach (var device in Devices)
+            {
+                if (device.Enabled)
+                {
+                    sum += device.BrightnessPercent;
+                    count++;
+                }
+            }
+
+            if (count == 0)
+            {
+                foreach (var device in Devices)
+                {
+                    sum += device.BrightnessPercent;
+                }
+
+                count = Devices.Count;
+            }
+
+            return Math.Round(sum / count);
+        }
+        set
+        {
+            if (!double.IsFinite(value) || _setBrightness is null)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp(Math.Round(value), 0, 100);
+            if (Math.Abs(BrightnessPercent - clamped) > 1e-6)
+            {
+                _setBrightness(this, clamped);
+            }
+        }
+    }
+
+    public string BrightnessToolTip => $"Brightness for all lights in {Name}";
+
     public string CountSummary
     {
         get
@@ -83,13 +139,14 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
 
-    /// <summary>Re-evaluates group toggle state and counts after member enabled states change.</summary>
+    /// <summary>Re-evaluates group toggle state, brightness, and counts after member states change.</summary>
     public void RefreshState()
     {
         OnPropertyChanged(nameof(EnabledCount));
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(IsAllEnabled));
         OnPropertyChanged(nameof(AnyEnabled));
+        OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(CountSummary));
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));

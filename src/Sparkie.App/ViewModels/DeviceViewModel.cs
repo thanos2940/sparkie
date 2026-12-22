@@ -162,6 +162,20 @@ public sealed partial class DeviceViewModel : ViewModelBase
         return true;
     }
 
+    /// <summary>Updates <see cref="BrightnessPercent"/> without invoking the per-device change callback (used for batch room dimming).</summary>
+    internal bool SetBrightnessSilent(double brightness)
+    {
+        var clamped = Math.Clamp(brightness, 0.0, 1.0);
+        if (Math.Abs(Model.Brightness - clamped) < 1e-6)
+        {
+            return false;
+        }
+
+        Model.Brightness = clamped;
+        OnPropertyChanged(nameof(BrightnessPercent));
+        return true;
+    }
+
     /// <summary>Updates <see cref="SortOrder"/> without invoking the per-device change callback (used for batch reordering).</summary>
     internal bool SetSortOrderSilent(int value)
     {

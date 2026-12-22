@@ -1005,7 +1005,13 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     FilteredRoomGroups.Clear();
                     foreach (var (key, name, isUngrouped, members) in desired)
                     {
-                        FilteredRoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => _main.SetRoomEnabled(group.Key, enabled)));
+                        FilteredRoomGroups.Add(new DeviceRoomGroupViewModel(
+                            key,
+                            name,
+                            isUngrouped,
+                            members,
+                            (group, enabled) => _main.SetRoomEnabled(group.Key, enabled),
+                            (group, brightness) => _main.SetRoomBrightness(group.Key, brightness)));
                     }
                 }
 
