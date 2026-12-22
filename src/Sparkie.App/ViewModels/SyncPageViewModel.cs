@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.App.ViewModels;
 
@@ -12,6 +13,48 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
     [ObservableProperty]
     public partial bool ShowDetails { get; set; }
 
+    public bool ShowSyncAllButton => Main.IsMixedActive;
+
+    [ObservableProperty]
+    public partial bool IsSyncAllConfirmationOpen { get; private set; }
+
+    public string SyncAllConfirmationText => Main.FormatOverrideClearMessage("Switching all lights to live sync");
+
     [RelayCommand]
     private void ToggleDetails() => ShowDetails = !ShowDetails;
+
+    [RelayCommand]
+    private Task RequestSyncAllAsync()
+    {
+        if (Main.HasAnyLightingOverrides)
+        {
+            OnPropertyChanged(nameof(SyncAllConfirmationText));
+            IsSyncAllConfirmationOpen = true;
+            return Task.CompletedTask;
+        }
+
+        IsSyncAllConfirmationOpen = false;
+        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+    }
+
+    [RelayCommand]
+    private Task ConfirmSyncAllAsync()
+    {
+        IsSyncAllConfirmationOpen = false;
+        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+    }
+
+    [RelayCommand]
+    private void CancelSyncAll() => IsSyncAllConfirmationOpen = false;
+
+    public void NotifyState()
+    {
+        if (IsSyncAllConfirmationOpen && (!Main.IsMixedActive || !Main.HasAnyLightingOverrides))
+        {
+            IsSyncAllConfirmationOpen = false;
+        }
+
+        OnPropertyChanged(nameof(ShowSyncAllButton));
+        OnPropertyChanged(nameof(SyncAllConfirmationText));
+    }
 }

@@ -268,7 +268,7 @@ public sealed class LifecycleDisposalTests
         {
         }
 
-        public void Submit(ReadOnlySpan<Rgb> colors)
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
         {
         }
 

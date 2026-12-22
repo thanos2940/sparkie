@@ -63,13 +63,14 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             Interlocked.Increment(ref owner._writes);
-            owner.Frames.Enqueue(data);
-            if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && owner.SegmentReadbackCount is int count)
+            var span = data.Span;
+            owner.Frames.Enqueue(data.ToArray());
+            if (span.Length >= 3 && span[0] == GoveeBle.HeadQuery && span[1] == GoveeBle.CmdSegmentReadback && owner.SegmentReadbackCount is int count)
             {
-                var page = FakeReadback.Page(data[2], count);
+                var page = FakeReadback.Page(span[2], count);
                 _ = Task.Run(() => Notification?.Invoke(page), CancellationToken.None);
             }
 

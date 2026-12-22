@@ -121,6 +121,211 @@ public class LightingTests
     }
 
     [Fact]
+    public void ConfigStore_NormalizesSolidKelvin_PreservesNullAndClampsRange()
+    {
+        var legacy = ConfigStore.Deserialize("{\"schemaVersion\":1}");
+        ConfigStore.Normalize(legacy);
+        Assert.Null(legacy.Lighting.SolidKelvin);
+
+        Assert.Equal([2200, 2700, 3500, 4500, 6500, 8500], LightingScenes.WhiteSwatches.Select(s => s.Kelvin));
+        Assert.All(LightingScenes.ColorSwatches, s => Assert.Null(s.Kelvin));
+
+        var cfg = new AppConfig
+        {
+            Lighting = new LightingSettings { Mode = LightingMode.SolidColor, SolidKelvin = 1200 },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "d1",
+                    Name = "Desk Lamp",
+                    LightingOverride = new LightingSettings { Mode = LightingMode.SolidColor, SolidKelvin = 12000 },
+                },
+            ],
+        };
+
+        ConfigStore.Normalize(cfg);
+        Assert.Equal(LightingSettings.MinKelvin, cfg.Lighting.SolidKelvin);
+        Assert.Equal(LightingSettings.MaxKelvin, cfg.Devices[0].LightingOverride!.SolidKelvin);
+
+        cfg.Lighting.SolidKelvin = 4500;
+        var roundTripped = ConfigStore.Deserialize(ConfigStore.Serialize(cfg));
+        ConfigStore.Normalize(roundTripped);
+        Assert.Equal(4500, roundTripped.Lighting.SolidKelvin);
+        Assert.Equal(LightingSettings.MaxKelvin, roundTripped.Devices[0].LightingOverride!.SolidKelvin);
+    }
+
+    [Fact]
+    public async Task LanLightOutput_ColorWc_EmitsNativeKelvinAndBrightness_AndRestoresRgbOnClear()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var cfg = new DeviceConfig
+        {
+            Id = "bulb1",
+            Name = "Desk Bulb",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.ColorWc,
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            TurnOnWhenSyncStarts = true,
+        };
+
+        await using var output = new LanLightOutput(cfg, client, NullLog.Instance);
+        output.Start();
+
+        // Submit native Kelvin white at 60% brightness.
+        output.Submit([new Rgb(255, 220, 180)], kelvin: 4500, brightnessPercent: 60);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 4500) ||
+                !device.BrightnessValues.Contains(60)))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 4500), device.ColorWcFrames);
+        Assert.Contains(60, device.BrightnessValues);
+
+        // Update Kelvin temperature at the same brightness.
+        output.Submit([new Rgb(255, 255, 255)], kelvin: 6500, brightnessPercent: 60);
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 6500))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 6500), device.ColorWcFrames);
+
+        // Clear Kelvin and send RGB -> restores hardware brightness to 100% and sends RGB colorwc with kelvin=0.
+        var brightnessCountBeforeRgb = device.BrightnessValues.Count;
+        var ocean = new Rgb(42, 168, 248);
+        output.Submit([ocean], kelvin: 0, brightnessPercent: 0);
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == ocean && f.Kelvin == 0))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((ocean, 0), device.ColorWcFrames);
+        Assert.Contains(100, device.BrightnessValues.Skip(brightnessCountBeforeRgb));
+
+        await output.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_SolidKelvin_DrivesColorWcNativeWhite_AndResetsKelvinOnRgbOrScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var gains3500 = ColorTemperature.ToRgbGains(3500);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = Rgb.FromUnit(gains3500.X, gains3500.Y, gains3500.Z),
+                SolidKelvin = 3500,
+                Brightness = 0.70,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "bulb-wc",
+                    Name = "Desk Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 3500) ||
+                !device.BrightnessValues.Contains(70)))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Equal(0, capture.CreateCount);
+        Assert.Contains((Rgb.Black, 3500), device.ColorWcFrames);
+        Assert.Contains(70, device.BrightnessValues);
+
+        // Clearing SolidKelvin switches back to RGB colorwc with kelvin = 0.
+        var framesBeforeRgb = device.ColorWcFrames.Count;
+        config.Lighting.SolidKelvin = null;
+        config.Lighting.SolidColor = new Rgb(42, 168, 248);
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               !device.ColorWcFrames.Skip(framesBeforeRgb).Any(f => f.Kelvin == 0 && f.Color.B > 100))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains(device.ColorWcFrames.Skip(framesBeforeRgb), f => f.Kelvin == 0 && f.Color.B > 100);
+
+        // Re-enabling SolidKelvin and switching to Scene mode resets kelvin to 0.
+        config.Lighting.SolidKelvin = 5000;
+        engine.UpdateConfig(config.Clone());
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 5000))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        var framesBeforeScene = device.ColorWcFrames.Count;
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "ocean";
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               !device.ColorWcFrames.Skip(framesBeforeScene).Any(f => f.Kelvin == 0 && f.Color != Rgb.Black))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains(device.ColorWcFrames.Skip(framesBeforeScene), f => f.Kelvin == 0 && f.Color != Rgb.Black);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
     public void AllScenes_RenderSpatial_ProducesDistinctPhaseOffsetOutputs_ForLeftAndRightBulbs()
     {
         var leftZone = new RectN(0.0, 0.0, 0.2, 1.0);
@@ -247,6 +452,246 @@ public class LightingTests
         Assert.Equal(new Vector2(0.2f, 0.2f), grouped[0][0]);
         Assert.Equal(new Vector2(0.2f, 0.2f), grouped[0][1]);
         Assert.Equal(new Vector2(0.9f, 0.9f), grouped[0][2]);
+    }
+
+    [Fact]
+    public void ResolveSpatialCoordinates_UsesRoomTransforms_WithRotationFlipsOutsideMonitorNormalization_AndFallback()
+    {
+        // A horizontal 4-segment strip with a saved room transform rotated 90 deg and flipped horizontally
+        // must use room-space segment coordinates rather than its screen-sampling zones.
+        var strip = new DeviceConfig
+        {
+            Id = "strip-room",
+            Name = "Room Strip",
+            SegmentCount = 4,
+            CanvasX = 0.5,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+        RectN?[] dummyZones = [RectN.Full, RectN.Full, RectN.Full, RectN.Full];
+
+        var unflipped = SyncEngine.ResolveSpatialCoordinates([(dummyZones, null, 4, strip, null)])[0];
+        Assert.True(unflipped[0].X < unflipped[3].X, "Unflipped horizontal strip should increase left-to-right.");
+
+        strip.CanvasFlipX = true;
+        var flipped = SyncEngine.ResolveSpatialCoordinates([(dummyZones, null, 4, strip, null)])[0];
+        Assert.True(flipped[0].X > flipped[3].X, "FlipX should mirror spatial coordinates right-to-left.");
+        Assert.Equal(unflipped[0].X, flipped[3].X, 4);
+
+        strip.CanvasFlipX = null;
+        strip.CanvasRotationDeg = 90.0;
+        var rotated = SyncEngine.ResolveSpatialCoordinates([(dummyZones, null, 4, strip, null)])[0];
+        Assert.True(MathF.Abs(rotated[3].Y - rotated[0].Y) > 0.2f, "90-degree rotated strip should span vertically in spatial coords.");
+
+        // Moving a lamp outside [0..1] monitor bounds shifts its relative phase against a monitor light without clamping to 1.0.
+        var monitorBulb = new DeviceConfig
+        {
+            Id = "monitor-bulb",
+            Name = "Monitor Bulb",
+            Sku = "H6008",
+            SegmentCount = 1,
+            CanvasX = 0.5,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+        var floorLamp = new DeviceConfig
+        {
+            Id = "floor-lamp",
+            Name = "Floor Lamp",
+            Sku = "H6008",
+            SegmentCount = 1,
+            CanvasX = 1.0,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+
+        var atEdge = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1, monitorBulb, null),
+            ([RectN.Full], null, 1, floorLamp, null),
+        ]);
+        floorLamp.CanvasX = 1.35;
+        var outsideEdge = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1, monitorBulb, null),
+            ([RectN.Full], null, 1, floorLamp, null),
+        ]);
+
+        var edgeDelta = atEdge[1][0].X - atEdge[0][0].X;
+        var outsideDelta = outsideEdge[1][0].X - outsideEdge[0][0].X;
+        Assert.True(outsideDelta > edgeDelta + 0.05f,
+            $"Expected lamp outside monitor edge to increase relative spatial phase separation (edge={edgeDelta:F3}, outside={outsideDelta:F3}).");
+
+        // Mixed: a legacy device without room transform falls back to its screen zone center while sibling uses room transform.
+        var legacyDevice = new DeviceConfig
+        {
+            Id = "legacy",
+            Name = "Legacy",
+            SegmentCount = 1,
+        };
+        var mixed = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([new RectN(0.0, 0.0, 0.2, 1.0)], null, 1, legacyDevice, null),
+            ([RectN.Full], null, 1, floorLamp, null),
+        ]);
+        Assert.True(mixed[0][0].X < 0.2f);
+        Assert.True(mixed[1][0].X > 0.95f);
+
+        // Two single-segment bulbs sharing the exact same room-canvas point are deterministically staggered.
+        var bulbA = new DeviceConfig { Id = "a", Sku = "H6008", SegmentCount = 1, CanvasX = 1.2, CanvasY = 0.6 };
+        var bulbB = new DeviceConfig { Id = "b", Sku = "H6008", SegmentCount = 1, CanvasX = 1.2, CanvasY = 0.6 };
+        var stacked = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([RectN.Full], null, 1, bulbA, null),
+            ([RectN.Full], null, 1, bulbB, null),
+        ]);
+        Assert.Equal(0.25f, stacked[0][0].X, 4);
+        Assert.Equal(0.75f, stacked[1][0].X, 4);
+        Assert.Equal(stacked[0][0].Y, stacked[1][0].Y, 4);
+    }
+
+    [Fact]
+    public void ResolveSpatialCoordinates_KeepsUnplacedLampsOnTheirSharedScreenEdge()
+    {
+        // Two lamps following the left edge stay on the left; only whole-screen defaults are spread across the wave.
+        var leftEdge = new RectN(0.0, 0.0, 0.2, 1.0);
+        var coords = SyncEngine.ResolveSpatialCoordinates([([leftEdge], null, 1), ([leftEdge], null, 1)]);
+
+        Assert.All(coords, c => Assert.Equal(0.1f, c[0].X, 4));
+        Assert.All(coords, c => Assert.Equal(0.5f, c[0].Y, 4));
+    }
+
+    [Fact]
+    public async Task SyncEngine_UpdateConfig_RecomputesSpatialCoordsLive_WhenRoomTransformCommitsOrResets()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var deviceA = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var deviceB = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = deviceA.CommandPort,
+            ScanPort = deviceA.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot[]? latestSnapshots = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count == 2)
+            {
+                Volatile.Write(ref latestSnapshots, [.. snap.Devices]);
+            }
+        };
+
+        // Both bulbs share identical FullScreen zones, so without room transforms their fallback X is staggered,
+        // and moving bulbB's room transform far right via UpdateConfig immediately updates spatial output without restart.
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 0.1,
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "bulb-a",
+                    Name = "Bulb A",
+                    Sku = "H6008",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                    CanvasX = 0.05,
+                    CanvasY = 0.5,
+                },
+                new DeviceConfig
+                {
+                    Id = "bulb-b",
+                    Name = "Bulb B",
+                    Sku = "H6008",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                    CanvasX = 0.08,
+                    CanvasY = 0.5,
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Wait for both bulbs to render nearly identical colours when placed side-by-side at X=0.05 and X=0.08.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var closeInitially = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var snaps = Volatile.Read(ref latestSnapshots);
+            if (snaps is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }])
+            {
+                var a = snaps[0].VisualColors[0];
+                var b = snaps[1].VisualColors[0];
+                if ((a.R + a.G + a.B) > 20 && a.DistanceTo(b) < 25)
+                {
+                    closeInitially = true;
+                    break;
+                }
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.True(closeInitially, "Expected side-by-side room-placed bulbs to render similar spatial colours initially.");
+
+        // Move Bulb B outside the right monitor edge without restarting sync.
+        config.Devices[1].CanvasX = 1.35;
+        engine.UpdateConfig(config);
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var separated = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var snaps = Volatile.Read(ref latestSnapshots);
+            if (snaps is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                snaps[0].VisualColors[0].DistanceTo(snaps[1].VisualColors[0]) > 35)
+            {
+                separated = true;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.True(separated, "Expected UpdateConfig with new room transform to immediately separate spatial scene phases without restarting sync.");
+
+        // Reset both room transforms back to legacy without restarting sync.
+        RoomTransform.Clear(config.Devices[0]);
+        RoomTransform.Clear(config.Devices[1]);
+        engine.UpdateConfig(config);
+        Assert.True(engine.IsRunning);
+        Assert.Equal(0, capture.CreateCount);
+        await engine.StopAsync();
     }
 
     [Fact]
@@ -1568,6 +2013,540 @@ public class LightingTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task SyncEngine_GlobalSceneClock_KeepsAddedReconnectedAndRecoveredLightsInPhase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var screenGreen = new Rgb(0, 255, 0);
+        var capture = new CountingCaptureProvider(screenGreen);
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap => Volatile.Write(ref latestSnapshot, snap);
+
+        static DeviceConfig MakeBulb(string id, string address) => new()
+        {
+            Id = id,
+            Name = id,
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            Address = address,
+            SegmentCount = 1,
+            MaxFps = 60,
+            RazerStartDelayMs = 0,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        };
+
+        async Task<Rgb> WaitForBulbColorAsync(string deviceId, Func<Rgb, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                var dev = snap?.Devices.FirstOrDefault(d => d.DeviceId == deviceId);
+                if (dev is { VisualColors.Count: 1 } && predicate(dev.VisualColors[0]))
+                {
+                    return dev.VisualColors[0];
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException($"Timed out waiting for {deviceId} color condition.");
+        }
+
+        async Task<(Rgb A, Rgb B)> WaitForPairAsync(Func<Rgb, Rgb, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                if (snap is not null)
+                {
+                    var a = snap.Devices.FirstOrDefault(d => d.DeviceId == "bulb-a");
+                    var b = snap.Devices.FirstOrDefault(d => d.DeviceId == "bulb-b");
+                    if (a is { VisualColors.Count: 1 } && b is { VisualColors.Count: 1 } &&
+                        predicate(a.VisualColors[0], b.VisualColors[0]))
+                    {
+                        return (a.VisualColors[0], b.VisualColors[0]);
+                    }
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for bulb pair condition.");
+        }
+
+        async Task AssertInPhaseWhileMovingAsync()
+        {
+            var (matchedA, _) = await WaitForPairAsync((a, b) => a.DistanceTo(b) <= 3);
+            var (movedA, movedB) = await WaitForPairAsync((a, b) => a.DistanceTo(matchedA) > 15 && a.DistanceTo(b) <= 3);
+            Assert.InRange(movedA.DistanceTo(movedB), 0, 3);
+        }
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 1.5,
+                SpatialScenes = false,
+            },
+            Color = new ColorSettings
+            {
+                Brightness = 1.0,
+                Saturation = 1.0,
+                Gamma = 1.0,
+                BlackThreshold = 0,
+                MinBrightness = 0f,
+                RelativeBrightness = 0f,
+                SmoothingMs = 0,
+            },
+            Devices = [MakeBulb("bulb-a", "127.0.0.1")],
+        };
+
+        engine.Start(config);
+
+        // Let bulb-a advance well past t=0 before adding bulb-b.
+        var initialA = await WaitForBulbColorAsync("bulb-a", c => c != Rgb.Black);
+        await WaitForBulbColorAsync("bulb-a", c => c.DistanceTo(initialA) > 40);
+
+        // 1. Newly added light joins the shared global scene phase.
+        config.Devices.Add(MakeBulb("bulb-b", "127.0.0.2"));
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+
+        // 2. Reconnected light (connection-key change constructs a fresh DeviceSlot) stays in phase.
+        config.Devices[1].Address = "127.0.0.3";
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+
+        // 3. Light exiting TestPattern returns in phase with the uninterrupted light.
+        var aBeforeTest = await WaitForBulbColorAsync("bulb-a", _ => true);
+        engine.SetTestPattern("bulb-b", TestPattern.Red);
+        await WaitForPairAsync((a, b) => b == new Rgb(255, 0, 0) && a.DistanceTo(aBeforeTest) > 30);
+        engine.SetTestPattern("bulb-b", null);
+        await AssertInPhaseWhileMovingAsync();
+
+        // 4. Light exiting StaticFrame returns in phase with the uninterrupted light.
+        var aBeforeStatic = await WaitForBulbColorAsync("bulb-a", _ => true);
+        engine.SetStaticFrame("bulb-b", [new Rgb(0, 0, 255)]);
+        await WaitForPairAsync((a, b) => b == new Rgb(0, 0, 255) && a.DistanceTo(aBeforeStatic) > 30);
+        engine.ClearStaticFrame("bulb-b");
+        await AssertInPhaseWhileMovingAsync();
+
+        // 5. Light clearing a temporary SolidColor override returns in phase.
+        var aBeforeSolid = await WaitForBulbColorAsync("bulb-a", _ => true);
+        config.Devices[1].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 255, 255),
+            Brightness = 1.0,
+        };
+        engine.UpdateConfig(config);
+        await WaitForPairAsync((a, b) => b.DistanceTo(new Rgb(255, 255, 255)) <= 4 && a.DistanceTo(aBeforeSolid) > 30);
+        config.Devices[1].LightingOverride = null;
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+        Assert.Equal(0, capture.CreateCount);
+
+        // 6. Light clearing a temporary ScreenSync override returns in phase (mixed screen-sync loop branch).
+        var aBeforeSync = await WaitForBulbColorAsync("bulb-a", _ => true);
+        config.Devices[1].LightingOverride = new LightingSettings { Mode = LightingMode.ScreenSync };
+        engine.UpdateConfig(config);
+        await WaitForPairAsync((a, b) => capture.CreateCount > 0 && b.DistanceTo(screenGreen) <= 4 && a.DistanceTo(aBeforeSync) > 30);
+        config.Devices[1].LightingOverride = null;
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_CustomSpeedLightingOverride_AdvancesIndependentlyOfGlobalSceneClock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap => Volatile.Write(ref latestSnapshot, snap);
+
+        async Task<(Rgb Global, Rgb Custom)> WaitForPairAsync(Func<Rgb, Rgb, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                if (snap is not null)
+                {
+                    var g = snap.Devices.FirstOrDefault(d => d.DeviceId == "global-bulb");
+                    var c = snap.Devices.FirstOrDefault(d => d.DeviceId == "custom-bulb");
+                    if (g is { VisualColors.Count: 1 } && c is { VisualColors.Count: 1 } &&
+                        predicate(g.VisualColors[0], c.VisualColors[0]))
+                    {
+                        return (g.VisualColors[0], c.VisualColors[0]);
+                    }
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for global/custom bulb pair condition.");
+        }
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 0.5,
+                SpatialScenes = false,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "global-bulb",
+                    Name = "Global Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                    MaxFps = 60,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                },
+                new DeviceConfig
+                {
+                    Id = "custom-bulb",
+                    Name = "Custom Speed Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    MaxFps = 60,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                    LightingOverride = new LightingSettings
+                    {
+                        Mode = LightingMode.Scene,
+                        SceneId = "rainbow",
+                        Brightness = 1.0,
+                        SceneSpeed = 3.0,
+                        SpatialScenes = false,
+                    },
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Custom-speed override (3.0x) must diverge from the global clock (0.5x).
+        var (globalColor, customColor) = await WaitForPairAsync((g, c) => g != Rgb.Black && c != Rgb.Black && g.DistanceTo(c) > 40);
+        Assert.True(globalColor.DistanceTo(customColor) > 40);
+
+        // Clearing the override snaps the light back to the shared global clock.
+        config.Devices[1].LightingOverride = null;
+        engine.UpdateConfig(config);
+
+        var (rejoinedGlobal, rejoinedCustom) = await WaitForPairAsync((g, c) => g.DistanceTo(c) <= 3);
+        Assert.InRange(rejoinedGlobal.DistanceTo(rejoinedCustom), 0, 3);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_PerDeviceScene_UnifiesContiguousAndNonContiguousGroups_AndConsolidatesBleSchedulerPackets()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6199");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count > 0)
+            {
+                Volatile.Write(ref latestSnapshot, snap.Devices[0]);
+            }
+        };
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 1.0,
+                SpatialScenes = false,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "grouped-strip",
+                    Name = "Grouped Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 16,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 16, Edge = EdgePreset.FullScreen }],
+                    Groups =
+                    [
+                        new SegmentGroup { Start = 0, Count = 4 },
+                        new SegmentGroup { Members = [5, 8, 11, 14] },
+                    ],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Wait for a rendered 16-segment frame (which also exercises LAN Razer spatial dithering).
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot? groupedSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshot);
+            if (candidate is { VisualColors.Count: 16, Colors.Count: 16 } &&
+                candidate.VisualColors[4].DistanceTo(candidate.VisualColors[15]) > 10)
+            {
+                groupedSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(groupedSnap);
+        Assert.Equal(0, capture.CreateCount);
+
+        var visual = groupedSnap!.VisualColors;
+        var hardware = groupedSnap.Colors;
+
+        // Contiguous group (0, 1, 2, 3) shares one exact colour in both visual and hardware outputs.
+        for (var i = 1; i < 4; i++)
+        {
+            Assert.Equal(visual[0], visual[i]);
+            Assert.Equal(hardware[0], hardware[i]);
+        }
+
+        // Non-contiguous group (5, 8, 11, 14) shares one exact colour in both visual and hardware outputs.
+        int[] nonContiguous = [5, 8, 11, 14];
+        foreach (var idx in nonContiguous)
+        {
+            Assert.Equal(visual[5], visual[idx]);
+            Assert.Equal(hardware[5], hardware[idx]);
+        }
+
+        // SegmentScheduler consolidates each group into a single bitmask packet (at most 10 unique packets for 16 segments).
+        var scheduler = new SegmentScheduler(16)
+        {
+            ChangeThreshold = 0,
+            GroupTolerance = 0,
+        };
+        Span<SegmentUpdate> updates = stackalloc SegmentUpdate[16];
+        var targets = hardware.ToArray();
+        var plannedCount = scheduler.Plan(targets, 16, 1.0, updates);
+        Assert.InRange(plannedCount, 1, 10);
+
+        const uint contiguousMask = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3);
+        const uint nonContiguousMask = (1u << 5) | (1u << 8) | (1u << 11) | (1u << 14);
+        var foundContiguous = false;
+        var foundNonContiguous = false;
+        for (var i = 0; i < plannedCount; i++)
+        {
+            if ((updates[i].Mask & contiguousMask) == contiguousMask)
+            {
+                foundContiguous = true;
+            }
+
+            if ((updates[i].Mask & nonContiguousMask) == nonContiguousMask)
+            {
+                foundNonContiguous = true;
+            }
+        }
+
+        Assert.True(foundContiguous, "Expected SegmentScheduler to consolidate contiguous group segments into one packet.");
+        Assert.True(foundNonContiguous, "Expected SegmentScheduler to consolidate non-contiguous group segments into one packet.");
+
+        // Removing groups live restores distinct per-segment colours across the previously grouped segments.
+        config.Devices[0].Groups.Clear();
+        engine.UpdateConfig(config);
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var ungroupedSeparated = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshot);
+            if (candidate is { VisualColors.Count: 16 } &&
+                candidate.VisualColors[0].DistanceTo(candidate.VisualColors[3]) > 10 &&
+                candidate.VisualColors[5].DistanceTo(candidate.VisualColors[14]) > 10)
+            {
+                ungroupedSeparated = true;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.True(ungroupedSeparated, "Expected clearing groups live to split previously grouped segments.");
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_PerDeviceScene_PreservesUngroupedSingleSegmentAndOutOfRangeGroupLights()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot[]? latestSnapshots = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count == 3)
+            {
+                Volatile.Write(ref latestSnapshots, [.. snap.Devices]);
+            }
+        };
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 1.0,
+                SpatialScenes = false,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "ungrouped-strip",
+                    Name = "Ungrouped Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }],
+                },
+                new DeviceConfig
+                {
+                    Id = "single-bulb",
+                    Name = "Single Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    Groups = [new SegmentGroup { Start = 0, Count = 2 }],
+                },
+                new DeviceConfig
+                {
+                    Id = "oob-group-strip",
+                    Name = "Out of Range Group Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.3",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+                    Groups = [new SegmentGroup { Start = 10, Count = 3 }],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? result = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 6 }, { VisualColors.Count: 1 }, { VisualColors.Count: 4 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[0].VisualColors[5]) > 10 &&
+                candidate[1].VisualColors[0] != Rgb.Black &&
+                candidate[2].VisualColors[0].DistanceTo(candidate[2].VisualColors[3]) > 10)
+            {
+                result = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(result);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
     private static void AssertValidLinear(Vector3 v, string sceneId)
     {
         Assert.True(float.IsFinite(v.X) && v.X is >= 0f and <= 1f, $"{sceneId} R out of range: {v.X}");
@@ -1636,5 +2615,182 @@ public class LightingTests
             Interlocked.Increment(ref _createAttempts);
             throw new InvalidOperationException("Simulated DXGI capture failure.");
         }
+    }
+
+    [Fact]
+    public void LightingSettings_MatchesForActiveMode_ComparesOnlyRelevantModeFields()
+    {
+        var global = new LightingSettings
+        {
+            Mode = LightingMode.ScreenSync,
+            SolidColor = new Rgb(255, 168, 92),
+            Brightness = 0.85,
+            SceneId = "aurora",
+            SceneSpeed = 1.0,
+            SpatialScenes = true,
+            SceneDirectionDegrees = 45,
+        };
+
+        // ScreenSync matches regardless of unused ambient fields.
+        var syncOther = global.Clone();
+        syncOther.SolidColor = new Rgb(10, 20, 30);
+        syncOther.Brightness = 0.25;
+        syncOther.SceneId = "ocean";
+        Assert.True(syncOther.MatchesForActiveMode(global));
+
+        // SolidColor checks color and brightness, ignoring scene fields.
+        global.Mode = LightingMode.SolidColor;
+        var solidSame = global.Clone();
+        solidSame.SceneId = "sunset";
+        solidSame.SceneSpeed = 2.0;
+        Assert.True(solidSame.MatchesForActiveMode(global));
+
+        var solidDiffColor = global.Clone();
+        solidDiffColor.SolidColor = new Rgb(0, 128, 255);
+        Assert.False(solidDiffColor.MatchesForActiveMode(global));
+
+        // The same RGB as a native white is sent differently, so it isn't the same setting.
+        var solidNativeWhite = global.Clone();
+        solidNativeWhite.SolidKelvin = 4000;
+        Assert.False(solidNativeWhite.MatchesForActiveMode(global));
+
+        var solidDiffBrightness = global.Clone();
+        solidDiffBrightness.Brightness = 0.50;
+        Assert.False(solidDiffBrightness.MatchesForActiveMode(global));
+
+        // Scene checks scene id, brightness, speed, spatial flag, and direction when spatial.
+        global.Mode = LightingMode.Scene;
+        var sceneSame = global.Clone();
+        sceneSame.SolidColor = new Rgb(1, 2, 3);
+        Assert.True(sceneSame.MatchesForActiveMode(global));
+
+        var sceneDiffId = global.Clone();
+        sceneDiffId.SceneId = "fireplace";
+        Assert.False(sceneDiffId.MatchesForActiveMode(global));
+
+        var sceneDiffDir = global.Clone();
+        sceneDiffDir.SceneDirectionDegrees = 90;
+        Assert.False(sceneDiffDir.MatchesForActiveMode(global));
+
+        // When SpatialScenes is false, SceneDirectionDegrees is ignored.
+        global.SpatialScenes = false;
+        sceneDiffDir.SpatialScenes = false;
+        Assert.True(sceneDiffDir.MatchesForActiveMode(global));
+    }
+
+    [Fact]
+    public async Task SyncEngine_ExcludedSegments_StaysBlackInScreenSyncAndAmbientModes_WhileOverridesStayUnmasked()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(40, 220, 80));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig
+        {
+            Color = new ColorSettings
+            {
+                SyncMode = SyncMode.Part,
+                MinBrightness = 0.15f,
+                SpatialBlend = 0.5f,
+                SmoothingMs = 0,
+                Brightness = 1.0,
+            },
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.ScreenSync,
+                SolidColor = new Rgb(255, 120, 30),
+                SceneId = "ocean",
+                SpatialScenes = true,
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "dev-mask",
+                    Name = "Masked Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Bottom }],
+                    Groups = [new SegmentGroup { Start = 0, Count = 4 }],
+                    ExcludedSegments = [1, 2],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        static bool IsLit(Rgb c) => c.R > 10 || c.G > 10 || c.B > 10;
+
+        async Task<Rgb[]> WaitNextFrameAsync(int framesBefore, Func<Rgb[], bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var match = device.RazerFrames.Skip(framesBefore).LastOrDefault(predicate);
+                if (match is not null)
+                {
+                    return match;
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for expected masked Razer frame.");
+        }
+
+        // 1. Screen Sync (Part mode) with MinBrightness > 0, SpatialBlend > 0, and grouped neighbors: 1 & 2 stay black.
+        var partFrame = await WaitNextFrameAsync(0, f => f.Length == 4 && IsLit(f[0]) && IsLit(f[3]) && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, partFrame[1]);
+        Assert.Equal(Rgb.Black, partFrame[2]);
+
+        // 2. Screen Sync (All mode) with MinBrightness > 0: 1 & 2 stay black.
+        var beforeAll = device.RazerFrames.Count;
+        config.Color.SyncMode = SyncMode.All;
+        engine.UpdateConfig(config);
+        var allFrame = await WaitNextFrameAsync(beforeAll, f => f.Length == 4 && IsLit(f[0]) && IsLit(f[3]) && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, allFrame[1]);
+        Assert.Equal(Rgb.Black, allFrame[2]);
+
+        // 3. Ambient SolidColor: 1 & 2 stay black.
+        var beforeSolid = device.RazerFrames.Count;
+        config.Lighting.Mode = LightingMode.SolidColor;
+        engine.UpdateConfig(config);
+        var solidFrame = await WaitNextFrameAsync(beforeSolid, f => f.Length == 4 && f[0].R > 150 && f[3].R > 150 && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, solidFrame[1]);
+        Assert.Equal(Rgb.Black, solidFrame[2]);
+
+        // 4. Ambient Scene (spatial): 1 & 2 stay black.
+        var beforeScene = device.RazerFrames.Count;
+        config.Lighting.Mode = LightingMode.Scene;
+        engine.UpdateConfig(config);
+        var sceneFrame = await WaitNextFrameAsync(beforeScene, f => f.Length == 4 && IsLit(f[0]) && IsLit(f[3]) && f[1] == Rgb.Black && f[2] == Rgb.Black);
+        Assert.Equal(Rgb.Black, sceneFrame[1]);
+        Assert.Equal(Rgb.Black, sceneFrame[2]);
+
+        // 5. TryHandleOverrides (static frame for Step 2 walk) remains unmasked so every hardware segment can be identified.
+        var beforeOverride = device.RazerFrames.Count;
+        Rgb[] walkFrame = [Rgb.Black, Rgb.White, Rgb.Black, Rgb.Black];
+        engine.SetStaticFrame("dev-mask", walkFrame);
+        var overrideFrame = await WaitNextFrameAsync(beforeOverride, f => f.SequenceEqual(walkFrame));
+        Assert.Equal(Rgb.White, overrideFrame[1]);
+
+        await engine.StopAsync();
     }
 }

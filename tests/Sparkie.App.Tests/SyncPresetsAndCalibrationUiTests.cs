@@ -279,26 +279,27 @@ public sealed class SyncPresetsAndCalibrationUiTests
                 Assert.DoesNotContain("All lights", cardTexts);
             }
 
-            // Every visible slider and footer button must fit inside the 1280x800 window without clipping.
+            // Every visible slider and footer button must render unclipped within the card and window width.
+            var cardRect = WindowRect(ui.Window, card);
             var visibleSliders = card.GetVisualDescendants().OfType<Slider>().Where(s => s.IsEffectivelyVisible).ToList();
             Assert.Equal(primaryLabels.Length, visibleSliders.Count);
             foreach (var slider in visibleSliders)
             {
                 var rect = WindowRect(ui.Window, slider);
-                Assert.True(rect.Top >= 0 && rect.Bottom <= ui.Window.Bounds.Height,
-                    $"Step {step + 1} slider clipped vertically at 1280x800: {rect} vs height {ui.Window.Bounds.Height}");
+                Assert.True(rect.Top >= cardRect.Top && rect.Bottom <= cardRect.Bottom,
+                    $"Step {step + 1} slider clipped vertically inside card at 1280x800: {rect} vs card {cardRect}");
                 Assert.True(rect.Left >= 0 && rect.Right <= ui.Window.Bounds.Width,
                     $"Step {step + 1} slider clipped horizontally at 1280x800: {rect} vs width {ui.Window.Bounds.Width}");
             }
 
-            var footerButtons = new[] { "Reset to factory", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
+            var footerButtons = new[] { "Reset to defaults", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
             foreach (var buttonText in footerButtons)
             {
                 var button = card.GetVisualDescendants().OfType<Button>()
                     .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
                 var rect = WindowRect(ui.Window, button);
-                Assert.True(rect.Top >= 0 && rect.Bottom <= ui.Window.Bounds.Height,
-                    $"Step {step + 1} button '{buttonText}' clipped vertically at 1280x800: {rect} vs height {ui.Window.Bounds.Height}");
+                Assert.True(rect.Top >= cardRect.Top && rect.Bottom <= cardRect.Bottom,
+                    $"Step {step + 1} button '{buttonText}' clipped vertically inside card at 1280x800: {rect} vs card {cardRect}");
                 Assert.True(rect.Left >= 0 && rect.Right <= ui.Window.Bounds.Width,
                     $"Step {step + 1} button '{buttonText}' clipped horizontally at 1280x800: {rect} vs width {ui.Window.Bounds.Width}");
             }
@@ -309,8 +310,8 @@ public sealed class SyncPresetsAndCalibrationUiTests
                 var restoreGlobal = card.GetVisualDescendants().OfType<Button>()
                     .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Restore global"));
                 var restoreRect = WindowRect(ui.Window, restoreGlobal);
-                Assert.True(restoreRect.Top >= 0 && restoreRect.Bottom <= ui.Window.Bounds.Height,
-                    $"Step {step + 1} Restore global clipped vertically at 1280x800: {restoreRect}");
+                Assert.True(restoreRect.Top >= cardRect.Top && restoreRect.Bottom <= cardRect.Bottom,
+                    $"Step {step + 1} Restore global clipped vertically inside card at 1280x800: {restoreRect}");
             }
             else
             {
@@ -463,17 +464,20 @@ public sealed class SyncPresetsAndCalibrationUiTests
                         }
                     }
 
-                    // At 1280x800 with More light sliders collapsed, verify the full card including footer fits vertically.
+                    // At 1280x800 with More light sliders collapsed, verify footer buttons fit cleanly inside the card and window width.
                     if (width == 1280 && height == 800 && !expanded)
                     {
-                        var footerButtons = new[] { "Reset to factory", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
+                        var cardRect = WindowRect(ui.Window, card);
+                        var footerButtons = new[] { "Reset to defaults", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
                         foreach (var buttonText in footerButtons)
                         {
                             var button = card.GetVisualDescendants().OfType<Button>()
                                 .Last(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
                             var rect = WindowRect(ui.Window, button);
-                            Assert.True(rect.Top >= 0 && rect.Bottom <= ui.Window.Bounds.Height,
-                                $"1280x800 step {step + 1} button '{buttonText}' clipped vertically: {rect}");
+                            Assert.True(rect.Top >= cardRect.Top && rect.Bottom <= cardRect.Bottom,
+                                $"1280x800 step {step + 1} button '{buttonText}' clipped vertically inside card: {rect} vs {cardRect}");
+                            Assert.True(rect.Left >= 0 && rect.Right <= ui.Window.Bounds.Width,
+                                $"1280x800 step {step + 1} button '{buttonText}' clipped horizontally: {rect}");
                         }
                     }
 
@@ -645,11 +649,12 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Equal(step1Baseline, ui.Light.RazerFrames.Last()[0]);
         Assert.Equal(80, bars.RelativeBrightnessPercent);
 
+        // After a step change, a frame of the previous step may still be on its way: wait for the new colour.
         // Step 2 (Mid-Grey & Gamma): non-zero per-device RelativeBrightness must be suppressed.
         beforeCount = ui.Light.RazerFrames.Count;
         await cal.GoToStepAsync(1);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount && ui.Light.RazerFrames.Last()[0] != step1Baseline, Timeout));
         var step2WithDeviceBoost = ui.Light.RazerFrames.Last()[0];
 
         beforeCount = ui.Light.RazerFrames.Count;
@@ -663,7 +668,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         beforeCount = ui.Light.RazerFrames.Count;
         await cal.GoToStepAsync(2);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount && ui.Light.RazerFrames.Last()[0] != step2Baseline, Timeout));
         var step3Baseline = ui.Light.RazerFrames.Last()[0];
 
         beforeCount = ui.Light.RazerFrames.Count;
@@ -679,7 +684,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         beforeCount = ui.Light.RazerFrames.Count;
         await cal.GoToStepAsync(1);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount && ui.Light.RazerFrames.Last()[0] != step3Boosted, Timeout));
         Assert.Equal(step2Baseline, ui.Light.RazerFrames.Last()[0]);
         Assert.Equal(80, bars.RelativeBrightnessPercent);
         Assert.Equal(0.8f, bars.Model.RelativeBrightness, 3);
@@ -946,17 +951,17 @@ public sealed class SyncPresetsAndCalibrationUiTests
             Assert.True(daylightText.DesiredSize.Width <= daylightText.Bounds.Width + 0.5,
                 $"Step {step + 1} '10000 K (Daylight)' truncated: desired {daylightText.DesiredSize.Width:0.0} > bounds {daylightText.Bounds.Width:0.0}");
 
-            // Outer DevicesPage ScrollViewer must remain un-scrolled while header & footer stay visible inside 840px height.
-            var outerScrollViewer = card.GetVisualAncestors().OfType<ScrollViewer>().Last();
-            Assert.Equal(0, outerScrollViewer.Offset.Y, 3);
+            // Calibration card has no nested ScrollViewer; it flows inside the outer DevicesPage ScrollViewer.
+            Assert.Empty(card.GetVisualDescendants().OfType<ScrollViewer>());
+            var cardRect = WindowRect(ui.Window, card);
 
-            foreach (var buttonText in new[] { "Cancel", "Reset to factory", "Previous", step < 4 ? "Next" : "Done" })
+            foreach (var buttonText in new[] { "Cancel", "Reset to defaults", "Previous", step < 4 ? "Next" : "Done" })
             {
                 var button = card.GetVisualDescendants().OfType<Button>()
                     .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
                 var rect = WindowRect(ui.Window, button);
-                Assert.True(rect.Top >= 0 && rect.Bottom <= ui.Window.Bounds.Height,
-                    $"Step {step + 1} expanded button '{buttonText}' clipped vertically at 1000x840: {rect} vs height {ui.Window.Bounds.Height}");
+                Assert.True(rect.Top >= cardRect.Top && rect.Bottom <= cardRect.Bottom,
+                    $"Step {step + 1} expanded button '{buttonText}' clipped vertically inside card at 1000x840: {rect} vs card {cardRect}");
                 Assert.True(rect.Left >= 0 && rect.Right <= ui.Window.Bounds.Width,
                     $"Step {step + 1} expanded button '{buttonText}' clipped horizontally at 1000x840: {rect} vs width {ui.Window.Bounds.Width}");
             }
@@ -1062,6 +1067,259 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Equal(1.0f, device.Model.Gamma, 3);
 
         await page.CloseCalibrationAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_reverts_per_light_and_global_edits_on_tab_light_and_page_switches()
+    {
+        var exitPaths = new (string Name, Action<UiHarness, DevicesPageViewModel> Exit)[]
+        {
+            ("overview-tab", (_, page) => page.SelectedDetailTab = DevicesPageViewModel.OverviewTab),
+            ("connection-tab", (_, page) => page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab),
+            ("switch-light", (ui, page) => page.SelectedDevice = ui.Main.Devices[1]),
+            ("leave-lights-page", (ui, _) => ui.Main.CurrentPage = AppPage.Sync),
+        };
+
+        foreach (var (name, exit) in exitPaths)
+        {
+            var config = UiTests.DemoConfig();
+            config.Devices[0].RazerStartDelayMs = 0;
+            await using var ui = UiHarness.Create(config);
+            var page = ui.Main.LightsPage;
+            var device = ui.Main.Devices[0];
+            var settings = ui.Main.SettingsPage;
+
+            // Pre-session non-default per-light (7) and global (3) values.
+            device.BrightnessPercent = 72;
+            device.RelativeBrightnessPercent = 35;
+            device.RedGainPercent = 88;
+            device.GreenGainPercent = 91;
+            device.BlueGainPercent = 76;
+            device.ColorTemperatureK = 5400;
+            device.Gamma = 1.35;
+            settings.BlackThreshold = 14;
+            settings.MinBrightnessPercent = 7;
+            settings.SaturationPercent = 135;
+
+            page.SelectedDevice = device;
+            page.SelectedDetailTab = DevicesPageViewModel.ColourTab;
+            ui.ShowPage(AppPage.Lights);
+
+            await page.StartCalibrationCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+            Assert.NotNull(page.Calibration);
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout), $"[{name}] Calibration output never started.");
+            var disablesBeforeExit = ui.Light.RazerDisables;
+
+            // Mutate all 7 per-light fields and all 3 global fields.
+            device.BrightnessPercent = 40;
+            device.RelativeBrightnessPercent = 80;
+            device.RedGainPercent = 50;
+            device.GreenGainPercent = 60;
+            device.BlueGainPercent = 45;
+            device.ColorTemperatureK = 9200;
+            device.Gamma = 2.1;
+            settings.BlackThreshold = 32;
+            settings.MinBrightnessPercent = 18;
+            settings.SaturationPercent = 185;
+            UiHarness.Pump();
+
+            exit(ui, page);
+            UiHarness.Pump();
+
+            Assert.False(page.IsCalibrating, $"[{name}] Calibration should close on exit.");
+            Assert.Null(page.Calibration);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerDisables > disablesBeforeExit, Timeout), $"[{name}] Calibration output did not stop.");
+
+            Assert.Equal(0.72, device.Model.Brightness, 3);
+            Assert.Equal(0.35f, device.Model.RelativeBrightness, 3);
+            Assert.Equal(0.88, device.Model.RedGain, 3);
+            Assert.Equal(0.91, device.Model.GreenGain, 3);
+            Assert.Equal(0.76, device.Model.BlueGain, 3);
+            Assert.Equal(5400, device.Model.ColorTemperatureK);
+            Assert.Equal(1.35f, device.Model.Gamma, 3);
+            Assert.Equal(14, settings.BlackThreshold);
+            Assert.Equal(7, settings.MinBrightnessPercent);
+            Assert.Equal(135, settings.SaturationPercent);
+            Assert.Empty(ui.BindingErrors);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_done_commits_per_light_and_global_edits_and_stops_output()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var settings = ui.Main.SettingsPage;
+
+        device.BrightnessPercent = 72;
+        device.RelativeBrightnessPercent = 35;
+        device.RedGainPercent = 88;
+        device.GreenGainPercent = 91;
+        device.BlueGainPercent = 76;
+        device.ColorTemperatureK = 5400;
+        device.Gamma = 1.35;
+        settings.BlackThreshold = 14;
+        settings.MinBrightnessPercent = 7;
+        settings.SaturationPercent = 135;
+
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        await cal.GoToStepAsync(4);
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        var disablesBeforeDone = ui.Light.RazerDisables;
+
+        device.BrightnessPercent = 64;
+        device.RelativeBrightnessPercent = 50;
+        device.RedGainPercent = 95;
+        device.GreenGainPercent = 84;
+        device.BlueGainPercent = 79;
+        device.ColorTemperatureK = 6100;
+        device.Gamma = 1.55;
+        settings.BlackThreshold = 20;
+        settings.MinBrightnessPercent = 10;
+        settings.SaturationPercent = 150;
+        UiHarness.Pump();
+
+        await cal.DoneCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(page.IsCalibrating);
+        Assert.Null(page.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerDisables > disablesBeforeDone, Timeout));
+
+        Assert.Equal(0.64, device.Model.Brightness, 3);
+        Assert.Equal(0.50f, device.Model.RelativeBrightness, 3);
+        Assert.Equal(0.95, device.Model.RedGain, 3);
+        Assert.Equal(0.84, device.Model.GreenGain, 3);
+        Assert.Equal(0.79, device.Model.BlueGain, 3);
+        Assert.Equal(6100, device.Model.ColorTemperatureK);
+        Assert.Equal(1.55f, device.Model.Gamma, 3);
+        Assert.Equal(20, settings.BlackThreshold);
+        Assert.Equal(10, settings.MinBrightnessPercent);
+        Assert.Equal(150, settings.SaturationPercent);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_card_has_no_nested_scrollviewer_and_renders_four_slider_steps_unclipped()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        ui.Window.Width = 1280;
+        ui.Window.Height = 800;
+
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = ui.Main.Devices[0];
+        page.SelectedDetailTab = DevicesPageViewModel.ColourTab;
+        ui.ShowPage(AppPage.Lights);
+
+        // Standard Colour tab uses "Reset to defaults".
+        Assert.Contains(
+            ui.Window.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && Equals(b.Content, "Reset to defaults"));
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+
+        foreach (var step in new[] { 0, 3 })
+        {
+            await cal.GoToStepAsync(step);
+            UiHarness.Pump();
+
+            var card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+                .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+
+            // No nested ScrollViewer inside the inline calibration card.
+            Assert.Empty(card.GetVisualDescendants().OfType<ScrollViewer>());
+
+            // All 4 sliders render unclipped inside the card.
+            var cardRect = WindowRect(ui.Window, card);
+            var visibleSliders = card.GetVisualDescendants().OfType<Slider>()
+                .Where(s => s.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(4, visibleSliders.Count);
+            foreach (var slider in visibleSliders)
+            {
+                var sliderRect = WindowRect(ui.Window, slider);
+                Assert.True(sliderRect.Top >= cardRect.Top && sliderRect.Bottom <= cardRect.Bottom,
+                    $"Step {step + 1} slider '{AutomationProperties.GetName(slider)}' clipped by card: {sliderRect} vs {cardRect}");
+            }
+
+            // Reset button matches standard Colour tab and footer caption explains revert behavior.
+            Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Reset to defaults"));
+            Assert.DoesNotContain(card.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Reset to factory"));
+            Assert.Contains(
+                card.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible),
+                t => string.Equals(t.Text, "Leaving without clicking Done reverts edits", StringComparison.Ordinal));
+
+            if (step == 0)
+            {
+                ui.Screenshot("calibration-flat-1280x800-step1");
+            }
+            else if (step == 3)
+            {
+                ui.Screenshot("calibration-flat-1280x800-step4");
+            }
+        }
+
+        await page.CloseCalibrationAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_cancel_and_close_prevent_double_restore_and_post_dispose_notifications()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var settings = ui.Main.SettingsPage;
+
+        device.ColorTemperatureK = 5600;
+        settings.SaturationPercent = 125;
+
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        device.ColorTemperatureK = 8200;
+        settings.SaturationPercent = 175;
+        UiHarness.Pump();
+
+        var calNotificationsAfterClose = new List<string?>();
+        await cal.CancelCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        cal.PropertyChanged += (_, e) => calNotificationsAfterClose.Add(e.PropertyName);
+
+        // Mutate settings after cancel, then invoke RestoreSnapshot / RestoreGlobalSettings / CloseCalibrationAsync:
+        // none should overwrite post-cancel values or raise PropertyChanged on the disposed ViewModel.
+        device.ColorTemperatureK = 4500;
+        settings.SaturationPercent = 140;
+        cal.RestoreSnapshot();
+        cal.RestoreGlobalSettings();
+        await page.CloseCalibrationAsync();
+        UiHarness.Pump();
+
+        Assert.Equal(4500, device.ColorTemperatureK);
+        Assert.Equal(140, settings.SaturationPercent);
+        Assert.Empty(calNotificationsAfterClose);
         Assert.Empty(ui.BindingErrors);
     }
 
