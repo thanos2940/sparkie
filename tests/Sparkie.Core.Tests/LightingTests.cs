@@ -1568,6 +1568,281 @@ public class LightingTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task SyncEngine_GlobalSceneClock_KeepsAddedReconnectedAndRecoveredLightsInPhase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var screenGreen = new Rgb(0, 255, 0);
+        var capture = new CountingCaptureProvider(screenGreen);
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap => Volatile.Write(ref latestSnapshot, snap);
+
+        static DeviceConfig MakeBulb(string id, string address) => new()
+        {
+            Id = id,
+            Name = id,
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            Address = address,
+            SegmentCount = 1,
+            MaxFps = 60,
+            RazerStartDelayMs = 0,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        };
+
+        async Task<Rgb> WaitForBulbColorAsync(string deviceId, Func<Rgb, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                var dev = snap?.Devices.FirstOrDefault(d => d.DeviceId == deviceId);
+                if (dev is { VisualColors.Count: 1 } && predicate(dev.VisualColors[0]))
+                {
+                    return dev.VisualColors[0];
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException($"Timed out waiting for {deviceId} color condition.");
+        }
+
+        async Task<(Rgb A, Rgb B)> WaitForPairAsync(Func<Rgb, Rgb, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                if (snap is not null)
+                {
+                    var a = snap.Devices.FirstOrDefault(d => d.DeviceId == "bulb-a");
+                    var b = snap.Devices.FirstOrDefault(d => d.DeviceId == "bulb-b");
+                    if (a is { VisualColors.Count: 1 } && b is { VisualColors.Count: 1 } &&
+                        predicate(a.VisualColors[0], b.VisualColors[0]))
+                    {
+                        return (a.VisualColors[0], b.VisualColors[0]);
+                    }
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for bulb pair condition.");
+        }
+
+        async Task AssertInPhaseWhileMovingAsync()
+        {
+            var (matchedA, _) = await WaitForPairAsync((a, b) => a.DistanceTo(b) <= 3);
+            var (movedA, movedB) = await WaitForPairAsync((a, b) => a.DistanceTo(matchedA) > 15 && a.DistanceTo(b) <= 3);
+            Assert.InRange(movedA.DistanceTo(movedB), 0, 3);
+        }
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 1.5,
+                SpatialScenes = false,
+            },
+            Color = new ColorSettings
+            {
+                Brightness = 1.0,
+                Saturation = 1.0,
+                Gamma = 1.0,
+                BlackThreshold = 0,
+                MinBrightness = 0f,
+                RelativeBrightness = 0f,
+                SmoothingMs = 0,
+            },
+            Devices = [MakeBulb("bulb-a", "127.0.0.1")],
+        };
+
+        engine.Start(config);
+
+        // Let bulb-a advance well past t=0 before adding bulb-b.
+        var initialA = await WaitForBulbColorAsync("bulb-a", c => c != Rgb.Black);
+        await WaitForBulbColorAsync("bulb-a", c => c.DistanceTo(initialA) > 40);
+
+        // 1. Newly added light joins the shared global scene phase.
+        config.Devices.Add(MakeBulb("bulb-b", "127.0.0.2"));
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+
+        // 2. Reconnected light (connection-key change constructs a fresh DeviceSlot) stays in phase.
+        config.Devices[1].Address = "127.0.0.3";
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+
+        // 3. Light exiting TestPattern returns in phase with the uninterrupted light.
+        var aBeforeTest = await WaitForBulbColorAsync("bulb-a", _ => true);
+        engine.SetTestPattern("bulb-b", TestPattern.Red);
+        await WaitForPairAsync((a, b) => b == new Rgb(255, 0, 0) && a.DistanceTo(aBeforeTest) > 30);
+        engine.SetTestPattern("bulb-b", null);
+        await AssertInPhaseWhileMovingAsync();
+
+        // 4. Light exiting StaticFrame returns in phase with the uninterrupted light.
+        var aBeforeStatic = await WaitForBulbColorAsync("bulb-a", _ => true);
+        engine.SetStaticFrame("bulb-b", [new Rgb(0, 0, 255)]);
+        await WaitForPairAsync((a, b) => b == new Rgb(0, 0, 255) && a.DistanceTo(aBeforeStatic) > 30);
+        engine.ClearStaticFrame("bulb-b");
+        await AssertInPhaseWhileMovingAsync();
+
+        // 5. Light clearing a temporary SolidColor override returns in phase.
+        var aBeforeSolid = await WaitForBulbColorAsync("bulb-a", _ => true);
+        config.Devices[1].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 255, 255),
+            Brightness = 1.0,
+        };
+        engine.UpdateConfig(config);
+        await WaitForPairAsync((a, b) => b.DistanceTo(new Rgb(255, 255, 255)) <= 4 && a.DistanceTo(aBeforeSolid) > 30);
+        config.Devices[1].LightingOverride = null;
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+        Assert.Equal(0, capture.CreateCount);
+
+        // 6. Light clearing a temporary ScreenSync override returns in phase (mixed screen-sync loop branch).
+        var aBeforeSync = await WaitForBulbColorAsync("bulb-a", _ => true);
+        config.Devices[1].LightingOverride = new LightingSettings { Mode = LightingMode.ScreenSync };
+        engine.UpdateConfig(config);
+        await WaitForPairAsync((a, b) => capture.CreateCount > 0 && b.DistanceTo(screenGreen) <= 4 && a.DistanceTo(aBeforeSync) > 30);
+        config.Devices[1].LightingOverride = null;
+        engine.UpdateConfig(config);
+        await AssertInPhaseWhileMovingAsync();
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_CustomSpeedLightingOverride_AdvancesIndependentlyOfGlobalSceneClock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap => Volatile.Write(ref latestSnapshot, snap);
+
+        async Task<(Rgb Global, Rgb Custom)> WaitForPairAsync(Func<Rgb, Rgb, bool> predicate)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = Volatile.Read(ref latestSnapshot);
+                if (snap is not null)
+                {
+                    var g = snap.Devices.FirstOrDefault(d => d.DeviceId == "global-bulb");
+                    var c = snap.Devices.FirstOrDefault(d => d.DeviceId == "custom-bulb");
+                    if (g is { VisualColors.Count: 1 } && c is { VisualColors.Count: 1 } &&
+                        predicate(g.VisualColors[0], c.VisualColors[0]))
+                    {
+                        return (g.VisualColors[0], c.VisualColors[0]);
+                    }
+                }
+
+                await Task.Delay(20, ct);
+            }
+
+            throw new TimeoutException("Timed out waiting for global/custom bulb pair condition.");
+        }
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 0.5,
+                SpatialScenes = false,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "global-bulb",
+                    Name = "Global Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                    MaxFps = 60,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                },
+                new DeviceConfig
+                {
+                    Id = "custom-bulb",
+                    Name = "Custom Speed Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    MaxFps = 60,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+                    LightingOverride = new LightingSettings
+                    {
+                        Mode = LightingMode.Scene,
+                        SceneId = "rainbow",
+                        Brightness = 1.0,
+                        SceneSpeed = 3.0,
+                        SpatialScenes = false,
+                    },
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Custom-speed override (3.0x) must diverge from the global clock (0.5x).
+        var (globalColor, customColor) = await WaitForPairAsync((g, c) => g != Rgb.Black && c != Rgb.Black && g.DistanceTo(c) > 40);
+        Assert.True(globalColor.DistanceTo(customColor) > 40);
+
+        // Clearing the override snaps the light back to the shared global clock.
+        config.Devices[1].LightingOverride = null;
+        engine.UpdateConfig(config);
+
+        var (rejoinedGlobal, rejoinedCustom) = await WaitForPairAsync((g, c) => g.DistanceTo(c) <= 3);
+        Assert.InRange(rejoinedGlobal.DistanceTo(rejoinedCustom), 0, 3);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
     private static void AssertValidLinear(Vector3 v, string sceneId)
     {
         Assert.True(float.IsFinite(v.X) && v.X is >= 0f and <= 1f, $"{sceneId} R out of range: {v.X}");
