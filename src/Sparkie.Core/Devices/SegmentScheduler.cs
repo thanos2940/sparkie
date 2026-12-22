@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Sparkie.Core.Color;
 
 namespace Sparkie.Core.Devices;
@@ -344,36 +345,8 @@ public sealed class SegmentScheduler
     /// The segments that <paramref name="candidateUnique"/> helps, and how much visible error it removes from them
     /// (weighted by how long each has waited). Uses precomputed pairwise distances between unique target colours.
     /// </summary>
-    private (uint Mask, double Gain) EvaluateUnique(ReadOnlySpan<byte> segToUnique, int candidateUnique, int uniqueCount)
-    {
-        uint mask = 0;
-        var gain = 0.0;
-        var rowOffset = candidateUnique * uniqueCount;
-        var dist = _uniqueDist;
-        var error = _error;
-        var weight = _weight;
-        var changeThreshold = ChangeThreshold;
-        var groupTolerance = GroupTolerance;
-        var segmentCount = SegmentCount;
-
-        for (var i = 0; i < segmentCount; i++)
-        {
-            var before = error[i];
-            var after = dist[rowOffset + segToUnique[i]];
-            var helps = after < before
-                ? after <= groupTolerance || after * 2 <= before
-                : after <= changeThreshold;
-            if (!helps)
-            {
-                continue;
-            }
-
-            mask |= 1u << i;
-            gain += weight[i] * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
-        }
-
-        return (mask, gain);
-    }
+    private (uint Mask, double Gain) EvaluateUnique(ReadOnlySpan<byte> segToUnique, int candidateUnique, int uniqueCount) =>
+        EvaluateUniqueDistances(segToUnique, _uniqueDist.AsSpan(candidateUnique * uniqueCount, uniqueCount));
 
     /// <summary>
     /// The segments that <paramref name="color"/> helps, and how much visible error it removes from them (weighted
@@ -386,12 +359,6 @@ public sealed class SegmentScheduler
         ReadOnlySpan<byte> segToUnique,
         Rgb color)
     {
-        uint mask = 0;
-        var gain = 0.0;
-        var error = _error;
-        var weight = _weight;
-        var changeThreshold = ChangeThreshold;
-        var groupTolerance = GroupTolerance;
         var perceptual = UsePerceptualDistance;
         var segmentCount = SegmentCount;
 
@@ -403,42 +370,75 @@ public sealed class SegmentScheduler
                 distToUnique[u] = perceptual ? PerceptualDistance(uniqueColors[u], color) : uniqueColors[u].DistanceTo(color);
             }
 
-            for (var i = 0; i < segmentCount; i++)
-            {
-                var before = error[i];
-                var after = distToUnique[segToUnique[i]];
-                var helps = after < before
-                    ? after <= groupTolerance || after * 2 <= before
-                    : after <= changeThreshold;
-                if (!helps)
-                {
-                    continue;
-                }
-
-                mask |= 1u << i;
-                gain += weight[i] * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
-            }
-
-            return (mask, gain);
+            return EvaluateUniqueDistances(segToUnique, distToUnique);
         }
+
+        uint mask = 0;
+        var gain = 0.0;
+        var error = _error;
+        var weight = _weight;
+        var changeThreshold = ChangeThreshold;
+        var groupTolerance = GroupTolerance;
 
         for (var i = 0; i < segmentCount; i++)
         {
-            var before = error[i];
             var after = perceptual ? PerceptualDistance(targets[i], color) : targets[i].DistanceTo(color);
-            var helps = after < before
-                ? after <= groupTolerance || after * 2 <= before
-                : after <= changeThreshold;
-            if (!helps)
+            if (!TryScoreSegment(error[i], after, weight[i], changeThreshold, groupTolerance, out var deltaGain))
             {
                 continue;
             }
 
             mask |= 1u << i;
-            gain += weight[i] * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
+            gain += deltaGain;
         }
 
         return (mask, gain);
+    }
+
+    private (uint Mask, double Gain) EvaluateUniqueDistances(ReadOnlySpan<byte> segToUnique, ReadOnlySpan<int> distToUnique)
+    {
+        uint mask = 0;
+        var gain = 0.0;
+        var error = _error;
+        var weight = _weight;
+        var changeThreshold = ChangeThreshold;
+        var groupTolerance = GroupTolerance;
+        var segmentCount = SegmentCount;
+
+        for (var i = 0; i < segmentCount; i++)
+        {
+            if (!TryScoreSegment(error[i], distToUnique[segToUnique[i]], weight[i], changeThreshold, groupTolerance, out var deltaGain))
+            {
+                continue;
+            }
+
+            mask |= 1u << i;
+            gain += deltaGain;
+        }
+
+        return (mask, gain);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryScoreSegment(
+        int before,
+        int after,
+        double weight,
+        int changeThreshold,
+        int groupTolerance,
+        out double deltaGain)
+    {
+        var helps = after < before
+            ? after <= groupTolerance || after * 2 <= before
+            : after <= changeThreshold;
+        if (!helps)
+        {
+            deltaGain = 0;
+            return false;
+        }
+
+        deltaGain = weight * ((before > changeThreshold ? before : 0) - (after > changeThreshold ? after : 0));
+        return true;
     }
 
     private (Rgb Color, uint Mask, int UniqueIndex) PlanRefresh(
@@ -534,28 +534,7 @@ public sealed class SegmentScheduler
         return table;
     }
 
-    internal static Rgb LinearMean(ReadOnlySpan<Rgb> targets, uint mask)
-    {
-        double r = 0, g = 0, b = 0;
-        var n = 0;
-        var m = mask;
-        while (m != 0)
-        {
-            var i = BitOperations.TrailingZeroCount(m);
-            m &= m - 1;
-            var c = targets[i];
-            r += Srgb.ToLinear(c.R);
-            g += Srgb.ToLinear(c.G);
-            b += Srgb.ToLinear(c.B);
-            n++;
-        }
-
-        return n == 0
-            ? default
-            : new Rgb(Srgb.FromLinear(r / n), Srgb.FromLinear(g / n), Srgb.FromLinear(b / n));
-    }
-
-    private static Rgb LinearMeanFast(ReadOnlySpan<double> linR, ReadOnlySpan<double> linG, ReadOnlySpan<double> linB, uint mask)
+    internal static Rgb LinearMeanFast(ReadOnlySpan<double> linR, ReadOnlySpan<double> linG, ReadOnlySpan<double> linB, uint mask)
     {
         double r = 0, g = 0, b = 0;
         var n = 0;
