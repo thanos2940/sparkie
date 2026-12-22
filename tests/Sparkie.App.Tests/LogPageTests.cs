@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -27,11 +28,13 @@ public sealed class LogPageTests
 
         // Case-insensitive search on Source and Message
         vm.SearchText = "dxgi";
+        vm.FlushSearch();
         Assert.Single(vm.Lines);
         Assert.Equal("Capture", vm.Lines[0].Source);
         Assert.Equal(3, vm.BufferedCount);
 
         vm.SearchText = "lan";
+        vm.FlushSearch();
         Assert.Single(vm.Lines);
         Assert.Equal("LAN", vm.Lines[0].Source);
 
@@ -173,6 +176,7 @@ public sealed class LogPageTests
 
         // Filter to zero matches: Clear stays enabled for buffered rows and prompts before clearing hidden rows
         vm.SearchText = "does-not-exist";
+        vm.FlushSearch();
         Assert.False(vm.IsEmptyLog);
         Assert.True(vm.IsZeroFilterMatches);
         Assert.False(vm.HasVisibleLines);
@@ -226,6 +230,7 @@ public sealed class LogPageTests
 
         using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
         vm.SearchText = "Visible";
+        vm.FlushSearch();
         Assert.Single(vm.Lines);
         Assert.Equal(2, vm.BufferedCount);
         Assert.Equal("Clear all", vm.ClearButtonLabel);
@@ -391,6 +396,7 @@ public sealed class LogPageTests
 
         // Zero-match filter state: Copy is disabled, Clear all stays enabled and opens inline confirmation
         ui.Main.LogPage.SearchText = "nonexistent-filter-query";
+        ui.Main.LogPage.FlushSearch();
         UiHarness.Pump();
         Assert.True(zeroMatchState.IsVisible);
         Assert.False(emptyState.IsVisible);
@@ -475,5 +481,204 @@ public sealed class LogPageTests
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task Timer_is_gated_on_page_and_window_visibility_and_stops_both_timers_on_deactivate()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        // Default page is Sync or Lights: log flush timer starts disabled.
+        Assert.NotEqual(AppPage.Log, ui.Main.CurrentPage);
+        Assert.False(ui.Main.LogPage.IsFlushTimerEnabled);
+
+        // Logging while inactive queues without running the flush timer.
+        ui.Host.Log.Info("Bg", "Queued while hidden");
+        Assert.DoesNotContain(ui.Main.LogPage.Lines, l => l.Message == "Queued while hidden");
+
+        // Navigating to Logs starts the timer and flushes immediately.
+        ui.ShowPage(AppPage.Log);
+        Assert.True(ui.Main.LogPage.IsFlushTimerEnabled);
+        Assert.Contains(ui.Main.LogPage.Lines, l => l.Message == "Queued while hidden");
+
+        // Start a debounced search, then hide the window: both timers must stop.
+        ui.Main.LogPage.SearchText = "Queued";
+        Assert.True(ui.Main.LogPage.IsSearchDebounceTimerEnabled);
+
+        ui.Main.IsWindowVisible = false;
+        Assert.False(ui.Main.LogPage.IsFlushTimerEnabled);
+        Assert.False(ui.Main.LogPage.IsSearchDebounceTimerEnabled);
+
+        // Restoring the window resumes the timer and reconciles pending search.
+        ui.Main.IsWindowVisible = true;
+        Assert.True(ui.Main.LogPage.IsFlushTimerEnabled);
+        Assert.False(ui.Main.LogPage.IsSearchDebounceTimerEnabled);
+        Assert.All(ui.Main.LogPage.Lines, l => Assert.Contains("Queued", l.Message, StringComparison.OrdinalIgnoreCase));
+
+        // Navigating away stops the flush timer again.
+        ui.ShowPage(AppPage.Sync);
+        Assert.False(ui.Main.LogPage.IsFlushTimerEnabled);
+    }
+
+    [AvaloniaFact]
+    public void Inactive_enqueueing_is_bounded_and_Clear_prevents_old_entries_from_reappearing()
+    {
+        using var log = new MemoryLog(capacity: 2000);
+        log.Info("Boot", "Initial entry");
+
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        Assert.False(vm.IsFlushTimerEnabled);
+
+        for (var i = 0; i < LogPageViewModel.MaxLines + 200; i++)
+        {
+            log.Info("Burst", $"Entry #{i}");
+        }
+
+        Assert.Equal(LogPageViewModel.MaxLines, vm.PendingIncomingCount);
+
+        vm.SetActive(true);
+        Assert.True(vm.IsFlushTimerEnabled);
+        Assert.Equal(0, vm.PendingIncomingCount);
+        Assert.Equal(LogPageViewModel.MaxLines, vm.BufferedCount);
+        Assert.Equal(LogPageViewModel.MaxLines, vm.Lines.Count);
+        Assert.Equal("Entry #200", vm.Lines[0].Message);
+        Assert.Equal($"Entry #{LogPageViewModel.MaxLines + 199}", vm.Lines[^1].Message);
+
+        // Clearing while active and returning later must not resurrect older MemoryLog entries.
+        vm.ClearCommand.Execute(null);
+        Assert.Empty(vm.Lines);
+        Assert.Equal(0, vm.BufferedCount);
+
+        vm.SetActive(false);
+        Assert.False(vm.IsFlushTimerEnabled);
+
+        vm.SetActive(true);
+        Assert.Empty(vm.Lines);
+        Assert.Equal(0, vm.BufferedCount);
+    }
+
+    [AvaloniaFact]
+    public void Flush_batches_evictions_and_additions_into_at_most_two_collection_notifications()
+    {
+        using var log = new MemoryLog(capacity: 2000);
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+
+        for (var i = 0; i < LogPageViewModel.MaxLines; i++)
+        {
+            log.Info("Fill", $"Line #{i}");
+        }
+
+        vm.Flush();
+        Assert.Equal(LogPageViewModel.MaxLines, vm.Lines.Count);
+
+        var events = new List<NotifyCollectionChangedAction>();
+        vm.Lines.CollectionChanged += (_, e) => events.Add(e.Action);
+
+        for (var i = 0; i < 300; i++)
+        {
+            log.Info("Burst", $"New #{i}");
+        }
+
+        vm.Flush();
+
+        Assert.InRange(events.Count, 1, 2);
+        Assert.Equal([NotifyCollectionChangedAction.Remove, NotifyCollectionChangedAction.Add], events);
+        Assert.Equal(LogPageViewModel.MaxLines, vm.BufferedCount);
+        Assert.Equal(LogPageViewModel.MaxLines, vm.Lines.Count);
+        Assert.Equal("Line #300", vm.Lines[0].Message);
+        Assert.Equal("New #299", vm.Lines[^1].Message);
+    }
+
+    [AvaloniaFact]
+    public void Search_debounces_keystrokes_skips_whitespace_noops_and_AllText_flushes_synchronously()
+    {
+        using var log = new MemoryLog(capacity: 2000);
+        for (var i = 0; i < 200; i++)
+        {
+            log.Info("Sync", $"Frame #{i}");
+        }
+
+        log.Warn("Capture", "DXGI session reset");
+
+        using var vm = new LogPageViewModel(
+            log,
+            "/tmp/sparkie-logs",
+            diagnosticsProvider: () => new LogDiagnosticSnapshot("0.3.1", "TestOS", "TestProvider", 1));
+
+        var events = new List<NotifyCollectionChangedAction>();
+        vm.Lines.CollectionChanged += (_, e) => events.Add(e.Action);
+
+        // 10 keystrokes coalesce while debounce is active: 0 immediate notifications.
+        var keystrokes = new[] { "d", "dx", "dxg", "dxgi", "dxgi ", "dxgi s", "dxgi se", "dxgi ses", "dxgi sess", "dxgi session" };
+        foreach (var text in keystrokes)
+        {
+            vm.SearchText = text;
+        }
+
+        Assert.Empty(events);
+        Assert.True(vm.IsSearchDebounceTimerEnabled);
+
+        // Flushing pending search emits a single Reset notification.
+        vm.FlushSearch();
+        Assert.False(vm.IsSearchDebounceTimerEnabled);
+        Assert.Single(events);
+        Assert.Equal(NotifyCollectionChangedAction.Reset, events[0]);
+        Assert.Single(vm.Lines);
+        Assert.Equal("Capture", vm.Lines[0].Source);
+
+        // Trailing/leading whitespace changes that keep trimmed query identical are no-ops.
+        events.Clear();
+        vm.SearchText = "  dxgi session   ";
+        Assert.False(vm.IsSearchDebounceTimerEnabled);
+        Assert.Empty(events);
+
+        // AllText() flushes a pending search synchronously so diagnostics match SearchText.
+        vm.SearchText = "Frame #42";
+        Assert.True(vm.IsSearchDebounceTimerEnabled);
+        Assert.Empty(events);
+
+        var copied = vm.AllText();
+        Assert.False(vm.IsSearchDebounceTimerEnabled);
+        Assert.Single(events);
+        Assert.Equal(NotifyCollectionChangedAction.Reset, events[0]);
+        Assert.Contains("Search=\"Frame #42\", Visible=1/201", copied);
+        Assert.Contains("Frame #42", copied);
+        Assert.DoesNotContain("DXGI session reset", copied);
+    }
+
+    [AvaloniaFact]
+    public void Immediate_search_mode_and_filter_resets_cancel_pending_debounce()
+    {
+        using var log = new MemoryLog();
+        log.Info("App", "Started");
+        log.Error("Capture", "DXGI error");
+
+        using var immediateVm = new LogPageViewModel(log, "/tmp/sparkie-logs", searchDebounce: TimeSpan.Zero);
+        immediateVm.SearchText = "dxgi";
+        Assert.False(immediateVm.IsSearchDebounceTimerEnabled);
+        Assert.Single(immediateVm.Lines);
+        Assert.Equal("Capture", immediateVm.Lines[0].Source);
+
+        using var debouncedVm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        debouncedVm.SearchText = "dxgi";
+        Assert.True(debouncedVm.IsSearchDebounceTimerEnabled);
+
+        // Changing severity filter cancels pending debounce and applies both filters immediately.
+        debouncedVm.SelectedSeverityFilter = debouncedVm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.ErrorsOnly);
+        Assert.False(debouncedVm.IsSearchDebounceTimerEnabled);
+        Assert.Single(debouncedVm.Lines);
+
+        // ResetFilters cancels pending search even if SearchText was cleared during debounce.
+        debouncedVm.SearchText = string.Empty;
+        Assert.True(debouncedVm.IsSearchDebounceTimerEnabled);
+        debouncedVm.ResetFiltersCommand.Execute(null);
+        Assert.False(debouncedVm.IsSearchDebounceTimerEnabled);
+        Assert.Equal(2, debouncedVm.Lines.Count);
+
+        // Dispose stops pending search debounce timer.
+        debouncedVm.SearchText = "Started";
+        Assert.True(debouncedVm.IsSearchDebounceTimerEnabled);
+        debouncedVm.Dispose();
+        Assert.False(debouncedVm.IsSearchDebounceTimerEnabled);
     }
 }
