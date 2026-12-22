@@ -992,8 +992,16 @@ public sealed class SyncEngine : IAsyncDisposable
         return new ScreenFrame(frame.Width, frame.Height, pixels, frame.Sequence);
     }
 
-    private static bool SameSource(CaptureSettings? a, CaptureSettings b) =>
-        a is not null && a.Backend == b.Backend && a.MonitorId == b.MonitorId && a.SampleWidth == b.SampleWidth;
+    internal static bool SameSource(CaptureSettings? a, CaptureSettings b) =>
+        a is not null
+        && a.Backend == b.Backend
+        && a.TargetKind == b.TargetKind
+        && a.SampleWidth == b.SampleWidth
+        && (a.TargetKind == CaptureTargetKind.Window
+            ? a.WindowHandle == b.WindowHandle
+              && string.Equals(a.WindowProcessName, b.WindowProcessName, StringComparison.OrdinalIgnoreCase)
+              && string.Equals(a.WindowTitle, b.WindowTitle, StringComparison.Ordinal)
+            : string.Equals(a.MonitorId, b.MonitorId, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Advances a monotonic tick deadline by one <paramref name="interval"/> without accumulating sleep overshoot.

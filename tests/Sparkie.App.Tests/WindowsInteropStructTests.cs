@@ -155,7 +155,7 @@ public sealed class WindowsInteropStructTests
     }
 
     [Fact]
-    public async Task DxgiScreenCapture_keeps_200_nit_default_on_midstream_hdr_switch_until_valid_level_arrives()
+    public async Task MipDownscaler_keeps_200_nit_default_on_midstream_hdr_switch_until_valid_level_arrives()
     {
         var ct = TestContext.Current.CancellationToken;
         var time = new FakeTimeProvider();
@@ -164,7 +164,7 @@ public sealed class WindowsInteropStructTests
         var queryCount = 0;
         var completedCount = 0;
 
-        var capture = (DxgiScreenCapture)RuntimeHelpers.GetUninitializedObject(typeof(DxgiScreenCapture));
+        var capture = (D3D11MipDownscaler)RuntimeHelpers.GetUninitializedObject(typeof(D3D11MipDownscaler));
         capture.InitializeSdrWhiteTracking(
             hdrOutput: false,
             querySdrWhiteLevel: () =>

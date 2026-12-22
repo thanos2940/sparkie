@@ -139,6 +139,16 @@ public static class ConfigStore
     internal static void Normalize(AppConfig config)
     {
         config.Capture ??= new CaptureSettings();
+        if (!Enum.IsDefined(config.Capture.Backend))
+        {
+            config.Capture.Backend = CaptureBackendKind.Auto;
+        }
+
+        if (!Enum.IsDefined(config.Capture.TargetKind))
+        {
+            config.Capture.TargetKind = CaptureTargetKind.Display;
+        }
+
         config.Capture.SampleWidth = Math.Clamp(config.Capture.SampleWidth, 16, 1024);
         config.Capture.TargetFps = Math.Clamp(config.Capture.TargetFps, 5, 120);
 
