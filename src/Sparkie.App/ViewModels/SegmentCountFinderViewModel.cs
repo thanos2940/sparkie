@@ -13,11 +13,9 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
 {
     private readonly MainViewModel _main;
     private readonly Func<Task> _close;
-    private readonly CancellationTokenSource _cts = new();
+    private readonly WizardLifetime _lifetime = new();
     private SegmentCountProbe _probe;
     private bool _isBusy;
-    private bool _closed;
-    private bool _disposed;
     private bool _isReading;
     private int? _reportedCount;
 
@@ -86,17 +84,17 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
     /// </summary>
     public async Task StartAsync()
     {
-        if (_closed || _disposed)
+        if (_lifetime.IsClosed)
         {
             return;
         }
 
-        var ct = _cts.Token;
+        var ct = _lifetime.Token;
         _isReading = true;
         try
         {
             await ShowFrameAsync(SegmentCountProbe.Frame(-1, SegmentCountProbe.ProbeDevice(Device.Model).SegmentCount));
-            if (!_closed && !_disposed && await _main.ReadSegmentCountAsync(Device, ct) is int reported &&
+            if (!_lifetime.IsClosed && await _main.ReadSegmentCountAsync(Device, ct) is int reported &&
                 reported >= 1 && reported <= _probe.UpperBound)
             {
                 _reportedCount = reported;
@@ -108,7 +106,7 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
             _isReading = false;
         }
 
-        if (!_closed && !_disposed)
+        if (!_lifetime.IsClosed)
         {
             await ShowAsync();
         }
@@ -157,31 +155,13 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
     private Task CancelAsync() => CloseAsync();
 
     /// <summary>Stops driving the light (called by the page when the finder is closed from outside).</summary>
-    internal void Abort()
-    {
-        _closed = true;
-        if (!_disposed)
-        {
-            _cts.Cancel();
-        }
-    }
+    internal void Abort() => _lifetime.TryClose();
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _closed = true;
-        _disposed = true;
-        _cts.Cancel();
-        _cts.Dispose();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
     private async Task CloseAsync()
     {
-        if (_closed)
+        if (_lifetime.IsClosed)
         {
             return;
         }
@@ -204,7 +184,7 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
     private async Task ShowAsync()
     {
         Notify();
-        if (_closed)
+        if (_lifetime.IsClosed)
         {
             return;
         }
@@ -217,12 +197,12 @@ public sealed partial class SegmentCountFinderViewModel : ObservableObject, IDis
 
     private async Task ShowFrameAsync(Rgb[] frame)
     {
-        if (_closed || _disposed)
+        if (_lifetime.IsClosed)
         {
             return;
         }
 
-        var ct = _cts.Token;
+        var ct = _lifetime.Token;
         var model = SegmentCountProbe.ProbeDevice(Device.Model);
         _isBusy = true;
         Notify();

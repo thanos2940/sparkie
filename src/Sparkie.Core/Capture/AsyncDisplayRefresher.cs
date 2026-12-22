@@ -48,7 +48,7 @@ internal sealed class AsyncDisplayRefresher<T> : IDisposable
     public T Current => Volatile.Read(ref _current).Value;
 
     /// <summary>Whether a background refresh is currently queued or running.</summary>
-    public bool IsRefreshing => Volatile.Read(ref _inFlight) != 0;
+    internal bool IsRefreshing => Volatile.Read(ref _inFlight) != 0;
 
     /// <summary>
     /// Returns the latest cached value immediately without blocking, and schedules a single-flight background refresh

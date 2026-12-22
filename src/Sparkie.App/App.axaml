@@ -128,12 +128,168 @@
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
+    <!-- Scene cards on the Ambient page: constant 1px border across all states to avoid layout shift, warm selected fill + inset glow. -->
+    <Style Selector="Button.sceneCard">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.sceneCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1F232C" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.sceneCard:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252931" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="inset 0 0 0 1 #4DFFA94D, 0 0 12 0 #26FFA94D" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="inset 0 0 0 1 #66FFA94D, 0 0 14 0 #33FFA94D" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#241D13" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="inset 0 0 0 1 #4DFFA94D" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.sceneCard:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected Border.badge">
+      <Setter Property="Background" Value="#33FFA94D" />
+    </Style>
+    <Style Selector="Button.sceneCard.selected Border.badge > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Colour & white-temperature swatch pill buttons on the Ambient page: constant 1px border across all states. -->
+    <Style Selector="Button.swatchPill">
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.swatchPill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#272B35" />
+      <Setter Property="BorderBrush" Value="#3A3F4B" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.swatchPill:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2E3340" />
+      <Setter Property="BorderBrush" Value="#6B4A1F" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.swatchPill.selected">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.swatchPill.selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="inset 0 0 0 1 #4DFFA94D" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.swatchPill.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="inset 0 0 0 1 #66FFA94D" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.swatchPill.selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#241D13" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.swatchPill:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.swatchPill.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Compact control tiles inside the Ambient scene split stage. -->
+    <Style Selector="Border.sceneControlTile">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="12,8" />
+    </Style>
+
     <!-- A bare on/off switch with no label: drop the empty content column Fluent keeps on the right so it lines up with the edge. -->
     <Style Selector="ToggleSwitch.bare">
       <Setter Property="OnContent" Value="" />
       <Setter Property="OffContent" Value="" />
       <Setter Property="MinWidth" Value="0" />
       <Setter Property="Margin" Value="0,0,-12,0" />
+    </Style>
+    <!-- Partial room switch: some lights in the room are on; amber tint and knob distinguish it from both off and all-on. -->
+    <Style Selector="ToggleSwitch.bare.partial /template/ Border#OuterBorder">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pointerover /template/ Border#OuterBorder">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pressed /template/ Border#OuterBorder">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial /template/ Ellipse#SwitchKnobOff">
+      <Setter Property="Fill" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pointerover /template/ Ellipse#SwitchKnobOff">
+      <Setter Property="Fill" Value="{StaticResource FocusRingBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pressed /template/ Ellipse#SwitchKnobOff">
+      <Setter Property="Fill" Value="{StaticResource AccentBrush}" />
     </Style>
 
     <Style Selector="TextBlock.h1">
@@ -666,7 +822,7 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <!-- Light cards on Live sync and Ambient: outer border owns the card frame; upper ToggleButton toggles use and lower row adjusts brightness. -->
+    <!-- Light cards on Live sync and Ambient: outer border owns the card frame; upper ToggleButton toggles use while mode and Light cap rows are siblings. -->
     <Style Selector="Border.lightCardFrame">
       <Setter Property="Background" Value="{StaticResource CardBrush}" />
       <Setter Property="BorderBrush" Value="#3A3F4B" />
@@ -681,11 +837,11 @@
       <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="15,15,0,0" />
-      <Setter Property="Padding" Value="15,15,15,8" />
+      <Setter Property="Padding" Value="15,12,15,12" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="VerticalAlignment" Value="Stretch" />
-      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusAdorner" Value="{x:Null}" />
@@ -774,9 +930,9 @@
 
     <!-- Per-light lighting mode pill on a light card (a sibling, never nested inside the card's ToggleButton). -->
     <Style Selector="Button.modePill">
-      <Setter Property="Padding" Value="8,2" />
-      <Setter Property="MinHeight" Value="20" />
-      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="9,3" />
+      <Setter Property="MinHeight" Value="22" />
+      <Setter Property="CornerRadius" Value="11" />
       <Setter Property="FontSize" Value="11" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusAdorner" Value="{x:Null}" />
@@ -1027,6 +1183,37 @@
     <Style Selector="Button.traySwatch.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.overrideBadge">
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="7,2" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="#66FFA94D" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.overrideBadge:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#33291A" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.overrideBadge:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.overrideBadge:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
     <Style Selector="Button.danger">
       <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />

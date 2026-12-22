@@ -24,6 +24,16 @@
       <Setter Property="MinHeight" Value="32" />
       <Setter Property="Margin" Value="0,-2" />
     </Style>
+    <Style Selector="c|DeviceCalibrationSliders.dense TextBlock.sliderLabel">
+      <Setter Property="Width" Value="NaN" />
+    </Style>
+    <Style Selector="c|DeviceCalibrationSliders.dense TextBlock.value">
+      <Setter Property="Width" Value="130" />
+    </Style>
+    <Style Selector="c|DeviceCalibrationSliders.dense Slider">
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Margin" Value="0,-5" />
+    </Style>
   </UserControl.Styles>
   <Grid DataContext="{Binding #Root.Device}" x:DataType="vm:DeviceViewModel"
         ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">

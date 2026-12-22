@@ -148,8 +148,10 @@ public sealed class LiveSyncPageTests
             Assert.Equal(0, slider.Minimum);
             Assert.Equal(100, slider.Maximum);
             Assert.Equal(device.BrightnessPercent, slider.Value);
-            Assert.Equal($"Brightness for {device.Title}", AutomationProperties.GetName(slider));
-            // The brightness slider is a sibling outside the card's ToggleButton.
+            Assert.Equal($"Light cap for {device.Title}", AutomationProperties.GetName(slider));
+            Assert.Contains("Live sync and Ambient", ToolTip.GetTip(slider) as string ?? string.Empty);
+            Assert.Contains("Light cap", UiHarness.VisibleTexts(lightCards[i]));
+            // The Light cap slider is a sibling outside the card's ToggleButton.
             Assert.DoesNotContain(slider.GetVisualAncestors(), a => a is ToggleButton);
         }
 
@@ -397,6 +399,78 @@ public sealed class LiveSyncPageTests
         UiHarness.Pump();
         Assert.False(bars.HasProblem);
         Assert.DoesNotContain("Reconnecting…", TextsOf(barsCard));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Light_card_mode_button_is_a_sibling_isolated_from_toggle_hover_press_and_disabled_opacity()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[2].Enabled = false;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+
+        var cards = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, cards.Count);
+
+        for (var i = 0; i < cards.Count; i++)
+        {
+            var card = cards[i];
+            var device = ui.Main.Devices[i];
+            var toggle = Assert.Single(card.GetVisualDescendants().OfType<ToggleButton>(), b => b.Classes.Contains("lightCard"));
+            var gear = Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("cardIcon"));
+            var modeButton = Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("modePill"));
+            var slider = Assert.Single(card.GetVisualDescendants().OfType<Slider>());
+            var strip = Assert.Single(card.GetVisualDescendants().OfType<ColorStrip>());
+
+            // None of the sibling controls are nested inside ToggleButton.lightCard.
+            Assert.DoesNotContain(gear.GetVisualAncestors(), a => a is ToggleButton);
+            Assert.DoesNotContain(modeButton.GetVisualAncestors(), a => a is ToggleButton);
+            Assert.DoesNotContain(slider.GetVisualAncestors(), a => a is ToggleButton);
+            Assert.DoesNotContain(strip.GetVisualAncestors(), a => a is ToggleButton);
+
+            // Logical document/Tab order: card toggle -> settings button -> mode button -> Light cap slider.
+            var focusables = card.GetVisualDescendants()
+                .OfType<Control>()
+                .Where(c => ReferenceEquals(c, toggle) || ReferenceEquals(c, gear) || ReferenceEquals(c, modeButton) || ReferenceEquals(c, slider))
+                .ToList();
+            Assert.Equal([toggle, gear, modeButton, slider], focusables);
+
+            Assert.Equal($"Use {device.Title}", AutomationProperties.GetName(toggle));
+            Assert.Equal($"Light settings for {device.Title}", AutomationProperties.GetName(gear));
+            Assert.Equal($"Lighting mode for {device.Title}", AutomationProperties.GetName(modeButton));
+            Assert.Equal($"Light cap for {device.Title}", AutomationProperties.GetName(slider));
+        }
+
+        // Hovering and pressing the mode button never activates hover/pressed on ToggleButton.lightCard or toggles Enabled.
+        var firstCard = cards[0];
+        var firstToggle = Assert.Single(firstCard.GetVisualDescendants().OfType<ToggleButton>(), b => b.Classes.Contains("lightCard"));
+        var firstMode = Assert.Single(firstCard.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("modePill"));
+        var modeCenter = WindowRect(ui.Window, firstMode).Center;
+
+        ui.Window.MouseMove(modeCenter);
+        UiHarness.Pump();
+        Assert.True(firstMode.IsPointerOver);
+        Assert.False(firstToggle.IsPointerOver);
+
+        ui.Window.MouseDown(modeCenter, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.True(firstMode.IsPressed);
+        Assert.False(firstToggle.IsPressed);
+        Assert.False(firstToggle.IsPointerOver);
+
+        ui.Window.MouseUp(modeCenter, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.True(ui.Main.Devices[0].Enabled);
+
+        // Disabling a light dims ToggleButton.lightCard without dimming the sibling mode button.
+        var disabledCard = cards[2];
+        var disabledToggle = Assert.Single(disabledCard.GetVisualDescendants().OfType<ToggleButton>(), b => b.Classes.Contains("lightCard"));
+        var disabledMode = Assert.Single(disabledCard.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("modePill"));
+        Assert.True(disabledToggle.Opacity < 0.9, $"Expected disabled card header toggle to be dimmed, got {disabledToggle.Opacity}.");
+        Assert.Equal(1.0, disabledMode.Opacity);
+        Assert.True(disabledMode.IsEffectivelyEnabled);
         AssertNoBindingErrors(ui);
     }
 

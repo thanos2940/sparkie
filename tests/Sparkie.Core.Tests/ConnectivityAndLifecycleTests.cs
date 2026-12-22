@@ -315,6 +315,263 @@ public class ConnectivityAndLifecycleTests
         Assert.Equal(1, output.SessionsStarted);
         Assert.Equal(OutputState.Stopped, output.State);
     }
+
+    [Fact]
+    public async Task LightOutputBase_ConcurrentStopAsyncAndDisposeAsync_ShareSingleFlightStopTask()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var output = new GatedLifecycleOutput(new DeviceConfig { Name = "SingleFlight" });
+        output.Start();
+        await output.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(OutputState.Running, output.State);
+
+        var firstStop = output.StopAsync();
+        await output.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        var secondStop = output.StopAsync();
+        var firstDispose = output.DisposeAsync().AsTask();
+        var secondDispose = output.DisposeAsync().AsTask();
+
+        Assert.Same(firstStop, secondStop);
+        Assert.False(firstStop.IsCompleted);
+        Assert.False(firstDispose.IsCompleted);
+        Assert.False(secondDispose.IsCompleted);
+
+        // Concurrent Start while stopping must not launch an overlapping session.
+        output.Start();
+        await Task.Delay(50, ct);
+        Assert.Equal(1, output.SessionsStarted);
+        Assert.Equal(1, output.MaxConcurrentSessions);
+
+        output.ReleaseExit.TrySetResult();
+        await Task.WhenAll(firstStop, secondStop, firstDispose, secondDispose).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Equal(OutputState.Stopped, output.State);
+        Assert.False(output.HasActiveRun);
+        Assert.True(output.IsFrameSignalDisposed);
+        Assert.Equal(1, output.SessionsStarted);
+        Assert.Equal(1, output.MaxConcurrentSessions);
+    }
+
+    [Fact]
+    public async Task LightOutputBase_StartDuringStopOrTimedOutDrain_DoesNotOverlapOrCorruptState()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var output = new GatedLifecycleOutput(new DeviceConfig { Name = "DrainGuard" })
+        {
+            StopTimeout = TimeSpan.FromMilliseconds(50),
+        };
+
+        try
+        {
+            output.Start();
+            await output.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.Equal(OutputState.Running, output.State);
+
+            var stopTask = output.StopAsync();
+            await output.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+            // Start during active stop must be ignored.
+            output.Start();
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Stop timed out while the session is still draining in the background.
+            Assert.Equal(OutputState.Stopped, output.State);
+            Assert.True(output.HasActiveRun);
+            Assert.Equal(1, output.SessionsStarted);
+
+            // Start during timed-out background drain must also be ignored, and late SetState must not overwrite Stopped.
+            output.Start();
+            output.TryReportLateState(OutputState.Running, "Late status");
+            await Task.Delay(50, ct);
+            Assert.Equal(1, output.SessionsStarted);
+            Assert.Equal(1, output.MaxConcurrentSessions);
+            Assert.Equal(OutputState.Stopped, output.State);
+
+            // Release the draining session and verify it exits cleanly without disposing _frameSignal (not disposed).
+            output.ReleaseExit.TrySetResult();
+            Assert.True(SpinWait.SpinUntil(() => !output.HasActiveRun, 3000));
+            Assert.Equal(OutputState.Stopped, output.State);
+            Assert.False(output.IsFrameSignalDisposed);
+
+            // Once the draining session has exited, a new Start launches cleanly.
+            output.ResetGatesForNextSession();
+            output.Start();
+            await output.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.Equal(2, output.SessionsStarted);
+            Assert.Equal(1, output.MaxConcurrentSessions);
+            Assert.Equal(OutputState.Running, output.State);
+
+            output.ReleaseExit.TrySetResult();
+        }
+        finally
+        {
+            output.ReleaseExit.TrySetResult();
+            await output.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task LightOutputBase_TimedOutStopAndDispose_DefersCtsAndFrameSignalDisposalUntilSessionExits()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var postCancelGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var postCancelDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? postCancelFailure = null;
+        var waitForFrameObservedCancellation = false;
+
+        GatedLifecycleOutput? output = null;
+        output = new GatedLifecycleOutput(
+            new DeviceConfig { Name = "PostTimeoutCleanup" },
+            async sessionCt =>
+            {
+                await postCancelGate.Task.ConfigureAwait(false);
+                try
+                {
+                    // Must not throw ObjectDisposedException while the session is still running after StopTimeout.
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(sessionCt);
+                    Assert.True(linked.Token.IsCancellationRequested);
+                    Assert.NotNull(sessionCt.WaitHandle);
+
+                    // WaitForFrameAsync with non-cancelled token must not throw ObjectDisposedException.
+                    var got = await output!.WaitForFrameProbeAsync(TimeSpan.FromMilliseconds(20), CancellationToken.None).ConfigureAwait(false);
+                    Assert.False(got);
+
+                    // WaitForFrameAsync with cancelled session token must observe cancellation cleanly, not ObjectDisposedException.
+                    try
+                    {
+                        await output.WaitForFrameProbeAsync(TimeSpan.FromMilliseconds(20), sessionCt).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        waitForFrameObservedCancellation = true;
+                    }
+
+                    // Late SetState from an exiting session must not overwrite OutputState.Stopped.
+                    output.TryReportLateState(OutputState.Running, "Late streaming");
+                }
+                catch (Exception ex)
+                {
+                    postCancelFailure = ex;
+                }
+                finally
+                {
+                    postCancelDone.TrySetResult();
+                }
+            })
+        {
+            StopTimeout = TimeSpan.FromMilliseconds(50),
+        };
+
+        output.Start();
+        await output.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // DisposeAsync returns after StopTimeout while RunSessionAsync is still draining.
+        await output.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(OutputState.Stopped, output.State);
+        Assert.True(output.HasActiveRun);
+        Assert.False(output.IsFrameSignalDisposed);
+
+        // Exercise linked CTS creation, WaitForFrameAsync, and SetState after DisposeAsync timed out.
+        postCancelGate.TrySetResult();
+        await postCancelDone.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Null(postCancelFailure);
+        Assert.True(waitForFrameObservedCancellation);
+        Assert.Equal(OutputState.Stopped, output.State);
+
+        // Release the session and verify both CTS and _frameSignal are disposed once the session exits.
+        output.ReleaseExit.TrySetResult();
+        Assert.True(SpinWait.SpinUntil(() => !output.HasActiveRun && output.IsFrameSignalDisposed, 3000));
+        Assert.Throws<ObjectDisposedException>(() => _ = output.LastSessionToken.WaitHandle);
+    }
+
+    [Fact]
+    public async Task SyncEngine_ReplacementOutput_WaitsForInFlightStopAsyncOnOverlappingEndpoint()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var created = new System.Collections.Concurrent.ConcurrentDictionary<string, List<GatedLifecycleOutput>>();
+
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            device =>
+            {
+                var output = new GatedLifecycleOutput(device);
+                var list = created.GetOrAdd(device.Id, static _ => []);
+                lock (list)
+                {
+                    list.Add(output);
+                }
+
+                return output;
+            },
+            NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.TestRainbow;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "ble-1",
+            Name = "BLE Light",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:99",
+            BleMode = BleStreamMode.SingleColor,
+            SegmentCount = 1,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        });
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "lan-1",
+            Name = "LAN Light",
+            Transport = TransportKind.Lan,
+            Address = "192.168.1.99",
+            LanMode = LanStreamMode.Razer,
+            SegmentCount = 2,
+            Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+
+        var firstBle = created["ble-1"][0];
+        var firstLan = created["lan-1"][0];
+        await firstBle.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        await firstLan.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        // Begin stopping both outputs before SyncEngine replaces them so DisposeAsync must join the in-flight _stopTask.
+        var bleStop = firstBle.StopAsync();
+        var lanStop = firstLan.StopAsync();
+        await firstBle.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        await firstLan.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+        var updated = config.Clone();
+        updated.Devices[0].BleMode = BleStreamMode.Segments;
+        updated.Devices[0].SegmentCount = 2;
+        updated.Devices[1].LanMode = LanStreamMode.ColorWc;
+        engine.UpdateConfig(updated);
+
+        var replacementBle = created["ble-1"][1];
+        var replacementLan = created["lan-1"][1];
+
+        await Task.Delay(100, ct);
+        Assert.Equal(0, replacementBle.SessionsStarted);
+        Assert.Equal(0, replacementLan.SessionsStarted);
+
+        // Releasing BLE teardown starts only the BLE replacement; LAN replacement still waits.
+        firstBle.ReleaseExit.TrySetResult();
+        await bleStop.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        await replacementBle.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(1, replacementBle.SessionsStarted);
+        Assert.Equal(0, replacementLan.SessionsStarted);
+
+        // Releasing LAN teardown starts the LAN replacement.
+        firstLan.ReleaseExit.TrySetResult();
+        await lanStop.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        await replacementLan.SessionEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(1, replacementLan.SessionsStarted);
+
+        replacementBle.ReleaseExit.TrySetResult();
+        replacementLan.ReleaseExit.TrySetResult();
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
     [Fact]
     public void LightOutputFactory_EndpointKeys_NormalizesBleMacsLanIpsAndLanDeviceIds()
     {
@@ -1642,6 +1899,86 @@ public class ConnectivityAndLifecycleTests
         }
     }
 
+    private sealed class GatedLifecycleOutput(DeviceConfig device, Func<CancellationToken, Task>? afterCancel = null)
+        : LightOutputBase(device, NullLog.Instance)
+    {
+        private int _sessionsStarted;
+        private int _activeSessions;
+        private int _maxConcurrentSessions;
+
+        public int SessionsStarted => Volatile.Read(ref _sessionsStarted);
+
+        public int MaxConcurrentSessions => Volatile.Read(ref _maxConcurrentSessions);
+
+        public CancellationToken LastSessionToken { get; private set; }
+
+        public TaskCompletionSource SessionEntered { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource CancellationObserved { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReleaseExit { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ResetGatesForNextSession()
+        {
+            SessionEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ReleaseExit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public void TryReportLateState(OutputState state, string status) => SetState(state, status);
+
+        public Task<bool> WaitForFrameProbeAsync(TimeSpan timeout, CancellationToken ct) => WaitForFrameAsync(timeout, ct);
+
+        protected override async Task RunSessionAsync(CancellationToken ct)
+        {
+            LastSessionToken = ct;
+            Interlocked.Increment(ref _sessionsStarted);
+            var active = Interlocked.Increment(ref _activeSessions);
+            UpdateMax(ref _maxConcurrentSessions, active);
+            try
+            {
+                SetState(OutputState.Running, "Streaming");
+                SessionEntered.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    CancellationObserved.TrySetResult();
+                }
+
+                if (afterCancel is not null)
+                {
+                    await afterCancel(ct).ConfigureAwait(false);
+                }
+
+                await ReleaseExit.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeSessions);
+            }
+        }
+
+        private static void UpdateMax(ref int target, int candidate)
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref target);
+                if (candidate <= current)
+                {
+                    return;
+                }
+
+                if (Interlocked.CompareExchange(ref target, candidate, current) == current)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
     private sealed class DelegateBluetoothPlatform(Func<string, bool, IBleLink> create) : IBluetoothPlatform, IBleLinkFactory
     {
         public IBleLinkFactory Links => this;
@@ -1681,7 +2018,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public async ValueTask DisposeAsync()
         {
@@ -1743,7 +2080,7 @@ public class ConnectivityAndLifecycleTests
 
         public void Start() => State = OutputState.Running;
 
-        public void Submit(ReadOnlySpan<Rgb> colors) => _lastFrame = colors.ToArray();
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0) => _lastFrame = colors.ToArray();
 
         public void UpdateSettings(DeviceConfig device) => Device = device;
 
@@ -1788,7 +2125,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             try
             {
@@ -1828,7 +2165,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>([0x01, 0x02]);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             _ = Task.Run(async () =>
             {
@@ -1884,7 +2221,7 @@ public class ConnectivityAndLifecycleTests
             return Inner.ReadVersionAsync(ct);
         }
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             if (Volatile.Read(ref _readAttempts) <= 1)
             {
@@ -1934,7 +2271,7 @@ public class ConnectivityAndLifecycleTests
             return never.Task;
         }
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             Interlocked.Increment(ref _writes);
             return Task.CompletedTask;
@@ -1983,7 +2320,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -2021,7 +2358,7 @@ public class ConnectivityAndLifecycleTests
             return null;
         }
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -2090,9 +2427,10 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
-            if (data.Length >= 2 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+            var span = data.Span;
+            if (span.Length >= 2 && span[0] == GoveeBle.HeadQuery && span[1] == GoveeBle.CmdKeepAlive)
             {
                 TaskCompletionSource? tcs;
                 lock (_gate)
@@ -2103,9 +2441,9 @@ public class ConnectivityAndLifecycleTests
 
                 tcs?.TrySetResult();
             }
-            else if (data.Length >= 6 && data[0] == GoveeBle.Command && data[1] == GoveeBle.CmdColor)
+            else if (span.Length >= 6 && span[0] == GoveeBle.Command && span[1] == GoveeBle.CmdColor)
             {
-                ColorFrames.Enqueue((new Rgb(data[3], data[4], data[5]), Stopwatch.GetTimestamp()));
+                ColorFrames.Enqueue((new Rgb(span[3], span[4], span[5]), Stopwatch.GetTimestamp()));
             }
 
             return Task.CompletedTask;
@@ -2146,7 +2484,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -2183,7 +2521,7 @@ public class ConnectivityAndLifecycleTests
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             var start = Stopwatch.GetTimestamp();
             if (writeDelay > TimeSpan.Zero)
@@ -2382,7 +2720,7 @@ public class ConnectivityAndLifecycleTests
             }
         }
 
-        public void Submit(ReadOnlySpan<Rgb> colors)
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
         {
             lock (_gate)
             {

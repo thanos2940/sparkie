@@ -162,6 +162,44 @@ public sealed class LanConnectionTests : IDisposable
     }
 
     [Fact]
+    public async Task RazerOutput_StreamsPromptlyWhenStatusProbeIsUnansweredAndDeviceIdIsSet()
+    {
+        const int startDelayMs = 100;
+        _light.AnswerDevStatus = false;
+        _light.AnswerStatus = false;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 2,
+            LanMode = LanStreamMode.Razer,
+            RazerStartDelayMs = startDelayMs,
+            TurnOnWhenSyncStarts = true,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance);
+        var sw = Stopwatch.StartNew();
+        output.Start();
+        Rgb[] colors = [new(12, 34, 56), new(78, 90, 12)];
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => !_light.RazerFrames.IsEmpty, TimeSpan.FromSeconds(5)));
+        sw.Stop();
+
+        // Streaming must start well before the 1.5 s StartReplyTimeout (and 3.0 s RelocateTimeout).
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1000), $"first frame took {sw.Elapsed.TotalMilliseconds:0} ms");
+        Assert.Contains("turn", _light.Commands);
+        Assert.Contains("brightness", _light.Commands);
+        Assert.True(_light.RazerEnables >= 3, $"expected 3 enables, got {_light.RazerEnables}");
+
+        var enableTimes = _light.RazerEnableTimestamps.ToArray();
+        var frameTimes = _light.RazerFrameTimestamps.ToArray();
+        Assert.True(frameTimes[0] > enableTimes[2], "expected first frame to arrive after all 3 enables");
+        var delayAfterThirdEnable = Stopwatch.GetElapsedTime(enableTimes[2], frameTimes[0]);
+        Assert.True(
+            delayAfterThirdEnable >= TimeSpan.FromMilliseconds(70),
+            $"expected at least ~{startDelayMs} ms delay after 3rd enable, got {delayAfterThirdEnable.TotalMilliseconds:0} ms");
+        AssertSpaced(_light.CommandGaps());
+    }
+
+    [Fact]
     public async Task Locate_ReturnsNullWhenNothingAnswers()
     {
         var found = await _client.LocateAsync("11:22:33:44:55:66:77:88", TimeSpan.FromMilliseconds(400), TestContext.Current.CancellationToken);

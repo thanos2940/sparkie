@@ -10,11 +10,7 @@ public sealed record CalibrationStep(
     string Title,
     string Guidance,
     string TargetControlHint,
-    IReadOnlyList<CalibrationSwatch> Swatches)
-{
-    /// <summary>Primary swatch colour for single-patch steps or initial preview.</summary>
-    public Rgb PrimaryColor => Swatches[0].Color;
-}
+    IReadOnlyList<CalibrationSwatch> Swatches);
 
 /// <summary>Built-in 5-step guided calibration reference presets ready for UI binding.</summary>
 public static class CalibrationPresets
@@ -79,17 +75,4 @@ public static class CalibrationPresets
                 new CalibrationSwatch("Warm Sunset", new Rgb(244, 164, 96)),
             ]),
     ];
-
-    public static CalibrationStep? FindById(string id)
-    {
-        foreach (var step in Steps)
-        {
-            if (string.Equals(step.Id, id, StringComparison.OrdinalIgnoreCase))
-            {
-                return step;
-            }
-        }
-
-        return null;
-    }
 }

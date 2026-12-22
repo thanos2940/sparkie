@@ -15,38 +15,34 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class DeviceViewModel : ViewModelBase
 {
     private static readonly LightingSettings DefaultLighting = new();
-    private readonly Action<DeviceViewModel> _changed;
+    private readonly Action<DeviceViewModel, DeviceChangeScope> _changed;
     private readonly Func<LightingSettings>? _getGlobalLighting;
     private bool _wasRunning;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
 
     public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed, Func<LightingSettings>? getGlobalLighting = null)
+        : this(model, (device, _) => changed(device), getGlobalLighting)
+    {
+    }
+
+    public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel, DeviceChangeScope> changed, Func<LightingSettings>? getGlobalLighting = null)
     {
         Model = model;
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
-        SetLightingModeCommand = new RelayCommand<LightingMode>(SetLightingModeOverride);
-        ClearLightingOverrideCommand = new RelayCommand(() => ClearLightingOverride());
         StatusText = "Not syncing";
-        RateText = string.Empty;
         Colors = [];
         VisualColors = [];
     }
 
     public DeviceConfig Model { get; }
 
-    public IRelayCommand<LightingMode> SetLightingModeCommand { get; }
-
-    public IRelayCommand ClearLightingOverrideCommand { get; }
-
     public bool HasLightingOverride => Model.LightingOverride is not null;
 
     public LightingSettings EffectiveLighting => Model.LightingOverride ?? _getGlobalLighting?.Invoke() ?? DefaultLighting;
 
     public LightingMode EffectiveLightingMode => EffectiveLighting.Mode;
-
-    public bool IsScreenSyncEffective => EffectiveLightingMode == LightingMode.ScreenSync;
 
     public bool IsAmbientEffective => EffectiveLightingMode != LightingMode.ScreenSync;
 
@@ -68,7 +64,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         NotifyLightingModeChanged();
         if (notify)
         {
-            _changed(this);
+            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState);
         }
     }
 
@@ -97,7 +93,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         next.Mode = mode;
         Model.LightingOverride = next;
         NotifyLightingModeChanged();
-        _changed(this);
+        _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState);
     }
 
     public bool ClearLightingOverride(bool notify = true)
@@ -111,18 +107,23 @@ public sealed partial class DeviceViewModel : ViewModelBase
         NotifyLightingModeChanged();
         if (notify)
         {
-            _changed(this);
+            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState);
         }
 
         return true;
     }
+
+    [RelayCommand]
+    private void SetLightingMode(LightingMode mode) => SetLightingModeOverride(mode);
+
+    [RelayCommand]
+    private void ClearLightingOverride() => ClearLightingOverride(notify: true);
 
     public void NotifyLightingModeChanged()
     {
         OnPropertyChanged(nameof(HasLightingOverride));
         OnPropertyChanged(nameof(EffectiveLighting));
         OnPropertyChanged(nameof(EffectiveLightingMode));
-        OnPropertyChanged(nameof(IsScreenSyncEffective));
         OnPropertyChanged(nameof(IsAmbientEffective));
         OnPropertyChanged(nameof(LightingModeBadge));
         OnPropertyChanged(nameof(LightingModeToolTip));
@@ -133,25 +134,45 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public string Name
     {
         get => Model.Name;
-        set => Set(Model.Name, value ?? string.Empty, v => Model.Name = v, [nameof(Title)]);
+        set => SetScoped(
+            Model.Name,
+            value ?? string.Empty,
+            v => Model.Name = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom | DeviceChangeScope.GeometryLayout,
+            [nameof(Title)]);
     }
 
     public bool Enabled
     {
         get => Model.Enabled;
-        set => Set(Model.Enabled, value, v => Model.Enabled = v, [nameof(Subtitle), nameof(HasProblem)]);
+        set => SetScoped(
+            Model.Enabled,
+            value,
+            v => Model.Enabled = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
+            [nameof(Subtitle), nameof(HasProblem)]);
     }
 
     public string Sku
     {
         get => Model.Sku;
-        set => Set(Model.Sku, (value ?? string.Empty).Trim().ToUpperInvariant(), v => Model.Sku = v, [nameof(ModelDescription), nameof(Subtitle), nameof(CanApplyModelDefaults), nameof(ModelName), nameof(DetailsLine), nameof(ListMeta), nameof(DetailLine)]);
+        set => SetScoped(
+            Model.Sku,
+            (value ?? string.Empty).Trim().ToUpperInvariant(),
+            v => Model.Sku = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
+            [nameof(ModelDescription), nameof(Subtitle), nameof(CanApplyModelDefaults), nameof(ModelName), nameof(DetailsLine), nameof(ListMeta), nameof(DetailLine)]);
     }
 
     public string Room
     {
         get => Model.Room;
-        set => Set(Model.Room, value ?? string.Empty, v => Model.Room = v, [nameof(HasRoom)]);
+        set => SetScoped(
+            Model.Room,
+            value ?? string.Empty,
+            v => Model.Room = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom,
+            [nameof(HasRoom)]);
     }
 
     public bool HasRoom => !string.IsNullOrWhiteSpace(Model.Room);
@@ -159,7 +180,11 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public int SortOrder
     {
         get => Model.SortOrder;
-        set => Set(Model.SortOrder, value, v => Model.SortOrder = v);
+        set => SetScoped(
+            Model.SortOrder,
+            value,
+            v => Model.SortOrder = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom);
     }
 
     /// <summary>UI selection state for grouped rows on the Lights page.</summary>
@@ -181,6 +206,20 @@ public sealed partial class DeviceViewModel : ViewModelBase
         return true;
     }
 
+    /// <summary>Updates <see cref="BrightnessPercent"/> without invoking the per-device change callback (used for batch room dimming).</summary>
+    internal bool SetBrightnessSilent(double brightness)
+    {
+        var clamped = Math.Clamp(brightness, 0.0, 1.0);
+        if (Math.Abs(Model.Brightness - clamped) < 1e-6)
+        {
+            return false;
+        }
+
+        Model.Brightness = clamped;
+        OnPropertyChanged(nameof(BrightnessPercent));
+        return true;
+    }
+
     /// <summary>Updates <see cref="SortOrder"/> without invoking the per-device change callback (used for batch reordering).</summary>
     internal bool SetSortOrderSilent(int value)
     {
@@ -197,7 +236,12 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public Choice<TransportKind> Transport
     {
         get => Choices.Find(Choices.Transports, Model.Transport);
-        set => Set(Model.Transport, value?.Value ?? Model.Transport, v => Model.Transport = v, [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
+        set => SetScoped(
+            Model.Transport,
+            value?.Value ?? Model.Transport,
+            v => Model.Transport = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
+            [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
     }
 
     public string Address
@@ -206,7 +250,12 @@ public sealed partial class DeviceViewModel : ViewModelBase
         set
         {
             var before = Model.Address;
-            Set(Model.Address, (value ?? string.Empty).Trim(), v => Model.Address = v, [nameof(Subtitle), nameof(DetailLine)]);
+            SetScoped(
+                Model.Address,
+                (value ?? string.Empty).Trim(),
+                v => Model.Address = v,
+                DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom,
+                [nameof(Subtitle), nameof(DetailLine)]);
             if (!string.Equals(before, Model.Address, StringComparison.Ordinal))
             {
                 // A signal measured at the old address says nothing about the new one.
@@ -222,7 +271,12 @@ public sealed partial class DeviceViewModel : ViewModelBase
         {
             var max = SupportsMultipleSegments ? Model.SegmentChannelLimit : GoveeRazer.MaxColors;
             var next = (int)Math.Clamp(value ?? 1, 1, max);
-            Set(Model.SegmentCount, next, Model.SetSegmentCount, [nameof(ChannelSummary), nameof(ListMeta)]);
+            SetScoped(
+                Model.SegmentCount,
+                next,
+                Model.SetSegmentCount,
+                DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
+                [nameof(ChannelSummary), nameof(ListMeta)]);
         }
     }
 
@@ -239,55 +293,65 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public Choice<LanStreamMode> LanMode
     {
         get => Choices.Find(Choices.LanModes, Model.LanMode);
-        set => Set(Model.LanMode, value?.Value ?? Model.LanMode, v => Model.LanMode = v, [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
+        set => SetScoped(
+            Model.LanMode,
+            value?.Value ?? Model.LanMode,
+            v => Model.LanMode = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
+            [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(IsRazer), nameof(ListMeta), nameof(ModeLabel), nameof(IsDreamViewMode), nameof(IsSingleColourMode)]);
     }
 
     public bool RazerGradient
     {
         get => Model.RazerGradient;
-        set => Set(Model.RazerGradient, value, v => Model.RazerGradient = v);
+        set => SetScoped(Model.RazerGradient, value, v => Model.RazerGradient = v, DeviceChangeScope.ConfigOnly);
     }
 
     public decimal? RazerStartDelayMs
     {
         get => Model.RazerStartDelayMs;
-        set => Set(Model.RazerStartDelayMs, (int)Math.Clamp(value ?? 100, 0, 5000), v => Model.RazerStartDelayMs = v);
+        set => SetScoped(Model.RazerStartDelayMs, (int)Math.Clamp(value ?? 100, 0, 5000), v => Model.RazerStartDelayMs = v, DeviceChangeScope.ConfigOnly);
     }
 
     public Choice<BleStreamMode> BleMode
     {
         get => Choices.Find(Choices.BleModes, Model.BleMode);
-        set => Set(Model.BleMode, value?.Value ?? Model.BleMode, v => Model.BleMode = v, [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(ListMeta), nameof(ModeLabel)]);
+        set => SetScoped(
+            Model.BleMode,
+            value?.Value ?? Model.BleMode,
+            v => Model.BleMode = v,
+            DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
+            [nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(ListMeta), nameof(ModeLabel)]);
     }
 
     public Choice<BleEncryptionMode> BleEncryption
     {
         get => Choices.Find(Choices.Encryption, Model.BleEncryption);
-        set => Set(Model.BleEncryption, value?.Value ?? Model.BleEncryption, v => Model.BleEncryption = v);
+        set => SetScoped(Model.BleEncryption, value?.Value ?? Model.BleEncryption, v => Model.BleEncryption = v, DeviceChangeScope.ConfigOnly);
     }
 
     public decimal? BlePacketsPerSecond
     {
         get => Model.BlePacketsPerSecond;
-        set => Set(Model.BlePacketsPerSecond, (int)Math.Clamp(value ?? 40, 5, 200), v => Model.BlePacketsPerSecond = v);
+        set => SetScoped(Model.BlePacketsPerSecond, (int)Math.Clamp(value ?? 40, 5, 200), v => Model.BlePacketsPerSecond = v, DeviceChangeScope.ConfigOnly);
     }
 
     public decimal? MaxFps
     {
         get => Model.MaxFps;
-        set => Set(Model.MaxFps, (int)Math.Clamp(value ?? 30, 1, 60), v => Model.MaxFps = v);
+        set => SetScoped(Model.MaxFps, (int)Math.Clamp(value ?? 30, 1, 60), v => Model.MaxFps = v, DeviceChangeScope.ConfigOnly);
     }
 
     public bool TurnOnWhenSyncStarts
     {
         get => Model.TurnOnWhenSyncStarts;
-        set => Set(Model.TurnOnWhenSyncStarts, value, v => Model.TurnOnWhenSyncStarts = v);
+        set => SetScoped(Model.TurnOnWhenSyncStarts, value, v => Model.TurnOnWhenSyncStarts = v, DeviceChangeScope.ConfigOnly);
     }
 
     public double BrightnessPercent
     {
         get => Math.Round(Model.Brightness * 100);
-        set => Set(Model.Brightness, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.Brightness = v);
+        set => SetScoped(Model.Brightness, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.Brightness = v, DeviceChangeScope.ConfigOnly);
     }
 
     public double RelativeBrightnessPercent
@@ -296,35 +360,36 @@ public sealed partial class DeviceViewModel : ViewModelBase
         set
         {
             var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
-            Set(Model.RelativeBrightness, clamped, v => Model.RelativeBrightness = v);
+            SetScoped(Model.RelativeBrightness, clamped, v => Model.RelativeBrightness = v, DeviceChangeScope.ConfigOnly);
         }
     }
 
     public double RedGainPercent
     {
         get => Math.Round(Model.RedGain * 100);
-        set => Set(Model.RedGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.RedGain = v);
+        set => SetScoped(Model.RedGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.RedGain = v, DeviceChangeScope.ConfigOnly);
     }
 
     public double GreenGainPercent
     {
         get => Math.Round(Model.GreenGain * 100);
-        set => Set(Model.GreenGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.GreenGain = v);
+        set => SetScoped(Model.GreenGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.GreenGain = v, DeviceChangeScope.ConfigOnly);
     }
 
     public double BlueGainPercent
     {
         get => Math.Round(Model.BlueGain * 100);
-        set => Set(Model.BlueGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.BlueGain = v);
+        set => SetScoped(Model.BlueGain, Math.Clamp(Math.Round(value) / 100, 0, 1), v => Model.BlueGain = v, DeviceChangeScope.ConfigOnly);
     }
 
     public double ColorTemperatureK
     {
         get => Model.ColorTemperatureK;
-        set => Set(
+        set => SetScoped(
             Model.ColorTemperatureK,
             (int)Math.Clamp(Math.Round(value), ColorTemperature.MinKelvin, ColorTemperature.MaxKelvin),
             v => Model.ColorTemperatureK = v,
+            DeviceChangeScope.ConfigOnly,
             [nameof(ColorTemperatureText)]);
     }
 
@@ -341,7 +406,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public double Gamma
     {
         get => Math.Round(Model.Gamma, 2);
-        set => Set(Model.Gamma, (float)Math.Clamp(Math.Round(value, 2), 0.5, 3.0), v => Model.Gamma = v);
+        set => SetScoped(Model.Gamma, (float)Math.Clamp(Math.Round(value, 2), 0.5, 3.0), v => Model.Gamma = v, DeviceChangeScope.ConfigOnly);
     }
 
     public void ResetColorCalibration()
@@ -353,8 +418,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Model.BlueGain = 1.0;
         Model.ColorTemperatureK = ColorTemperature.NeutralKelvin;
         Model.Gamma = 1.0f;
-        Refresh();
-        _changed(this);
+        NotifyColorCalibrationChanged();
+        _changed(this, DeviceChangeScope.ConfigOnly);
     }
 
     public void RestoreColorCalibration(
@@ -373,8 +438,20 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Model.BlueGain = blueGain;
         Model.ColorTemperatureK = colorTemperatureK;
         Model.Gamma = gamma;
-        Refresh();
-        _changed(this);
+        NotifyColorCalibrationChanged();
+        _changed(this, DeviceChangeScope.ConfigOnly);
+    }
+
+    private void NotifyColorCalibrationChanged()
+    {
+        OnPropertyChanged(nameof(BrightnessPercent));
+        OnPropertyChanged(nameof(RelativeBrightnessPercent));
+        OnPropertyChanged(nameof(RedGainPercent));
+        OnPropertyChanged(nameof(GreenGainPercent));
+        OnPropertyChanged(nameof(BlueGainPercent));
+        OnPropertyChanged(nameof(ColorTemperatureK));
+        OnPropertyChanged(nameof(ColorTemperatureText));
+        OnPropertyChanged(nameof(Gamma));
     }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
@@ -570,10 +647,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     partial void OnStatusTextChanged(string value) => RaiseRuntimeDerived();
 
-    [ObservableProperty]
-    public partial string RateText { get; private set; }
-
-    partial void OnRateTextChanged(string value) => RaiseRuntimeDerived();
     /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
     [ObservableProperty]
     public partial double FramesPerSecond { get; private set; }
@@ -685,5 +758,31 @@ public sealed partial class DeviceViewModel : ViewModelBase
         OnPropertyChanged(nameof(ListMeta));
     }
 
-    protected override void OnModelChanged() => _changed(this);
+    private void SetScoped<T>(
+        T current,
+        T value,
+        Action<T> assign,
+        DeviceChangeScope scope,
+        string[]? alsoChanged = null,
+        [CallerMemberName] string? property = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(current, value))
+        {
+            return;
+        }
+
+        assign(value);
+        OnPropertyChanged(property);
+        if (alsoChanged is not null)
+        {
+            foreach (var other in alsoChanged)
+            {
+                OnPropertyChanged(other);
+            }
+        }
+
+        _changed(this, scope);
+    }
+
+    protected override void OnModelChanged() => _changed(this, DeviceChangeScope.All);
 }
