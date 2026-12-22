@@ -1609,11 +1609,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public void SetRoomEnabled(string roomKey, bool enabled)
     {
         var normalizedKey = (roomKey ?? string.Empty).Trim();
+        SetDevicesEnabled(
+            Devices.Where(device => string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase)),
+            enabled);
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.Enabled"/> for the specified lights in one batch.</summary>
+    public void SetDevicesEnabled(IEnumerable<DeviceViewModel> devices, bool enabled)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
         var changedDevices = new List<DeviceViewModel>();
-        foreach (var device in Devices)
+        foreach (var device in devices)
         {
-            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
-                device.SetEnabledSilent(enabled))
+            if (Devices.Contains(device) && device.SetEnabledSilent(enabled))
             {
                 changedDevices.Add(device);
             }
@@ -1628,7 +1636,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             _zones.Remove(device.Id);
             LayoutPage.OnDeviceModelChanged(device);
-            LightsPage.OnDeviceModelChanged(device);
+            LightsPage.OnDeviceModelChanged(device, nameof(DeviceViewModel.Enabled));
         }
 
         RefreshRoomGroupStates();
@@ -2380,7 +2388,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SyncRoomGroups();
         ConfigChanged();
         LayoutPage.OnDeviceModelChanged(device);
-        LightsPage.OnDeviceModelChanged(device);
+        LightsPage.OnDeviceModelChanged(device, device.LastChangedProperty);
         AmbientPage.OnDeviceModelChanged(device);
         RefreshLightingStatus();
         if (TestingDevice == device && !IsSyncing && !IsStaticFrameOwned(device))

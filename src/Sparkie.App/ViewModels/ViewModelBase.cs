@@ -20,8 +20,10 @@ public abstract class ViewModelBase : ObservableObject
             OnPropertyChanged(other);
         }
 
-        OnModelChanged();
+        OnModelChanged(property);
     }
+
+    protected virtual void OnModelChanged(string? propertyName) => OnModelChanged();
 
     protected virtual void OnModelChanged()
     {

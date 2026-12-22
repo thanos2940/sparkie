@@ -68,7 +68,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         NotifyLightingModeChanged();
         if (notify)
         {
-            _changed(this);
+            NotifyModelChanged(nameof(HasLightingOverride));
         }
     }
 
@@ -78,7 +78,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         next.Mode = mode;
         Model.LightingOverride = next;
         NotifyLightingModeChanged();
-        _changed(this);
+        NotifyModelChanged(nameof(HasLightingOverride));
     }
 
     public bool ClearLightingOverride(bool notify = true)
@@ -92,7 +92,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         NotifyLightingModeChanged();
         if (notify)
         {
-            _changed(this);
+            NotifyModelChanged(nameof(HasLightingOverride));
         }
 
         return true;
@@ -335,7 +335,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Model.ColorTemperatureK = ColorTemperature.NeutralKelvin;
         Model.Gamma = 1.0f;
         Refresh();
-        _changed(this);
+        NotifyModelChanged(nameof(Gamma));
     }
 
     public void RestoreColorCalibration(
@@ -355,7 +355,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Model.ColorTemperatureK = colorTemperatureK;
         Model.Gamma = gamma;
         Refresh();
-        _changed(this);
+        NotifyModelChanged(nameof(Gamma));
     }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
@@ -666,5 +666,21 @@ public sealed partial class DeviceViewModel : ViewModelBase
         OnPropertyChanged(nameof(ListMeta));
     }
 
-    protected override void OnModelChanged() => _changed(this);
+    /// <summary>The property name that triggered the current model-changed callback, or null for bulk/external updates.</summary>
+    internal string? LastChangedProperty { get; private set; }
+
+    protected override void OnModelChanged(string? propertyName) => NotifyModelChanged(propertyName);
+
+    private void NotifyModelChanged(string? propertyName)
+    {
+        LastChangedProperty = propertyName;
+        try
+        {
+            _changed(this);
+        }
+        finally
+        {
+            LastChangedProperty = null;
+        }
+    }
 }

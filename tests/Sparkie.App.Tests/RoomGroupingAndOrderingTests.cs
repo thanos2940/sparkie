@@ -371,4 +371,226 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Equal(["desk-strip", "desk-bars"], deskIds);
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Zero_match_search_clears_selection_hides_editor_and_shows_clear_filter_prompt()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = ui.Main.Devices[1];
+        UiHarness.Pump();
+        Assert.NotNull(page.SelectedDevice);
+        Assert.NotNull(page.Editor);
+
+        page.SearchQuery = "no-such-light-xyz";
+        UiHarness.Pump();
+
+        Assert.Null(page.SelectedDevice);
+        Assert.Null(page.Editor);
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("No lights match your filter.", texts);
+        Assert.Contains("No matching lights", texts);
+        Assert.DoesNotContain("Select a light", texts);
+        ui.Screenshot("lights-filter-no-matches");
+
+        var clearButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Clear filter"));
+        clearButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.False(page.ShowNoMatches);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.NotNull(page.Editor);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Editing_selected_light_under_active_filter_pins_selection_until_released_and_skips_unrelated_rebuilds()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        var deskBars = ui.Main.Devices[0];
+        var monitorStrip = ui.Main.Devices[1];
+        page.SelectedDevice = monitorStrip;
+        page.SearchQuery = "Monitor";
+        UiHarness.Pump();
+
+        Assert.Same(monitorStrip, page.SelectedDevice);
+        Assert.Single(page.FilteredRoomGroups);
+        Assert.Single(page.FilteredRoomGroups[0].Devices);
+
+        // Editing Name, Room, Sku, or Address so the light no longer matches keeps it pinned and selected.
+        monitorStrip.Name = "Top Strip";
+        UiHarness.Pump();
+        Assert.Same(monitorStrip, page.SelectedDevice);
+        Assert.False(page.ShowNoMatches);
+        Assert.Single(page.FilteredRoomGroups);
+        Assert.Same(monitorStrip, Assert.Single(page.FilteredRoomGroups[0].Devices));
+
+        monitorStrip.Room = "Office";
+        UiHarness.Pump();
+        Assert.Same(monitorStrip, page.SelectedDevice);
+        Assert.Equal(["Office"], page.FilteredRoomGroups.Select(g => g.Name).ToArray());
+
+        monitorStrip.Sku = "H6056";
+        monitorStrip.Address = "192.168.1.99";
+        UiHarness.Pump();
+        Assert.Same(monitorStrip, page.SelectedDevice);
+
+        // Non-projection edits (e.g. Gamma) do not rebuild FilteredRoomGroups.
+        var groupCollectionChanges = 0;
+        page.FilteredRoomGroups.CollectionChanged += (_, _) => groupCollectionChanges++;
+        monitorStrip.Gamma = 1.5;
+        UiHarness.Pump();
+        Assert.Equal(0, groupCollectionChanges);
+        Assert.Same(monitorStrip, page.SelectedDevice);
+
+        // Editing SearchQuery releases the pin and refreshes the filtered list cleanly.
+        page.SearchQuery = "Desk";
+        UiHarness.Pump();
+        Assert.Equal(["Desk"], page.FilteredRoomGroups.Select(g => g.Name).ToArray());
+        Assert.Same(deskBars, Assert.Single(page.FilteredRoomGroups[0].Devices));
+        Assert.Same(deskBars, page.SelectedDevice);
+
+        // Changing selection also releases a pin and removes the non-matching light from the filtered list.
+        monitorStrip.Room = "Desk";
+        UiHarness.Pump();
+        page.SelectedDevice = monitorStrip;
+        UiHarness.Pump();
+        monitorStrip.Room = "Studio";
+        UiHarness.Pump();
+        Assert.Same(monitorStrip, page.SelectedDevice);
+        Assert.Equal(["Desk", "Studio"], page.FilteredRoomGroups.Select(g => g.Name).ToArray());
+
+        page.SelectedDevice = deskBars;
+        UiHarness.Pump();
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.Equal(["Desk"], page.FilteredRoomGroups.Select(g => g.Name).ToArray());
+        Assert.Same(deskBars, Assert.Single(page.FilteredRoomGroups[0].Devices));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Search_filter_matches_human_readable_model_name_in_flat_and_grouped_views()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        var deskBars = ui.Main.Devices[0];
+        var monitorStrip = ui.Main.Devices[1];
+        var cornerLamp = ui.Main.Devices[4];
+
+        // Flat list view (no rooms assigned)
+        Assert.True(page.ShowFlatList);
+        page.SearchQuery = "DreamView T1";
+        UiHarness.Pump();
+        Assert.Same(monitorStrip, Assert.Single(page.FilteredDevices));
+        Assert.Same(monitorStrip, page.SelectedDevice);
+
+        page.SearchQuery = "Smart LED Bulb";
+        UiHarness.Pump();
+        Assert.Same(cornerLamp, Assert.Single(page.FilteredDevices));
+        Assert.Same(cornerLamp, page.SelectedDevice);
+
+        // Grouped view (rooms assigned)
+        page.ClearSearchCommand.Execute(null);
+        deskBars.Room = "Desk";
+        monitorStrip.Room = "Desk";
+        UiHarness.Pump();
+        Assert.True(page.ShowRoomGroups);
+
+        page.SearchQuery = "Flow Plus";
+        UiHarness.Pump();
+        var deskGroup = Assert.Single(page.FilteredRoomGroups);
+        Assert.Equal("Desk", deskGroup.Name);
+        Assert.Same(deskBars, Assert.Single(deskGroup.Devices));
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Filtered_room_toggle_updates_only_visible_matching_lights_in_one_batch_and_labels_scope()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        var deskBars = ui.Main.Devices[0];
+        var monitorStrip = ui.Main.Devices[1];
+        var wallLeft = ui.Main.Devices[2];
+        var wallRight = ui.Main.Devices[3];
+        deskBars.Room = "Desk";
+        monitorStrip.Room = "Desk";
+        wallLeft.Room = "Wall";
+        wallRight.Room = "Wall";
+        ui.Main.FlushSave();
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        var unfilteredDesk = page.FilteredRoomGroups.Single(g => g.Name == "Desk");
+        Assert.False(unfilteredDesk.IsFiltered);
+        Assert.Equal("Turn off all lights in Desk", unfilteredDesk.ToggleToolTip);
+        Assert.Equal("Toggle all lights in Desk", unfilteredDesk.ToggleAutomationName);
+
+        // Filter so only Monitor Strip is visible in Desk; Desk Bars is hidden.
+        page.SearchQuery = "Monitor";
+        UiHarness.Pump();
+
+        var filteredDesk = Assert.Single(page.FilteredRoomGroups);
+        Assert.True(filteredDesk.IsFiltered);
+        Assert.Same(monitorStrip, Assert.Single(filteredDesk.Devices));
+        Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
+        Assert.Equal("Toggle matching lights in Desk", filteredDesk.ToggleAutomationName);
+
+        var deskToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "Toggle matching lights in Desk");
+        Assert.Equal("Turn off matching lights in Desk", ToolTip.GetTip(deskToggle));
+        Assert.True(deskToggle.IsChecked);
+        ui.Screenshot("lights-filtered-room-toggle");
+
+        var saveTransitions = 0;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+
+        // Turning off the filtered room toggle disables only the visible matching light in one batch.
+        deskToggle.IsChecked = false;
+        UiHarness.Pump();
+
+        Assert.False(monitorStrip.Enabled);
+        Assert.True(deskBars.Enabled);
+        Assert.True(wallLeft.Enabled);
+        Assert.True(wallRight.Enabled);
+        Assert.Equal(1, saveTransitions);
+        Assert.Equal("Turn on matching lights in Desk", filteredDesk.ToggleToolTip);
+
+        // Turning it back on re-enables only the visible matching light in one batch.
+        ui.Main.FlushSave();
+        saveTransitions = 0;
+        deskToggle.IsChecked = true;
+        UiHarness.Pump();
+
+        Assert.True(monitorStrip.Enabled);
+        Assert.True(deskBars.Enabled);
+        Assert.Equal(1, saveTransitions);
+        Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
+
+        // Clearing the filter restores unfiltered scope and labels.
+        page.ClearSearchCommand.Execute(null);
+        UiHarness.Pump();
+        var restoredDesk = page.FilteredRoomGroups.Single(g => g.Name == "Desk");
+        Assert.False(restoredDesk.IsFiltered);
+        Assert.Equal("Turn off all lights in Desk", restoredDesk.ToggleToolTip);
+        Assert.Equal("Toggle all lights in Desk", restoredDesk.ToggleAutomationName);
+        Assert.Empty(ui.BindingErrors);
+    }
 }

@@ -16,11 +16,13 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         string name,
         bool isUngrouped,
         IEnumerable<DeviceViewModel> devices,
-        Action<DeviceRoomGroupViewModel, bool> setEnabled)
+        Action<DeviceRoomGroupViewModel, bool> setEnabled,
+        bool isFiltered = false)
     {
         Key = key;
         Name = name;
         IsUngrouped = isUngrouped;
+        IsFiltered = isFiltered;
         _setEnabled = setEnabled;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
     }
@@ -32,6 +34,9 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
     public string Name { get; }
 
     public bool IsUngrouped { get; }
+
+    /// <summary>True when this group represents search-filtered lights rather than the full room.</summary>
+    public bool IsFiltered { get; }
 
     public ObservableCollection<DeviceViewModel> Devices { get; }
 
@@ -76,9 +81,17 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public string CompactCount => $"{EnabledCount}/{Devices.Count}";
 
-    public string ToggleToolTip => IsAllEnabled
-        ? $"Turn off all lights in {Name}"
-        : $"Turn on all lights in {Name}";
+    public string ToggleToolTip => IsFiltered
+        ? (IsAllEnabled
+            ? $"Turn off matching lights in {Name}"
+            : $"Turn on matching lights in {Name}")
+        : (IsAllEnabled
+            ? $"Turn off all lights in {Name}"
+            : $"Turn on all lights in {Name}");
+
+    public string ToggleAutomationName => IsFiltered
+        ? $"Toggle matching lights in {Name}"
+        : $"Toggle all lights in {Name}";
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
