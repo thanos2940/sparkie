@@ -8,9 +8,9 @@ namespace Sparkie.Core.Tests;
 public class GeometryAndCalibrationTests
 {
     [Fact]
-    public void ModelCatalog_All20Skus_ProduceValidNonOverlappingLayoutsMatchingEffectiveCount()
+    public void ModelCatalog_AllSkus_ProduceValidNonOverlappingLayoutsMatchingEffectiveCount()
     {
-        Assert.Equal(20, ModelCatalog.All.Count);
+        Assert.Equal(49, ModelCatalog.All.Count);
 
         foreach (var info in ModelCatalog.All)
         {
@@ -635,6 +635,203 @@ public class GeometryAndCalibrationTests
         var sevenArg = new ModelInfo("H9998", "Custom2", 1, LanStreamMode.Razer, BleStreamMode.SingleColor, "Notes", 700);
         Assert.Equal(700, sevenArg.RazerStartDelayMs);
         Assert.Equal(DeviceShapeKind.Auto, sevenArg.Shape);
+    }
+
+    [Fact]
+    public void ModelCatalog_EmbeddedJson_PreservesOriginal20SkusAndLoadsNewCategories()
+    {
+        string[] originalSkus =
+        [
+            "H6046", "H6047", "H6056", "H6054", "H619A", "H612F", "H70B1", "H607C", "H6069", "H6022",
+            "H6159", "H6199", "H617C", "H6053", "H6072", "H6102", "H1270", "H6127", "H615B", "H6008",
+        ];
+        foreach (var sku in originalSkus)
+        {
+            Assert.NotNull(ModelCatalog.Find(sku));
+        }
+
+        var h6056 = ModelCatalog.Find("H6056");
+        Assert.NotNull(h6056);
+        Assert.Null(h6056.Segments);
+        Assert.Equal(DeviceShapeKind.DualLightBars, h6056.Shape);
+
+        var h6159 = ModelCatalog.Find("H6159");
+        Assert.NotNull(h6159);
+        Assert.Equal(700, h6159.RazerStartDelayMs);
+
+        var h6022 = ModelCatalog.Find("H6022");
+        Assert.NotNull(h6022);
+        Assert.Equal(132, h6022.Segments);
+        Assert.Equal(15, h6022.BleSegments);
+
+        string[] newSkus =
+        [
+            "H6061", "H6062", "H6066", "H6065", "H6067",
+            "H61A0", "H61A1", "H61A2", "H61A3", "H61A4", "H61A5",
+            "H61C2", "H61C3", "H61C4", "H61C5",
+            "H61E1", "H61E0", "H619C", "H619E", "H618A", "H618C", "H618E",
+            "H6076", "H6079", "H6078",
+            "H6099", "H605C", "H605B", "H6198",
+        ];
+        foreach (var sku in newSkus)
+        {
+            var info = ModelCatalog.Find(sku);
+            Assert.NotNull(info);
+            Assert.True(info.Segments > 1);
+            Assert.NotEqual(DeviceShapeKind.Auto, info.Shape);
+        }
+
+        // Case-insensitive and whitespace-trimmed lookup
+        var trimmed = ModelCatalog.Find("  h61e1  ");
+        Assert.NotNull(trimmed);
+        Assert.Equal("H61E1", trimmed.Sku);
+    }
+
+    [Fact]
+    public void ModelCatalog_NewSkus_ApplyDefaultsSets60FpsRazerGradientAndBleSegments()
+    {
+        (string Sku, int ExpectedSegments, DeviceShapeKind ExpectedShape)[] lanRazerCases =
+        [
+            ("H6061", 10, DeviceShapeKind.PanelCluster),
+            ("H61A0", 15, DeviceShapeKind.LedStrip),
+            ("H61C2", 16, DeviceShapeKind.LedStrip),
+            ("H61E1", 20, DeviceShapeKind.LedStrip),
+            ("H61E0", 50, DeviceShapeKind.LedStrip),
+            ("H6076", 15, DeviceShapeKind.FloorLamp),
+            ("H6099", 15, DeviceShapeKind.TvPerimeter),
+        ];
+
+        foreach (var (sku, expectedSegments, expectedShape) in lanRazerCases)
+        {
+            var device = new DeviceConfig { Sku = sku, Transport = TransportKind.Lan };
+            ModelCatalog.ApplyDefaults(device);
+            Assert.Equal(expectedSegments, device.SegmentCount);
+            Assert.Equal(LanStreamMode.Razer, device.LanMode);
+            Assert.True(device.RazerGradient);
+            Assert.Equal(60, device.MaxFps);
+            Assert.Equal(expectedShape, DeviceGeometryBuilder.Build(device).Shape);
+        }
+
+        // Transport-aware BleSegments on Bluetooth does not enable LAN RazerGradient or 60 FPS
+        var m1Ble = new DeviceConfig { Sku = "H61E0", Transport = TransportKind.Ble };
+        ModelCatalog.ApplyDefaults(m1Ble);
+        Assert.Equal(15, m1Ble.SegmentCount);
+        Assert.Equal(BleStreamMode.Segments, m1Ble.BleMode);
+        Assert.False(m1Ble.RazerGradient);
+        Assert.Equal(30, m1Ble.MaxFps);
+
+        var deskBle = new DeviceConfig { Sku = "H61C2", Transport = TransportKind.Ble };
+        ModelCatalog.ApplyDefaults(deskBle);
+        Assert.Equal(15, deskBle.SegmentCount);
+        Assert.False(deskBle.RazerGradient);
+        Assert.Equal(30, deskBle.MaxFps);
+    }
+
+    [Fact]
+    public void ModelCatalog_NewSkus_ProvideSegmentCountProbeGuesses()
+    {
+        var glideHexa = new DeviceConfig { Sku = "H6061", Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer };
+        Assert.Equal(10, SegmentCountProbe.For(glideHexa).Guess);
+
+        var m1Short = new DeviceConfig { Sku = "H61E1", Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer };
+        Assert.Equal(20, SegmentCountProbe.For(m1Short).Guess);
+
+        var m1LongLan = new DeviceConfig { Sku = "H61E0", Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer };
+        Assert.Equal(50, SegmentCountProbe.For(m1LongLan).Guess);
+
+        var m1LongBle = new DeviceConfig { Sku = "H61E0", Transport = TransportKind.Ble, BleMode = BleStreamMode.Segments };
+        Assert.Equal(15, SegmentCountProbe.For(m1LongBle).Guess);
+
+        var backlight = new DeviceConfig { Sku = "H6099", Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer };
+        Assert.Equal(15, SegmentCountProbe.For(backlight).Guess);
+    }
+
+    [Fact]
+    public void ModelCatalog_LoadCatalog_MergesValidOverridesAndIgnoresInvalidEntries()
+    {
+        var dir = Directory.CreateTempSubdirectory("sparkie-catalog-override").FullName;
+        try
+        {
+            var overridePath = Path.Combine(dir, "models.json");
+            File.WriteAllText(overridePath, """
+            [
+              // Add a new custom model with whitespace and lowercase SKU
+              {
+                "sku": " h9999 ",
+                "name": "Custom Gaming Bar",
+                "segments": 24,
+                "lanMode": "Razer",
+                "bleMode": "Segments",
+                "notes": "Local override entry",
+                "shape": "DualLightBars",
+                "bleSegments": 12
+              },
+              // Partially override an existing embedded SKU
+              {
+                "sku": "h6046",
+                "segments": 30
+              },
+              // Invalid entries that must be ignored
+              { "sku": "", "name": "Empty SKU", "segments": 10 },
+              { "sku": "   ", "name": "Whitespace SKU", "segments": 10 },
+              { "sku": "H6061", "segments": 0 },
+              { "sku": "H6062", "segments": -5 },
+              { "sku": "H6022", "bleSegments": 0 }
+            ]
+            """);
+
+            var catalog = ModelCatalog.LoadCatalog(overridePath);
+            Assert.Equal(ModelCatalog.All.Count + 1, catalog.Count);
+
+            Assert.True(catalog.TryGetValue("h9999", out var custom));
+            Assert.Equal("H9999", custom.Sku, ignoreCase: true);
+            Assert.Equal("Custom Gaming Bar", custom.Name);
+            Assert.Equal(24, custom.Segments);
+            Assert.Equal(12, custom.BleSegments);
+            Assert.Equal(LanStreamMode.Razer, custom.LanMode);
+            Assert.Equal(BleStreamMode.Segments, custom.BleMode);
+            Assert.Equal(DeviceShapeKind.DualLightBars, custom.Shape);
+            Assert.Equal(100, custom.RazerStartDelayMs);
+
+            // Partial override updated Segments while preserving existing metadata
+            Assert.True(catalog.TryGetValue("H6046", out var overridden));
+            Assert.Equal(30, overridden.Segments);
+            Assert.Equal("RGBIC Gaming Light Bars", overridden.Name);
+            Assert.Equal(DeviceShapeKind.DualLightBars, overridden.Shape);
+
+            // Invalid override entries did not corrupt existing embedded SKUs
+            Assert.Equal(10, catalog["H6061"].Segments);
+            Assert.Equal(12, catalog["H6062"].Segments);
+            Assert.Equal(15, catalog["H6022"].BleSegments);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ModelCatalog_LoadCatalog_FallsBackSilentlyWhenOverrideMissingOrCorrupt()
+    {
+        var dir = Directory.CreateTempSubdirectory("sparkie-catalog-corrupt").FullName;
+        try
+        {
+            var missingPath = Path.Combine(dir, "does-not-exist.json");
+            var fromMissing = ModelCatalog.LoadCatalog(missingPath);
+            Assert.Equal(49, fromMissing.Count);
+            Assert.Equal(20, fromMissing["H6046"].Segments);
+
+            var corruptPath = Path.Combine(dir, "models.json");
+            File.WriteAllText(corruptPath, "{ this is not valid json !!!");
+            var fromCorrupt = ModelCatalog.LoadCatalog(corruptPath);
+            Assert.Equal(49, fromCorrupt.Count);
+            Assert.Equal(20, fromCorrupt["H6046"].Segments);
+            Assert.Equal(50, fromCorrupt["H61E0"].Segments);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
     }
 
     private static void AssertValidNormalizedNonOverlappingNodes(DevicePhysicalLayout layout)
