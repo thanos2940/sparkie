@@ -4,25 +4,32 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace Sparkie.App.ViewModels;
 
-/// <summary>A named room (or "Ungrouped") grouping lights in sort order with a one-click batch enable toggle.</summary>
+/// <summary>A named room (or "Ungrouped") grouping lights in sort order with a one-click batch enable toggle and brightness slider.</summary>
 public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 {
     public const string UngroupedName = "Ungrouped";
 
     private readonly Action<DeviceRoomGroupViewModel, bool> _setEnabled;
+    private readonly Action<DeviceRoomGroupViewModel, double>? _setBrightness;
+    private double _lastBrightnessPercent;
 
     public DeviceRoomGroupViewModel(
         string key,
         string name,
         bool isUngrouped,
         IEnumerable<DeviceViewModel> devices,
-        Action<DeviceRoomGroupViewModel, bool> setEnabled)
+        Action<DeviceRoomGroupViewModel, bool> setEnabled,
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
+        bool isFiltered = false)
     {
         Key = key;
         Name = name;
         IsUngrouped = isUngrouped;
+        IsFiltered = isFiltered;
         _setEnabled = setEnabled;
+        _setBrightness = setBrightness;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
+        _lastBrightnessPercent = BrightnessPercent;
     }
 
     /// <summary>Normalized room key (trimmed room name, or empty string for ungrouped).</summary>
@@ -33,11 +40,12 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public bool IsUngrouped { get; }
 
+    /// <summary>True when this group represents search-filtered lights rather than the full room.</summary>
+    public bool IsFiltered { get; }
+
     public ObservableCollection<DeviceViewModel> Devices { get; }
 
     public int EnabledCount => Devices.Count(d => d.Enabled);
-
-    public int TotalCount => Devices.Count;
 
     /// <summary>
     /// True when every light in the room is enabled. Clicking the toggle turns all lights off when all are on,
@@ -56,6 +64,61 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
     }
 
     public bool AnyEnabled => Devices.Any(d => d.Enabled);
+
+    public bool IsPartiallyEnabled => AnyEnabled && !IsAllEnabled;
+
+    /// <summary>
+    /// Rounded mean brightness (0–100) of enabled lights in this room, or all lights when none are enabled.
+    /// Setting updates every light in the room in one batch.
+    /// </summary>
+    public double BrightnessPercent
+    {
+        get
+        {
+            if (Devices.Count == 0)
+            {
+                return 0;
+            }
+
+            var sum = 0.0;
+            var count = 0;
+            foreach (var device in Devices)
+            {
+                if (device.Enabled)
+                {
+                    sum += device.BrightnessPercent;
+                    count++;
+                }
+            }
+
+            if (count == 0)
+            {
+                foreach (var device in Devices)
+                {
+                    sum += device.BrightnessPercent;
+                }
+
+                count = Devices.Count;
+            }
+
+            return Math.Round(sum / count);
+        }
+        set
+        {
+            if (!double.IsFinite(value) || _setBrightness is null)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp(Math.Round(value), 0, 100);
+            if (Math.Abs(BrightnessPercent - clamped) > 1e-6)
+            {
+                _setBrightness(this, clamped);
+            }
+        }
+    }
+
+    public string BrightnessToolTip => $"Brightness for {Scope} lights in {Name}";
 
     public string CountSummary
     {
@@ -76,22 +139,47 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public string CompactCount => $"{EnabledCount}/{Devices.Count}";
 
+    private string Scope => IsFiltered ? "matching" : "all";
+
     public string ToggleToolTip => IsAllEnabled
-        ? $"Turn off all lights in {Name}"
-        : $"Turn on all lights in {Name}";
+        ? $"Turn off {Scope} lights in {Name}"
+        : IsPartiallyEnabled
+            ? $"{EnabledCount} of {Devices.Count} {(IsFiltered ? "matching lights" : "lights")} on in {Name} — click to turn on {Scope} lights in {Name}"
+            : $"Turn on {Scope} lights in {Name}";
+
+    public string ToggleAutomationName => IsPartiallyEnabled
+        ? $"Toggle {Scope} lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns {(IsFiltered ? "matching lights" : "all")} on)"
+        : $"Toggle {Scope} lights in {Name}";
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
 
-    /// <summary>Re-evaluates group toggle state and counts after member enabled states change.</summary>
+    /// <summary>Re-evaluates only the room brightness, and only notifies when the shown value moved.</summary>
+    internal void RefreshBrightness()
+    {
+        if (Math.Abs(BrightnessPercent - _lastBrightnessPercent) > 1e-6)
+        {
+            NotifyBrightness();
+        }
+    }
+
+    private void NotifyBrightness()
+    {
+        _lastBrightnessPercent = BrightnessPercent;
+        OnPropertyChanged(nameof(BrightnessPercent));
+    }
+
+    /// <summary>Re-evaluates group toggle state, brightness, and counts after member states change.</summary>
     public void RefreshState()
     {
         OnPropertyChanged(nameof(EnabledCount));
-        OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(IsAllEnabled));
         OnPropertyChanged(nameof(AnyEnabled));
+        OnPropertyChanged(nameof(IsPartiallyEnabled));
+        NotifyBrightness();
         OnPropertyChanged(nameof(CountSummary));
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));
+        OnPropertyChanged(nameof(ToggleAutomationName));
     }
 }

@@ -33,7 +33,7 @@ public abstract class BleLinkStubBase : IBleLink, IBleLinkFactory
 
     public virtual Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
-    public virtual Task WriteAsync(byte[] data, CancellationToken ct) => Task.CompletedTask;
+    public virtual Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
     public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
 

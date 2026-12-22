@@ -250,6 +250,89 @@ public sealed class LanTransportTests : IDisposable
     }
 
     [Fact]
+    public async Task RazerOutput_TransientDrop_DoesNotDisableStatusPolling()
+    {
+        _light.AnswerStatus = false;
+        _light.AnswerDevStatus = true;
+
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(300),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(80),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(100),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+
+        // Simulate a temporary Wi-Fi drop before any status poll succeeds while answering is still true from StartAsync.
+        var devStatusBefore = _light.Commands.Count(c => c == "devStatus");
+        _light.AnswerDevStatus = false;
+
+        // Wait for more than UnansweredPollsBeforeGivingUp (2) unanswered status polls and their devStatus liveness checks.
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => _light.Commands.Count(c => c == "status") >= 3 &&
+                      _light.Commands.Count(c => c == "devStatus") >= devStatusBefore + 3,
+                5000),
+            $"expected >= 3 status polls and liveness probes during drop; status={_light.Commands.Count(c => c == "status")}, devStatus={_light.Commands.Count(c => c == "devStatus")}");
+
+        // Restore reachability and simulate the light having left Razer streaming mode during the outage.
+        var enablesBefore = _light.RazerEnables;
+        _light.RazerArmed = false;
+        _light.AnswerStatus = true;
+        _light.AnswerDevStatus = true;
+
+        // Status polling must still be active and trigger a full 3-enable re-arm.
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerEnables >= enablesBefore + 3 && _light.RazerArmed, 5000),
+            $"expected active status polling to re-arm after transient drop; enables={_light.RazerEnables} (was {enablesBefore}), armed={_light.RazerArmed}");
+    }
+
+    [Fact]
+    public async Task RazerOutput_AnsweringLightWithoutStatusSupport_FallsBackToBlindRearm()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        _light.AnswerStatus = false;
+        _light.AnswerDevStatus = true;
+
+        var device = new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StatusPollPeriod = TimeSpan.FromMilliseconds(120),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(80),
+            BlindRearmPeriod = TimeSpan.FromMilliseconds(250),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(100),
+        };
+        output.Start();
+        output.Submit([new Rgb(10, 20, 30)]);
+        Assert.True(SpinWait.SpinUntil(() => _light.RazerEnables >= 3 && !_light.RazerFrames.IsEmpty, 5000));
+        var enablesAfterStart = _light.RazerEnables;
+
+        // Two unanswered status polls each followed by a fresh devStatus reply should latch statusSupported = false.
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => _light.Commands.Count(c => c == "status") >= 2 &&
+                      _light.Commands.Count(c => c == "devStatus") >= 3,
+                5000),
+            $"expected 2 status polls and 2 follow-up devStatus checks; status={_light.Commands.Count(c => c == "status")}, devStatus={_light.Commands.Count(c => c == "devStatus")}");
+
+        // Give the loop time to process the second devStatus reply and verify blind re-arming is active.
+        await Task.Delay(350, ct);
+        var statusCountAfterLatch = _light.Commands.Count(c => c == "status");
+        Assert.Equal(2, statusCountAfterLatch);
+
+        // Even if status replies are later enabled, polling stays latched off and blind re-arming continues.
+        _light.AnswerStatus = true;
+        await Task.Delay(350, ct);
+        Assert.Equal(2, _light.Commands.Count(c => c == "status"));
+        Assert.True(
+            _light.RazerEnables > enablesAfterStart,
+            $"expected blind re-arm enables after latching statusSupported=false; enables={_light.RazerEnables} (was {enablesAfterStart})");
+    }
+
+    [Fact]
     public async Task RazerOutput_GapReArm_SendsThreeEnablesAndWaitsStartDelay()
     {
         const int startDelayMs = 300;
@@ -491,6 +574,214 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(burstSw.Elapsed >= TimeSpan.FromMilliseconds(90), $"expected paced intervals after idle pause, took {burstSw.Elapsed.TotalMilliseconds:0} ms");
     }
 
+    [Fact]
+    public async Task PtRealOutput_StaticSceneWith24Segments_DrainsAllBatchesWithoutKeepAliveDelay()
+    {
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 24,
+            LanMode = LanStreamMode.PtRealSegments,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 30,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance);
+        output.Start();
+
+        var colors = Enumerable.Range(0, 24)
+            .Select(i => new Rgb((byte)(i * 10), (byte)((23 - i) * 10), (byte)((i % 6) * 40)))
+            .ToArray();
+
+        var sw = Stopwatch.StartNew();
+        output.Submit(colors);
+
+        Assert.True(
+            SpinWait.SpinUntil(() => ApplyPtRealFrames(_light.PtRealFrames, 24).SequenceEqual(colors), 5000),
+            $"expected 24-segment static scene to converge quickly; got {_light.PtRealFrames.Count} packets in {_light.Commands.Count(c => c == "ptReal")} datagrams");
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"expected convergence well under 10 s keep-alive, took {sw.Elapsed.TotalMilliseconds:0} ms");
+        Assert.True(_light.Commands.Count(c => c == "ptReal") >= 2, "expected at least two paced ptReal datagrams (<= 16 packets each)");
+        Assert.All(_light.PtRealFrames, f => Assert.True(CoreTestHelpers.IsValidFrame(f)));
+    }
+
+    [Fact]
+    public async Task RazerOutput_MidSessionRelocation_SendsStartupCommandsBeforeArmingAndRepaintsStaticScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 2,
+            LanMode = LanStreamMode.Razer,
+            TurnOnWhenSyncStarts = true,
+            RazerStartDelayMs = 150,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(250),
+            GapRearmPeriod = TimeSpan.FromMilliseconds(200),
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000));
+
+        // Submit once before relocation so the scene is static during and after the IP change.
+        Rgb[] colors = [new(200, 10, 20), new(10, 20, 200)];
+        output.Submit(colors);
+        await Task.Delay(150, ct);
+
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrames.Any(f => f.SequenceEqual(colors)), 10_000),
+            $"expected static scene repaint after Razer relocation; enables={_light.RazerEnables}, frames={_light.RazerFrames.Count}, addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var commands = _light.Commands.ToArray();
+        var turnIndex = Array.IndexOf(commands, "turn");
+        var brightnessIndex = Array.IndexOf(commands, "brightness");
+        var firstRazerIndex = Array.IndexOf(commands, "razer");
+        Assert.True(turnIndex >= 0, "expected turn command on relocation");
+        Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
+        Assert.True(firstRazerIndex > turnIndex && firstRazerIndex > brightnessIndex,
+            $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before razer ({firstRazerIndex})");
+        Assert.Equal(3, _light.RazerEnables);
+    }
+
+    [Fact]
+    public async Task ColorWcOutput_MidSessionRelocation_SendsStartupCommandsAndRepaintsStaticScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = true,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000));
+
+        Rgb[] colors = [new(120, 60, 30)];
+        output.Submit(colors);
+        await Task.Delay(150, ct);
+
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            await PumpUntil(output, colors, () => _light.Commands.Contains("colorwc"), TimeSpan.FromSeconds(5)),
+            $"expected immediate ColorWc repaint after relocation; commands=[{string.Join(",", _light.Commands)}], addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var commands = _light.Commands.ToArray();
+        var turnIndex = Array.IndexOf(commands, "turn");
+        var brightnessIndex = Array.IndexOf(commands, "brightness");
+        var colorWcIndex = Array.IndexOf(commands, "colorwc");
+        Assert.True(turnIndex >= 0, "expected turn command on relocation");
+        Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
+        Assert.True(colorWcIndex > turnIndex && colorWcIndex > brightnessIndex,
+            $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before colorwc ({colorWcIndex})");
+    }
+
+    [Fact]
+    public async Task PtRealOutput_MidSessionRelocation_SendsStartupCommandsResetsSchedulerAndRepaintsStaticScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 4,
+            LanMode = LanStreamMode.PtRealSegments,
+            TurnOnWhenSyncStarts = true,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000));
+
+        Rgb[] colors = [new(255, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)];
+        output.Submit(colors);
+        await Task.Delay(150, ct);
+
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            await PumpUntil(output, colors, () => ApplyPtRealFrames(_light.PtRealFrames, 4).SequenceEqual(colors), TimeSpan.FromSeconds(5)),
+            $"expected immediate PtRealSegments repaint after relocation; packets={_light.PtRealFrames.Count}, commands=[{string.Join(",", _light.Commands)}], addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var commands = _light.Commands.ToArray();
+        var turnIndex = Array.IndexOf(commands, "turn");
+        var brightnessIndex = Array.IndexOf(commands, "brightness");
+        var ptRealIndex = Array.IndexOf(commands, "ptReal");
+        Assert.True(turnIndex >= 0, "expected turn command on relocation");
+        Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
+        Assert.True(ptRealIndex > turnIndex && ptRealIndex > brightnessIndex,
+            $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before ptReal ({ptRealIndex})");
+    }
+
+    [Fact]
+    public void SegmentScheduler_HasDirtySegments_IgnoresRefreshInterval()
+    {
+        var scheduler = new SegmentScheduler(4) { RefreshSeconds = 1.0 };
+        var updates = new SegmentUpdate[4];
+        Rgb[] targets = [new(255, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)];
+
+        Assert.True(scheduler.HasDirtySegments(targets));
+
+        // Partial plan (budget 1) leaves remaining segments dirty.
+        Assert.Equal(1, scheduler.Plan(targets, 1, 0.0, updates));
+        Assert.True(scheduler.HasDirtySegments(targets));
+
+        // Drain the rest: no dirty segments remain, even within ChangeThreshold or after RefreshSeconds.
+        scheduler.Plan(targets, 4, 0.0, updates);
+        Assert.False(scheduler.HasDirtySegments(targets));
+        Assert.False(scheduler.HasDirtySegments([new(253, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)]));
+
+        // Even when RefreshSeconds has elapsed and Plan would emit a refresh packet, HasDirtySegments stays false.
+        Assert.Equal(1, scheduler.Plan(targets, 1, 5.0, updates));
+        Assert.False(scheduler.HasDirtySegments(targets));
+
+        // Changing a segment beyond ChangeThreshold or calling Reset makes it dirty again.
+        Assert.True(scheduler.HasDirtySegments([new(240, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)]));
+        scheduler.Reset();
+        Assert.True(scheduler.HasDirtySegments(targets));
+    }
+
+    private static Rgb[] ApplyPtRealFrames(IEnumerable<byte[]> frames, int segmentCount)
+    {
+        var shown = new Rgb[segmentCount];
+        foreach (var frame in frames)
+        {
+            var mask = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(12, 4));
+            var color = new Rgb(frame[4], frame[5], frame[6]);
+            for (var i = 0; i < segmentCount; i++)
+            {
+                if ((mask & (1u << i)) != 0)
+                {
+                    shown[i] = color;
+                }
+            }
+        }
+
+        return shown;
+    }
+
     public void Dispose()
     {
         _client.Dispose();
@@ -616,6 +907,61 @@ public class BleTransportTests
         Assert.Equal(GoveeBle.SegmentColor(new Rgb(1, 2, 3), 0b11), frames[2]);
         Assert.Equal(GoveeBle.Brightness(100), frames[3]);
         Assert.EndsWith("(encrypted)", output.Status);
+    }
+
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData("malformed")]
+    [InlineData("undecryptable")]
+    public async Task EncryptedLight_FallsBackTo12ByteTag_When16ByteReplyFailsToParse(string failureKind)
+    {
+        byte[] unsupportedReply = failureKind switch
+        {
+            "rejected" => [0xE7, 0x11, 0x01],
+            "malformed" => [0xE7, 0x11, 0x00, 0x01],
+            "undecryptable" => CorruptTag(GoveeBleCrypto.BuildHandshakeResponse(new byte[12], new byte[8], new byte[11], GoveeBleCrypto.DefaultTagLength)),
+            _ => throw new ArgumentOutOfRangeException(nameof(failureKind)),
+        };
+
+        var link = new FakeBleLink { Encrypted = true, AcceptTagLength = 12, UnsupportedTagReply = unsupportedReply };
+        var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 2, BleMode = BleStreamMode.Segments };
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+        Rgb[] colors = [new(1, 2, 3), new(1, 2, 3)];
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => link.Frames.Count >= 4, TimeSpan.FromSeconds(5)));
+        Assert.Equal([16, 12], link.HandshakeTagLengths.ToArray());
+        var frames = link.Frames.ToArray();
+        Assert.Equal(GoveeBle.Power(true), frames[0]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[1]);
+        Assert.Equal(GoveeBle.SegmentColor(new Rgb(1, 2, 3), 0b11), frames[2]);
+        Assert.Equal(GoveeBle.Brightness(100), frames[3]);
+        Assert.EndsWith("(encrypted)", output.Status);
+
+        static byte[] CorruptTag(byte[] response)
+        {
+            response[^1] ^= 0xFF;
+            return response;
+        }
+    }
+
+    [Fact]
+    public async Task EncryptedLight_RejectingBothTagLengths_SurfacesRejectionError()
+    {
+        var link = new FakeBleLink
+        {
+            Encrypted = true,
+            AcceptTagLength = 0,
+            UnsupportedTagReply = [0xE7, 0x11, 0x02],
+        };
+        var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 2, BleMode = BleStreamMode.Segments };
+        await using var output = new BleLightOutput(device, link, NullLog.Instance);
+        output.Start();
+        Rgb[] colors = [new(1, 2, 3), new(1, 2, 3)];
+        Assert.True(await LanTransportTests.PumpUntil(output, colors, () => output.State == OutputState.Retrying, TimeSpan.FromSeconds(5)));
+        Assert.Equal([16, 12], link.HandshakeTagLengths.Take(2).ToArray());
+        Assert.Contains("The light rejected the handshake (status 0x02).", output.Status);
+        Assert.DoesNotContain("did not answer", output.Status);
+        Assert.Empty(link.Frames);
     }
 
     [Fact]
@@ -833,8 +1179,8 @@ public sealed class EngineTests : IDisposable
             }
 
             // Every copy shows a whole split screen (red|blue or blue|red), whichever buffer it landed in.
-            var left = frame.GetPixel(0, 0);
-            var right = frame.GetPixel(frame.Width - 1, 0);
+            var left = ReadPixel(frame, 0, 0);
+            var right = ReadPixel(frame, frame.Width - 1, 0);
             if (!((left == new Rgb(255, 0, 0) && right == new Rgb(0, 0, 255)) || (left == new Rgb(0, 0, 255) && right == new Rgb(255, 0, 0))))
             {
                 Interlocked.Increment(ref wrong);
@@ -888,6 +1234,12 @@ public sealed class EngineTests : IDisposable
             Runs = [new SegmentRun { Start = 0, Count = 2, Edge = EdgePreset.FullScreen }],
         });
         return config;
+    }
+
+    private static Rgb ReadPixel(ScreenFrame frame, int x, int y)
+    {
+        var i = ((y * frame.Width) + x) * 4;
+        return new Rgb(frame.Bgra[i + 2], frame.Bgra[i + 1], frame.Bgra[i]);
     }
 }
 

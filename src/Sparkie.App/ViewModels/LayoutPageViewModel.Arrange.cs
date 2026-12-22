@@ -17,6 +17,9 @@ public sealed partial class LayoutPageViewModel
 
     private readonly Dictionary<string, LayoutHistory> _histories = new(StringComparer.Ordinal);
     private string? _undoMergeKey;
+    private long _nextUndoGroupId;
+    private long? _activeUndoGroupId;
+    private long? _lastBulkUndoGroupId;
     private string _segmentRangeText = string.Empty;
     private IReadOnlyList<int> _segmentGroupIds = [];
     private IReadOnlyList<int> _unplacedSegments = [];
@@ -40,11 +43,15 @@ public sealed partial class LayoutPageViewModel
 
     // ---- Undo and redo ----------------------------------------------------------------------------------------
 
-    /// <summary>The selected light's last layout change can be undone (Ctrl+Z).</summary>
-    public bool CanUndo => CanStepHistory && _histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanUndo;
+    /// <summary>The selected light's last layout change (or last bulk room sync) can be undone (Ctrl+Z).</summary>
+    public bool CanUndo => CanStepHistory && (
+        (_histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanUndo) ||
+        (_lastBulkUndoGroupId is long groupId && HasGroupedHistoryStep(groupId, undo: true)));
 
     /// <summary>An undone change can be made again (Ctrl+Y).</summary>
-    public bool CanRedo => CanStepHistory && _histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanRedo;
+    public bool CanRedo => CanStepHistory && (
+        (_histories.TryGetValue(SelectedDevice!.Id, out var history) && history.CanRedo) ||
+        (_lastBulkUndoGroupId is long groupId && HasGroupedHistoryStep(groupId, undo: false)));
 
     private bool CanStepHistory => SelectedDevice is not null && !IsPickingPoints && !IsSegmentCalibrationActive;
 
@@ -62,13 +69,39 @@ public sealed partial class LayoutPageViewModel
         }
 
         var history = HistoryOf(device);
-        if (!(undo ? history.Undo(device.Model) : history.Redo(device.Model)))
+        var selectedGroupId = undo ? history.PeekUndoGroupId() : history.PeekRedoGroupId();
+        var groupId = selectedGroupId
+            ?? (!(undo ? history.CanUndo : history.CanRedo) && _lastBulkUndoGroupId is long bulkId && HasGroupedHistoryStep(bulkId, undo)
+                ? bulkId
+                : (long?)null);
+
+        List<DeviceViewModel> changedDevices = [];
+        if (groupId is long gid)
+        {
+            foreach (var candidate in Devices)
+            {
+                if (_histories.TryGetValue(candidate.Id, out var h) &&
+                    (undo ? h.PeekUndoGroupId() : h.PeekRedoGroupId()) == gid &&
+                    (undo ? h.Undo(candidate.Model) : h.Redo(candidate.Model)))
+                {
+                    changedDevices.Add(candidate);
+                }
+            }
+        }
+        else if (undo ? history.Undo(device.Model) : history.Redo(device.Model))
+        {
+            changedDevices.Add(device);
+        }
+
+        if (changedDevices.Count == 0)
         {
             NotifyHistory();
             return;
         }
 
         _lastEdgePreset = null;
+        NeedsSyncZonesConfirm = false;
+        SyncZonesStatus = string.Empty;
 
         // The runs, merged segments and arrangement are new objects now: rebuild everything that shows them.
         RebuildRuns();
@@ -77,8 +110,26 @@ public sealed partial class LayoutPageViewModel
         OnPropertyChanged(nameof(HasCustomArrangement));
         NotifyRoomPlacement();
         ArrangeStatus = undo ? "Undid the last change." : "Made the change again.";
-        _main.NotifyDeviceChanged(device);
+        foreach (var changed in changedDevices)
+        {
+            _main.NotifyDeviceChanged(changed);
+        }
+
         NotifyHistory();
+    }
+
+    private bool HasGroupedHistoryStep(long groupId, bool undo)
+    {
+        foreach (var candidate in Devices)
+        {
+            if (_histories.TryGetValue(candidate.Id, out var h) &&
+                (undo ? h.PeekUndoGroupId() : h.PeekRedoGroupId()) == groupId)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The light's history, started from its layout as it is now the first time it is asked for.</summary>
@@ -97,11 +148,39 @@ public sealed partial class LayoutPageViewModel
     /// <summary>Looks at a light's layout after it changed, so the change can be undone.</summary>
     private void ObserveLayout(DeviceViewModel device)
     {
-        HistoryOf(device).Observe(device.Model, _undoMergeKey);
-        if (device == SelectedDevice)
+        var changed = HistoryOf(device).Observe(device.Model, _undoMergeKey, _activeUndoGroupId);
+        if (changed && _activeUndoGroupId is null && device == SelectedDevice)
+        {
+            _lastBulkUndoGroupId = null;
+        }
+
+        if (device == SelectedDevice || _activeUndoGroupId is not null)
         {
             NotifyHistory();
         }
+    }
+
+    /// <summary>Runs a multi-device mutation under a single grouped undo id so Ctrl+Z/Ctrl+Y step all affected lights together.</summary>
+    private void AsGroupedStep(Action change)
+    {
+        var previous = _activeUndoGroupId;
+        var groupId = ++_nextUndoGroupId;
+        _activeUndoGroupId = groupId;
+        try
+        {
+            change();
+        }
+        finally
+        {
+            _activeUndoGroupId = previous;
+        }
+
+        if (HasGroupedHistoryStep(groupId, undo: true))
+        {
+            _lastBulkUndoGroupId = groupId;
+        }
+
+        NotifyHistory();
     }
 
     /// <summary>Makes <paramref name="change"/>, and the changes right before it made with the same key, one undo step.</summary>

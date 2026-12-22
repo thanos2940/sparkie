@@ -7,6 +7,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Sparkie.App.Controls;
+using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 using Xunit;
@@ -272,6 +273,272 @@ public sealed class ScreenPreviewGlowTests
         Assert.True(ms326 < 100.0, $"Expected 326-segment glow frame time to stay bounded (< 100 ms), measured {ms326:F3} ms.");
     }
 
+    [AvaloniaFact]
+    public void Unchanged_layers_reuse_cached_glow_bitmap_across_frame_average_color_and_zone_updates()
+    {
+        var layers = Build15SegmentPerimeterLayers();
+        var (preview, window) = CreatePreviewWindow(layers, showZones: false);
+        try
+        {
+            Assert.True(preview.TryGetScreenRect(out var screen, out _));
+            Assert.True(preview.HasGlowBitmapForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+            var initialRecomputes = preview.GlowRecomputeCountForTesting;
+            Assert.True(initialRecomputes >= 1);
+
+            using var baselineFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");
+            var baselineBytes = CopyPixels(baselineFrame);
+            var baselineLeft = ReadPixel(baselineFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+            var baselineTop = ReadPixel(baselineFrame, (int)screen.Center.X, (int)(screen.Top - 14));
+
+            // Updating AverageGlowColor in edge-glow mode should not recompute the edge glow bitmap.
+            preview.AverageGlowColor = new Rgb(40, 200, 120);
+            UiHarness.Pump();
+            Assert.Equal(initialRecomputes, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            using (var afterAvgFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                Assert.Equal(baselineBytes, CopyPixels(afterAvgFrame));
+            }
+
+            // Updating Frame should not recompute the edge glow bitmap, and glow pixels outside the screen stay identical.
+            preview.Frame = CreateSolidFrame(16, 9, new Rgb(30, 90, 210), sequence: 1);
+            UiHarness.Pump();
+            Assert.Equal(initialRecomputes, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            preview.Frame = CreateSolidFrame(16, 9, new Rgb(210, 80, 40), sequence: 2);
+            UiHarness.Pump();
+            Assert.Equal(initialRecomputes, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            using (var afterLiveFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                Assert.Equal(baselineLeft, ReadPixel(afterLiveFrame, (int)(screen.Left - 14), (int)screen.Center.Y));
+                Assert.Equal(baselineTop, ReadPixel(afterLiveFrame, (int)screen.Center.X, (int)(screen.Top - 14)));
+            }
+
+            // Toggling ShowZones should not recompute the edge glow bitmap.
+            preview.ShowZones = true;
+            UiHarness.Pump();
+            Assert.Equal(initialRecomputes, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            // Clearing Frame and restoring ShowZones = false should match the baseline frame byte-for-byte.
+            preview.Frame = null;
+            preview.ShowZones = false;
+            UiHarness.Pump();
+            Assert.Equal(initialRecomputes, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            using var restoredFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");
+            Assert.Equal(baselineBytes, CopyPixels(restoredFrame));
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Glow_cache_invalidates_on_color_mutation_enabled_toggle_and_dark_transition()
+    {
+        var zones = new List<RectN?> { new RectN(0.0, 0.25, 0.10, 0.50) };
+        var colors = new List<Rgb> { new Rgb(255, 20, 20) };
+        var layers = new[] { new PreviewLayer("left", "Left strip", zones, colors, Enabled: true) };
+
+        var (preview, window) = CreatePreviewWindow(layers, showZones: false);
+        try
+        {
+            Assert.True(preview.TryGetScreenRect(out var screen, out _));
+            var countAfterInit = preview.GlowRecomputeCountForTesting;
+            Assert.True(countAfterInit >= 1);
+
+            using (var redFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var px = ReadPixel(redFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                Assert.True(px.R > px.B + 30, $"Expected red glow initially, got {px}");
+            }
+
+            // In-place color mutation on the same list/layer instance must invalidate the cache.
+            colors[0] = new Rgb(20, 40, 255);
+            preview.InvalidateVisual();
+            UiHarness.Pump();
+            Assert.Equal(countAfterInit + 1, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            using (var blueFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var px = ReadPixel(blueFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                Assert.True(px.B > px.R + 30, $"Expected blue glow after in-place color mutation, got {px}");
+            }
+
+            // Transitioning from glowing to dark must clear _glowCacheHasImage so no stale glow draws.
+            colors[0] = new Rgb(0, 0, 0);
+            preview.InvalidateVisual();
+            UiHarness.Pump();
+            Assert.Equal(0, preview.LastGlowDrawCallCountForTesting);
+
+            using (var darkFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var px = ReadPixel(darkFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                Assert.Equal(BackgroundColor, px);
+            }
+
+            // Re-lighting and toggling Enabled = false -> true must invalidate and update pixels.
+            var countBeforeEnableToggle = preview.GlowRecomputeCountForTesting;
+            preview.Layers = [new PreviewLayer("left", "Left strip", zones, [new Rgb(20, 255, 20)], Enabled: true)];
+            UiHarness.Pump();
+            Assert.Equal(countBeforeEnableToggle + 1, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            using (var greenFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var px = ReadPixel(greenFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                Assert.True(px.G > px.R + 30, $"Expected green glow when enabled, got {px}");
+            }
+
+            preview.Layers = [new PreviewLayer("left", "Left strip", zones, [new Rgb(20, 255, 20)], Enabled: false)];
+            UiHarness.Pump();
+            Assert.Equal(0, preview.LastGlowDrawCallCountForTesting);
+
+            using (var disabledFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var px = ReadPixel(disabledFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                Assert.Equal(BackgroundColor, px);
+            }
+
+            var countBeforeReenable = preview.GlowRecomputeCountForTesting;
+            preview.Layers = [new PreviewLayer("left", "Left strip", zones, [new Rgb(20, 255, 20)], Enabled: true)];
+            UiHarness.Pump();
+            Assert.Equal(countBeforeReenable + 1, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Glow_cache_invalidates_on_zone_move_content_area_resize_mode_toggles_and_detach()
+    {
+        var zones = new List<RectN?> { new RectN(0.0, 0.25, 0.10, 0.50) };
+        var colors = new List<Rgb> { new Rgb(255, 30, 30) };
+        var layers = new[] { new PreviewLayer("strip", "Strip", zones, colors, Enabled: true) };
+
+        var (preview, window) = CreatePreviewWindow(layers, showZones: false);
+        try
+        {
+            Assert.True(preview.TryGetScreenRect(out var screen, out _));
+            var recomputes = preview.GlowRecomputeCountForTesting;
+
+            // Moving a zone in-place from left edge to right edge must invalidate and move the glow.
+            zones[0] = new RectN(0.90, 0.25, 0.10, 0.50);
+            preview.InvalidateVisual();
+            UiHarness.Pump();
+            Assert.Equal(recomputes + 1, preview.GlowRecomputeCountForTesting);
+            recomputes = preview.GlowRecomputeCountForTesting;
+
+            using (var movedFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var leftPx = ReadPixel(movedFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                var rightPx = ReadPixel(movedFrame, (int)(screen.Right + 14), (int)screen.Center.Y);
+                Assert.Equal(BackgroundColor, leftPx);
+                Assert.True(rightPx.R > BackgroundColor.R + 40, $"Expected red glow on right edge after zone move, got {rightPx}");
+            }
+
+            // Changing ContentArea must invalidate the cache.
+            preview.ContentArea = new RectN(0.0, 0.15, 1.0, 0.70);
+            UiHarness.Pump();
+            Assert.Equal(recomputes + 1, preview.GlowRecomputeCountForTesting);
+            recomputes = preview.GlowRecomputeCountForTesting;
+
+            // Resizing bounds must invalidate the cache.
+            window.Width = 760;
+            window.Height = 460;
+            preview.Width = 760;
+            preview.Height = 460;
+            preview.InvalidateVisual();
+            UiHarness.Pump();
+            Assert.True(preview.GlowRecomputeCountForTesting > recomputes);
+            recomputes = preview.GlowRecomputeCountForTesting;
+
+            // Toggling ShowGlow off and back on must invalidate and recompute.
+            preview.ShowGlow = false;
+            UiHarness.Pump();
+            preview.ShowGlow = true;
+            UiHarness.Pump();
+            Assert.Equal(recomputes + 1, preview.GlowRecomputeCountForTesting);
+            recomputes = preview.GlowRecomputeCountForTesting;
+
+            // Toggling ShowAverageGlow on and back off must invalidate and recompute.
+            preview.ShowAverageGlow = true;
+            UiHarness.Pump();
+            preview.ShowAverageGlow = false;
+            UiHarness.Pump();
+            Assert.Equal(recomputes + 1, preview.GlowRecomputeCountForTesting);
+            recomputes = preview.GlowRecomputeCountForTesting;
+
+            // Detaching from and reattaching to the visual tree must invalidate and recreate _glowBitmap.
+            window.Content = null;
+            UiHarness.Pump();
+            Assert.False(preview.HasGlowBitmapForTesting);
+
+            window.Content = preview;
+            preview.InvalidateVisual();
+            UiHarness.Pump();
+            Assert.True(preview.HasGlowBitmapForTesting);
+            Assert.Equal(recomputes + 1, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Empty_glow_states_cache_without_allocating_bitmap_on_repeated_redraws()
+    {
+        var layers = new[]
+        {
+            new PreviewLayer(
+                "dark-and-center",
+                "Dark and center",
+                [new RectN(0.0, 0.0, 0.10, 0.50), new RectN(0.40, 0.40, 0.20, 0.20)],
+                [new Rgb(5, 5, 5), new Rgb(255, 80, 200)],
+                Enabled: true),
+        };
+
+        var (preview, window) = CreatePreviewWindow(layers, showZones: false);
+        try
+        {
+            Assert.False(preview.HasGlowBitmapForTesting);
+            Assert.Equal(0, preview.LastGlowDrawCallCountForTesting);
+            Assert.Equal(0, preview.GlowRecomputeCountForTesting);
+
+            for (var i = 0; i < 5; i++)
+            {
+                preview.Frame = CreateSolidFrame(16, 9, new Rgb((byte)(20 + (i * 20)), 40, 80), sequence: i + 1);
+                UiHarness.Pump();
+            }
+
+            Assert.False(preview.HasGlowBitmapForTesting);
+            Assert.Equal(0, preview.LastGlowDrawCallCountForTesting);
+            Assert.Equal(0, preview.GlowRecomputeCountForTesting);
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
     private static (ScreenPreview Preview, Window Window) CreatePreviewWindow(
         IReadOnlyList<PreviewLayer> layers,
         bool showZones = true)
@@ -339,6 +606,28 @@ public sealed class ScreenPreviewGlowTests
         return bitmap.Format == Avalonia.Platform.PixelFormat.Rgba8888
             ? Color.FromArgb(bytes[3], bytes[0], bytes[1], bytes[2])
             : Color.FromArgb(bytes[3], bytes[2], bytes[1], bytes[0]);
+    }
+
+    private static byte[] CopyPixels(WriteableBitmap bitmap)
+    {
+        using var locked = bitmap.Lock();
+        var buffer = new byte[locked.RowBytes * bitmap.PixelSize.Height];
+        Marshal.Copy(locked.Address, buffer, 0, buffer.Length);
+        return buffer;
+    }
+
+    private static ScreenFrame CreateSolidFrame(int width, int height, Rgb color, long sequence)
+    {
+        var bgra = new byte[width * height * 4];
+        for (var i = 0; i < bgra.Length; i += 4)
+        {
+            bgra[i] = color.B;
+            bgra[i + 1] = color.G;
+            bgra[i + 2] = color.R;
+            bgra[i + 3] = 255;
+        }
+
+        return new ScreenFrame(width, height, bgra, sequence);
     }
 
     private static IReadOnlyList<PreviewLayer> Build15SegmentPerimeterLayers()

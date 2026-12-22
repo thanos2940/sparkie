@@ -103,11 +103,9 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
                 var stepLayout = DeviceGeometryBuilder.Build(device);
                 var map = device.Calibration.ApplyRotate90(stepLayout);
                 AssertValidBijection(map, n);
-                var inv = device.Calibration.ResolveHardwareToVisual(DeviceGeometryBuilder.Build(device));
-                for (var v = 0; v < n; v++)
-                {
-                    Assert.Equal(v, inv[map[v]]);
-                }
+                var resolved = device.Calibration.ResolveVisualToHardware(DeviceGeometryBuilder.Build(device));
+                AssertValidBijection(resolved, n);
+                Assert.Equal(map, resolved);
             }
 
             Assert.Equal(DeviceOrientation.Default, device.Calibration.Orientation);
@@ -769,14 +767,14 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
             return Task.CompletedTask;
         }
 
-        public override async Task WriteAsync(byte[] data, CancellationToken ct)
+        public override async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             if (Interlocked.Increment(ref _attempt) == 1)
             {
                 await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
             }
 
-            Frames.Enqueue(data);
+            Frames.Enqueue(data.ToArray());
         }
     }
 }

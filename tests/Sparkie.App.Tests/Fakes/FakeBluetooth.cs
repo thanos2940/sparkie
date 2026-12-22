@@ -83,7 +83,7 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => _inner.ReadVersionAsync(ct);
 
-        public Task WriteAsync(byte[] data, CancellationToken ct)
+        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             _inner.SegmentReadbackCount = _owner.SegmentReadbackCount;
             var task = _inner.WriteAsync(data, ct);

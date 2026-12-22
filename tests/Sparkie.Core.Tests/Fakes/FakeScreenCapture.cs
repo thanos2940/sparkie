@@ -133,13 +133,18 @@ public sealed class FakeScreenCaptureProvider : IScreenCaptureProvider
     public static readonly IReadOnlyList<MonitorDescriptor> DefaultMonitors =
         [new MonitorDescriptor(@"\\.\DISPLAY1", "Display 1", 1920, 1080, true)];
 
-    private readonly Func<int, Action, IScreenCapture> _factory;
+    private readonly Func<int, CaptureSettings, Action, IScreenCapture> _factory;
     private int _createCount;
     private int _disposeCount;
 
     public FakeScreenCaptureProvider(Func<int, IScreenCapture> factory)
+        : this((attempt, _) => factory(attempt))
     {
-        _factory = (attempt, _) => factory(attempt);
+    }
+
+    public FakeScreenCaptureProvider(Func<int, CaptureSettings, IScreenCapture> factory)
+    {
+        _factory = (attempt, settings, _) => factory(attempt, settings);
         SupportedBackends = [CaptureBackendKind.Auto];
         Monitors = DefaultMonitors;
     }
@@ -149,7 +154,7 @@ public sealed class FakeScreenCaptureProvider : IScreenCaptureProvider
         IReadOnlyList<CaptureBackendKind> supportedBackends,
         IReadOnlyList<MonitorDescriptor> monitors)
     {
-        _factory = factory;
+        _factory = (attempt, _, onDispose) => factory(attempt, onDispose);
         SupportedBackends = supportedBackends;
         Monitors = monitors;
     }
@@ -195,5 +200,5 @@ public sealed class FakeScreenCaptureProvider : IScreenCaptureProvider
     public IReadOnlyList<MonitorDescriptor> GetMonitors() => Monitors;
 
     public IScreenCapture Create(CaptureSettings settings) =>
-        _factory(Interlocked.Increment(ref _createCount), () => Interlocked.Increment(ref _disposeCount));
+        _factory(Interlocked.Increment(ref _createCount), settings, () => Interlocked.Increment(ref _disposeCount));
 }

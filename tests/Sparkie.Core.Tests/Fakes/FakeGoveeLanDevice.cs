@@ -60,6 +60,10 @@ public sealed class FakeGoveeLanDevice : IDisposable
 
     public ConcurrentQueue<byte[]> PtRealFrames { get; } = new();
 
+    public ConcurrentQueue<(Rgb Color, int Kelvin)> ColorWcFrames { get; } = new();
+
+    public ConcurrentQueue<int> BrightnessValues { get; } = new();
+
     /// <summary>Gradient flag of the latest razer frame.</summary>
     public bool LastGradient { get; private set; }
 
@@ -188,6 +192,22 @@ public sealed class FakeGoveeLanDevice : IDisposable
                 foreach (var item in data.GetProperty("command").EnumerateArray())
                 {
                     PtRealFrames.Enqueue(Convert.FromBase64String(item.GetString()!));
+                }
+
+                break;
+            case "colorwc":
+                var colorObj = data.GetProperty("color");
+                var rgb = new Rgb(
+                    (byte)Math.Clamp(colorObj.GetProperty("r").GetInt32(), 0, 255),
+                    (byte)Math.Clamp(colorObj.GetProperty("g").GetInt32(), 0, 255),
+                    (byte)Math.Clamp(colorObj.GetProperty("b").GetInt32(), 0, 255));
+                var kelvin = data.TryGetProperty("colorTemInKelvin", out var k) && k.TryGetInt32(out var kv) ? kv : 0;
+                ColorWcFrames.Enqueue((rgb, kelvin));
+                break;
+            case "brightness":
+                if (data.TryGetProperty("value", out var bVal) && bVal.TryGetInt32(out var bInt))
+                {
+                    BrightnessValues.Enqueue(bInt);
                 }
 
                 break;

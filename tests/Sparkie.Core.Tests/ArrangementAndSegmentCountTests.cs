@@ -414,9 +414,8 @@ public class ArrangementAndSegmentCountTests
 
         // A tile fills the middle of its cell; points off the grid belong to the nearest edge cell.
         var tile = grid.Tile(3, 2);
-        var cell = grid.Cell(3, 2);
-        Assert.Equal(cell.X + (cell.W * 0.1), tile.X, 9);
-        Assert.Equal(cell.H * ArrangeGrid.TileFill, tile.H, 9);
+        Assert.Equal((3 * grid.CellWidth) + (grid.CellWidth * 0.1), tile.X, 9);
+        Assert.Equal(grid.CellHeight * ArrangeGrid.TileFill, tile.H, 9);
         Assert.Equal((3, 2), grid.CellOf(tile));
         Assert.Equal((0, 9), grid.CellAt(-1, 5));
         Assert.Equal((14, 0), grid.CellAt(double.PositiveInfinity, double.NaN));
@@ -590,8 +589,8 @@ public class ArrangementAndSegmentCountTests
         var layout = GridLayout(3);
         var g = layout.Grid;
         layout.Nodes[0].Bounds = g.Tile(5, 5);
-        layout.Nodes[1].Bounds = new RectN(g.Cell(5, 5).X + (g.CellWidth * 0.3), g.Cell(5, 5).Y, g.CellWidth * 0.5, g.CellHeight * 0.5);
-        layout.Nodes[2].Bounds = new RectN(g.Cell(5, 5).X + (g.CellWidth * 0.4), g.Cell(5, 5).Y + (g.CellHeight * 0.4), g.CellWidth * 0.5, g.CellHeight * 0.5);
+        layout.Nodes[1].Bounds = new RectN((5 * g.CellWidth) + (g.CellWidth * 0.3), 5 * g.CellHeight, g.CellWidth * 0.5, g.CellHeight * 0.5);
+        layout.Nodes[2].Bounds = new RectN((5 * g.CellWidth) + (g.CellWidth * 0.4), (5 * g.CellHeight) + (g.CellHeight * 0.4), g.CellWidth * 0.5, g.CellHeight * 0.5);
         layout.FitToGrid([1, 2]);
         Assert.Equal((5, 5), CellOf(layout, 0));
         Assert.NotEqual((5, 5), CellOf(layout, 1));

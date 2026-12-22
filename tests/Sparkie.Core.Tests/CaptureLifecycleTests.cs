@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
@@ -6,6 +7,7 @@ using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Tests.Fakes;
 using Xunit;
@@ -121,6 +123,192 @@ public class CaptureLifecycleTests
 
         await engine.StopAsync();
         Assert.Equal(1, second.Disposes);
+    }
+
+    [Fact]
+    public async Task SyncEngine_WakesImmediately_WhenSwitchingToAmbientDuringCaptureBackoff()
+    {
+        var link = new FakeBleLink();
+        var provider = new FakeScreenCaptureProvider((_, _) => throw new IOException("Display disconnected."));
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        var config = CreateTestConfig();
+        engine.Start(config);
+
+        // Wait for 3 failures so capture enters the 2000 ms escalated backoff.
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3, 5000));
+
+        var ambientConfig = CreateTestConfig();
+        ambientConfig.Lighting.Mode = LightingMode.SolidColor;
+        ambientConfig.Lighting.SolidColor = new Rgb(0, 255, 0);
+        ambientConfig.Lighting.Brightness = 1.0;
+
+        engine.UpdateConfig(ambientConfig);
+
+        // Must wake immediately rather than waiting out the 2000 ms retry delay.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureError: null, CaptureDescription: "Solid colour", Devices.Count: > 0 }
+                && s.Devices[0].Colors.Count > 0
+                && s.Devices[0].Colors[0] is { G: > 200, R: < 30, B: < 30 }
+                && !link.Frames.IsEmpty;
+        }, 1000));
+
+        Assert.Equal(3, provider.CreateCount);
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_WakesImmediatelyAndResetsBackoff_WhenSwitchingCaptureSource()
+    {
+        var link = new FakeBleLink();
+        var display2Attempts = 0;
+        var recovered = FakeScreenCapture.Solid(new Rgb(0, 0, 255), width: 160, height: 90, description: "Desktop Duplication · Display 2 · 1920×1080 → 160×90", incrementSequence: true);
+        var provider = new FakeScreenCaptureProvider((_, settings) =>
+        {
+            if (settings.MonitorId == @"\\.\DISPLAY2")
+            {
+                if (Interlocked.Increment(ref display2Attempts) == 1)
+                {
+                    throw new InvalidOperationException("Transient init error on Display 2.");
+                }
+
+                return recovered;
+            }
+
+            throw new IOException("Display 1 unavailable.");
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        var config = CreateTestConfig();
+        config.Capture.MonitorId = @"\\.\DISPLAY1";
+        engine.Start(config);
+
+        // Wait for 3 failures on Display 1 (entering 2000 ms escalated backoff).
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3, 5000));
+
+        var switchedConfig = CreateTestConfig();
+        switchedConfig.Capture.MonitorId = @"\\.\DISPLAY2";
+        engine.UpdateConfig(switchedConfig);
+
+        // Switching source must wake immediately AND reset failures so Display 2's first failure uses fresh
+        // 200 ms backoff instead of inheriting Display 1's escalated backoff (1600+ ms).
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return Volatile.Read(ref display2Attempts) >= 2
+                && s is { CaptureError: null }
+                && s.CaptureDescription.Contains("Display 2", StringComparison.Ordinal)
+                && s.ScreenAverage is { B: > 200, R: < 30, G: < 30 };
+        }, 1200));
+
+        await engine.StopAsync();
+        Assert.Equal(1, recovered.Disposes);
+    }
+
+    [Fact]
+    public async Task SyncEngine_RendersTestPatternAndStaticFrame_DuringCaptureBackoff()
+    {
+        var link = new FakeBleLink();
+        var provider = new FakeScreenCaptureProvider((_, _) => throw new IOException("Display unavailable."));
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        var config = CreateTestConfig();
+        engine.Start(config);
+
+        // Wait for 3 failures so capture enters the 2000 ms escalated backoff.
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3, 5000));
+
+        engine.SetTestPattern("dev1", TestPattern.Red);
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { Devices.Count: > 0 }
+                && s.Devices[0].Colors.Count > 0
+                && s.Devices[0].Colors[0] is { R: > 200, G: < 30, B: < 30 }
+                && !link.Frames.IsEmpty;
+        }, 1000));
+
+        Assert.Equal(3, provider.CreateCount);
+
+        engine.SetStaticFrame("dev1", [new Rgb(0, 255, 0), new Rgb(0, 255, 0)]);
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { Devices.Count: > 0 }
+                && s.Devices[0].Colors.Count > 0
+                && s.Devices[0].Colors[0] is { G: > 200, R: < 30, B: < 30 };
+        }, 1000));
+
+        Assert.Equal(3, provider.CreateCount);
+
+        engine.ClearStaticFrame("dev1");
+        engine.SetTestPattern("dev1", null);
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_PreservesCaptureBackoff_OnNonSourceConfigUpdate()
+    {
+        var link = new FakeBleLink();
+        long attempt3Timestamp = 0;
+        long attempt4Timestamp = 0;
+        var provider = new FakeScreenCaptureProvider((attempt, _) =>
+        {
+            if (attempt == 3)
+            {
+                Volatile.Write(ref attempt3Timestamp, Stopwatch.GetTimestamp());
+            }
+            else if (attempt == 4)
+            {
+                Volatile.Write(ref attempt4Timestamp, Stopwatch.GetTimestamp());
+            }
+
+            throw new IOException("Display unavailable.");
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        var config = CreateTestConfig();
+        engine.Start(config);
+
+        // Wait for 3 failures so capture enters the 2000 ms escalated backoff.
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3, 5000));
+
+        // Non-source config edit (only brightness changes; Backend, MonitorId, SampleWidth are unchanged).
+        var editedConfig = CreateTestConfig();
+        editedConfig.Color.Brightness = 0.75;
+        engine.UpdateConfig(editedConfig);
+
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.Equal(3, provider.CreateCount);
+
+        // Wait for the 4th attempt after the remaining 2000 ms backoff elapses.
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 4, 5000));
+
+        var elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref attempt3Timestamp), Volatile.Read(ref attempt4Timestamp));
+        Assert.True(elapsed >= TimeSpan.FromMilliseconds(1500), $"Expected preserved ~2000 ms backoff, got {elapsed.TotalMilliseconds:F0} ms.");
+
+        await engine.StopAsync();
     }
 
     private static AppConfig CreateTestConfig()

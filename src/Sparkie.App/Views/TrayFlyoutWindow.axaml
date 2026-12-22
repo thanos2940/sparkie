@@ -15,7 +15,5 @@
         SizeToContent="WidthAndHeight"
         Background="{StaticResource CardBrush}">
   <!-- An opaque card with the Windows 11 system border (rounded corners, thin border line) and no title bar. -->
-  <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-    <views:TrayFlyoutView />
-  </ScrollViewer>
+  <views:TrayFlyoutView />
 </Window>
