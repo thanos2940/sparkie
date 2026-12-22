@@ -1,5 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Sparkie.App.Controls"
              x:Class="Sparkie.App.App"
              Name="Sparkie"
              RequestedThemeVariant="Dark">
@@ -728,6 +729,9 @@
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
+    <Style Selector="c|ColorStrip.disabled">
+      <Setter Property="Opacity" Value="0.6" />
+    </Style>
     <Style Selector="Grid.inlineBrightnessRow:disabled">
       <Setter Property="Opacity" Value="0.55" />
     </Style>
@@ -766,6 +770,24 @@
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+
+    <!-- Per-light lighting mode pill on a light card (a sibling, never nested inside the card's ToggleButton). -->
+    <Style Selector="Button.modePill">
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.modePill:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.modePill.accent:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
 
     <!-- Layout page stepper: three step buttons; the current one gets the warm fill and an amber number. -->

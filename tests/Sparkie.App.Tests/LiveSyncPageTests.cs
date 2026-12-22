@@ -358,10 +358,10 @@ public sealed class LiveSyncPageTests
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Sync);
-        var cards = ui.Window.GetVisualDescendants().OfType<ToggleButton>().Where(b => b.Classes.Contains("lightCard")).ToList();
+        var cards = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
         Assert.Equal(ui.Main.Devices.Count, cards.Count);
-        ColorStrip StripOf(ToggleButton card) => Assert.Single(card.GetVisualDescendants().OfType<ColorStrip>());
-        List<string> TextsOf(ToggleButton card) => UiHarness.VisibleTexts(card).ToList();
+        ColorStrip StripOf(LightCardControl card) => Assert.Single(card.GetVisualDescendants().OfType<ColorStrip>());
+        List<string> TextsOf(LightCardControl card) => UiHarness.VisibleTexts(card).ToList();
 
         // Every card's strip follows its light's colours while syncing on this page.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);

@@ -74,6 +74,25 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public void SetLightingModeOverride(LightingMode mode)
     {
+        var globalMode = (_getGlobalLighting?.Invoke() ?? DefaultLighting).Mode;
+        if (Model.LightingOverride is { } current)
+        {
+            if (current.Mode == mode)
+            {
+                return;
+            }
+
+            if (mode == globalMode)
+            {
+                ClearLightingOverride();
+                return;
+            }
+        }
+        else if (mode == globalMode)
+        {
+            return;
+        }
+
         var next = EffectiveLighting.Clone();
         next.Mode = mode;
         Model.LightingOverride = next;

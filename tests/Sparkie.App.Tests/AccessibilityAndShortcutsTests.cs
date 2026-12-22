@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Xunit;
 
@@ -34,7 +35,7 @@ public sealed class AccessibilityAndShortcutsTests
         var focusRingShadow = Assert.IsType<BoxShadows>(shadowResource);
         var outerFocusRingShadow = BoxShadows.Parse("0 0 0 2 #0E1015, 0 0 0 4 #FFFFC278");
 
-        // SyncPage: RadioButton.segment (checked and unchecked), Button.power, ToggleButton.chip, ToggleButton.lightCard, Button.cardIcon, Button.link
+        // SyncPage: RadioButton.segment (checked and unchecked), Button.power, ToggleButton.chip, ToggleButton.lightCard, Button.cardIcon, Button.modePill, Button.link
         ui.ShowPage(AppPage.Sync);
 
         var partRadio = ui.Window.GetVisualDescendants().OfType<RadioButton>()
@@ -59,6 +60,18 @@ public sealed class AccessibilityAndShortcutsTests
 
         var cardIcon = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("cardIcon"));
         AssertFocusVisibleOnTemplatedControl(cardIcon, focusRingBrush, expectBorderBrush: true);
+
+        var modePills = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("modePill")).ToList();
+        Assert.NotEmpty(modePills);
+        Assert.All(modePills, pill => Assert.DoesNotContain(pill.GetVisualAncestors(), a => a is ToggleButton));
+        var modePill = modePills[0];
+        AssertFocusVisibleOnTemplatedControl(modePill, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+        ui.Main.Devices[0].SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+        Assert.Contains("accent", modePill.Classes);
+        AssertFocusVisibleOnTemplatedControl(modePill, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+        ui.Main.Devices[0].ClearLightingOverrideCommand.Execute(null);
+        UiHarness.Pump();
 
         var linkButton = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("link"));
         AssertFocusVisibleOnTemplatedControl(linkButton, focusRingBrush, expectBorderBrush: false);

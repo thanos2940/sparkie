@@ -1131,4 +1131,100 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Mode_pill_avoids_redundant_overrides_preserves_custom_override_and_keeps_full_opacity_when_disabled()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[2].Enabled = false;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var lightCards = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, lightCards.Count);
+
+        // Disabled light dims only its upper ToggleButton and ColorStrip, keeping Button.modePill at full opacity.
+        var disabledCard = lightCards[2];
+        var disabledToggle = disabledCard.GetVisualDescendants().OfType<ToggleButton>().Single(b => b.Classes.Contains("lightCard"));
+        var disabledStrip = Assert.Single(disabledCard.GetVisualDescendants().OfType<ColorStrip>());
+        var disabledPill = disabledCard.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("modePill"));
+        Assert.DoesNotContain(disabledPill.GetVisualAncestors(), a => a is ToggleButton);
+        Assert.False(disabledToggle.IsChecked);
+        Assert.Equal(0.6, disabledToggle.Opacity, 3);
+        Assert.Contains("disabled", disabledStrip.Classes);
+        Assert.Equal(0.6, disabledStrip.Opacity, 3);
+        Assert.Equal(1.0, disabledPill.Opacity, 3);
+        Assert.True(disabledPill.IsEffectivelyEnabled);
+        ui.Screenshot("ambient-disabled-mode-pill");
+
+        var device = ui.Main.Devices[0];
+
+        // Global mode starts as ScreenSync: selecting ScreenSync with no override must not create a redundant override.
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.False(device.HasLightingOverride);
+        device.SetLightingModeCommand.Execute(LightingMode.ScreenSync);
+        UiHarness.Pump();
+        Assert.False(device.HasLightingOverride);
+        Assert.Null(device.Model.LightingOverride);
+
+        // Overriding to Scene creates an override; picking active global mode (ScreenSync) clears it.
+        device.SetLightingModeCommand.Execute(LightingMode.Scene);
+        UiHarness.Pump();
+        Assert.True(device.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, device.EffectiveLightingMode);
+
+        device.SetLightingModeCommand.Execute(LightingMode.ScreenSync);
+        UiHarness.Pump();
+        Assert.False(device.HasLightingOverride);
+        Assert.Null(device.Model.LightingOverride);
+        Assert.Equal(LightingMode.ScreenSync, device.EffectiveLightingMode);
+
+        // Re-selecting SolidColor on an existing custom solid color override preserves the custom colour even when global is SolidColor.
+        ui.Host.Config.Lighting.Mode = LightingMode.SolidColor;
+        ui.Host.Config.Lighting.SolidColor = new Rgb(0x00, 0xAA, 0xFF);
+        var customColor = new Rgb(0xFF, 0x55, 0x00);
+        device.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = customColor,
+        });
+        UiHarness.Pump();
+
+        device.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+        Assert.True(device.HasLightingOverride);
+        Assert.NotNull(device.Model.LightingOverride);
+        Assert.Equal(customColor, device.Model.LightingOverride.SolidColor);
+
+        // Re-selecting Scene on an existing custom scene override preserves the custom scene even when global is Scene.
+        ui.Host.Config.Lighting.Mode = LightingMode.Scene;
+        ui.Host.Config.Lighting.SceneId = "aurora";
+        device.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "fireplace",
+        });
+        UiHarness.Pump();
+
+        device.SetLightingModeCommand.Execute(LightingMode.Scene);
+        UiHarness.Pump();
+        Assert.True(device.HasLightingOverride);
+        Assert.NotNull(device.Model.LightingOverride);
+        Assert.Equal("fireplace", device.Model.LightingOverride.SceneId);
+
+        // Switching to a different mode and then back to the active global mode clears the override.
+        device.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+        Assert.True(device.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, device.EffectiveLightingMode);
+
+        device.SetLightingModeCommand.Execute(LightingMode.Scene);
+        UiHarness.Pump();
+        Assert.False(device.HasLightingOverride);
+        Assert.Null(device.Model.LightingOverride);
+        Assert.Equal(LightingMode.Scene, device.EffectiveLightingMode);
+
+        Assert.Empty(ui.BindingErrors);
+    }
 }
