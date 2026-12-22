@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -370,5 +371,122 @@ public sealed class RoomGroupingAndOrderingTests
         var deskIds = reloadedGrouped.Devices.Where(d => d.Room == "Desk").Select(d => d.Id).ToArray();
         Assert.Equal(["desk-strip", "desk-bars"], deskIds);
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Room_grouped_light_cards_use_responsive_grid_align_flush_right_and_avoid_narrow_clipping()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+
+        // 3 lights in Desk (full 3-col row at 1280px, 2+1 at 1000px), 1 in Wall, 1 Ungrouped.
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Desk";
+        ui.Main.Devices[3].Room = "Wall";
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.HasRoomGroups);
+        Assert.Equal(["Desk", "Wall", "Ungrouped"], ui.Main.RoomGroups.Select(g => g.Name).ToArray());
+
+        foreach (var page in new[] { AppPage.Sync, AppPage.Ambient })
+        {
+            ui.ShowPage(page);
+
+            foreach (var (width, expectedColumns) in new[] { (1280.0, 3), (1000.0, 2) })
+            {
+                ui.Window.Width = width;
+                UiHarness.Pump();
+
+                var list = Assert.Single(ui.Window.GetVisualDescendants().OfType<LightCardList>());
+                Assert.DoesNotContain(list.GetVisualDescendants(), v => v is WrapPanel);
+
+                var grids = list.GetVisualDescendants()
+                    .OfType<ResponsiveUniformGrid>()
+                    .Where(g => g.IsEffectivelyVisible)
+                    .ToList();
+                Assert.Equal(3, grids.Count);
+                Assert.All(grids, g => Assert.Equal(expectedColumns, g.Columns));
+
+                var listRect = WindowRect(ui.Window, list);
+                var deskCards = grids[0].GetVisualDescendants().OfType<LightCardControl>().ToList();
+                Assert.Equal(3, deskCards.Count);
+
+                var firstRowCards = deskCards.Take(expectedColumns).Select(c => WindowRect(ui.Window, c)).ToList();
+                for (var i = 1; i < firstRowCards.Count; i++)
+                {
+                    Assert.True(Math.Abs(firstRowCards[i].Width - firstRowCards[0].Width) < 1.5,
+                        $"{page} @ {width}: unequal Desk card widths {firstRowCards[0].Width:F1} vs {firstRowCards[i].Width:F1}");
+                }
+
+                // Full row aligns flush right with LightCardList and the room header row containing the ToggleSwitch.
+                Assert.True(Math.Abs(firstRowCards[^1].Right - listRect.Right) < 2.0,
+                    $"{page} @ {width}: right edge {firstRowCards[^1].Right:F1} != list right {listRect.Right:F1}");
+
+                var deskToggle = list.GetVisualDescendants().OfType<ToggleSwitch>()
+                    .Single(t => AutomationProperties.GetName(t) == "Toggle all lights in Desk");
+                var deskHeaderGrid = deskToggle.GetVisualAncestors().OfType<Grid>().First();
+                var deskHeaderRect = WindowRect(ui.Window, deskHeaderGrid);
+                Assert.True(Math.Abs(firstRowCards[^1].Right - deskHeaderRect.Right) < 2.0,
+                    $"{page} @ {width}: right edge {firstRowCards[^1].Right:F1} != header right {deskHeaderRect.Right:F1}");
+
+                // Single-light room keeps the same column width rather than stretching across the full row.
+                var wallCard = Assert.Single(grids[1].GetVisualDescendants().OfType<LightCardControl>());
+                var wallRect = WindowRect(ui.Window, wallCard);
+                Assert.True(Math.Abs(wallRect.Width - firstRowCards[0].Width) < 1.5,
+                    $"{page} @ {width}: single-card room width {wallRect.Width:F1} != column width {firstRowCards[0].Width:F1}");
+
+                if (page == AppPage.Sync)
+                {
+                    ui.Screenshot($"rooms-sync-grid-{(int)width}");
+                }
+            }
+        }
+
+        // Narrow host below 2 columns (and narrower than the old hardcoded 356px card width) clamps to 1 column without clipping.
+        var narrowList = new LightCardList { Main = ui.Main };
+        var narrowWindow = new Window
+        {
+            Width = 340,
+            Height = 760,
+            Content = new ScrollViewer { Content = narrowList },
+        };
+        narrowWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            var grids = narrowList.GetVisualDescendants()
+                .OfType<ResponsiveUniformGrid>()
+                .Where(g => g.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(3, grids.Count);
+            Assert.All(grids, g => Assert.Equal(1, g.Columns));
+
+            var listRect = WindowRect(narrowWindow, narrowList);
+            var cards = narrowList.GetVisualDescendants().OfType<LightCardControl>().ToList();
+            Assert.Equal(5, cards.Count);
+            foreach (var card in cards)
+            {
+                var cardRect = WindowRect(narrowWindow, card);
+                Assert.True(cardRect.Left >= listRect.Left - 0.5 && cardRect.Right <= listRect.Right + 0.5,
+                    $"Narrow card {cardRect} clipped outside list {listRect}");
+                Assert.True(cardRect.Width <= narrowWindow.Width + 0.5,
+                    $"Narrow card width {cardRect.Width:F1} exceeds window width {narrowWindow.Width:F1}");
+            }
+
+            ui.Screenshot(narrowWindow, "rooms-light-cards-narrow-340");
+        }
+        finally
+        {
+            narrowWindow.Close();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static Rect WindowRect(Window window, Control control)
+    {
+        var origin = control.TranslatePoint(default, window)
+            ?? throw new InvalidOperationException($"Failed to translate {control.GetType().Name} to window coordinates.");
+        return new Rect(origin, control.Bounds.Size);
     }
 }
