@@ -1645,7 +1645,7 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
-    public void BleLightOutput_MissingKeepAliveEchoAfterPriorEcho_FencesWritesBrieflyAndRecoversCleanly() => SimulatedBle.Run(simulation =>
+    public Task BleLightOutput_MissingKeepAliveEchoAfterPriorEcho_FencesWritesBrieflyAndRecoversCleanly() => SimulatedBle.Run(simulation =>
     {
         var link = new EchoControllableBleLink();
         var device = new DeviceConfig
@@ -1698,7 +1698,7 @@ public class ConnectivityAndLifecycleTests
     });
 
     [Fact]
-    public void BleLightOutput_SiblingConnectingOnSharedGate_ThrottlesPacketRateUntilConnected() => SimulatedBle.Run(simulation =>
+    public Task BleLightOutput_SiblingConnectingOnSharedGate_ThrottlesPacketRateUntilConnected() => SimulatedBle.Run(simulation =>
     {
         var gate = new SemaphoreSlim(1, 1);
         var streamingLink = new FakeBleLink();

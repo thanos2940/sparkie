@@ -223,7 +223,7 @@ public sealed class LanConnectionTests : IDisposable
 public class BleConnectionTests
 {
     [Fact]
-    public void Writes_AreSpacedEvenlyAtThePacketRate() => SimulatedBle.Run(simulation =>
+    public Task Writes_AreSpacedEvenlyAtThePacketRate() => SimulatedBle.Run(simulation =>
     {
         var link = new FakeBleLink { TimeProvider = simulation.Clock };
         var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 8, BlePacketsPerSecond = 40, MaxFps = 60 };

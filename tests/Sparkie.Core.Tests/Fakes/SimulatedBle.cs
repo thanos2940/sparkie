@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Devices;
 using Xunit;
@@ -31,13 +30,17 @@ public sealed class SimulatedBle
 
     public SimulatedClock Clock { get; } = new();
 
-    /// <summary>Runs a test, then stops the lights it started.</summary>
-    public static void Run(Action<SimulatedBle> test)
+    /// <summary>
+    /// Runs a test, then stops the lights it started. Await the result instead of blocking: tests share the thread pool, and
+    /// a blocked pool thread delays the others.
+    /// </summary>
+    public static async Task Run(Action<SimulatedBle> test)
     {
         // Continuations only run on this thread when it has no synchronization context, so use one of our own.
-        ExceptionDispatchInfo? error = null;
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
+            Exception? error = null;
             var simulation = new SimulatedBle();
             try
             {
@@ -45,7 +48,7 @@ public sealed class SimulatedBle
             }
             catch (Exception ex)
             {
-                error = ExceptionDispatchInfo.Capture(ex);
+                error = ex;
             }
 
             try
@@ -57,19 +60,30 @@ public sealed class SimulatedBle
             }
             catch (Exception ex)
             {
-                error ??= ExceptionDispatchInfo.Capture(ex);
+                error ??= ex;
+            }
+
+            if (error is null)
+            {
+                finished.SetResult();
+            }
+            else
+            {
+                finished.SetException(error);
             }
         })
         {
             IsBackground = true,
         };
         thread.Start();
-        if (!thread.Join(TestLimit))
+        try
+        {
+            await finished.Task.WaitAsync(TestLimit);
+        }
+        catch (TimeoutException) when (!finished.Task.IsCompleted)
         {
             throw new TimeoutException("The simulation hangs: a light keeps working without ever waiting.");
         }
-
-        error?.Throw();
     }
 
     /// <summary>Starts a light and waits until it streams.</summary>

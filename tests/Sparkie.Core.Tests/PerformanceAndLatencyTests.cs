@@ -23,7 +23,7 @@ namespace Sparkie.Core.Tests;
 public class PerformanceAndLatencyTests(ITestOutputHelper output)
 {
     [Fact]
-    public void BleLightOutput_FastWrite_AvoidsAdditiveDrift_AndSlowWriteEnforcesBackpressure() => SimulatedBle.Run(simulation =>
+    public Task BleLightOutput_FastWrite_AvoidsAdditiveDrift_AndSlowWriteEnforcesBackpressure() => SimulatedBle.Run(simulation =>
     {
         var time = simulation.Clock;
 
@@ -128,7 +128,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     });
 
     [Fact]
-    public void BleLightOutput_SegmentsMode_PicksUpFreshFrameWithoutMaxFpsHold() => SimulatedBle.Run(simulation =>
+    public Task BleLightOutput_SegmentsMode_PicksUpFreshFrameWithoutMaxFpsHold() => SimulatedBle.Run(simulation =>
     {
         var time = simulation.Clock;
         var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(4));
@@ -161,7 +161,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     });
 
     [Fact]
-    public void BleLightOutput_CongestionScalesSchedulerTolerance_AndRestoresOnRecovery() => SimulatedBle.Run(simulation =>
+    public Task BleLightOutput_CongestionScalesSchedulerTolerance_AndRestoresOnRecovery() => SimulatedBle.Run(simulation =>
     {
         var time = simulation.Clock;
         var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(2));
@@ -229,7 +229,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     });
 
     [Fact]
-    public void BleLightOutput_EchoFenceTimeout_BacksOffPpsAndTolerance_IgnoresLateEcho_AndRecoversOnFastEchoes() => SimulatedBle.Run(simulation =>
+    public Task BleLightOutput_EchoFenceTimeout_BacksOffPpsAndTolerance_IgnoresLateEcho_AndRecoversOnFastEchoes() => SimulatedBle.Run(simulation =>
     {
         var time = simulation.Clock;
         var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(2));
