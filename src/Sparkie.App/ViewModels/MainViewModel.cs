@@ -1602,15 +1602,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _zones.Remove(device.Id);
             LayoutPage.OnDeviceModelChanged(device);
             LightsPage.OnDeviceModelChanged(device);
+            AmbientPage.OnDeviceModelChanged(device);
         }
 
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
-        if (IsSyncing)
-        {
-            UpdateSyncSummary();
-        }
-
+        RefreshLightingStatus();
         ConfigChanged();
     }
 
