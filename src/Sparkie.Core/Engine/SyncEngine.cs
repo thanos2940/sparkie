@@ -557,7 +557,6 @@ public sealed class SyncEngine : IAsyncDisposable
                 {
                     capture.Dispose();
                     capture = null;
-                    activeSettings = null;
                     last = null;
                     lastLetterboxSeq = -1;
                     lastPreviewSeq = -1;
@@ -565,6 +564,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     content = RectN.Full;
                 }
 
+                activeSettings = null;
                 failures = 0;
                 hadCaptureFailure = false;
                 loggedCaptureDescription = null;
@@ -678,6 +678,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (!SameSource(activeSettings, pipeline.Capture))
             {
                 captureRetryAt = null;
+                failures = 0;
             }
 
             if (captureRetryAt is null || clock.Elapsed >= captureRetryAt.Value)
@@ -688,8 +689,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     {
                         capture?.Dispose();
                         capture = null;
-                        capture = _captures.Create(pipeline.Capture);
                         activeSettings = pipeline.Capture;
+                        capture = _captures.Create(pipeline.Capture);
                         letterbox.Reset();
                         content = RectN.Full;
                         lastLetterboxSeq = -1;
@@ -741,16 +742,21 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
 
                     var retryDelay = DxgiCapturePolicy.GetCaptureRecreateDelay(failures, ex is IOException);
-                    if (!pipeline.HasAmbient)
-                    {
-                        PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
-                        SleepWhileRunning(retryDelay);
-                        nextTick = null;
-                        continue;
-                    }
-
-                    // In mixed mode, schedule capture retry without blocking ambient slots.
                     captureRetryAt = clock.Elapsed + retryDelay;
+                }
+            }
+
+            if (captureRetryAt is TimeSpan retryAt && !pipeline.HasAmbient && _tests.IsEmpty && _staticFrames.IsEmpty)
+            {
+                var remainingRetry = retryAt - clock.Elapsed;
+                if (remainingRetry > TimeSpan.Zero)
+                {
+                    lastSnapshot = clock.Elapsed;
+                    PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
+                    var waitMs = (int)Math.Min(int.MaxValue, Math.Ceiling(remainingRetry.TotalMilliseconds));
+                    _wakeSignal.Wait(Math.Max(1, waitMs));
+                    nextTick = null;
+                    continue;
                 }
             }
 
@@ -858,27 +864,6 @@ public sealed class SyncEngine : IAsyncDisposable
 
         var next = basePhase + (dt * clampedSpeed);
         return double.IsFinite(next) ? next : basePhase;
-    }
-
-    private void SleepWhileRunning(TimeSpan delay)
-    {
-        if (delay <= TimeSpan.Zero)
-        {
-            return;
-        }
-
-        var start = Stopwatch.GetTimestamp();
-        while (!_stopRequested)
-        {
-            var remaining = delay - Stopwatch.GetElapsedTime(start);
-            if (remaining <= TimeSpan.Zero)
-            {
-                return;
-            }
-
-            var sliceMs = Math.Clamp((int)Math.Ceiling(remaining.TotalMilliseconds), 1, 50);
-            Thread.Sleep(sliceMs);
-        }
     }
 
     private void PublishSnapshot(Pipeline pipeline, ScreenFrame? frame, RectN content, Rgb? screenAverage, ref long lastPreviewSeq, ref ScreenFrame? lastPreviewFrame)
