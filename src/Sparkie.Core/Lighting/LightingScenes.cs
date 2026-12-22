@@ -55,14 +55,8 @@ public static class LightingScenes
     private static readonly Rgb[] EmberPalette = [new(212, 32, 24), new(255, 92, 28), new(255, 166, 48), new(148, 24, 28)];
     private static readonly Rgb[] RainbowPalette = [new(255, 72, 84), new(255, 186, 62), new(68, 224, 132), new(56, 168, 255), new(186, 86, 255)];
 
-    private static readonly Vector3[] AuroraLab = ToLab(AuroraPalette);
-    private static readonly Vector3[] SunsetLab = ToLab(SunsetPalette);
     private static readonly Vector3[] OceanLab = ToLab(OceanPalette);
-    private static readonly Vector3[] CyberpunkLab = ToLab(CyberpunkPalette);
-    private static readonly Vector3[] ForestLab = ToLab(ForestPalette);
-    private static readonly Vector3[] LavenderLab = ToLab(LavenderPalette);
     private static readonly Vector3[] EmberLab = ToLab(EmberPalette);
-    private static readonly Vector3[] RainbowLab = ToLab(RainbowPalette);
 
     private static readonly Vector3 HearthLowLab = OkLab.FromSrgb(ToUnit(new Rgb(164, 34, 10)));
     private static readonly Vector3 HearthMidLab = OkLab.FromSrgb(ToUnit(new Rgb(246, 88, 22)));
@@ -73,45 +67,33 @@ public static class LightingScenes
 
     public static IReadOnlyList<LightingScene> All { get; } =
     [
-        new("aurora", "Aurora", "Nature", "Flowing emerald, teal, cyan, and deep violet ribbons.", AuroraPalette,
-            (dst, t) => RenderPaletteWave(dst, AuroraLab, t * 0.12, spatialCycles: 1.15),
-            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, AuroraLab, t * 0.12, spatialCycles: 1.15, angle)),
+        PaletteWaveScene("aurora", "Aurora", "Nature", "Flowing emerald, teal, cyan, and deep violet ribbons.", AuroraPalette, speedMultiplier: 0.12, spatialCycles: 1.15),
 
-        new("sunset", "Sunset", "Calm", "Warm peach melting into coral, rose, and indigo.", SunsetPalette,
-            (dst, t) => RenderPaletteWave(dst, SunsetLab, t * 0.08, spatialCycles: 0.85),
-            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, SunsetLab, t * 0.08, spatialCycles: 0.85, angle)),
+        PaletteWaveScene("sunset", "Sunset", "Calm", "Warm peach melting into coral, rose, and indigo.", SunsetPalette, speedMultiplier: 0.08, spatialCycles: 0.85),
 
         new("fireplace", "Fireplace", "Cozy", "Organic hearth embers with gentle warm amber flickers.", FireplacePalette,
             RenderFireplace,
             RenderFireplaceSpatial),
 
         new("ocean", "Ocean", "Nature", "Deep sapphire swells and rolling seafoam crests.", OceanPalette,
-            (dst, t) => RenderOcean(dst, t),
+            RenderOcean,
             RenderOceanSpatial),
 
-        new("cyberpunk", "Cyberpunk", "Vibrant", "Neon magenta, ultraviolet, and crisp electric cyan.", CyberpunkPalette,
-            (dst, t) => RenderPaletteWave(dst, CyberpunkLab, t * 0.18, spatialCycles: 1.35),
-            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, CyberpunkLab, t * 0.18, spatialCycles: 1.35, angle)),
+        PaletteWaveScene("cyberpunk", "Cyberpunk", "Vibrant", "Neon magenta, ultraviolet, and crisp electric cyan.", CyberpunkPalette, speedMultiplier: 0.18, spatialCycles: 1.35),
 
-        new("forest", "Forest", "Nature", "Sunlit canopy greens drifting over warm moss.", ForestPalette,
-            (dst, t) => RenderPaletteWave(dst, ForestLab, t * 0.09, spatialCycles: 1.0),
-            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, ForestLab, t * 0.09, spatialCycles: 1.0, angle)),
+        PaletteWaveScene("forest", "Forest", "Nature", "Sunlit canopy greens drifting over warm moss.", ForestPalette, speedMultiplier: 0.09, spatialCycles: 1.0),
 
         new("candlelight", "Candlelight", "Cozy", "Soft, steady 2200K–2700K candlelight shimmer.", CandlePalette,
             RenderCandlelight,
             RenderCandlelightSpatial),
 
-        new("lavender", "Lavender Dreams", "Calm", "Pastel periwinkle, lilac, and soft rose mist.", LavenderPalette,
-            (dst, t) => RenderPaletteWave(dst, LavenderLab, t * 0.08, spatialCycles: 0.9),
-            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, LavenderLab, t * 0.08, spatialCycles: 0.9, angle)),
+        PaletteWaveScene("lavender", "Lavender Dreams", "Calm", "Pastel periwinkle, lilac, and soft rose mist.", LavenderPalette, speedMultiplier: 0.08, spatialCycles: 0.9),
 
         new("ember", "Northern Ember", "Vibrant", "Slow volcanic red, molten orange, and warm gold pulse.", EmberPalette,
             RenderEmber,
             RenderEmberSpatial),
 
-        new("rainbow", "Rainbow Flow", "Vibrant", "Smooth spectrum wave gliding across all lights.", RainbowPalette,
-            (dst, t) => RenderPaletteWave(dst, RainbowLab, t * 0.14, spatialCycles: 1.0),
-            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, RainbowLab, t * 0.14, spatialCycles: 1.0, angle)),
+        PaletteWaveScene("rainbow", "Rainbow Flow", "Vibrant", "Smooth spectrum wave gliding across all lights.", RainbowPalette, speedMultiplier: 0.14, spatialCycles: 1.0),
     ];
 
     public static LightingScene Find(string? id)
@@ -128,6 +110,26 @@ public static class LightingScenes
         }
 
         return All[0];
+    }
+
+    private static LightingScene PaletteWaveScene(
+        string id,
+        string name,
+        string category,
+        string description,
+        Rgb[] palette,
+        double speedMultiplier,
+        double spatialCycles)
+    {
+        var labPalette = ToLab(palette);
+        return new LightingScene(
+            id,
+            name,
+            category,
+            description,
+            palette,
+            (dst, t) => RenderPaletteWave(dst, labPalette, t * speedMultiplier, spatialCycles),
+            (dst, coords, t, angle) => RenderPaletteWaveSpatial(dst, coords, labPalette, t * speedMultiplier, spatialCycles, angle));
     }
 
     private static LightingSwatch KelvinSwatch(string name, int kelvin)
@@ -149,6 +151,58 @@ public static class LightingScenes
 
     private static Vector3 ToUnit(Rgb c) => new(c.R / 255f, c.G / 255f, c.B / 255f);
 
+    internal static Vector3 SampleWrappedSmoothPalette(ReadOnlySpan<Vector3> labPalette, double position)
+    {
+        var count = labPalette.Length;
+        var pos = position % 1.0;
+        if (pos < 0)
+        {
+            pos += 1.0;
+        }
+
+        var scaled = pos * count;
+        var idx0 = (int)scaled % count;
+        var idx1 = (idx0 + 1) % count;
+        var frac = (float)(scaled - Math.Floor(scaled));
+        // Smoothstep for silky transitions between palette stops.
+        var blend = frac * frac * (3f - (2f * frac));
+        var lab = Vector3.Lerp(labPalette[idx0], labPalette[idx1], blend);
+        return OkLab.ToLinearGamut(lab);
+    }
+
+    internal static Vector3 SampleClampedPalette(ReadOnlySpan<Vector3> labPalette, double position)
+    {
+        var scaled = Math.Clamp(position, 0.0, 1.0) * (labPalette.Length - 1);
+        var idx = Math.Clamp((int)scaled, 0, labPalette.Length - 2);
+        var frac = (float)(scaled - idx);
+        var lab = Vector3.Lerp(labPalette[idx], labPalette[idx + 1], frac);
+        return OkLab.ToLinearGamut(lab);
+    }
+
+    internal static Vector3 SampleHearthRamp(double flicker)
+    {
+        var level = (float)Math.Clamp(flicker, 0.0, 1.0);
+        var lab = level < 0.55f
+            ? Vector3.Lerp(HearthLowLab, HearthMidLab, level / 0.55f)
+            : Vector3.Lerp(HearthMidLab, HearthPeakLab, (level - 0.55f) / 0.45f);
+        return OkLab.ToLinearGamut(lab);
+    }
+
+    internal static Vector3 SampleCandleRamp(double shimmer)
+    {
+        var level = (float)Math.Clamp(shimmer, 0.0, 1.0);
+        var lab = Vector3.Lerp(CandleDimLab, CandleBrightLab, level);
+        return OkLab.ToLinearGamut(lab);
+    }
+
+    internal static Vector3 SampleOceanWave(double coord, double t)
+    {
+        var wave1 = 0.5 + (0.5 * Math.Sin((coord * Math.Tau * 1.2) - (t * 0.85)));
+        var wave2 = 0.5 + (0.5 * Math.Sin((coord * Math.Tau * 2.1) + (t * 0.55) + 1.1));
+        var mix = (0.65 * wave1) + (0.35 * wave2);
+        return SampleClampedPalette(OceanLab, mix);
+    }
+
     private static void RenderPaletteWave(Span<Vector3> dst, Vector3[] labPalette, double phase, double spatialCycles)
     {
         var n = dst.Length;
@@ -157,25 +211,11 @@ public static class LightingScenes
             return;
         }
 
-        var count = labPalette.Length;
         var denom = Math.Max(1, n);
         for (var i = 0; i < n; i++)
         {
             var u = n == 1 ? 0.0 : (double)i / denom * spatialCycles;
-            var pos = (u + phase) % 1.0;
-            if (pos < 0)
-            {
-                pos += 1.0;
-            }
-
-            var scaled = pos * count;
-            var idx0 = (int)scaled % count;
-            var idx1 = (idx0 + 1) % count;
-            var frac = (float)(scaled - Math.Floor(scaled));
-            // Smoothstep for silky transitions between palette stops.
-            var blend = frac * frac * (3f - (2f * frac));
-            var lab = Vector3.Lerp(labPalette[idx0], labPalette[idx1], blend);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleWrappedSmoothPalette(labPalette, u + phase);
         }
     }
 
@@ -185,14 +225,7 @@ public static class LightingScenes
         for (var i = 0; i < n; i++)
         {
             var x = n == 1 ? 0.0 : (double)i / n;
-            var wave1 = 0.5 + (0.5 * Math.Sin((x * Math.Tau * 1.2) - (t * 0.85)));
-            var wave2 = 0.5 + (0.5 * Math.Sin((x * Math.Tau * 2.1) + (t * 0.55) + 1.1));
-            var mix = (0.65 * wave1) + (0.35 * wave2);
-            var scaled = mix * (OceanLab.Length - 1);
-            var idx = Math.Clamp((int)scaled, 0, OceanLab.Length - 2);
-            var frac = (float)(scaled - idx);
-            var lab = Vector3.Lerp(OceanLab[idx], OceanLab[idx + 1], frac);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleOceanWave(x, t);
         }
     }
 
@@ -207,11 +240,7 @@ public static class LightingScenes
                 + (0.24 * Math.Sin((t * 2.3) + x))
                 + (0.16 * Math.Sin((t * 4.1) + (x * 1.9) + 0.7))
                 + (0.10 * Math.Cos((t * 6.7) - (x * 0.8) + 2.1));
-            var level = (float)Math.Clamp(flicker, 0.0, 1.0);
-            var lab = level < 0.55f
-                ? Vector3.Lerp(HearthLowLab, HearthMidLab, level / 0.55f)
-                : Vector3.Lerp(HearthMidLab, HearthPeakLab, (level - 0.55f) / 0.45f);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleHearthRamp(flicker);
         }
     }
 
@@ -225,9 +254,7 @@ public static class LightingScenes
                 + (0.25 * Math.Sin((t * 1.6) + x))
                 + (0.12 * Math.Sin((t * 3.1) + (x * 1.4) + 1.3))
                 + (0.08 * Math.Cos((t * 4.9) + (x * 0.5)));
-            var level = (float)Math.Clamp(shimmer, 0.0, 1.0);
-            var lab = Vector3.Lerp(CandleDimLab, CandleBrightLab, level);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleCandleRamp(shimmer);
         }
     }
 
@@ -240,31 +267,8 @@ public static class LightingScenes
             var breath = 0.5 + (0.5 * Math.Sin((t * 0.7) + (x * Math.Tau * 0.75)));
             var ripple = 0.5 + (0.5 * Math.Sin((t * 1.3) - (x * Math.Tau * 1.5)));
             var pos = (0.7 * breath) + (0.3 * ripple);
-            var scaled = pos * (EmberLab.Length - 1);
-            var idx = Math.Clamp((int)scaled, 0, EmberLab.Length - 2);
-            var frac = (float)(scaled - idx);
-            var lab = Vector3.Lerp(EmberLab[idx], EmberLab[idx + 1], frac);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleClampedPalette(EmberLab, pos);
         }
-    }
-
-    private static (double DirX, double DirY) FlowVector(float angleRadians)
-    {
-        var angle = float.IsFinite(angleRadians) ? (double)angleRadians : 0.0;
-        return (Math.Cos(angle), Math.Sin(angle));
-    }
-
-    private static (double X, double Y) SafeCoord(ReadOnlySpan<Vector2> coords, int index, int count)
-    {
-        if (index < coords.Length)
-        {
-            var c = coords[index];
-            var x = float.IsFinite(c.X) ? (double)c.X : 0.5;
-            var y = float.IsFinite(c.Y) ? (double)c.Y : 0.5;
-            return (x, y);
-        }
-
-        return (count <= 1 ? 0.5 : (index + 0.5) / count, 0.5);
     }
 
     private static void RenderPaletteWaveSpatial(
@@ -281,57 +285,31 @@ public static class LightingScenes
             return;
         }
 
-        var count = labPalette.Length;
-        var (dirX, dirY) = FlowVector(angleRadians);
+        var flow = new SpatialFlow(coords, n, angleRadians);
         for (var i = 0; i < n; i++)
         {
-            var (cx, cy) = SafeCoord(coords, i, n);
-            var proj = (cx * dirX) + (cy * dirY);
-            var u = proj * spatialCycles;
-            var pos = (u - phase) % 1.0;
-            if (pos < 0)
-            {
-                pos += 1.0;
-            }
-
-            var scaled = pos * count;
-            var idx0 = (int)scaled % count;
-            var idx1 = (idx0 + 1) % count;
-            var frac = (float)(scaled - Math.Floor(scaled));
-            var blend = frac * frac * (3f - (2f * frac));
-            var lab = Vector3.Lerp(labPalette[idx0], labPalette[idx1], blend);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            var u = flow.ProjectAlong(i) * spatialCycles;
+            dst[i] = SampleWrappedSmoothPalette(labPalette, u - phase);
         }
     }
 
     private static void RenderOceanSpatial(Span<Vector3> dst, ReadOnlySpan<Vector2> coords, double t, float angleRadians)
     {
         var n = dst.Length;
-        var (dirX, dirY) = FlowVector(angleRadians);
+        var flow = new SpatialFlow(coords, n, angleRadians);
         for (var i = 0; i < n; i++)
         {
-            var (cx, cy) = SafeCoord(coords, i, n);
-            var proj = (cx * dirX) + (cy * dirY);
-            var wave1 = 0.5 + (0.5 * Math.Sin((proj * Math.Tau * 1.2) - (t * 0.85)));
-            var wave2 = 0.5 + (0.5 * Math.Sin((proj * Math.Tau * 2.1) + (t * 0.55) + 1.1));
-            var mix = (0.65 * wave1) + (0.35 * wave2);
-            var scaled = mix * (OceanLab.Length - 1);
-            var idx = Math.Clamp((int)scaled, 0, OceanLab.Length - 2);
-            var frac = (float)(scaled - idx);
-            var lab = Vector3.Lerp(OceanLab[idx], OceanLab[idx + 1], frac);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleOceanWave(flow.ProjectAlong(i), t);
         }
     }
 
     private static void RenderFireplaceSpatial(Span<Vector3> dst, ReadOnlySpan<Vector2> coords, double t, float angleRadians)
     {
         var n = dst.Length;
-        var (dirX, dirY) = FlowVector(angleRadians);
+        var flow = new SpatialFlow(coords, n, angleRadians);
         for (var i = 0; i < n; i++)
         {
-            var (cx, cy) = SafeCoord(coords, i, n);
-            var u = (cx * dirX) + (cy * dirY);
-            var v = (-cx * dirY) + (cy * dirX);
+            var (u, v) = flow.Project(i);
             var h1 = (u * 5.37) + (v * 3.19);
             var h2 = (u * 9.13) - (v * 6.41) + 0.7;
             var h3 = (u * 4.21) + (v * 8.73) + 2.1;
@@ -339,23 +317,17 @@ public static class LightingScenes
                 + (0.24 * Math.Sin((t * 2.3) - h1))
                 + (0.16 * Math.Sin((t * 4.1) - h2))
                 + (0.10 * Math.Cos((t * 6.7) + h3));
-            var level = (float)Math.Clamp(flicker, 0.0, 1.0);
-            var lab = level < 0.55f
-                ? Vector3.Lerp(HearthLowLab, HearthMidLab, level / 0.55f)
-                : Vector3.Lerp(HearthMidLab, HearthPeakLab, (level - 0.55f) / 0.45f);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleHearthRamp(flicker);
         }
     }
 
     private static void RenderCandlelightSpatial(Span<Vector3> dst, ReadOnlySpan<Vector2> coords, double t, float angleRadians)
     {
         var n = dst.Length;
-        var (dirX, dirY) = FlowVector(angleRadians);
+        var flow = new SpatialFlow(coords, n, angleRadians);
         for (var i = 0; i < n; i++)
         {
-            var (cx, cy) = SafeCoord(coords, i, n);
-            var u = (cx * dirX) + (cy * dirY);
-            var v = (-cx * dirY) + (cy * dirX);
+            var (u, v) = flow.Project(i);
             var h1 = (u * 4.15) + (v * 2.83);
             var h2 = (u * 6.71) - (v * 4.97) + 1.3;
             var h3 = (u * 3.29) + (v * 5.61);
@@ -363,31 +335,71 @@ public static class LightingScenes
                 + (0.25 * Math.Sin((t * 1.6) - h1))
                 + (0.12 * Math.Sin((t * 3.1) - h2))
                 + (0.08 * Math.Cos((t * 4.9) + h3));
-            var level = (float)Math.Clamp(shimmer, 0.0, 1.0);
-            var lab = Vector3.Lerp(CandleDimLab, CandleBrightLab, level);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleCandleRamp(shimmer);
         }
     }
 
     private static void RenderEmberSpatial(Span<Vector3> dst, ReadOnlySpan<Vector2> coords, double t, float angleRadians)
     {
         var n = dst.Length;
-        var (dirX, dirY) = FlowVector(angleRadians);
+        var flow = new SpatialFlow(coords, n, angleRadians);
         for (var i = 0; i < n; i++)
         {
-            var (cx, cy) = SafeCoord(coords, i, n);
-            var u = (cx * dirX) + (cy * dirY);
-            var v = (-cx * dirY) + (cy * dirX);
+            var (u, v) = flow.Project(i);
             var h1 = (u * Math.Tau * 0.75) + (v * Math.Tau * 0.43);
             var h2 = (u * Math.Tau * 1.5) - (v * Math.Tau * 0.87) + 0.5;
             var breath = 0.5 + (0.5 * Math.Sin((t * 0.7) - h1));
             var ripple = 0.5 + (0.5 * Math.Sin((t * 1.3) + h2));
             var pos = (0.7 * breath) + (0.3 * ripple);
-            var scaled = pos * (EmberLab.Length - 1);
-            var idx = Math.Clamp((int)scaled, 0, EmberLab.Length - 2);
-            var frac = (float)(scaled - idx);
-            var lab = Vector3.Lerp(EmberLab[idx], EmberLab[idx + 1], frac);
-            dst[i] = OkLab.ToLinearGamut(lab);
+            dst[i] = SampleClampedPalette(EmberLab, pos);
         }
+    }
+}
+
+/// <summary>
+/// Stack-only 2D flow projection helper for spatial ambient scenes.
+/// Sanitizes non-finite angles and coordinates and handles short coordinate spans without allocating.
+/// </summary>
+internal readonly ref struct SpatialFlow
+{
+    private readonly ReadOnlySpan<Vector2> _coords;
+    private readonly int _count;
+    private readonly double _dirX;
+    private readonly double _dirY;
+
+    public SpatialFlow(ReadOnlySpan<Vector2> coords, int count, float angleRadians)
+    {
+        _coords = coords;
+        _count = count;
+        var angle = float.IsFinite(angleRadians) ? (double)angleRadians : 0.0;
+        _dirX = Math.Cos(angle);
+        _dirY = Math.Sin(angle);
+    }
+
+    public (double X, double Y) SafeCoord(int index)
+    {
+        if (index < _coords.Length)
+        {
+            var c = _coords[index];
+            var x = float.IsFinite(c.X) ? (double)c.X : 0.5;
+            var y = float.IsFinite(c.Y) ? (double)c.Y : 0.5;
+            return (x, y);
+        }
+
+        return (_count <= 1 ? 0.5 : (index + 0.5) / _count, 0.5);
+    }
+
+    public double ProjectAlong(int index)
+    {
+        var (cx, cy) = SafeCoord(index);
+        return (cx * _dirX) + (cy * _dirY);
+    }
+
+    public (double U, double V) Project(int index)
+    {
+        var (cx, cy) = SafeCoord(index);
+        var u = (cx * _dirX) + (cy * _dirY);
+        var v = (-cx * _dirY) + (cy * _dirX);
+        return (u, v);
     }
 }
