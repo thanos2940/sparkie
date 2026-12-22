@@ -12,11 +12,11 @@
     <Style Selector="c|RoomGroupHeader.compact Grid.roomHeader">
       <Setter Property="ColumnSpacing" Value="8" />
     </Style>
-    <Style Selector="StackPanel.roomHeaderLabels">
-      <Setter Property="Spacing" Value="8" />
+    <Style Selector="DockPanel.roomHeaderLabels">
+      <Setter Property="HorizontalSpacing" Value="8" />
     </Style>
-    <Style Selector="c|RoomGroupHeader.compact StackPanel.roomHeaderLabels">
-      <Setter Property="Spacing" Value="6" />
+    <Style Selector="c|RoomGroupHeader.compact DockPanel.roomHeaderLabels">
+      <Setter Property="HorizontalSpacing" Value="6" />
     </Style>
     <Style Selector="TextBlock.roomHeaderName">
       <Setter Property="FontSize" Value="14" />
@@ -25,15 +25,30 @@
     <Style Selector="c|RoomGroupHeader.compact TextBlock.roomHeaderName">
       <Setter Property="FontSize" Value="12" />
       <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
-      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="Slider.roomBrightness">
+      <Setter Property="Width" Value="120" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact Slider.roomBrightness">
+      <Setter Property="Width" Value="76" />
     </Style>
   </UserControl.Styles>
-  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto">
-    <StackPanel Classes="roomHeaderLabels" Orientation="Horizontal" VerticalAlignment="Center">
-      <TextBlock Classes="roomHeaderName" Text="{Binding Name}" VerticalAlignment="Center" />
-      <TextBlock Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
-    </StackPanel>
-    <ToggleSwitch Grid.Column="1" Classes="bare"
+  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto">
+    <DockPanel Classes="roomHeaderLabels" HorizontalAlignment="Left" VerticalAlignment="Center">
+      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
+      <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+    </DockPanel>
+    <Grid Grid.Column="1" Classes="inlineBrightnessRow" ColumnDefinitions="Auto,Auto" ColumnSpacing="6"
+          VerticalAlignment="Center" IsEnabled="{Binding AnyEnabled}">
+      <Slider Classes="inlineBrightness roomBrightness" Minimum="0" Maximum="100"
+              Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+              IsEnabled="{Binding AnyEnabled}"
+              ToolTip.Tip="{Binding BrightnessToolTip}"
+              AutomationProperties.Name="{Binding Name, StringFormat='Brightness for {0}'}" />
+      <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
+                 Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+    </Grid>
+    <ToggleSwitch Grid.Column="2" Classes="bare"
                   Classes.partial="{Binding IsPartiallyEnabled}"
                   IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
                   VerticalAlignment="Center"

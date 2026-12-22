@@ -976,7 +976,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     FilteredDevices.Clear();
                 }
 
-                RoomGroupSync.Sync(FilteredRoomGroups, matched, (group, enabled) => _main.SetRoomEnabled(group.Key, enabled));
+                RoomGroupSync.Sync(
+                    FilteredRoomGroups,
+                    matched,
+                    (group, enabled) => _main.SetRoomEnabled(group.Key, enabled),
+                    (group, brightness) => _main.SetRoomBrightness(group.Key, brightness));
                 ShowRoomGroups = FilteredRoomGroups.Count > 0;
             }
             else

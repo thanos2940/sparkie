@@ -111,6 +111,19 @@ public sealed class DeviceChangeScopeTests
             ("Gamma", () => device.Gamma = 1.4, () => device.Gamma = 1.45),
         ];
 
+        // Rooms show the average brightness of their lights, so a light's brightness may refresh that one value and nothing else.
+        void AssertOnlyRoomAverage(bool changesBrightness)
+        {
+            if (changesBrightness)
+            {
+                Assert.All(roomGroupEvents, p => Assert.Equal(nameof(DeviceRoomGroupViewModel.BrightnessPercent), p));
+            }
+            else
+            {
+                Assert.Empty(roomGroupEvents);
+            }
+        }
+
         foreach (var (name, mutateFirst, mutateDrag) in scalarUpdates)
         {
             ui.Main.FlushSave();
@@ -129,7 +142,7 @@ public sealed class DeviceChangeScopeTests
             Assert.Same(initialPhysicalLayout, device.PhysicalLayout);
             Assert.Same(initialVisualToHardware, device.VisualToHardware);
             Assert.Empty(trayEvents);
-            Assert.Empty(roomGroupEvents);
+            AssertOnlyRoomAverage(name == "BrightnessPercent");
 
             // Steady-state drag tick while save is already pending must fire <= 3 PropertyChanged events total.
             allEvents.Clear();
@@ -145,7 +158,7 @@ public sealed class DeviceChangeScopeTests
             Assert.Same(initialPhysicalLayout, device.PhysicalLayout);
             Assert.Same(initialVisualToHardware, device.VisualToHardware);
             Assert.Empty(trayEvents);
-            Assert.Empty(roomGroupEvents);
+            AssertOnlyRoomAverage(name == "BrightnessPercent");
             Assert.True(
                 allEvents.Count <= 3,
                 $"{name} drag tick fired {allEvents.Count} PropertyChanged events (expected <= 3): " +
@@ -166,7 +179,7 @@ public sealed class DeviceChangeScopeTests
         Assert.Same(initialPhysicalLayout, device.PhysicalLayout);
         Assert.Same(initialVisualToHardware, device.VisualToHardware);
         Assert.Empty(trayEvents);
-        Assert.Empty(roomGroupEvents);
+        AssertOnlyRoomAverage(changesBrightness: true);
 
         ui.Main.FlushSave();
         trayEvents.Clear();
@@ -181,7 +194,7 @@ public sealed class DeviceChangeScopeTests
         Assert.Same(initialPhysicalLayout, device.PhysicalLayout);
         Assert.Same(initialVisualToHardware, device.VisualToHardware);
         Assert.Empty(trayEvents);
-        Assert.Empty(roomGroupEvents);
+        AssertOnlyRoomAverage(changesBrightness: true);
     }
 
     [AvaloniaFact]

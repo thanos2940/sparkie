@@ -1133,6 +1133,123 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_room_target_applies_color_white_scene_brightness_and_reset_in_one_batch_and_falls_back_on_rename()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "desk-bars", Name = "Desk Bars", Room = "Desk", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.10", Brightness = 0.75, SegmentCount = 12 },
+                new DeviceConfig { Id = "desk-strip", Name = "Monitor Strip", Room = "Desk", Sku = "H6199", Transport = TransportKind.Lan, Address = "192.168.1.11", Brightness = 0.75, SegmentCount = 15 },
+                new DeviceConfig { Id = "wall-left", Name = "Wall Panel Left", Room = "Wall", Sku = "H6061", Transport = TransportKind.Lan, Address = "192.168.1.20", Brightness = 0.40, SegmentCount = 10 },
+                new DeviceConfig { Id = "wall-right", Name = "Wall Panel Right", Room = "Wall", Sku = "H6061", Transport = TransportKind.Lan, Address = "192.168.1.21", Brightness = 0.40, SegmentCount = 10 },
+                new DeviceConfig { Id = "corner-lamp", Name = "Corner Lamp", Room = "", Sku = "H6008", Transport = TransportKind.Ble, Address = "A4:C1:38:AB:CD:EF", Brightness = 1.0, SegmentCount = 1 },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+
+        // Start live ScreenSync for all 5 lights.
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+        // Open Ambient page: Targets contains All lights, named rooms (Desk, Wall — not Ungrouped), then individual devices.
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        var vm = ui.Main.AmbientPage;
+        Assert.Equal(
+            ["All lights", "Room: Desk", "Room: Wall", "Desk Bars", "Monitor Strip", "Wall Panel Left", "Wall Panel Right", "Corner Lamp"],
+            vm.Targets.Select(t => t.Label).ToArray());
+
+        var picker = ui.Window.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "TargetLightPicker");
+        Assert.Equal("Apply to room or light", AutomationProperties.GetName(picker));
+        var pickerTip = ToolTip.GetTip(picker) as string;
+        Assert.NotNull(pickerTip);
+        Assert.Contains("room", pickerTip, StringComparison.OrdinalIgnoreCase);
+
+        var deskBars = ui.Main.Devices[0];
+        var monitorStrip = ui.Main.Devices[1];
+        var wallLeft = ui.Main.Devices[2];
+        var wallRight = ui.Main.Devices[3];
+        var cornerLamp = ui.Main.Devices[4];
+
+        // Select Room: Desk and apply a white swatch, solid colour, and ambient brightness -> updates both Desk lights only.
+        var deskTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Desk");
+        vm.SelectedTarget = deskTarget;
+        UiHarness.Pump();
+        Assert.False(vm.IsTargetingAllLights);
+        Assert.True(vm.HasIndividualTarget);
+        Assert.False(vm.SelectedTargetHasOverride);
+
+        var warmWhite = vm.WhiteSwatches[1];
+        warmWhite.SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, deskBars.Model.LightingOverride?.Mode);
+        Assert.Equal(warmWhite.Rgb, deskBars.Model.LightingOverride?.SolidColor);
+        Assert.Equal(LightingMode.SolidColor, monitorStrip.Model.LightingOverride?.Mode);
+        Assert.Equal(warmWhite.Rgb, monitorStrip.Model.LightingOverride?.SolidColor);
+        Assert.Null(wallLeft.Model.LightingOverride);
+        Assert.Null(wallRight.Model.LightingOverride);
+        Assert.Null(cornerLamp.Model.LightingOverride);
+
+        vm.HexColor = "#FFA85C";
+        vm.BrightnessPercent = 75;
+        UiHarness.Pump();
+        Assert.Equal(new Rgb(0xFF, 0xA8, 0x5C), deskBars.Model.LightingOverride?.SolidColor);
+        Assert.Equal(new Rgb(0xFF, 0xA8, 0x5C), monitorStrip.Model.LightingOverride?.SolidColor);
+        Assert.Equal(0.75, deskBars.Model.LightingOverride!.Brightness, 3);
+        Assert.Equal(0.75, monitorStrip.Model.LightingOverride!.Brightness, 3);
+        Assert.Equal("Desk: Showing solid colour #FFA85C at 75%", vm.AmbientHeadline);
+        Assert.True(vm.SelectedTargetHasOverride);
+        Assert.True(ui.Main.IsMixedMode);
+        ui.Screenshot("ambient-room-target-desk");
+
+        // Apply a scene to Room: Desk -> switches both Desk lights to Aurora in one batch.
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Scene, deskBars.Model.LightingOverride?.Mode);
+        Assert.Equal("aurora", deskBars.Model.LightingOverride?.SceneId);
+        Assert.Equal(LightingMode.Scene, monitorStrip.Model.LightingOverride?.Mode);
+        Assert.Equal("aurora", monitorStrip.Model.LightingOverride?.SceneId);
+        Assert.Null(wallLeft.Model.LightingOverride);
+        Assert.Null(wallRight.Model.LightingOverride);
+        Assert.Equal("Desk: Playing Aurora at 75%", vm.AmbientHeadline);
+
+        // Reset clears overrides for every light in Desk in one save pass.
+        ui.Main.FlushSave();
+        var saveTransitions = 0;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Null(deskBars.Model.LightingOverride);
+        Assert.Null(monitorStrip.Model.LightingOverride);
+        Assert.False(vm.SelectedTargetHasOverride);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.Equal(1, saveTransitions);
+
+        // Renaming Desk to Office refreshes Targets and falls back cleanly to All lights.
+        deskBars.Room = "Office";
+        monitorStrip.Room = "Office";
+        UiHarness.Pump();
+        Assert.True(vm.IsTargetingAllLights);
+        Assert.Equal("All lights", vm.SelectedTarget.Label);
+        Assert.Contains(vm.Targets, t => t.IsRoom && t.Label == "Room: Office");
+        Assert.DoesNotContain(vm.Targets, t => t.IsRoom && t.Label == "Room: Desk");
+
+        // Removing the last light from Office while Office is selected falls back cleanly to All lights.
+        vm.SelectedTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Office");
+        UiHarness.Pump();
+        deskBars.Room = string.Empty;
+        monitorStrip.Room = string.Empty;
+        UiHarness.Pump();
+        Assert.True(vm.IsTargetingAllLights);
+        Assert.DoesNotContain(vm.Targets, t => t.IsRoom && t.RoomKey == "Office");
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_kelvin_slider_and_white_swatches_sync_solid_kelvin_and_clear_on_rgb_edits()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

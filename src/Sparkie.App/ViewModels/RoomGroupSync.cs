@@ -87,6 +87,17 @@ internal static class RoomGroupSync
         }
     }
 
+    internal static void RefreshBrightness(IEnumerable<DeviceRoomGroupViewModel> groups, DeviceViewModel device)
+    {
+        foreach (var group in groups)
+        {
+            if (group.Devices.Contains(device))
+            {
+                group.RefreshBrightness();
+            }
+        }
+    }
+
     /// <summary>
     /// Synchronizes <paramref name="target"/> to match <paramref name="desired"/>.
     /// Refreshes group states in place when the structure matches; otherwise clears and rebuilds <paramref name="target"/>.
@@ -95,7 +106,8 @@ internal static class RoomGroupSync
     internal static bool Sync(
         ObservableCollection<DeviceRoomGroupViewModel> target,
         IReadOnlyList<RoomGroupSpec> desired,
-        Action<DeviceRoomGroupViewModel, bool> setEnabled)
+        Action<DeviceRoomGroupViewModel, bool> setEnabled,
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null)
     {
         if (Matches(target, desired))
         {
@@ -106,7 +118,7 @@ internal static class RoomGroupSync
         target.Clear();
         foreach (var spec in desired)
         {
-            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled));
+            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled, setBrightness));
         }
 
         return true;
@@ -115,6 +127,7 @@ internal static class RoomGroupSync
     internal static bool Sync(
         ObservableCollection<DeviceRoomGroupViewModel> target,
         IEnumerable<DeviceViewModel> devices,
-        Action<DeviceRoomGroupViewModel, bool> setEnabled)
-        => Sync(target, BuildGroups(devices), setEnabled);
+        Action<DeviceRoomGroupViewModel, bool> setEnabled,
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null)
+        => Sync(target, BuildGroups(devices), setEnabled, setBrightness);
 }

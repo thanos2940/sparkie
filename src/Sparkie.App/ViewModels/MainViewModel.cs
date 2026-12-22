@@ -1636,6 +1636,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ConfigChanged();
     }
 
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for every light in the given room in one batch.</summary>
+    public void SetRoomBrightness(string roomKey, double brightnessPercent)
+    {
+        if (!double.IsFinite(brightnessPercent))
+        {
+            return;
+        }
+
+        var normalizedKey = NormalizeRoomKey(roomKey);
+        var brightness = Math.Clamp(Math.Round(brightnessPercent) / 100.0, 0.0, 1.0);
+        var changed = false;
+        foreach (var device in Devices)
+        {
+            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
+                device.SetBrightnessSilent(brightness))
+            {
+                changed = true;
+            }
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        RoomGroupSync.RefreshStates(RoomGroups);
+        LightsPage.RefreshRoomGroupStates();
+        ConfigChanged();
+    }
+
     internal static string NormalizeRoomKey(string? room) => RoomGroupSync.NormalizeRoomKey(room);
 
     private void NormalizeDeviceSortOrders()
@@ -1646,11 +1676,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    private void SyncRoomGroups()
+    private bool SyncRoomGroups()
     {
         var hasAnyRoom = Devices.Any(d => d.HasRoom);
         if (!hasAnyRoom)
         {
+            var structureChanged = RoomGroups.Count > 0 || HasRoomGroups;
             if (RoomGroups.Count > 0)
             {
                 RoomGroups.Clear();
@@ -1659,7 +1690,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             SyncCollectionInPlace(FlatDevices, Devices);
             HasRoomGroups = false;
             OnPropertyChanged(nameof(ShowFlatDevices));
-            return;
+            return structureChanged;
         }
 
         if (FlatDevices.Count > 0)
@@ -1667,9 +1698,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             FlatDevices.Clear();
         }
 
-        RoomGroupSync.Sync(RoomGroups, Devices, (group, enabled) => SetRoomEnabled(group.Key, enabled));
+        var groupsChanged = RoomGroupSync.Sync(
+            RoomGroups,
+            Devices,
+            (group, enabled) => SetRoomEnabled(group.Key, enabled),
+            (group, brightness) => SetRoomBrightness(group.Key, brightness));
         HasRoomGroups = true;
         OnPropertyChanged(nameof(ShowFlatDevices));
+        return groupsChanged;
     }
 
     internal static void SyncCollectionInPlace<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
@@ -2301,9 +2337,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _zones.Remove(device.Id);
         }
 
-        if (identityChanged)
+        if (!identityChanged)
         {
-            SyncRoomGroups();
+            // One light's slider doesn't change room membership, but its room shows the average brightness.
+            RoomGroupSync.RefreshBrightness(RoomGroups, device);
+            RoomGroupSync.RefreshBrightness(LightsPage.FilteredRoomGroups, device);
+        }
+        else if (SyncRoomGroups())
+        {
+            AmbientPage.RefreshTargets();
         }
 
         ConfigChanged(rebuildLayers: geometryChanged);
