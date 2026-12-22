@@ -11,7 +11,11 @@
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
         <Button x:Name="CopyButton" Content="Copy" Click="OnCopy" IsEnabled="{Binding HasVisibleLines}" />
-        <Button x:Name="ClearButton" Content="Clear" Command="{Binding ClearCommand}" IsEnabled="{Binding HasVisibleLines}" />
+        <Button x:Name="ClearButton"
+                Content="Clear all"
+                Command="{Binding ClearCommand}"
+                IsEnabled="{Binding HasBufferedLines}"
+                ToolTip.Tip="Clear all buffered log entries" />
         <Button x:Name="OpenFolderButton" Content="Open folder" Command="{Binding OpenFolderCommand}" />
       </StackPanel>
     </Grid>
@@ -21,23 +25,39 @@
                Text="{Binding SearchText}"
                PlaceholderText="Search source or message..."
                MinWidth="180"
-               AutomationProperties.Name="Search log entries" />
+               AutomationProperties.Name="Search log entries">
+        <TextBox.InnerRightContent>
+          <Button x:Name="ClearSearchButton"
+                  IsVisible="{Binding HasSearchText}"
+                  Command="{Binding ClearSearchCommand}"
+                  Background="Transparent"
+                  BorderThickness="0"
+                  Padding="6,4"
+                  Margin="0,0,2,0"
+                  VerticalAlignment="Center"
+                  ToolTip.Tip="Clear search"
+                  AutomationProperties.Name="Clear search">
+            <PathIcon Width="11" Height="11" Data="{StaticResource IconClose}" Foreground="{StaticResource MutedBrush}" />
+          </Button>
+        </TextBox.InnerRightContent>
+      </TextBox>
       <ComboBox x:Name="SeverityFilterBox"
                 Grid.Column="1"
-                MinWidth="175"
+                MinWidth="185"
                 ItemsSource="{Binding SeverityFilters}"
                 SelectedItem="{Binding SelectedSeverityFilter}"
                 AutomationProperties.Name="Filter by severity" />
-      <CheckBox x:Name="ShowDetailsCheckBox"
-                Grid.Column="2"
-                Content="Show details"
-                IsChecked="{Binding ShowDebug}"
-                VerticalAlignment="Center" />
       <CheckBox x:Name="FollowLatestCheckBox"
-                Grid.Column="3"
+                Grid.Column="2"
                 Content="Follow latest"
                 IsChecked="{Binding FollowLatest}"
                 VerticalAlignment="Center" />
+      <TextBlock x:Name="EntryCountText"
+                 Grid.Column="3"
+                 Classes="caption"
+                 Text="{Binding EntryCountSummary}"
+                 IsVisible="{Binding HasBufferedLines}"
+                 VerticalAlignment="Center" />
     </Grid>
 
     <Border x:Name="FolderErrorBanner"

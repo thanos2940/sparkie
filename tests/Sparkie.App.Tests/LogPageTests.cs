@@ -21,15 +21,19 @@ public sealed class LogPageTests
         log.Warn("LAN", "Device 192.168.1.50 timed out");
         log.Error("Capture", "DXGI session lost");
 
-        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs", searchDebounce: TimeSpan.Zero);
+        Assert.Equal(LogSeverityFilter.InfoAndAbove, vm.SelectedSeverityFilter.Value);
+        Assert.Equal("All (include debug)", vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.All).Label);
         Assert.Equal(3, vm.BufferedCount);
         Assert.Equal(3, vm.Lines.Count);
+        Assert.Equal("3 entries", vm.EntryCountSummary);
 
         // Case-insensitive search on Source and Message
         vm.SearchText = "dxgi";
         Assert.Single(vm.Lines);
         Assert.Equal("Capture", vm.Lines[0].Source);
         Assert.Equal(3, vm.BufferedCount);
+        Assert.Equal("Showing 1 of 3 buffered", vm.EntryCountSummary);
 
         vm.SearchText = "lan";
         Assert.Single(vm.Lines);
@@ -42,6 +46,7 @@ public sealed class LogPageTests
 
         Assert.Equal(5, vm.BufferedCount);
         Assert.Equal(2, vm.Lines.Count);
+        Assert.Equal("Showing 2 of 5 buffered", vm.EntryCountSummary);
         Assert.All(vm.Lines, l => Assert.Equal("LAN", l.Source));
 
         // Severity filter: Errors only
@@ -58,10 +63,53 @@ public sealed class LogPageTests
         // Severity filter: Info and above
         vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.InfoAndAbove);
         Assert.Equal(5, vm.Lines.Count);
+        Assert.Equal("5 entries", vm.EntryCountSummary);
 
         // Reset restores all buffered entries
         vm.ResetFiltersCommand.Execute(null);
         Assert.Equal(5, vm.Lines.Count);
+    }
+
+    [AvaloniaFact]
+    public void Severity_dropdown_unifies_debug_capture_and_filtering()
+    {
+        using var log = new MemoryLog();
+        log.Info("App", "Started");
+
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs", searchDebounce: TimeSpan.Zero);
+        Assert.Equal(LogSeverityFilter.InfoAndAbove, vm.SelectedSeverityFilter.Value);
+        Assert.False(vm.ShowDebug);
+        Assert.Equal(LogLevel.Info, log.MinimumLevel);
+
+        // Debug writes are ignored while Info and above is selected
+        log.Debug("BLE", "Ignored debug line");
+        vm.Flush();
+        Assert.Equal(1, vm.BufferedCount);
+        Assert.Single(vm.Lines);
+
+        // Switching dropdown to All (include debug) enables debug capture and shows debug rows
+        vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.All);
+        Assert.True(vm.ShowDebug);
+        Assert.Equal(LogLevel.Debug, log.MinimumLevel);
+
+        log.Debug("BLE", "Captured debug line");
+        vm.Flush();
+        Assert.Equal(2, vm.BufferedCount);
+        Assert.Equal(2, vm.Lines.Count);
+        Assert.Equal("2 entries", vm.EntryCountSummary);
+
+        // Switching back to Info and above hides buffered debug rows and blocks new debug entries
+        vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.InfoAndAbove);
+        Assert.False(vm.ShowDebug);
+        Assert.Equal(LogLevel.Info, log.MinimumLevel);
+        Assert.Single(vm.Lines);
+        Assert.Equal(LogLevel.Info, vm.Lines[0].Severity);
+        Assert.Equal("Showing 1 of 2 buffered", vm.EntryCountSummary);
+
+        log.Debug("BLE", "Blocked again");
+        vm.Flush();
+        Assert.Equal(2, vm.BufferedCount);
+        Assert.Single(vm.Lines);
     }
 
     [AvaloniaFact]
@@ -71,12 +119,14 @@ public sealed class LogPageTests
         log.Debug("BLE", "GATT notification received");
         log.Info("App", "Ready");
 
-        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs", searchDebounce: TimeSpan.Zero);
         Assert.True(vm.ShowDebug);
+        Assert.Equal(LogSeverityFilter.All, vm.SelectedSeverityFilter.Value);
         Assert.Equal(2, vm.Lines.Count);
 
         vm.ShowDebug = false;
         Assert.Equal(LogLevel.Info, log.MinimumLevel);
+        Assert.Equal(LogSeverityFilter.InfoAndAbove, vm.SelectedSeverityFilter.Value);
         Assert.Single(vm.Lines);
         Assert.Equal(LogLevel.Info, vm.Lines[0].Severity);
         Assert.Equal(2, vm.BufferedCount);
@@ -90,6 +140,7 @@ public sealed class LogPageTests
         // Re-enabling ShowDebug brings back previously buffered debug entries
         vm.ShowDebug = true;
         Assert.Equal(LogLevel.Debug, log.MinimumLevel);
+        Assert.Equal(LogSeverityFilter.All, vm.SelectedSeverityFilter.Value);
         Assert.Equal(2, vm.Lines.Count);
     }
 
@@ -116,13 +167,15 @@ public sealed class LogPageTests
     public void Empty_states_and_command_guards_distinguish_empty_log_from_zero_filter_matches()
     {
         using var log = new MemoryLog();
-        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs", searchDebounce: TimeSpan.Zero);
 
         // Initially empty
         Assert.True(vm.IsEmptyLog);
         Assert.False(vm.IsZeroFilterMatches);
         Assert.False(vm.HasVisibleLines);
+        Assert.False(vm.HasBufferedLines);
         Assert.False(vm.ClearCommand.CanExecute(null));
+        Assert.Equal(string.Empty, vm.EntryCountSummary);
         Assert.Equal(string.Empty, vm.AllText());
 
         // Add entry
@@ -131,14 +184,18 @@ public sealed class LogPageTests
         Assert.False(vm.IsEmptyLog);
         Assert.False(vm.IsZeroFilterMatches);
         Assert.True(vm.HasVisibleLines);
+        Assert.True(vm.HasBufferedLines);
         Assert.True(vm.ClearCommand.CanExecute(null));
+        Assert.Equal("1 entry", vm.EntryCountSummary);
 
-        // Filter to zero matches
+        // Filter to zero matches: Clear remains enabled because buffered entries exist
         vm.SearchText = "does-not-exist";
         Assert.False(vm.IsEmptyLog);
         Assert.True(vm.IsZeroFilterMatches);
         Assert.False(vm.HasVisibleLines);
-        Assert.False(vm.ClearCommand.CanExecute(null));
+        Assert.True(vm.HasBufferedLines);
+        Assert.True(vm.ClearCommand.CanExecute(null));
+        Assert.Equal("Showing 0 of 1 buffered", vm.EntryCountSummary);
         Assert.Equal(string.Empty, vm.AllText());
 
         // Reset filters brings entries back
@@ -146,13 +203,73 @@ public sealed class LogPageTests
         Assert.False(vm.IsZeroFilterMatches);
         Assert.True(vm.HasVisibleLines);
         Assert.Single(vm.Lines);
+        Assert.Equal("1 entry", vm.EntryCountSummary);
 
-        // Clear transitions to empty log
+        // Clear while filtered to zero matches still clears the entire buffer
+        vm.SearchText = "does-not-exist";
+        Assert.True(vm.IsZeroFilterMatches);
         vm.ClearCommand.Execute(null);
         Assert.True(vm.IsEmptyLog);
         Assert.False(vm.IsZeroFilterMatches);
         Assert.False(vm.HasVisibleLines);
+        Assert.False(vm.HasBufferedLines);
         Assert.False(vm.ClearCommand.CanExecute(null));
+        Assert.Equal(string.Empty, vm.EntryCountSummary);
+    }
+
+    [AvaloniaFact]
+    public async Task Search_is_debounced_clears_immediately_and_cancels_pending_timer_on_clear_or_reset()
+    {
+        using var log = new MemoryLog();
+        log.Info("App", "Sparkie started");
+        log.Warn("LAN", "Device timed out");
+        log.Error("Capture", "DXGI session lost");
+
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs", searchDebounce: TimeSpan.FromMilliseconds(40));
+        Assert.Equal(3, vm.Lines.Count);
+        Assert.False(vm.HasSearchText);
+
+        // Non-empty search is debounced rather than rebuilding synchronously
+        vm.SearchText = "dxgi";
+        Assert.True(vm.HasSearchText);
+        Assert.Equal(3, vm.Lines.Count);
+
+        // Rapid updates coalesce into the latest query once the debounce interval elapses
+        vm.SearchText = "lan";
+        Assert.Equal(3, vm.Lines.Count);
+
+        await Task.Delay(120, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        Assert.Single(vm.Lines);
+        Assert.Equal("LAN", vm.Lines[0].Source);
+        Assert.Equal("Showing 1 of 3 buffered", vm.EntryCountSummary);
+
+        // Clearing search via ClearSearchCommand rebuilds immediately without waiting for debounce
+        vm.ClearSearchCommand.Execute(null);
+        Assert.False(vm.HasSearchText);
+        Assert.Equal(string.Empty, vm.SearchText);
+        Assert.Equal(3, vm.Lines.Count);
+
+        // ResetFilters cancels any pending search timer so stale queries do not apply later
+        vm.SearchText = "nonexistent";
+        Assert.Equal(3, vm.Lines.Count);
+        vm.ResetFiltersCommand.Execute(null);
+        Assert.Equal(string.Empty, vm.SearchText);
+        Assert.False(vm.HasSearchText);
+
+        await Task.Delay(120, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        Assert.Equal(3, vm.Lines.Count);
+
+        // ClearCommand cancels any pending search timer and wipes the buffer cleanly
+        vm.SearchText = "dxgi";
+        vm.ClearCommand.Execute(null);
+        Assert.True(vm.IsEmptyLog);
+
+        await Task.Delay(120, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        Assert.True(vm.IsEmptyLog);
+        Assert.Empty(vm.Lines);
     }
 
     [AvaloniaFact]
@@ -165,7 +282,8 @@ public sealed class LogPageTests
         using var vm = new LogPageViewModel(
             log,
             "/home/secretuser/.config/Sparkie",
-            diagnosticsProvider: () => new LogDiagnosticSnapshot("0.3.1", "TestOS 10.0", "WindowsCaptureProvider (Auto)", 3));
+            diagnosticsProvider: () => new LogDiagnosticSnapshot("0.3.1", "TestOS 10.0", "WindowsCaptureProvider (Auto)", 3),
+            searchDebounce: TimeSpan.Zero);
 
         vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.WarningsAndErrors);
         vm.SearchText = "DXGI";
@@ -220,8 +338,15 @@ public sealed class LogPageTests
         var entries = logPage.FindControl<ListBox>("Entries")!;
         var copyButton = logPage.FindControl<Button>("CopyButton")!;
         var clearButton = logPage.FindControl<Button>("ClearButton")!;
+        var clearSearchButton = logPage.FindControl<Button>("ClearSearchButton")!;
+        var entryCountText = logPage.FindControl<TextBlock>("EntryCountText")!;
         var emptyState = logPage.FindControl<StackPanel>("EmptyLogState")!;
         var zeroMatchState = logPage.FindControl<StackPanel>("ZeroMatchesState")!;
+
+        Assert.Null(logPage.FindControl<CheckBox>("ShowDetailsCheckBox"));
+        Assert.Equal("Clear all", clearButton.Content);
+        Assert.Equal("Clear all buffered log entries", ToolTip.GetTip(clearButton));
+        Assert.False(clearSearchButton.IsVisible);
 
         // Populate enough rows to require vertical scrolling
         for (var i = 0; i < 60; i++)
@@ -246,6 +371,8 @@ public sealed class LogPageTests
         Assert.True(ui.Main.LogPage.FollowLatest);
         Assert.True(copyButton.IsEnabled);
         Assert.True(clearButton.IsEnabled);
+        Assert.True(entryCountText.IsVisible);
+        Assert.Contains("entries", entryCountText.Text);
         Assert.False(emptyState.IsVisible);
         Assert.False(zeroMatchState.IsVisible);
 
@@ -287,14 +414,33 @@ public sealed class LogPageTests
         var newMaxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
         Assert.True(scrollViewer.Offset.Y >= newMaxOffset - 8.0);
 
-        // Zero-match filter state
+        // Zero-match filter state (debounced search): Clear all stays enabled because buffered entries exist
         ui.Main.LogPage.SearchText = "nonexistent-filter-query";
+        UiHarness.Pump();
+        Assert.True(clearSearchButton.IsVisible);
+
+        await Task.Delay(220, TestContext.Current.CancellationToken);
         UiHarness.Pump();
         Assert.True(zeroMatchState.IsVisible);
         Assert.False(emptyState.IsVisible);
         Assert.False(copyButton.IsEnabled);
-        Assert.False(clearButton.IsEnabled);
+        Assert.True(clearButton.IsEnabled);
+        Assert.True(entryCountText.IsVisible);
+        Assert.StartsWith("Showing 0 of ", entryCountText.Text);
         ui.Screenshot("log-zero-matches");
+
+        // Inline search clear button restores entries immediately
+        clearSearchButton.Command!.Execute(clearSearchButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.False(clearSearchButton.IsVisible);
+        Assert.False(zeroMatchState.IsVisible);
+        Assert.True(copyButton.IsEnabled);
+
+        // Filtered-with-matches state shows visible vs buffered count
+        ui.Main.LogPage.SelectedSeverityFilter = ui.Main.LogPage.SeverityFilters.Single(f => f.Value == LogSeverityFilter.WarningsAndErrors);
+        UiHarness.Pump();
+        Assert.StartsWith("Showing ", entryCountText.Text);
+        Assert.Contains("buffered", entryCountText.Text);
 
         // Reset filters brings entries back
         ui.Main.LogPage.ResetFiltersCommand.Execute(null);
@@ -309,10 +455,11 @@ public sealed class LogPageTests
         ui.Window.Width = 1280;
         UiHarness.Pump();
 
-        // Clearing log shows empty state, disables Copy/Clear, and invoking Copy does not flash "Copied"
+        // Clearing log shows empty state, disables Copy/Clear, hides entry count, and invoking Copy does not flash "Copied"
         ui.Main.LogPage.ClearCommand.Execute(null);
         UiHarness.Pump();
         Assert.True(emptyState.IsVisible);
+        Assert.False(entryCountText.IsVisible);
         Assert.False(copyButton.IsEnabled);
         Assert.False(clearButton.IsEnabled);
 

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Threading;
@@ -44,10 +45,11 @@ public sealed record LogLine(string Time, string Level, string Source, string Me
 public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 {
     internal const int MaxLines = 1500;
+    internal static readonly TimeSpan DefaultSearchDebounce = TimeSpan.FromMilliseconds(150);
 
     private static readonly IReadOnlyList<Choice<LogSeverityFilter>> DefaultSeverityFilters =
     [
-        new(LogSeverityFilter.All, "All"),
+        new(LogSeverityFilter.All, "All (include debug)"),
         new(LogSeverityFilter.InfoAndAbove, "Info and above"),
         new(LogSeverityFilter.WarningsAndErrors, "Warnings and errors"),
         new(LogSeverityFilter.ErrorsOnly, "Errors only"),
@@ -57,11 +59,13 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     private readonly ConcurrentQueue<LogEntry> _incoming = new();
     private readonly List<LogLine> _buffer = [];
     private readonly DispatcherTimer _flush;
+    private readonly DispatcherTimer? _searchDebounceTimer;
     private readonly string _logFolder;
     private readonly Func<LogDiagnosticSnapshot> _diagnosticsProvider;
     private readonly Func<string, ShellLaunchResult> _openFolder;
     private string _searchText = string.Empty;
-    private Choice<LogSeverityFilter> _selectedSeverityFilter = DefaultSeverityFilters[0];
+    private string _appliedSearchText = string.Empty;
+    private Choice<LogSeverityFilter> _selectedSeverityFilter;
     private bool _followLatest = true;
     private string? _folderError;
     private LogLine? _selectedLine;
@@ -71,14 +75,25 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         MemoryLog log,
         string? logFolder = null,
         Func<LogDiagnosticSnapshot>? diagnosticsProvider = null,
-        Func<string, ShellLaunchResult>? openFolder = null)
+        Func<string, ShellLaunchResult>? openFolder = null,
+        TimeSpan? searchDebounce = null)
     {
         _log = log;
+        _selectedSeverityFilter = log.MinimumLevel == LogLevel.Debug
+            ? DefaultSeverityFilters[0]
+            : DefaultSeverityFilters[1];
         _logFolder = !string.IsNullOrWhiteSpace(logFolder)
             ? logFolder
             : Path.GetDirectoryName(Sparkie.Core.Config.ConfigStore.DefaultPath) ?? string.Empty;
         _diagnosticsProvider = diagnosticsProvider ?? CreateDefaultDiagnostics;
         _openFolder = openFolder ?? ShellLauncher.Open;
+
+        var debounceInterval = searchDebounce ?? DefaultSearchDebounce;
+        if (debounceInterval > TimeSpan.Zero)
+        {
+            _searchDebounceTimer = new DispatcherTimer { Interval = debounceInterval };
+            _searchDebounceTimer.Tick += OnSearchDebounceTick;
+        }
 
         foreach (var entry in log.Snapshot().TakeLast(MaxLines))
         {
@@ -104,9 +119,12 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         get => _selectedSeverityFilter;
         set
         {
-            var next = value ?? DefaultSeverityFilters[0];
+            var next = value ?? DefaultSeverityFilters[1];
             if (SetProperty(ref _selectedSeverityFilter, next))
             {
+                SyncMinimumLevelWithSeverity();
+                StopSearchDebounce();
+                _appliedSearchText = _searchText;
                 RebuildVisibleLines(notifyScroll: FollowLatest);
             }
         }
@@ -118,27 +136,50 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         set
         {
             var next = value ?? string.Empty;
-            if (SetProperty(ref _searchText, next))
+            if (!SetProperty(ref _searchText, next))
             {
-                RebuildVisibleLines(notifyScroll: FollowLatest);
+                return;
             }
+
+            OnPropertyChanged(nameof(HasSearchText));
+            if (next.Length == 0 || _searchDebounceTimer is null)
+            {
+                StopSearchDebounce();
+                _appliedSearchText = next;
+                RebuildVisibleLines(notifyScroll: FollowLatest);
+                return;
+            }
+
+            _searchDebounceTimer.Stop();
+            _searchDebounceTimer.Start();
         }
     }
+
+    public bool HasSearchText => !string.IsNullOrEmpty(_searchText);
 
     public bool ShowDebug
     {
         get => _log.MinimumLevel == LogLevel.Debug;
         set
         {
-            var target = value ? LogLevel.Debug : LogLevel.Info;
-            if (_log.MinimumLevel == target)
+            if (value)
             {
+                SelectedSeverityFilter = DefaultSeverityFilters[0];
                 return;
             }
 
-            _log.MinimumLevel = target;
-            OnPropertyChanged();
-            RebuildVisibleLines(notifyScroll: FollowLatest);
+            if (_selectedSeverityFilter.Value == LogSeverityFilter.All)
+            {
+                SelectedSeverityFilter = DefaultSeverityFilters[1];
+                return;
+            }
+
+            if (_log.MinimumLevel == LogLevel.Debug)
+            {
+                _log.MinimumLevel = LogLevel.Info;
+                OnPropertyChanged();
+                RebuildVisibleLines(notifyScroll: FollowLatest);
+            }
         }
     }
 
@@ -178,6 +219,14 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     public int BufferedCount => _buffer.Count;
 
+    public string EntryCountSummary => _buffer.Count == 0
+        ? string.Empty
+        : Lines.Count == _buffer.Count
+            ? _buffer.Count == 1
+                ? "1 entry"
+                : string.Create(CultureInfo.InvariantCulture, $"{_buffer.Count} entries")
+            : string.Create(CultureInfo.InvariantCulture, $"Showing {Lines.Count} of {_buffer.Count} buffered");
+
     public string? FolderError
     {
         get => _folderError;
@@ -202,7 +251,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         }
 
         var diagnostics = _diagnosticsProvider();
-        var searchState = string.IsNullOrWhiteSpace(SearchText) ? "(none)" : $"\"{SearchText.Trim()}\"";
+        var searchState = string.IsNullOrWhiteSpace(_appliedSearchText) ? "(none)" : $"\"{_appliedSearchText.Trim()}\"";
         var showDetailsState = ShowDebug ? "On" : "Off";
 
         var sb = new StringBuilder();
@@ -231,9 +280,12 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         return sb.ToString();
     }
 
-    [RelayCommand(CanExecute = nameof(HasVisibleLines))]
+    [RelayCommand(CanExecute = nameof(HasBufferedLines))]
     private void Clear()
     {
+        StopSearchDebounce();
+        _appliedSearchText = _searchText;
+
         while (_incoming.TryDequeue(out _))
         {
         }
@@ -245,20 +297,28 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private void ClearSearch() => SearchText = string.Empty;
+
+    [RelayCommand]
     private void ResetFilters()
     {
+        StopSearchDebounce();
+
         var changed = false;
-        if (!string.IsNullOrEmpty(_searchText))
+        if (!string.IsNullOrEmpty(_searchText) || !string.IsNullOrEmpty(_appliedSearchText))
         {
             _searchText = string.Empty;
+            _appliedSearchText = string.Empty;
             OnPropertyChanged(nameof(SearchText));
+            OnPropertyChanged(nameof(HasSearchText));
             changed = true;
         }
 
-        if (_selectedSeverityFilter.Value != LogSeverityFilter.All)
+        if (_selectedSeverityFilter.Value != LogSeverityFilter.InfoAndAbove)
         {
-            _selectedSeverityFilter = DefaultSeverityFilters[0];
+            _selectedSeverityFilter = DefaultSeverityFilters[1];
             OnPropertyChanged(nameof(SelectedSeverityFilter));
+            SyncMinimumLevelWithSeverity();
             changed = true;
         }
 
@@ -267,9 +327,9 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             RebuildVisibleLines(notifyScroll: FollowLatest);
         }
 
-        if (_buffer.Count > 0 && Lines.Count == 0 && !ShowDebug)
+        if (_buffer.Count > 0 && Lines.Count == 0 && _selectedSeverityFilter.Value != LogSeverityFilter.All)
         {
-            ShowDebug = true;
+            SelectedSeverityFilter = DefaultSeverityFilters[0];
         }
     }
 
@@ -301,10 +361,39 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         _disposed = true;
         _flush.Stop();
         _flush.Tick -= OnFlushTick;
+        if (_searchDebounceTimer is not null)
+        {
+            _searchDebounceTimer.Stop();
+            _searchDebounceTimer.Tick -= OnSearchDebounceTick;
+        }
+
         _log.EntryAdded -= _incoming.Enqueue;
     }
 
     private void OnFlushTick(object? sender, EventArgs e) => Flush();
+
+    private void OnSearchDebounceTick(object? sender, EventArgs e)
+    {
+        StopSearchDebounce();
+        _appliedSearchText = _searchText;
+        RebuildVisibleLines(notifyScroll: FollowLatest);
+    }
+
+    private void StopSearchDebounce() => _searchDebounceTimer?.Stop();
+
+    private void SyncMinimumLevelWithSeverity()
+    {
+        var target = _selectedSeverityFilter.Value == LogSeverityFilter.All
+            ? LogLevel.Debug
+            : LogLevel.Info;
+        if (_log.MinimumLevel == target)
+        {
+            return;
+        }
+
+        _log.MinimumLevel = target;
+        OnPropertyChanged(nameof(ShowDebug));
+    }
 
     internal void Flush()
     {
@@ -348,11 +437,6 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private bool MatchesFilter(LogLine line)
     {
-        if (!ShowDebug && line.Severity == LogLevel.Debug)
-        {
-            return false;
-        }
-
         var severityMatches = _selectedSeverityFilter.Value switch
         {
             LogSeverityFilter.InfoAndAbove => line.Severity >= LogLevel.Info,
@@ -365,7 +449,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        var query = _searchText.Trim();
+        var query = _appliedSearchText.Trim();
         if (query.Length == 0)
         {
             return true;
@@ -406,6 +490,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsEmptyLog));
         OnPropertyChanged(nameof(IsZeroFilterMatches));
         OnPropertyChanged(nameof(BufferedCount));
+        OnPropertyChanged(nameof(EntryCountSummary));
         ClearCommand.NotifyCanExecuteChanged();
     }
 
