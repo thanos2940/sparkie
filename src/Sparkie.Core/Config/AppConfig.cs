@@ -139,6 +139,16 @@ public static class ConfigStore
     internal static void Normalize(AppConfig config)
     {
         config.Capture ??= new CaptureSettings();
+        if (!Enum.IsDefined(config.Capture.Backend))
+        {
+            config.Capture.Backend = CaptureBackendKind.Auto;
+        }
+
+        if (!Enum.IsDefined(config.Capture.TargetKind))
+        {
+            config.Capture.TargetKind = CaptureTargetKind.Display;
+        }
+
         config.Capture.SampleWidth = Math.Clamp(config.Capture.SampleWidth, 16, 1024);
         config.Capture.TargetFps = Math.Clamp(config.Capture.TargetFps, 5, 120);
 
@@ -232,6 +242,16 @@ public static class ConfigStore
                 device.SegmentRegions = deduped.Values.OrderBy(r => r.SegmentIndex).ToList();
             }
 
+            device.ExcludedSegments ??= [];
+            if (device.ExcludedSegments.Count > 0)
+            {
+                device.ExcludedSegments = device.ExcludedSegments
+                    .Where(i => i >= 0 && i < maxRegions)
+                    .Distinct()
+                    .OrderBy(i => i)
+                    .ToList();
+            }
+
             device.MaxFps = Math.Clamp(device.MaxFps, 1, 120);
             device.BlePacketsPerSecond = Math.Clamp(device.BlePacketsPerSecond, 1, 200);
             device.RazerStartDelayMs = Math.Clamp(device.RazerStartDelayMs, 0, 5000);
@@ -279,6 +299,11 @@ public static class ConfigStore
         }
 
         lighting.Brightness = FiniteOr(lighting.Brightness, 0.85, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+        if (lighting.SolidKelvin is int kelvin)
+        {
+            lighting.SolidKelvin = Math.Clamp(kelvin, LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+        }
+
         lighting.SceneSpeed = FiniteOr(lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
         lighting.SceneId = LightingScenes.Find(lighting.SceneId).Id;
         lighting.SceneDirectionDegrees = NormalizeDegrees(lighting.SceneDirectionDegrees);

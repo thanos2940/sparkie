@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows.Input;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -67,6 +68,26 @@ public partial class LayoutPage : UserControl
             };
         }
 
+        if (layout.IsRoomPlacementMode && !IsTextInputSource(e.Source) && modifiers is KeyModifiers.None or KeyModifiers.Shift)
+        {
+            var roomCommand = e.Key switch
+            {
+                Key.OemPlus or Key.Add => layout.IncreaseRoomScaleCommand,
+                Key.OemMinus or Key.Subtract => layout.DecreaseRoomScaleCommand,
+                Key.OemOpenBrackets => modifiers.HasFlag(KeyModifiers.Shift)
+                    ? layout.RotateRoomCounterClockwiseCoarseCommand
+                    : layout.RotateRoomCounterClockwiseCommand,
+                Key.OemCloseBrackets => modifiers.HasFlag(KeyModifiers.Shift)
+                    ? layout.RotateRoomClockwiseCoarseCommand
+                    : layout.RotateRoomClockwiseCommand,
+                _ => null,
+            };
+            if (roomCommand is not null)
+            {
+                return roomCommand;
+            }
+        }
+
         if (modifiers != KeyModifiers.None)
         {
             return null;
@@ -95,6 +116,19 @@ public partial class LayoutPage : UserControl
             Key.Escape => layout.FinishPlacingCommand,
             _ => null,
         };
+    }
+
+    private static bool IsTextInputSource(object? source)
+    {
+        for (var visual = source as Visual; visual is not null; visual = visual.GetVisualParent())
+        {
+            if (visual is TextBox or NumericUpDown)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void OnLayoutPropertyChanged(object? sender, PropertyChangedEventArgs e)

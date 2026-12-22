@@ -30,6 +30,27 @@ public enum AppPage
     Log,
 }
 
+/// <summary>Effective lighting mode distribution across enabled addressed devices (or global mode when none are active).</summary>
+public readonly record struct EffectiveLightingSummary(int ScreenSyncCount, int SolidColorCount, int SceneCount)
+{
+    public int AmbientCount => SolidColorCount + SceneCount;
+
+    public int TotalCount => ScreenSyncCount + SolidColorCount + SceneCount;
+
+    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && SceneCount == 0;
+
+    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && SceneCount == 0;
+
+    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0;
+
+    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformScene;
+
+    public LightingMode? UniformMode => IsUniformScreenSync ? LightingMode.ScreenSync
+        : IsUniformSolidColor ? LightingMode.SolidColor
+        : IsUniformScene ? LightingMode.Scene
+        : null;
+}
+
 public enum BannerSeverity
 {
     Info,
@@ -112,7 +133,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private ILightOutput? _calibrationOutput;
     private string? _calibrationKey;
     private Rgb? _calibrationReferenceColor;
-    private bool _hasRoomGroups;
 
     /// <summary>The tray strip's colours alternate between two reused arrays: no churn at 30 updates a second, and the
     /// reference still changes each time so the bound ColorStrip redraws.</summary>
@@ -247,17 +267,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Room-grouped devices populated when at least one device has a room tag.</summary>
     public ObservableCollection<DeviceRoomGroupViewModel> RoomGroups { get; } = [];
 
-    public bool HasRoomGroups
-    {
-        get => _hasRoomGroups;
-        private set
-        {
-            if (SetProperty(ref _hasRoomGroups, value))
-            {
-                OnPropertyChanged(nameof(ShowFlatDevices));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFlatDevices))]
+    public partial bool HasRoomGroups { get; private set; }
 
     public bool ShowFlatDevices => Devices.Count > 0 && !HasRoomGroups;
 
@@ -339,9 +351,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         UpdateSyncSummary();
     }
 
-    private (int ScreenSyncCount, int AmbientCount) CountEffectiveModes()
+    private EffectiveLightingSummary CountEffectiveModes()
     {
-        int sync = 0, ambient = 0;
+        int sync = 0, solid = 0, scene = 0;
         foreach (var device in Devices)
         {
             if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
@@ -349,37 +361,69 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 continue;
             }
 
-            if (device.EffectiveLightingMode == LightingMode.ScreenSync)
+            switch (device.EffectiveLightingMode)
             {
-                sync++;
-            }
-            else
-            {
-                ambient++;
+                case LightingMode.SolidColor:
+                    solid++;
+                    break;
+                case LightingMode.Scene:
+                    scene++;
+                    break;
+                default:
+                    sync++;
+                    break;
             }
         }
 
-        if (sync == 0 && ambient == 0)
+        if (sync == 0 && solid == 0 && scene == 0)
         {
-            return Host.Config.Lighting.Mode == LightingMode.ScreenSync ? (1, 0) : (0, 1);
+            return Host.Config.Lighting.Mode switch
+            {
+                LightingMode.SolidColor => new EffectiveLightingSummary(0, 1, 0),
+                LightingMode.Scene => new EffectiveLightingSummary(0, 0, 1),
+                _ => new EffectiveLightingSummary(1, 0, 0),
+            };
         }
 
-        return (sync, ambient);
+        return new EffectiveLightingSummary(sync, solid, scene);
     }
+
+    public EffectiveLightingSummary EffectiveLightingSummary => CountEffectiveModes();
 
     public bool HasAnyLightingOverrides => Devices.Any(static d => d.HasLightingOverride);
 
-    public bool HasScreenSyncLights => CountEffectiveModes().ScreenSyncCount > 0;
+    public int LightingOverrideCount => Devices.Count(static d => d.HasLightingOverride);
 
-    public bool HasAmbientLights => CountEffectiveModes().AmbientCount > 0;
+    public bool HasScreenSyncLights => EffectiveLightingSummary.ScreenSyncCount > 0;
 
-    public bool IsMixedMode
+    public bool HasAmbientLights => EffectiveLightingSummary.AmbientCount > 0;
+
+    public bool IsMixedMode => EffectiveLightingSummary.IsMixed;
+
+    /// <summary>
+    /// True when the engine is running with both screen sync and ambient lights active. Unlike <see cref="IsMixedMode"/>,
+    /// solid colour lights next to scene lights don't count: the Live sync button still switches those to sync.
+    /// </summary>
+    public bool IsMixedActive => IsScreenSyncActive && IsAmbientActive;
+
+    public string FormatOverrideClearMessage(string targetAction)
     {
-        get
+        var overridden = new List<string>();
+        foreach (var device in Devices)
         {
-            var (sync, ambient) = CountEffectiveModes();
-            return sync > 0 && ambient > 0;
+            if (device.HasLightingOverride)
+            {
+                overridden.Add(device.Title);
+            }
         }
+
+        return overridden.Count switch
+        {
+            0 => $"{targetAction}.",
+            1 => $"{targetAction} will clear 1 custom override ({overridden[0]}).",
+            2 => $"{targetAction} will clear 2 custom overrides ({overridden[0]}, {overridden[1]}).",
+            _ => $"{targetAction} will clear {overridden.Count} custom overrides.",
+        };
     }
 
     public LightingMode? ActiveLightingMode
@@ -391,13 +435,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 return null;
             }
 
-            var (sync, ambient) = CountEffectiveModes();
-            if (sync > 0 && ambient == 0)
+            var summary = EffectiveLightingSummary;
+            if (summary.UniformMode is { } uniform)
             {
-                return LightingMode.ScreenSync;
+                return uniform;
             }
 
-            if (ambient > 0 && sync == 0)
+            if (summary.AmbientCount > 0 && summary.ScreenSyncCount == 0)
             {
                 var firstAmbient = Devices.FirstOrDefault(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address));
                 return firstAmbient?.EffectiveLightingMode ?? Host.Config.Lighting.Mode;
@@ -425,30 +469,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : IsScreenSyncActive ? "Stop sync"
         : "Stop ambient";
 
-    public string SyncStateText => !IsSyncing ? "Not syncing"
-        : IsMixedMode ? "Mixed lighting active"
-        : IsScreenSyncActive ? "Syncing with your screen"
-        : "Ambient lighting active";
-
-    /// <summary>The Live sync power button's label: "Sync on" when screen sync is active, "Switch to sync" during ambient lighting, or "Sync off" when idle.</summary>
-    public string PowerButtonText => IsScreenSyncActive ? "Sync on"
-        : IsAmbientActive ? "Switch to sync"
-        : "Sync off";
-
-    /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting screen sync toggle vs. switching from ambient.</summary>
-    public string PowerButtonToolTip => IsAmbientActive
-        ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
-        : "Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)";
-
-    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Mixed on", "Ambient on", or "Sync off").</summary>
-    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
-        : IsMixedMode ? "Mixed on"
+    /// <summary>The Live sync power button's label: "Mixed on" when sync and ambient lights run together, "Sync on" when screen sync is active, "Switch to sync" during ambient-only lighting, or "Sync off" when idle.</summary>
+    public string PowerButtonText => !IsSyncing ? "Sync off"
+        : IsMixedActive ? "Mixed on"
         : IsScreenSyncActive ? "Sync on"
-        : "Ambient on";
+        : "Switch to sync";
 
-    public string TrayPowerButtonToolTip => IsAmbientOnlyActive
-        ? "Turn ambient lighting off and return your lights to normal."
-        : "Turn screen sync on or off. When it is off your lights go back to normal.";
+    /// <summary>Tooltip for <see cref="Controls.SyncPowerButton"/> reflecting the exact action across idle, screen-sync, ambient-only, and mixed states.</summary>
+    public string PowerButtonToolTip => !IsSyncing
+        ? (HasScreenSyncLights && HasAmbientLights
+            ? "Turn lighting on. (Ctrl+Shift+S)"
+            : "Turn screen sync on. (Ctrl+Shift+S)")
+        : IsMixedActive
+            ? "Turn all active lights off and return them to normal. (Ctrl+Shift+S)"
+            : IsAmbientOnlyActive
+                ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
+                : "Turn screen sync off and return your lights to normal. (Ctrl+Shift+S)";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -485,10 +521,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
         }
     }
-
-    public string ActiveBrightnessToolTip => IsAmbientOnlyActive
-        ? "How bright the ambient lighting is"
-        : "How bright the synced colours are";
 
     /// <summary>The global lighting mode (Live sync, Solid colour, or Scenes).</summary>
     public LightingMode LightingMode => Host.Config.Lighting.Mode;
@@ -565,12 +597,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public string QueuedBannersText => _queuedBannerCount > 0 ? $"+{_queuedBannerCount} more" : string.Empty;
 
-    /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or retryable update failure).</summary>
+    /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or failed/retryable update outcome).</summary>
     public bool CanRetryNotice => _activeNoticeKind switch
     {
         NoticeKind.ConfigSave => true,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
-        NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
+        NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
         _ => false,
     };
 
@@ -578,9 +610,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public string NoticeRetryText => _activeNoticeKind switch
     {
         NoticeKind.LanListen => "Retry now",
-        NoticeKind.UpdateOutcomeRetryable => "Retry update",
+        NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => "Retry update",
         _ => "Retry",
     };
+
+    /// <summary>True when the active notice is an update outcome and there is an update error to show inline.</summary>
+    public bool ShowNoticeUpdateError =>
+        HasUpdateError && _activeNoticeKind is NoticeKind.UpdateOutcomeFailed
+            or NoticeKind.UpdateOutcomeRetryable
+            or NoticeKind.UpdateOutcomeInstalled;
 
     /// <summary>True while a banner retry action is running in the background.</summary>
     [ObservableProperty]
@@ -634,12 +672,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         return true;
-    }
-
-    internal void AppendGeneralNotice(string text)
-    {
-        _generalNotice = string.IsNullOrEmpty(_generalNotice) ? text : $"{_generalNotice} {text}";
-        RefreshNotice();
     }
 
     /// <summary>
@@ -793,7 +825,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     [RelayCommand]
     private Task TurnOffAsync() => StopSyncAsync();
 
-    /// <summary>Tray power action: turns active lighting (screen sync or ambient) off, or starts screen sync when idle.</summary>
+    /// <summary>Tray power action: turns active lighting off, or starts lighting when idle while preserving the current mode and per-light overrides.</summary>
     [RelayCommand]
     private Task ToggleLightingAsync()
     {
@@ -802,7 +834,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return StopSyncAsync();
         }
 
-        return SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+        return StartSyncAsync();
     }
 
     [RelayCommand]
@@ -879,7 +911,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 IsRetryingNotice = false;
             }
         }
-        else if (kind == NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
+        else if (kind is NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
         {
             IsRetryingNotice = true;
             try
@@ -1440,20 +1472,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _testStatusTimer.Stop();
         }
 
-        if (IsSyncing && TestingDevice is { } device)
+        var previous = TestingDevice;
+        if (IsSyncing && previous is { } device)
         {
             Host.Engine.SetTestPattern(device.Id, null);
-        }
-
-        await Host.Tests.StopAsync();
-        if (!IsSyncing)
-        {
-            TestingDevice?.ClearRuntime("Not syncing");
         }
 
         TestingDevice = null;
         ActiveTestPattern = null;
         TestDescription = null;
+
+        await Host.Tests.StopAsync();
+        if (!IsSyncing)
+        {
+            previous?.ClearRuntime("Not syncing");
+        }
     }
 
     private async Task StopCalibrationCoreAsync()
@@ -1612,11 +1645,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public void SetRoomEnabled(string roomKey, bool enabled)
     {
         var normalizedKey = (roomKey ?? string.Empty).Trim();
+        SetDevicesEnabled(
+            Devices.Where(device => string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase)),
+            enabled);
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.Enabled"/> for the specified lights in one batch.</summary>
+    public void SetDevicesEnabled(IEnumerable<DeviceViewModel> devices, bool enabled)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
         var changedDevices = new List<DeviceViewModel>();
-        foreach (var device in Devices)
+        foreach (var device in devices)
         {
-            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
-                device.SetEnabledSilent(enabled))
+            if (Devices.Contains(device) && device.SetEnabledSilent(enabled))
             {
                 changedDevices.Add(device);
             }
@@ -1632,54 +1673,55 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _zones.Remove(device.Id);
             LayoutPage.OnDeviceModelChanged(device);
             LightsPage.OnDeviceModelChanged(device);
+            AmbientPage.OnDeviceModelChanged(device);
         }
 
-        RefreshRoomGroupStates();
+        RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
-        if (IsSyncing)
-        {
-            UpdateSyncSummary();
-        }
-
+        RefreshLightingStatus();
         ConfigChanged();
     }
 
-    internal static string NormalizeRoomKey(string? room) => (room ?? string.Empty).Trim();
-
-    internal static List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> BuildRoomGroups(IEnumerable<DeviceViewModel> devices)
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for every light in the given room in one batch.</summary>
+    public void SetRoomBrightness(string roomKey, double brightnessPercent)
     {
-        var byKey = new Dictionary<string, (string Name, List<DeviceViewModel> Devices)>(StringComparer.OrdinalIgnoreCase);
-        var ungrouped = new List<DeviceViewModel>();
+        var normalizedKey = NormalizeRoomKey(roomKey);
+        SetDevicesBrightness(
+            Devices.Where(device => string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase)),
+            brightnessPercent);
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for the specified lights in one batch.</summary>
+    public void SetDevicesBrightness(IEnumerable<DeviceViewModel> devices, double brightnessPercent)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
+        if (!double.IsFinite(brightnessPercent))
+        {
+            return;
+        }
+
+        var brightness = Math.Clamp(Math.Round(brightnessPercent) / 100.0, 0.0, 1.0);
+        var changed = false;
         foreach (var device in devices)
         {
-            var trimmed = NormalizeRoomKey(device.Room);
-            if (trimmed.Length == 0)
+            if (Devices.Contains(device) && device.SetBrightnessSilent(brightness))
             {
-                ungrouped.Add(device);
-                continue;
+                changed = true;
             }
-
-            if (!byKey.TryGetValue(trimmed, out var entry))
-            {
-                entry = (trimmed, []);
-                byKey[trimmed] = entry;
-            }
-
-            entry.Devices.Add(device);
         }
 
-        var result = byKey.Values
-            .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => (Key: g.Name, g.Name, IsUngrouped: false, g.Devices))
-            .ToList();
-
-        if (ungrouped.Count > 0)
+        if (!changed)
         {
-            result.Add((string.Empty, DeviceRoomGroupViewModel.UngroupedName, true, ungrouped));
+            return;
         }
 
-        return result;
+        RoomGroupSync.RefreshStates(RoomGroups);
+        LightsPage.RefreshRoomGroupStates();
+        AmbientPage.NotifyEffectiveBrightnessChanged();
+        ConfigChanged();
     }
+
+    internal static string NormalizeRoomKey(string? room) => RoomGroupSync.NormalizeRoomKey(room);
 
     private void NormalizeDeviceSortOrders()
     {
@@ -1689,11 +1731,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    private void SyncRoomGroups()
+    private bool SyncRoomGroups()
     {
         var hasAnyRoom = Devices.Any(d => d.HasRoom);
         if (!hasAnyRoom)
         {
+            var structureChanged = RoomGroups.Count > 0 || HasRoomGroups;
             if (RoomGroups.Count > 0)
             {
                 RoomGroups.Clear();
@@ -1702,7 +1745,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             SyncCollectionInPlace(FlatDevices, Devices);
             HasRoomGroups = false;
             OnPropertyChanged(nameof(ShowFlatDevices));
-            return;
+            return structureChanged;
         }
 
         if (FlatDevices.Count > 0)
@@ -1710,60 +1753,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             FlatDevices.Clear();
         }
 
-        var desired = BuildRoomGroups(Devices);
-        if (MatchesCurrentRoomGroups(desired))
-        {
-            RefreshRoomGroupStates();
-        }
-        else
-        {
-            RoomGroups.Clear();
-            foreach (var (key, name, isUngrouped, members) in desired)
-            {
-                RoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => SetRoomEnabled(group.Key, enabled)));
-            }
-        }
-
+        var groupsChanged = RoomGroupSync.Sync(
+            RoomGroups,
+            Devices,
+            (group, enabled) => SetRoomEnabled(group.Key, enabled),
+            (group, brightness) => SetRoomBrightness(group.Key, brightness));
         HasRoomGroups = true;
         OnPropertyChanged(nameof(ShowFlatDevices));
-    }
-
-    private bool MatchesCurrentRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
-    {
-        if (RoomGroups.Count != desired.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            var current = RoomGroups[i];
-            var target = desired[i];
-            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
-                current.IsUngrouped != target.IsUngrouped ||
-                current.Devices.Count != target.Devices.Count)
-            {
-                return false;
-            }
-
-            for (var j = 0; j < target.Devices.Count; j++)
-            {
-                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private void RefreshRoomGroupStates()
-    {
-        foreach (var group in RoomGroups)
-        {
-            group.RefreshState();
-        }
+        return groupsChanged;
     }
 
     internal static void SyncCollectionInPlace<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
@@ -1800,7 +1797,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public event Action? SaveStateChanged;
 
     /// <summary>Call after any settings edit: applies it to the running sync shortly and saves.</summary>
-    public void ConfigChanged()
+    public void ConfigChanged(bool rebuildLayers = true)
     {
         if (_disposed)
         {
@@ -1817,11 +1814,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             SubmitCalibrationColor(calDev, refColor);
         }
 
-        RebuildLayers();
+        if (rebuildLayers)
+        {
+            RebuildLayers();
+        }
     }
 
     /// <summary>True while an auto-save from <see cref="ConfigChanged"/> is pending.</summary>
     internal bool HasPendingSave => _saveTimer.IsEnabled;
+
+    /// <summary>True while a debounced refresh of the active device test is pending.</summary>
+    internal bool HasPendingTestUpdate => _testUpdateTimer.IsEnabled;
 
     public void FlushSave()
     {
@@ -2024,7 +2027,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     };
 
     /// <summary>A light's settings or layout changed.</summary>
-    public void NotifyDeviceChanged(DeviceViewModel device) => OnDeviceChanged(device);
+    public void NotifyDeviceChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All) => OnDeviceChanged(device, scope);
 
     /// <summary>
     /// Keeps the names read from the Govee Home app, and gives them to lights whose names nobody chose (Bluetooth names
@@ -2092,7 +2095,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     Host.Log.Info(Source, $"{device.Title} moved from {model.Address} to {address}; address updated.");
                     model.Address = address;
                     device.Refresh();
-                    OnDeviceChanged(device);
+                    OnDeviceChanged(device, DeviceChangeScope.All);
                 }
             }
             else if (string.IsNullOrWhiteSpace(model.LanDeviceId) && model.Address.Trim() == address &&
@@ -2313,6 +2316,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(HasBanner));
             OnPropertyChanged(nameof(IsUpdateBannerActive));
             OnPropertyChanged(nameof(IsNoticeBannerActive));
+            OnPropertyChanged(nameof(ShowNoticeUpdateError));
         }
 
         if (severityChanged)
@@ -2377,15 +2381,43 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    private void OnDeviceChanged(DeviceViewModel device)
+    private void OnDeviceChanged(DeviceViewModel device, DeviceChangeScope scope)
     {
-        _zones.Remove(device.Id);
-        SyncRoomGroups();
-        ConfigChanged();
-        LayoutPage.OnDeviceModelChanged(device);
-        LightsPage.OnDeviceModelChanged(device);
-        AmbientPage.OnDeviceModelChanged(device);
-        RefreshLightingStatus();
+        var geometryChanged = (scope & DeviceChangeScope.GeometryLayout) != 0;
+        var identityChanged = (scope & DeviceChangeScope.IdentityRoom) != 0;
+        var lightingChanged = (scope & DeviceChangeScope.LightingState) != 0;
+
+        if (geometryChanged)
+        {
+            _zones.Remove(device.Id);
+        }
+
+        if (!identityChanged)
+        {
+            // One light's slider doesn't change room membership, but its room shows the average brightness.
+            RoomGroupSync.RefreshBrightness(RoomGroups, device);
+            RoomGroupSync.RefreshBrightness(LightsPage.FilteredRoomGroups, device);
+        }
+        else if (SyncRoomGroups())
+        {
+            AmbientPage.RefreshTargets();
+        }
+
+        ConfigChanged(rebuildLayers: geometryChanged);
+
+        if (geometryChanged)
+        {
+            LayoutPage.OnDeviceModelChanged(device);
+        }
+
+        LightsPage.OnDeviceModelChanged(device, scope);
+        AmbientPage.OnDeviceModelChanged(device, scope);
+
+        if (lightingChanged)
+        {
+            RefreshLightingStatus();
+        }
+
         if (TestingDevice == device && !IsSyncing && !IsStaticFrameOwned(device))
         {
             _testUpdateTimer.Stop();
@@ -2692,10 +2724,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void NotifyModeStateChanged()
     {
+        OnPropertyChanged(nameof(EffectiveLightingSummary));
         OnPropertyChanged(nameof(HasAnyLightingOverrides));
+        OnPropertyChanged(nameof(LightingOverrideCount));
         OnPropertyChanged(nameof(HasScreenSyncLights));
         OnPropertyChanged(nameof(HasAmbientLights));
         OnPropertyChanged(nameof(IsMixedMode));
+        OnPropertyChanged(nameof(IsMixedActive));
         OnPropertyChanged(nameof(ActiveLightingMode));
         OnPropertyChanged(nameof(IsScreenSyncActive));
         OnPropertyChanged(nameof(IsAmbientActive));
@@ -2703,12 +2738,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
-        OnPropertyChanged(nameof(SyncStateText));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
+        SyncPage?.NotifyState();
     }
 
     private void UpdateSyncSummary()
@@ -2724,7 +2759,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         var active = Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
         var running = active.Count(d => d.State == OutputState.Running);
-        var (syncCount, ambientCount) = CountEffectiveModes();
+        var summary = CountEffectiveModes();
+        var syncCount = summary.ScreenSyncCount;
+        var ambientCount = summary.AmbientCount;
         var isMixed = syncCount > 0 && ambientCount > 0;
         var lighting = Host.Config.Lighting;
 

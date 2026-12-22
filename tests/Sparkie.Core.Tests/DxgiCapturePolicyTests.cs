@@ -316,20 +316,22 @@ public class DxgiCapturePolicyTests
         Assert.True(capture.IsUsingFallback);
 
         // First upgrade attempt succeeds to unsupportedDxgi, whose CaptureFrame throws NotSupportedException.
-        // AutoUpgradeCapture must revert cleanly to GDI without escaping NotSupportedException.
+        // AutoUpgradeCapture must reuse the standby GDI fallback without recreating GDI or logging premature recovery.
         time.Advance(TimeSpan.FromSeconds(1));
         var fallbackFrame = capture.CaptureFrame(16);
 
         Assert.NotNull(fallbackFrame);
         Assert.Equal(1, preferredAttempts);
-        Assert.Equal(1, fallbackCreates);
-        Assert.True(initialFallback.Disposed);
+        Assert.Equal(0, fallbackCreates);
+        Assert.False(initialFallback.Disposed);
         Assert.True(unsupportedDxgi.Disposed);
         Assert.False(secondFallback.Disposed);
         Assert.True(capture.IsUsingFallback);
         Assert.Equal(1, capture.FailedUpgradeAttempts);
-        Assert.Equal("GDI fallback #2", capture.Description);
-        Assert.Equal(1, secondFallback.FramesCaptured);
+        Assert.Equal("GDI fallback #1", capture.Description);
+        Assert.Equal(1, initialFallback.FramesCaptured);
+        Assert.DoesNotContain(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication unavailable", StringComparison.Ordinal));
 
         // Next upgrade retry waits for backoff (2 s for FailedUpgradeAttempts == 1), then recovers to healthyDxgi.
         time.Advance(TimeSpan.FromMilliseconds(1999));
@@ -341,11 +343,268 @@ public class DxgiCapturePolicyTests
         var recoveredFrame = capture.CaptureFrame(16);
         Assert.NotNull(recoveredFrame);
         Assert.Equal(2, preferredAttempts);
+        Assert.Equal(0, fallbackCreates);
         Assert.False(capture.IsUsingFallback);
         Assert.Equal(0, capture.FailedUpgradeAttempts);
-        Assert.True(secondFallback.Disposed);
+        Assert.True(initialFallback.Disposed);
         Assert.Equal("Desktop Duplication · Healthy", capture.Description);
         Assert.Equal(1, healthyDxgi.FramesCaptured);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AutoUpgradeCapture_RepeatedDeferredNotSupportedException_EscalatesBackoffReusesStandbyAndLogsOnce()
+    {
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var standbyFallback = new FakeCapture("GDI fallback");
+        var healthyDxgi = new FakeCapture("Desktop Duplication · Healthy");
+        var failedInstances = new List<ThrowingCapture>();
+        var preferredAttempts = 0;
+        var fallbackCreates = 0;
+
+        using var capture = new AutoUpgradeCapture(
+            () =>
+            {
+                preferredAttempts++;
+                if (preferredAttempts <= 6)
+                {
+                    var failing = new ThrowingCapture(
+                        $"Desktop Duplication · Unsupported #{preferredAttempts}",
+                        () => new NotSupportedException("Unexpected desktop format R10G10B10A2_UNorm."));
+                    failedInstances.Add(failing);
+                    return failing;
+                }
+
+                return healthyDxgi;
+            },
+            _ => false,
+            standbyFallback,
+            log,
+            time,
+            createFallback: () =>
+            {
+                fallbackCreates++;
+                return new FakeCapture($"GDI recreated #{fallbackCreates}");
+            },
+            initialUsingFallback: true);
+
+        // Backoff intervals before each deferred NotSupportedException: 1s, 2s, 4s, 8s, 16s, 30s.
+        int[] expectedSeconds = [1, 2, 4, 8, 16, 30];
+        for (var i = 0; i < expectedSeconds.Length; i++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds((expectedSeconds[i] * 1000) - 1));
+            capture.CaptureFrame(16);
+            Assert.Equal(i, preferredAttempts);
+
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            var frame = capture.CaptureFrame(16);
+            Assert.NotNull(frame);
+            Assert.Equal(i + 1, preferredAttempts);
+            Assert.Equal(0, fallbackCreates);
+            Assert.True(capture.IsUsingFallback);
+            Assert.Equal(i + 1, capture.FailedUpgradeAttempts);
+            Assert.False(standbyFallback.Disposed);
+            Assert.True(failedInstances[i].Disposed);
+            Assert.Equal("GDI fallback", capture.Description);
+        }
+
+        // Only a single unavailability log and zero premature recovery logs across all 6 failures.
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication unavailable", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+
+        // 7th attempt after capped 30 s delay succeeds and confirms recovery.
+        time.Advance(TimeSpan.FromMilliseconds(29_999));
+        capture.CaptureFrame(16);
+        Assert.Equal(6, preferredAttempts);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        var recoveredFrame = capture.CaptureFrame(16);
+        Assert.NotNull(recoveredFrame);
+        Assert.Equal(7, preferredAttempts);
+        Assert.Equal(0, fallbackCreates);
+        Assert.False(capture.IsUsingFallback);
+        Assert.Equal(0, capture.FailedUpgradeAttempts);
+        Assert.True(standbyFallback.Disposed);
+        Assert.Equal("Desktop Duplication · Healthy", capture.Description);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AutoUpgradeCapture_TimeoutBeforeNotSupportedException_KeepsUpgradePendingAndReusesStandby()
+    {
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var standbyFallback = new FakeCapture("GDI fallback");
+        var timeoutThenFailDxgi = new ScriptedCapture(
+            "Desktop Duplication · Pending",
+            [
+                () => null,
+                () => throw new NotSupportedException("Unexpected desktop format R10G10B10A2_UNorm."),
+            ]);
+        var preferredAttempts = 0;
+        var fallbackCreates = 0;
+
+        using var capture = new AutoUpgradeCapture(
+            () =>
+            {
+                preferredAttempts++;
+                return timeoutThenFailDxgi;
+            },
+            _ => false,
+            standbyFallback,
+            log,
+            time,
+            createFallback: () =>
+            {
+                fallbackCreates++;
+                return new FakeCapture("GDI recreated");
+            },
+            initialUsingFallback: true);
+
+        // First frame after upgrade times out (returns null): upgrade remains pending, standby is NOT disposed, no recovery log.
+        time.Advance(TimeSpan.FromSeconds(1));
+        var timedOutFrame = capture.CaptureFrame(16);
+        Assert.Null(timedOutFrame);
+        Assert.Equal(1, preferredAttempts);
+        Assert.False(standbyFallback.Disposed);
+        Assert.False(timeoutThenFailDxgi.Disposed);
+        Assert.DoesNotContain(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+
+        // Second frame throws NotSupportedException: standby fallback is reused and backoff increments.
+        var fallbackFrame = capture.CaptureFrame(16);
+        Assert.NotNull(fallbackFrame);
+        Assert.Equal(1, preferredAttempts);
+        Assert.Equal(0, fallbackCreates);
+        Assert.True(timeoutThenFailDxgi.Disposed);
+        Assert.False(standbyFallback.Disposed);
+        Assert.True(capture.IsUsingFallback);
+        Assert.Equal(1, capture.FailedUpgradeAttempts);
+        Assert.Equal("GDI fallback", capture.Description);
+        Assert.Equal(1, standbyFallback.FramesCaptured);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication unavailable", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AutoUpgradeCapture_StartingOnPreferred_CreatesFallbackOnFirstNotSupportedAndReusesItThereafter()
+    {
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var initialDxgi = new ThrowingCapture("Desktop Duplication · Initial", () => new NotSupportedException("Unexpected desktop format R10G10B10A2_UNorm."));
+        var retryDxgi = new ThrowingCapture("Desktop Duplication · Retry #1", () => new NotSupportedException("Unexpected desktop format R10G10B10A2_UNorm."));
+        var healthyDxgi = new FakeCapture("Desktop Duplication · Healthy");
+        var createdFallback = new FakeCapture("GDI created");
+        var preferredAttempts = 0;
+        var fallbackCreates = 0;
+
+        using var capture = new AutoUpgradeCapture(
+            () =>
+            {
+                preferredAttempts++;
+                return preferredAttempts == 1 ? retryDxgi : healthyDxgi;
+            },
+            _ => false,
+            initialDxgi,
+            log,
+            time,
+            createFallback: () =>
+            {
+                fallbackCreates++;
+                return createdFallback;
+            },
+            initialUsingFallback: false);
+
+        Assert.False(capture.IsUsingFallback);
+
+        // Initial DXGI fails on first frame: no standby exists yet, so createFallback runs once and FailedUpgradeAttempts becomes 1.
+        var firstFallbackFrame = capture.CaptureFrame(16);
+        Assert.NotNull(firstFallbackFrame);
+        Assert.Equal(0, preferredAttempts);
+        Assert.Equal(1, fallbackCreates);
+        Assert.True(initialDxgi.Disposed);
+        Assert.False(createdFallback.Disposed);
+        Assert.True(capture.IsUsingFallback);
+        Assert.Equal(1, capture.FailedUpgradeAttempts);
+        Assert.Equal("GDI created", capture.Description);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication unavailable", StringComparison.Ordinal));
+
+        // Next retry after 2 s fails with NotSupportedException: reuses createdFallback, escalates to 2 (4 s next), no duplicate log.
+        time.Advance(TimeSpan.FromSeconds(2));
+        var secondFallbackFrame = capture.CaptureFrame(16);
+        Assert.NotNull(secondFallbackFrame);
+        Assert.Equal(1, preferredAttempts);
+        Assert.Equal(1, fallbackCreates);
+        Assert.True(retryDxgi.Disposed);
+        Assert.False(createdFallback.Disposed);
+        Assert.True(capture.IsUsingFallback);
+        Assert.Equal(2, capture.FailedUpgradeAttempts);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication unavailable", StringComparison.Ordinal));
+
+        // Next retry waits 4 s and succeeds.
+        time.Advance(TimeSpan.FromMilliseconds(3999));
+        capture.CaptureFrame(16);
+        Assert.Equal(1, preferredAttempts);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        var recoveredFrame = capture.CaptureFrame(16);
+        Assert.NotNull(recoveredFrame);
+        Assert.Equal(2, preferredAttempts);
+        Assert.False(capture.IsUsingFallback);
+        Assert.Equal(0, capture.FailedUpgradeAttempts);
+        Assert.True(createdFallback.Disposed);
+        Assert.Equal("Desktop Duplication · Healthy", capture.Description);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AutoUpgradeCapture_DisposeDuringPendingUpgrade_DisposesBothPreferredAndStandbyFallback()
+    {
+        var time = new ManualTimeProvider();
+        var standbyFallback = new FakeCapture("GDI fallback");
+        var pendingDxgi = new ScriptedCapture("Desktop Duplication · Pending", [() => null]);
+
+        var capture = new AutoUpgradeCapture(
+            () => pendingDxgi,
+            _ => true,
+            standbyFallback,
+            NullLog.Instance,
+            time,
+            initialUsingFallback: true);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(capture.CaptureFrame(16));
+        Assert.False(standbyFallback.Disposed);
+        Assert.False(pendingDxgi.Disposed);
+
+        capture.Dispose();
+        Assert.True(pendingDxgi.Disposed);
+        Assert.True(standbyFallback.Disposed);
+    }
+
+    [Fact]
+    public void AutoUpgradeCapture_DisposeAfterTransientIOExceptionDuringPendingUpgrade_DisposesBothCaptures()
+    {
+        var time = new ManualTimeProvider();
+        var standbyFallback = new FakeCapture("GDI fallback");
+        var interruptingDxgi = new ThrowingCapture("Desktop Duplication · Interrupted", () => new IOException("AccessLost"));
+
+        var capture = new AutoUpgradeCapture(
+            () => interruptingDxgi,
+            _ => true,
+            standbyFallback,
+            NullLog.Instance,
+            time,
+            initialUsingFallback: true);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Throws<IOException>(() => capture.CaptureFrame(16));
+        Assert.False(standbyFallback.Disposed);
+        Assert.False(interruptingDxgi.Disposed);
+
+        capture.Dispose();
+        Assert.True(interruptingDxgi.Disposed);
+        Assert.True(standbyFallback.Disposed);
     }
 
     [Fact]
@@ -490,6 +749,23 @@ public class DxgiCapturePolicyTests
         public bool Disposed { get; private set; }
 
         public ScreenFrame? CaptureFrame(int timeoutMs) => throw createException();
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class ScriptedCapture(string description, Func<ScreenFrame?>[] steps) : IScreenCapture
+    {
+        private int _index;
+
+        public string Description => description;
+
+        public bool Disposed { get; private set; }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs)
+        {
+            var step = steps[Math.Min(_index++, steps.Length - 1)];
+            return step();
+        }
 
         public void Dispose() => Disposed = true;
     }
