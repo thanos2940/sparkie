@@ -14,11 +14,11 @@ Build the fastest, most responsive, and easiest-to-calibrate screen-synced light
   - `Color/`: Linear-light `Srgb`, `ColorProcessor`, `OneEuroFilter`, `ColorTemperature`, `CalibrationPresets`, `RelativeBrightness`.
   - `Capture/`: `FrameSampler` (zero-alloc summed-area table), `ScRgb` HDR conversion, `LetterboxDetector`.
   - `Layout/`: `DeviceGeometry` (natural shapes for all 20 SKUs), `SegmentCalibration` (`VisualToHardware` permutation), `SegmentRegionMapping`, `LayoutBuilder`, `CustomSegmentLayout` + `ArrangeGrid` (hand-arranged segments and their snapping grid tools), `SegmentGroup` (merges, typed segment ranges), `SegmentSpread` (level-aware area slicing), `LayoutHistory` (undo/redo of a light's layout).
-  - `Devices/`: `ModelCatalog`, `DeviceConfig`, `SegmentScheduler`, `LightOutputBase`.
+  - `Devices/`: `ModelCatalog` (`models.json`, embedded; `%APPDATA%\Sparkie\models.json` overrides it), `DeviceConfig`, `SegmentScheduler`, `LightOutputBase`.
   - `Engine/`: `SyncEngine`, `DeviceTestRunner`, `EngineSnapshot`.
   - `Cloud/`: Govee developer API light-name import & matcher.
   - `Updates/`: `GitHubReleaseClient` (latest release, download, `MZ` + SHA-256 verification) and `UpdateInstaller` (the downloaded exe's own install mode; see *Self-update* below).
-- `src/Sparkie.Platform.Windows` — DXGI Desktop Duplication (with HDR & automatic recovery from transient interruptions), GDI fallback, `DisplayConfig` SDR white level, WinRT Bluetooth LE (`WinRtBleLink`, `WinRtBleScanner`), and 1 ms timer / power-throttling opt-out.
+- `src/Sparkie.Platform.Windows` — DXGI Desktop Duplication (with HDR & automatic recovery from transient interruptions), Windows Graphics Capture (single windows, rotated displays), GDI as last fallback, `DisplayConfig` SDR white level, WinRT Bluetooth LE (`WinRtBleLink`, `WinRtBleScanner`), and 1 ms timer / power-throttling opt-out.
 - `src/Sparkie.App` — Avalonia 12 desktop UI with **compiled bindings** (`x:DataType`) and `CommunityToolkit.Mvvm`. `Services/AppUpdater` keeps downloads in `%LOCALAPPDATA%\Sparkie\Updates` and starts the installer; `Services/SystemUpdateProcesses` is its Windows side (PID wait, UAC `runas`, relaunch); `ViewModels/MainViewModel.Updates.cs` drives background download, the banner and **Restart & update**.
 - `tests/Sparkie.Core.Tests` — Protocol vectors, colour math, geometry/calibration, latency/performance, and simulated LAN/BLE end-to-end tests.
 - `tests/Sparkie.App.Tests` — Avalonia Headless Skia UI tests (supports `SPARKIE_SCREENSHOTS=<dir>`).
