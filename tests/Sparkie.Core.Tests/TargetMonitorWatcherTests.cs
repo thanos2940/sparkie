@@ -37,11 +37,11 @@ public class TargetMonitorWatcherTests(ITestOutputHelper output)
         Volatile.Write(ref resolvedMonitor, @"\\.\DISPLAY2");
         time.Advance(TimeSpan.FromMilliseconds(999));
         watcher.ThrowIfTargetChanged();
-        Assert.False(watcher.IsRefreshing);
         Assert.Equal(0, Volatile.Read(ref resolveCalls));
+        Assert.False(watcher.IsRefreshing);
 
         // At 1 second, ThrowIfTargetChanged schedules the background resolve without blocking,
-        // and throws IOException on the subsequent call once the background resolve completes.
+        // and the next call observes the new target and throws IOException.
         time.Advance(TimeSpan.FromMilliseconds(1));
         watcher.ThrowIfTargetChanged();
         await WaitUntilAsync(() => Volatile.Read(ref resolveCalls) == 1 && !watcher.IsRefreshing, ct);
@@ -67,11 +67,7 @@ public class TargetMonitorWatcherTests(ITestOutputHelper output)
             activeDeviceName: @"\\.\DISPLAY1",
             id =>
             {
-                if (id is null)
-                {
-                    Volatile.Write(ref passedNull, 1);
-                }
-
+                Volatile.Write(ref passedNull, id is null ? 1 : 0);
                 Interlocked.Increment(ref resolveCalls);
                 return Volatile.Read(ref primaryDevice);
             },
@@ -138,38 +134,89 @@ public class TargetMonitorWatcherTests(ITestOutputHelper output)
                 return currentCall switch
                 {
                     1 => throw new InvalidOperationException("No displays found."),
-                    2 => @"\\.\DISPLAY1",
+                    2 => string.Empty,
+                    3 => @"\\.\DISPLAY1",
                     _ => @"\\.\DISPLAY2",
                 };
             },
             time);
 
-        // First interval: transient empty enumeration is ignored.
+        // First interval: transient empty enumeration exception is ignored.
         time.Advance(TimeSpan.FromSeconds(1));
         watcher.ThrowIfTargetChanged();
         await WaitUntilAsync(() => Volatile.Read(ref call) == 1 && !watcher.IsRefreshing, ct);
         watcher.ThrowIfTargetChanged();
-        Assert.Equal(1, Volatile.Read(ref call));
 
         // Within the next interval, it remains throttled (does not spin on transient failure).
         time.Advance(TimeSpan.FromMilliseconds(500));
         watcher.ThrowIfTargetChanged();
-        Assert.False(watcher.IsRefreshing);
         Assert.Equal(1, Volatile.Read(ref call));
+        Assert.False(watcher.IsRefreshing);
 
-        // Second interval: still on fallback display.
+        // Second interval: empty string result retains last valid device name without throwing.
         time.Advance(TimeSpan.FromMilliseconds(500));
         watcher.ThrowIfTargetChanged();
         await WaitUntilAsync(() => Volatile.Read(ref call) == 2 && !watcher.IsRefreshing, ct);
         watcher.ThrowIfTargetChanged();
-        Assert.Equal(2, Volatile.Read(ref call));
 
-        // Third interval: target display reconnected -> triggers recreation.
+        // Third interval: still on fallback display.
         time.Advance(TimeSpan.FromSeconds(1));
         watcher.ThrowIfTargetChanged();
         await WaitUntilAsync(() => Volatile.Read(ref call) == 3 && !watcher.IsRefreshing, ct);
+        watcher.ThrowIfTargetChanged();
+
+        // Fourth interval: target display reconnected -> triggers recreation.
+        time.Advance(TimeSpan.FromSeconds(1));
+        watcher.ThrowIfTargetChanged();
+        await WaitUntilAsync(() => Volatile.Read(ref call) == 4 && !watcher.IsRefreshing, ct);
         Assert.Throws<IOException>(() => watcher.ThrowIfTargetChanged());
-        Assert.Equal(3, Volatile.Read(ref call));
+        Assert.Equal(4, Volatile.Read(ref call));
+    }
+
+    [Fact]
+    public async Task ThrowIfTargetChanged_ReturnsImmediately_WhileResolveIsBlockedOnGate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        using var resolveStarted = new ManualResetEventSlim(false);
+        using var releaseResolve = new ManualResetEventSlim(false);
+        using var resolveFinished = new ManualResetEventSlim(false);
+        var resolveCalls = 0;
+
+        using var watcher = new TargetMonitorWatcher(
+            configuredMonitorId: @"\\.\DISPLAY2",
+            activeDeviceName: @"\\.\DISPLAY1",
+            _ =>
+            {
+                Interlocked.Increment(ref resolveCalls);
+                resolveStarted.Set();
+                releaseResolve.Wait(GateTimeout, ct);
+                resolveFinished.Set();
+                return @"\\.\DISPLAY2";
+            },
+            time);
+
+        // Trigger the background check; the call must return immediately without blocking.
+        time.Advance(TimeSpan.FromSeconds(1));
+        watcher.ThrowIfTargetChanged();
+        Assert.True(resolveStarted.Wait(GateTimeout, ct), "Background monitor resolve did not start.");
+
+        // Repeated calls while the background query is blocked must not block, throw, or overlap queries.
+        for (var i = 0; i < 20; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            watcher.ThrowIfTargetChanged();
+        }
+
+        Assert.Equal(1, Volatile.Read(ref resolveCalls));
+
+        releaseResolve.Set();
+        Assert.True(resolveFinished.Wait(GateTimeout, ct), "Background monitor resolve did not finish.");
+        await WaitUntilAsync(() => !watcher.IsRefreshing, ct);
+
+        var ex = Assert.Throws<IOException>(() => watcher.ThrowIfTargetChanged());
+        Assert.Contains(@"\\.\DISPLAY2", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(1, Volatile.Read(ref resolveCalls));
     }
 
     [Fact]
@@ -255,21 +302,21 @@ public class TargetMonitorWatcherTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task Dispose_DuringInFlightResolve_DiscardsLateResult_AndStopsFuturePolls()
+    public async Task Dispose_DuringInFlightResolve_DiscardsLateResult_AndStopsScheduling()
     {
         var ct = TestContext.Current.CancellationToken;
         var time = new ManualTimeProvider();
         using var resolveStarted = new ManualResetEventSlim(false);
         using var releaseResolve = new ManualResetEventSlim(false);
         using var resolveExited = new ManualResetEventSlim(false);
-        var invocations = 0;
+        var resolveCalls = 0;
 
         var watcher = new TargetMonitorWatcher(
             configuredMonitorId: @"\\.\DISPLAY2",
             activeDeviceName: @"\\.\DISPLAY1",
             _ =>
             {
-                Interlocked.Increment(ref invocations);
+                Interlocked.Increment(ref resolveCalls);
                 resolveStarted.Set();
                 releaseResolve.Wait(GateTimeout, ct);
                 resolveExited.Set();
@@ -277,22 +324,22 @@ public class TargetMonitorWatcherTests(ITestOutputHelper output)
             },
             time);
 
-        time.Advance(TargetMonitorWatcher.DefaultCheckInterval);
+        time.Advance(TimeSpan.FromSeconds(1));
         watcher.ThrowIfTargetChanged();
-        Assert.True(resolveStarted.Wait(GateTimeout, ct), "Background resolve did not start.");
+        Assert.True(resolveStarted.Wait(GateTimeout, ct), "Background monitor resolve did not start.");
 
-        // Dispose while the resolver is still blocked.
+        // Dispose while the background query is still in flight.
         watcher.Dispose();
         releaseResolve.Set();
-        Assert.True(resolveExited.Wait(GateTimeout, ct), "Background resolve did not exit.");
+        Assert.True(resolveExited.Wait(GateTimeout, ct), "Background monitor resolve did not exit.");
         await WaitUntilAsync(() => !watcher.IsRefreshing, ct);
 
-        // Late result was discarded (does not throw IOException) and future polls are not scheduled.
+        // The late result must have been discarded and no further refreshes should be scheduled.
         watcher.ThrowIfTargetChanged();
         time.Advance(TimeSpan.FromSeconds(10));
         watcher.ThrowIfTargetChanged();
         Assert.False(watcher.IsRefreshing);
-        Assert.Equal(1, Volatile.Read(ref invocations));
+        Assert.Equal(1, Volatile.Read(ref resolveCalls));
     }
 
     [Fact]
@@ -354,7 +401,7 @@ public class TargetMonitorWatcherTests(ITestOutputHelper output)
         var deadline = DateTime.UtcNow + GateTimeout;
         while (!predicate())
         {
-            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for background monitor refresh state.");
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for background monitor refresh.");
             await Task.Delay(5, ct);
         }
     }

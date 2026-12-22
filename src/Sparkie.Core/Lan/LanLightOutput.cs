@@ -1,6 +1,7 @@
 using System.Net;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
+using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Protocol;
 
@@ -41,6 +42,7 @@ public sealed class LanLightOutput : LightOutputBase
     private static readonly TimeSpan StartReplyTimeout = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan PollReplyTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RelocateTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan StartupPollWakeInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>Razer on/off is a single unacknowledged datagram, so it is sent this many times, this far apart.</summary>
     private const int RazerSwitchRepeats = 3;
@@ -66,13 +68,17 @@ public sealed class LanLightOutput : LightOutputBase
     }
 
     /// <summary>Where colours are being sent; differs from the configured address once the light was found elsewhere.</summary>
-    public IPAddress? CurrentAddress => _address;
+    internal IPAddress? CurrentAddress => _address;
 
     internal TimeSpan RazerKeepAliveInterval { get; init; } = RazerKeepAlive;
 
     internal TimeSpan SlowKeepAliveInterval { get; init; } = SlowKeepAlive;
 
     internal TimeSpan StatusPollPeriod { get; init; } = StatusPollInterval;
+
+    internal TimeSpan BlindRearmPeriod { get; init; } = BlindRearmInterval;
+
+    internal TimeSpan PollReplyTimeoutDuration { get; init; } = PollReplyTimeout;
 
     internal TimeSpan GapRearmPeriod { get; init; } = GapRearm;
 
@@ -88,53 +94,43 @@ public sealed class LanLightOutput : LightOutputBase
         var ip = _address ??= ParseAddress(Device.Address);
         var mode = Device.LanMode;
 
-        var answering = await StartAsync(ip, ct).ConfigureAwait(false) is not null;
-        if (!answering && DeviceId is { Length: > 0 } knownId)
-        {
-            // It may have been given a new IP address: look for it by device id.
-            SetState(OutputState.Connecting, "Looking for the light on the network...");
-            if (await RelocateAsync(ip, knownId, ct).ConfigureAwait(false) is { } found)
-            {
-                answering = true;
-                if (!found.Equals(ip))
-                {
-                    ip = found;
-                    await StartAsync(ip, ct).ConfigureAwait(false);
-                }
-            }
-        }
-
-        if (!answering)
-        {
-            WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
-                "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
-        }
+        await PrepareLightAsync(ip, ct).ConfigureAwait(false);
 
         var frame = Array.Empty<Rgb>();
+        var frameKelvin = 0;
+        var frameBrightness = 0;
         var lastSent = Array.Empty<Rgb>();
+        var lastSentKelvin = 0;
+        var lastSentBrightness = 0;
         var lastSendTime = TimeSpan.Zero;
         var nextFrameSlot = TimeSpan.Zero;
         var lastArm = Clock.Elapsed;
         var lastReply = Clock.Elapsed;
         var lastStatusPoll = Clock.Elapsed;
         var lastAlivePoll = Clock.Elapsed;
-        var lastRelocate = answering ? TimeSpan.Zero : Clock.Elapsed;
+        var lastRelocate = TimeSpan.Zero;
         SegmentScheduler? scheduler = null;
         var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
         var packedPtRealBuffer = new byte[16 * GoveeBle.FrameLength];
         var keepAlive = mode == LanStreamMode.Razer ? RazerKeepAliveInterval : SlowKeepAliveInterval;
         bool? statusSupported = null;
         var unansweredPolls = 0;
+        var pendingStatusSupportCheck = false;
         var pendingRearm = false;
+        var pendingRepaint = false;
+        var pendingPtRealDrain = false;
+        var answering = false;
+        var initialProbePending = true;
         Task<bool?>? statusPoll = null;
-        Task<LanDeviceStatus?>? alivePoll = null;
+        Task<LanDeviceStatus?>? alivePoll = _lan.QueryStatusAsync(ip, StartReplyTimeout, ct);
         Task<IPAddress?>? relocation = null;
-        Task? learning = answering && DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
+        Task? learning = null;
 
         // Replies keep the status honest: it says when the light isn't answering, and stops saying so once it does.
         void Heard(TimeSpan at)
         {
             lastReply = at;
+            initialProbePending = false;
             if (!answering)
             {
                 answering = true;
@@ -161,13 +157,40 @@ public sealed class LanLightOutput : LightOutputBase
                 lastArm = Clock.Elapsed;
             }
 
+            if (alivePoll is { IsCompleted: true })
+            {
+                if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
+                {
+                    answering = true;
+                    lastReply = Clock.Elapsed;
+                    learning ??= DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
+                }
+                else
+                {
+                    WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
+                        "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
+                    if (DeviceId is { Length: > 0 } knownId && relocation is null)
+                    {
+                        lastRelocate = Clock.Elapsed;
+                        relocation = RelocateAsync(ip, knownId, ct);
+                    }
+                }
+
+                initialProbePending = false;
+                alivePoll = null;
+            }
+
             SetState(OutputState.Running, answering ? DescribeMode(mode) : NotRepliedYet);
             Log.Info(Source, $"Streaming to {ip} using {DescribeMode(mode)}");
 
             while (!ct.IsCancellationRequested)
             {
                 TimeSpan waitTimeout;
-                if (frame.Length == 0 || lastSendTime == TimeSpan.Zero)
+                if (pendingPtRealDrain && frame.Length > 0)
+                {
+                    waitTimeout = TimeSpan.Zero;
+                }
+                else if (frame.Length == 0 || lastSendTime == TimeSpan.Zero)
                 {
                     waitTimeout = keepAlive;
                 }
@@ -177,6 +200,11 @@ public sealed class LanLightOutput : LightOutputBase
                     waitTimeout = remainingKeepAlive <= TimeSpan.Zero
                         ? TimeSpan.Zero
                         : TimeSpan.FromMilliseconds(Math.Ceiling(remainingKeepAlive.TotalMilliseconds));
+                }
+
+                if ((initialProbePending || relocation is not null) && waitTimeout > StartupPollWakeInterval)
+                {
+                    waitTimeout = StartupPollWakeInterval;
                 }
 
                 var got = await WaitForFrameAsync(waitTimeout, ct).ConfigureAwait(false);
@@ -196,10 +224,51 @@ public sealed class LanLightOutput : LightOutputBase
                     await Task.Delay(nextFrameSlot - now, ct).ConfigureAwait(false);
                 }
 
-                var fresh = got && TryTakeFrame(ref frame);
+                var fresh = got && TryTakeFrame(ref frame, out frameKelvin, out frameBrightness);
                 now = Clock.Elapsed;
 
-                // Results of the background checks started below.
+                // Results of the background checks started below. Check alivePoll before statusPoll so a
+                // pre-existing completed devStatus reply is never mistaken for fresh proof after a status timeout.
+                if (alivePoll is { IsCompleted: true })
+                {
+                    var wasPendingStatusSupportCheck = pendingStatusSupportCheck;
+                    pendingStatusSupportCheck = false;
+                    if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
+                    {
+                        Heard(now);
+                        if (wasPendingStatusSupportCheck && statusSupported is null && ++unansweredPolls >= UnansweredPollsBeforeGivingUp)
+                        {
+                            // Only decided after a fresh devStatus reply, so an unreachable light isn't misjudged.
+                            statusSupported = false;
+                            Log.Debug(Source, $"No answer to the streaming status query; re-enabling streaming every {BlindRearmPeriod.TotalSeconds:0} s instead.");
+                        }
+                    }
+                    else
+                    {
+                        if (wasPendingStatusSupportCheck)
+                        {
+                            unansweredPolls = 0;
+                        }
+
+                        if (initialProbePending)
+                        {
+                            initialProbePending = false;
+                            if (!answering)
+                            {
+                                WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
+                                    "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
+                                if (DeviceId is { Length: > 0 } knownId && relocation is null)
+                                {
+                                    lastRelocate = now;
+                                    relocation = RelocateAsync(ip, knownId, ct);
+                                }
+                            }
+                        }
+                    }
+
+                    alivePoll = null;
+                }
+
                 if (statusPoll is { IsCompleted: true })
                 {
                     var armed = statusPoll.IsCompletedSuccessfully ? statusPoll.Result : null;
@@ -208,6 +277,7 @@ public sealed class LanLightOutput : LightOutputBase
                     {
                         statusSupported = true;
                         unansweredPolls = 0;
+                        pendingStatusSupportCheck = false;
                         Heard(now);
                         if (!on)
                         {
@@ -215,22 +285,16 @@ public sealed class LanLightOutput : LightOutputBase
                             pendingRearm = true;
                         }
                     }
-                    else if (statusSupported is null && answering && ++unansweredPolls >= UnansweredPollsBeforeGivingUp)
+                    else if (statusSupported is null)
                     {
-                        // Only decided while the light answers other queries, so an unreachable light isn't misjudged.
-                        statusSupported = false;
-                        Log.Debug(Source, $"No answer to the streaming status query; re-enabling streaming every {BlindRearmInterval.TotalSeconds:0} s instead.");
+                        // Verify the light is actually reachable before counting this timeout against status support.
+                        pendingStatusSupportCheck = true;
+                        if (alivePoll is null)
+                        {
+                            lastAlivePoll = now;
+                            alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeoutDuration, ct);
+                        }
                     }
-                }
-
-                if (alivePoll is { IsCompleted: true })
-                {
-                    if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
-                    {
-                        Heard(now);
-                    }
-
-                    alivePoll = null;
                 }
 
                 if (relocation is { IsCompleted: true })
@@ -250,30 +314,46 @@ public sealed class LanLightOutput : LightOutputBase
                             ip = found;
                             statusPoll = null;
                             alivePoll = null;
+                            initialProbePending = false;
+                            pendingStatusSupportCheck = false;
+                            statusSupported = null;
+                            unansweredPolls = 0;
+                            lastSent = Array.Empty<Rgb>();
+                            lastSentKelvin = 0;
+                            lastSentBrightness = 0;
+                            lastSendTime = TimeSpan.Zero;
+                            pendingPtRealDrain = false;
+                            pendingRepaint = true;
+                            scheduler?.Reset();
+
+                            await PrepareLightAsync(ip, ct).ConfigureAwait(false);
                             if (mode == LanStreamMode.Razer)
                             {
                                 await ArmRazerAsync(ip, ct).ConfigureAwait(false);
                                 lastArm = Clock.Elapsed;
                                 pendingRearm = false;
                             }
+
+                            now = Clock.Elapsed;
+                            lastReply = now;
                         }
                     }
                 }
 
                 // Start the next background checks; frames keep flowing while they wait for replies. A light that
                 // isn't answering is asked more often, so its status clears soon after it answers again.
-                if (mode == LanStreamMode.Razer && statusPoll is null && statusSupported != false &&
+                if (mode == LanStreamMode.Razer && statusPoll is null && !pendingStatusSupportCheck && statusSupported != false &&
                     now - lastStatusPoll > (answering ? StatusPollPeriod : QuickPollInterval))
                 {
                     lastStatusPoll = now;
-                    statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeout, ct);
+                    statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeoutDuration, ct);
                 }
 
                 if (alivePoll is null && (mode != LanStreamMode.Razer || statusSupported != true) &&
                     now - lastAlivePoll > (answering ? AlivePollInterval : QuickPollInterval))
                 {
                     lastAlivePoll = now;
-                    alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeout, ct);
+                    alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeoutDuration, ct);
                 }
 
                 if (now - lastReply > SilenceBeforeRelocatePeriod)
@@ -290,7 +370,7 @@ public sealed class LanLightOutput : LightOutputBase
                     }
                 }
 
-                if (!fresh && !pendingRearm && now - lastSendTime < keepAlive)
+                if (!fresh && !pendingRearm && !pendingRepaint && !pendingPtRealDrain && now - lastSendTime < keepAlive)
                 {
                     continue;
                 }
@@ -317,7 +397,7 @@ public sealed class LanLightOutput : LightOutputBase
                         lastArm = Clock.Elapsed;
                         pendingRearm = false;
                     }
-                    else if ((statusSupported != true || !answering) && now - lastArm > BlindRearmInterval)
+                    else if ((statusSupported != true || !answering) && now - lastArm > BlindRearmPeriod)
                     {
                         // Re-enabled blindly when the light can't say whether streaming is still on.
                         await _lan.SendAsync(ip, GoveeLan.Razer(GoveeRazer.Enable), ct).ConfigureAwait(false);
@@ -329,17 +409,50 @@ public sealed class LanLightOutput : LightOutputBase
                 }
                 else if (mode == LanStreamMode.ColorWc)
                 {
-                    var color = Average(frame);
-                    if (fresh && lastSent.Length == 1 &&
-                        (color == lastSent[0] || (color.Max > 30 && lastSent[0].DistanceTo(color) <= 1)) &&
-                        now - lastSendTime < keepAlive)
+                    if (frameKelvin > 0)
                     {
-                        continue;
-                    }
+                        var kelvin = Math.Clamp(frameKelvin, LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+                        var targetBrightness = frameBrightness > 0 ? Math.Clamp(frameBrightness, 1, 100) : 100;
+                        if (fresh && lastSentKelvin == kelvin && lastSentBrightness == targetBrightness &&
+                            now - lastSendTime < keepAlive)
+                        {
+                            continue;
+                        }
 
-                    await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
-                    lastSent = [color];
-                    CountPackets();
+                        if (lastSentBrightness != targetBrightness || !fresh)
+                        {
+                            await _lan.SendAsync(ip, GoveeLan.Brightness(targetBrightness), ct).ConfigureAwait(false);
+                            CountPackets();
+                        }
+
+                        await _lan.SendAsync(ip, GoveeLan.ColorWc(Rgb.Black, kelvin), ct).ConfigureAwait(false);
+                        lastSent = [];
+                        lastSentKelvin = kelvin;
+                        lastSentBrightness = targetBrightness;
+                        CountPackets();
+                    }
+                    else
+                    {
+                        var color = Average(frame);
+                        if (fresh && lastSentKelvin == 0 && lastSent.Length == 1 &&
+                            (color == lastSent[0] || (color.Max > 30 && lastSent[0].DistanceTo(color) <= 1)) &&
+                            now - lastSendTime < keepAlive)
+                        {
+                            continue;
+                        }
+
+                        if (lastSentKelvin > 0 && lastSentBrightness != 100)
+                        {
+                            await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
+                            CountPackets();
+                        }
+
+                        await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
+                        lastSent = [color];
+                        lastSentKelvin = 0;
+                        lastSentBrightness = 0;
+                        CountPackets();
+                    }
                 }
                 else
                 {
@@ -351,6 +464,7 @@ public sealed class LanLightOutput : LightOutputBase
 
                     if (frame.Length < segments)
                     {
+                        pendingPtRealDrain = false;
                         continue;
                     }
 
@@ -358,6 +472,8 @@ public sealed class LanLightOutput : LightOutputBase
                     var count = scheduler.Plan(frame.AsSpan(0, segments), budget, now.TotalSeconds, updates);
                     if (count == 0)
                     {
+                        pendingPtRealDrain = false;
+                        pendingRepaint = false;
                         lastSendTime = now;
                         continue;
                     }
@@ -373,8 +489,10 @@ public sealed class LanLightOutput : LightOutputBase
 
                     await _lan.SendAsync(ip, GoveeLan.PtRealPacked(packed), ct).ConfigureAwait(false);
                     CountPackets(count);
+                    pendingPtRealDrain = count == budget && scheduler.HasDirtySegments(frame.AsSpan(0, segments));
                 }
 
+                pendingRepaint = false;
                 lastSendTime = Clock.Elapsed;
                 nextFrameSlot = nextFrameSlot == TimeSpan.Zero || sendStart - nextFrameSlot >= minInterval
                     ? sendStart + minInterval
@@ -404,8 +522,8 @@ public sealed class LanLightOutput : LightOutputBase
         _ => "Wi-Fi segment commands",
     };
 
-    /// <summary>Optionally turns the light on at full hardware brightness, then asks for its state. Null if it doesn't answer.</summary>
-    private async Task<LanDeviceStatus?> StartAsync(IPAddress ip, CancellationToken ct)
+    /// <summary>Optionally turns the light on at full hardware brightness before streaming starts.</summary>
+    private async Task PrepareLightAsync(IPAddress ip, CancellationToken ct)
     {
         if (Device.TurnOnWhenSyncStarts)
         {
@@ -415,8 +533,6 @@ public sealed class LanLightOutput : LightOutputBase
             // stay dim during screen sync. Sent before arming Razer mode so it never kicks the light out of streaming.
             await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
         }
-
-        return await _lan.QueryStatusAsync(ip, StartReplyTimeout, ct).ConfigureAwait(false);
     }
 
     /// <summary>

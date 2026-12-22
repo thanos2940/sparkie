@@ -37,6 +37,11 @@ public static class LayoutBuilder
         var effectiveCount = Math.Max(1, device.EffectiveSegmentCount);
         if (effectiveCount == 1)
         {
+            if (device.ExcludedSegments is { Count: > 0 } && device.ExcludedSegments.Contains(0))
+            {
+                return [null];
+            }
+
             if (device.SegmentRegions is { Count: > 0 })
             {
                 RectN? singleOverride = null;
@@ -65,6 +70,17 @@ public static class LayoutBuilder
                 if (mapping is not null && mapping.SegmentIndex >= 0 && mapping.SegmentIndex < effectiveCount)
                 {
                     zones[mapping.SegmentIndex] = mapping.Area.Clamped();
+                }
+            }
+        }
+
+        if (device.ExcludedSegments is { Count: > 0 })
+        {
+            foreach (var index in device.ExcludedSegments)
+            {
+                if ((uint)index < (uint)zones.Length)
+                {
+                    zones[index] = null;
                 }
             }
         }
@@ -137,5 +153,42 @@ public static class LayoutBuilder
         }
 
         return runs;
+    }
+
+    /// <summary>
+    /// Returns the centered visual segment indices along the bottom run to turn off for a monitor or TV stand gap.
+    /// </summary>
+    public static List<int> PerimeterBottomGapSegments(IEnumerable<SegmentRun> runs, int bottomGap)
+    {
+        ArgumentNullException.ThrowIfNull(runs);
+        if (bottomGap <= 0)
+        {
+            return [];
+        }
+
+        SegmentRun? bottomRun = null;
+        foreach (var run in runs)
+        {
+            if (run is { Edge: EdgePreset.Bottom, Count: > 0 })
+            {
+                bottomRun = run;
+                break;
+            }
+        }
+
+        if (bottomRun is null)
+        {
+            return [];
+        }
+
+        var gap = Math.Min(bottomGap, bottomRun.Count);
+        var offset = (bottomRun.Count - gap) / 2;
+        var result = new List<int>(gap);
+        for (var i = 0; i < gap; i++)
+        {
+            result.Add(bottomRun.Start + offset + i);
+        }
+
+        return result;
     }
 }

@@ -15,7 +15,9 @@ public sealed class AutoUpgradeCapture : IScreenCapture
     private readonly ILog _log;
     private readonly TimeProvider _timeProvider;
     private IScreenCapture _active;
+    private IScreenCapture? _standbyFallback;
     private bool _usingFallback;
+    private bool _pendingUpgrade;
     private bool _loggedNonTransientFailure;
     private int _failedAttempts;
     private long _lastAttempt;
@@ -46,9 +48,9 @@ public sealed class AutoUpgradeCapture : IScreenCapture
 
     public string? Notice => _active.Notice;
 
-    public bool IsUsingFallback => _usingFallback;
+    internal bool IsUsingFallback => _usingFallback;
 
-    public int FailedUpgradeAttempts => _failedAttempts;
+    internal int FailedUpgradeAttempts => _failedAttempts;
 
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
@@ -65,18 +67,30 @@ public sealed class AutoUpgradeCapture : IScreenCapture
 
         try
         {
-            return _active.CaptureFrame(timeoutMs);
+            var frame = _active.CaptureFrame(timeoutMs);
+            if (_pendingUpgrade && frame is not null)
+            {
+                ConfirmUpgrade();
+            }
+
+            return frame;
         }
-        catch (NotSupportedException ex) when (!_usingFallback && _createFallback is not null)
+        catch (NotSupportedException ex) when (!_usingFallback && (_standbyFallback is not null || _createFallback is not null))
         {
-            _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); falling back to GDI and retrying with backoff.");
             var failing = _active;
-            var fallback = _createFallback();
+            var fallback = _standbyFallback ?? _createFallback!();
+            _standbyFallback = null;
             _active = fallback;
             _usingFallback = true;
-            _failedAttempts = 1;
+            _pendingUpgrade = false;
+            _failedAttempts++;
             _lastAttempt = _timeProvider.GetTimestamp();
-            _loggedNonTransientFailure = true;
+            if (!_loggedNonTransientFailure)
+            {
+                _loggedNonTransientFailure = true;
+                _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); falling back to GDI and retrying with backoff.");
+            }
+
             failing.Dispose();
             return _active.CaptureFrame(timeoutMs);
         }
@@ -90,7 +104,27 @@ public sealed class AutoUpgradeCapture : IScreenCapture
         }
 
         _disposed = true;
-        _active.Dispose();
+        var standby = _standbyFallback;
+        _standbyFallback = null;
+        try
+        {
+            _active.Dispose();
+        }
+        finally
+        {
+            standby?.Dispose();
+        }
+    }
+
+    private void ConfirmUpgrade()
+    {
+        var standby = _standbyFallback;
+        _standbyFallback = null;
+        _pendingUpgrade = false;
+        _failedAttempts = 0;
+        _loggedNonTransientFailure = false;
+        standby?.Dispose();
+        _log.Info("Capture", $"Desktop Duplication recovered: {_active.Description}");
     }
 
     private void TryUpgrade()
@@ -98,13 +132,10 @@ public sealed class AutoUpgradeCapture : IScreenCapture
         try
         {
             var preferred = _tryCreatePreferred();
-            var previous = _active;
+            _standbyFallback = _active;
             _active = preferred;
             _usingFallback = false;
-            _failedAttempts = 0;
-            _loggedNonTransientFailure = false;
-            previous.Dispose();
-            _log.Info("Capture", $"Desktop Duplication recovered: {preferred.Description}");
+            _pendingUpgrade = true;
         }
         catch (Exception ex) when (_isTransientError(ex))
         {

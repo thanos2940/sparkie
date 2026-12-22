@@ -20,6 +20,7 @@ public sealed class TargetMonitorWatcher : IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(activeDeviceName);
         ArgumentNullException.ThrowIfNull(resolveDeviceName);
+
         var interval = checkInterval ?? DefaultCheckInterval;
         ArgumentOutOfRangeException.ThrowIfLessThan(interval, TimeSpan.Zero);
 
@@ -33,16 +34,16 @@ public sealed class TargetMonitorWatcher : IDisposable
                 return string.IsNullOrEmpty(resolved) ? null : resolved;
             },
             triggerInitialRefresh: false,
-            timeProvider: timeProvider);
+            timeProvider: timeProvider ?? TimeProvider.System);
     }
 
     internal bool IsRefreshing => _refresher.IsRefreshing;
 
     /// <summary>
-    /// Checks the latest cached target display device name without blocking, scheduling a background
-    /// re-resolution at most once per interval, and throws <see cref="IOException"/> to trigger capture
-    /// recreation when the target display resolves to a different device than the active capture.
-    /// Transient <see cref="InvalidOperationException"/> misses (no displays briefly enumerated) are ignored.
+    /// Reads the latest asynchronously resolved target display without blocking and schedules a background
+    /// re-resolution at most once per interval, throwing <see cref="IOException"/> when the target display
+    /// resolves to a different device than the active capture. Transient resolution failures and empty results
+    /// are ignored so the last valid device name is retained.
     /// </summary>
     public void ThrowIfTargetChanged()
     {
