@@ -1229,6 +1229,14 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             DrawGlow(context, screen, contentRect, layers);
         }
 
+        _blockHits.Clear();
+        _roomHits.Clear();
+        if (ShowLightsAround && !IsRoomPlacementMode && layers is { Count: > 0 })
+        {
+            // Outside placement mode the lights hang behind the monitor, so they never cover the screen preview or its zones.
+            DrawRoomPlacedLights(context, screen, layers);
+        }
+
         context.DrawRectangle(BezelBrush, null, screen.Inflate(BezelMargin), 8, 8);
 
         using (context.PushClip(new RoundedRect(screen, 4)))
@@ -1339,11 +1347,14 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             }
         }
 
-        _blockHits.Clear();
-        _roomHits.Clear();
         if (ShowLightsAround && layers is { Count: > 0 })
         {
             DrawLightsAround(context, screen, contentRect, layers);
+            if (IsRoomPlacementMode)
+            {
+                DrawRoomPlacedLights(context, screen, layers);
+                DrawRoomPlacedOverlays(context);
+            }
         }
 
         if (!IsRoomPlacementMode && AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
@@ -1557,30 +1568,23 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var roomPlaced = IsLayerRoomPlaced(layer);
+            if (IsLayerRoomPlaced(layer))
+            {
+                continue;
+            }
+
             var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
             var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
             using (context.PushOpacity(opacity))
             {
-                if (roomPlaced)
-                {
-                    DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false);
-                }
-                else
-                {
-                    DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
-                }
+                DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
             }
         }
 
         if (highlightedIndex >= 0)
         {
             var highlightedLayer = layers[highlightedIndex];
-            if (IsLayerRoomPlaced(highlightedLayer))
-            {
-                DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true);
-            }
-            else
+            if (!IsLayerRoomPlaced(highlightedLayer))
             {
                 DrawLightAround(context, highlightedLayer, _lanes[highlightedIndex], screen, content, isHighlighted: true);
             }
