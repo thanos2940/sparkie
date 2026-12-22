@@ -972,13 +972,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
     }
 
-    internal void RefreshRoomGroupStates()
-    {
-        foreach (var group in FilteredRoomGroups)
-        {
-            group.RefreshState();
-        }
-    }
+    internal void RefreshRoomGroupStates() => RoomGroupSync.RefreshStates(FilteredRoomGroups);
 
     internal void RefreshProjection()
     {
@@ -995,20 +989,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     FilteredDevices.Clear();
                 }
 
-                var desired = MainViewModel.BuildRoomGroups(matched);
-                if (MatchesCurrentFilteredRoomGroups(desired))
-                {
-                    RefreshRoomGroupStates();
-                }
-                else
-                {
-                    FilteredRoomGroups.Clear();
-                    foreach (var (key, name, isUngrouped, members) in desired)
-                    {
-                        FilteredRoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => _main.SetRoomEnabled(group.Key, enabled)));
-                    }
-                }
-
+                RoomGroupSync.Sync(FilteredRoomGroups, matched, (group, enabled) => _main.SetRoomEnabled(group.Key, enabled));
                 ShowRoomGroups = FilteredRoomGroups.Count > 0;
             }
             else
@@ -1067,36 +1048,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             || device.Room.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Sku.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Address.Contains(query, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private bool MatchesCurrentFilteredRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
-    {
-        if (FilteredRoomGroups.Count != desired.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            var current = FilteredRoomGroups[i];
-            var target = desired[i];
-            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
-                current.IsUngrouped != target.IsUngrouped ||
-                current.Devices.Count != target.Devices.Count)
-            {
-                return false;
-            }
-
-            for (var j = 0; j < target.Devices.Count; j++)
-            {
-                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
     }
 
     private void UpdateRoomSuggestions()
