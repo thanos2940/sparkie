@@ -871,21 +871,32 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         SelectedDetailTab = ColourTab;
-        var session = new GuidedCalibrationViewModel(_main, device, CloseCalibrationAsync);
+        var session = new GuidedCalibrationViewModel(_main, device, _ => CloseCalibrationAsync(revertUnsavedChanges: false));
         Calibration = session;
         await session.StartAsync();
     }
 
-    public async Task CloseCalibrationAsync()
+    public async Task CloseCalibrationAsync(bool revertUnsavedChanges = true)
     {
         if (Calibration is not { } session)
         {
             return;
         }
 
+        var reverted = revertUnsavedChanges && session.HasUnsavedChanges;
         Calibration = null;
         session.Abort();
+        if (reverted)
+        {
+            session.RestoreAllSnapshots();
+        }
+
         session.Dispose();
+        if (reverted)
+        {
+            _main.Notice = "Unsaved colour calibration changes were reverted.";
+        }
+
         await _main.StopCalibrationAsync();
     }
 

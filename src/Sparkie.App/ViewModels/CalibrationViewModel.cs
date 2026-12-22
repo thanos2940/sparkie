@@ -43,7 +43,7 @@ public sealed partial class CalibrationSwatchViewModel : ObservableObject
 public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisposable
 {
     private readonly MainViewModel _main;
-    private readonly Func<Task> _onDone;
+    private readonly Func<bool, Task> _onClose;
     private readonly CancellationTokenSource _cts = new();
     private readonly double _initialBrightness;
     private readonly float _initialRelativeBrightness;
@@ -58,11 +58,11 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     private bool _closed;
     private bool _disposed;
 
-    public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<Task> onDone)
+    public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<bool, Task> onClose)
     {
         _main = main;
         Device = device;
-        _onDone = onDone;
+        _onClose = onClose;
         _initialBrightness = device.Model.Brightness;
         _initialRelativeBrightness = device.Model.RelativeBrightness;
         _initialRedGain = device.Model.RedGain;
@@ -147,6 +147,16 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         || Math.Abs(Settings.MinBrightnessPercent - _initialMinBrightnessPercent) > 0.001
         || Math.Abs(Settings.SaturationPercent - _initialSaturationPercent) > 0.001;
 
+    public bool HasUnsavedChanges =>
+        Math.Abs(Device.Model.Brightness - _initialBrightness) > 0.001
+        || Math.Abs(Device.Model.RelativeBrightness - _initialRelativeBrightness) > 0.001f
+        || Math.Abs(Device.Model.RedGain - _initialRedGain) > 0.001
+        || Math.Abs(Device.Model.GreenGain - _initialGreenGain) > 0.001
+        || Math.Abs(Device.Model.BlueGain - _initialBlueGain) > 0.001
+        || Device.Model.ColorTemperatureK != _initialColorTemperatureK
+        || Math.Abs(Device.Model.Gamma - _initialGamma) > 0.001f
+        || HasGlobalChanges;
+
     public CalibrationStep CurrentStep => CalibrationPresets.Steps[StepIndex];
 
     public string StepHeader => $"Step {CurrentStep.StepNumber} of {CalibrationPresets.Steps.Count}: {CurrentStep.Title}";
@@ -199,11 +209,7 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         OnPropertyChanged(nameof(HasGlobalChanges));
     }
 
-    [RelayCommand]
-    public Task DoneAsync() => _onDone();
-
-    [RelayCommand]
-    public Task CancelAsync()
+    internal void RestoreAllSnapshots()
     {
         Device.RestoreColorCalibration(
             _initialBrightness,
@@ -214,7 +220,21 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
             _initialColorTemperatureK,
             _initialGamma);
         RestoreGlobalSettings();
-        return _onDone();
+    }
+
+    [RelayCommand]
+    public Task DoneAsync() => _closed || _disposed ? Task.CompletedTask : _onClose(true);
+
+    [RelayCommand]
+    public Task CancelAsync()
+    {
+        if (_closed || _disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        RestoreAllSnapshots();
+        return _onClose(false);
     }
 
     public Task GoToStepAsync(int index)

@@ -1065,4 +1065,238 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Guided_calibration_implicit_exit_reverts_unsaved_edits_and_shows_notice()
+    {
+        var actions = new (string Name, Action<UiHarness, DevicesPageViewModel> Exit)[]
+        {
+            ("switch-tab", (_, page) => page.SelectedDetailTab = DevicesPageViewModel.OverviewTab),
+            ("switch-light", (ui, page) => page.SelectedDevice = ui.Main.Devices[1]),
+            ("leave-lights-page", (ui, _) => ui.Main.CurrentPage = AppPage.Sync),
+            ("hide-window", (ui, _) => ui.Main.IsWindowVisible = false),
+        };
+
+        foreach (var (name, exit) in actions)
+        {
+            var config = UiTests.DemoConfig();
+            config.Devices[0].RazerStartDelayMs = 0;
+            await using var ui = UiHarness.Create(config);
+            var page = ui.Main.LightsPage;
+            var device = ui.Main.Devices[0];
+            var settings = ui.Main.SettingsPage;
+
+            // Pre-session non-default per-light and global calibration values.
+            device.BrightnessPercent = 72;
+            device.RelativeBrightnessPercent = 35;
+            device.RedGainPercent = 88;
+            device.GreenGainPercent = 91;
+            device.BlueGainPercent = 76;
+            device.ColorTemperatureK = 5400;
+            device.Gamma = 1.35;
+            settings.BlackThreshold = 14;
+            settings.MinBrightnessPercent = 7;
+            settings.SaturationPercent = 135;
+
+            page.SelectedDevice = device;
+            ui.ShowPage(AppPage.Lights);
+            await page.StartCalibrationCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+            Assert.False(cal.HasUnsavedChanges, $"[{name}] Fresh session should have no unsaved changes.");
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout), $"[{name}] Calibration never produced frames.");
+
+            // Mutate all 7 per-light properties and all 3 global settings during the session.
+            device.BrightnessPercent = 40;
+            device.RelativeBrightnessPercent = 80;
+            device.RedGainPercent = 50;
+            device.GreenGainPercent = 60;
+            device.BlueGainPercent = 45;
+            device.ColorTemperatureK = 9200;
+            device.Gamma = 2.1;
+            settings.BlackThreshold = 32;
+            settings.MinBrightnessPercent = 18;
+            settings.SaturationPercent = 185;
+            UiHarness.Pump();
+            Assert.True(cal.HasUnsavedChanges, $"[{name}] Mutated session should report unsaved changes.");
+
+            exit(ui, page);
+            UiHarness.Pump();
+
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => page.Calibration is null && ui.Main.CalibrationOutputForTesting is null, Timeout),
+                $"[{name}] Calibration should close and stop output on implicit exit.");
+            Assert.False(page.IsCalibrating, $"[{name}] Calibration UI should be closed.");
+
+            // All 10 settings are reverted to their pre-session snapshots.
+            Assert.Equal(0.72, device.Model.Brightness, 3);
+            Assert.Equal(0.35f, device.Model.RelativeBrightness, 3);
+            Assert.Equal(0.88, device.Model.RedGain, 3);
+            Assert.Equal(0.91, device.Model.GreenGain, 3);
+            Assert.Equal(0.76, device.Model.BlueGain, 3);
+            Assert.Equal(5400, device.Model.ColorTemperatureK);
+            Assert.Equal(1.35f, device.Model.Gamma, 3);
+            Assert.Equal(14, settings.BlackThreshold);
+            Assert.Equal(7, settings.MinBrightnessPercent);
+            Assert.Equal(135, settings.SaturationPercent);
+
+            Assert.True(ui.Main.HasNotice, $"[{name}] Expected notice banner when unsaved edits were reverted.");
+            Assert.True(ui.Main.HasBanner, $"[{name}] Expected global banner to be active.");
+            Assert.True(ui.Main.IsNoticeBannerActive, $"[{name}] Expected runtime notice banner to be visible.");
+            Assert.NotNull(ui.Main.Notice);
+            Assert.Contains("reverted", ui.Main.Notice, StringComparison.OrdinalIgnoreCase);
+            Assert.True(ui.Main.HasPendingSave, $"[{name}] Reverting snapshots should schedule a config save.");
+
+            if (name == "switch-tab")
+            {
+                ui.Screenshot("calibration-implicit-exit-reverted-notice");
+            }
+
+            Assert.Empty(ui.BindingErrors);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_remove_device_reverts_global_settings_and_shows_notice()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var settings = ui.Main.SettingsPage;
+
+        settings.BlackThreshold = 14;
+        settings.MinBrightnessPercent = 7;
+        settings.SaturationPercent = 135;
+
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        settings.BlackThreshold = 32;
+        settings.MinBrightnessPercent = 18;
+        settings.SaturationPercent = 185;
+        UiHarness.Pump();
+
+        await ui.Main.RemoveDeviceAsync(device);
+        UiHarness.Pump();
+
+        Assert.Null(page.Calibration);
+        Assert.False(page.IsCalibrating);
+        Assert.Equal(14, settings.BlackThreshold);
+        Assert.Equal(7, settings.MinBrightnessPercent);
+        Assert.Equal(135, settings.SaturationPercent);
+        Assert.NotNull(ui.Main.Notice);
+        Assert.Contains("reverted", ui.Main.Notice, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_done_keeps_edits_cancel_reverts_silently_and_clean_implicit_exit_sets_no_notice()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var settings = ui.Main.SettingsPage;
+
+        device.BrightnessPercent = 72;
+        device.RelativeBrightnessPercent = 35;
+        device.RedGainPercent = 88;
+        device.GreenGainPercent = 91;
+        device.BlueGainPercent = 76;
+        device.ColorTemperatureK = 5400;
+        device.Gamma = 1.35;
+        settings.BlackThreshold = 14;
+        settings.MinBrightnessPercent = 7;
+        settings.SaturationPercent = 135;
+
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+
+        // 1. DoneCommand keeps all 10 edited values without setting a revert notice.
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var doneSession = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        device.BrightnessPercent = 64;
+        device.RelativeBrightnessPercent = 45;
+        device.RedGainPercent = 82;
+        device.GreenGainPercent = 86;
+        device.BlueGainPercent = 79;
+        device.ColorTemperatureK = 6000;
+        device.Gamma = 1.5;
+        settings.BlackThreshold = 20;
+        settings.MinBrightnessPercent = 10;
+        settings.SaturationPercent = 150;
+        UiHarness.Pump();
+
+        await doneSession.DoneCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Null(page.Calibration);
+        Assert.False(page.IsCalibrating);
+        Assert.Equal(0.64, device.Model.Brightness, 3);
+        Assert.Equal(0.45f, device.Model.RelativeBrightness, 3);
+        Assert.Equal(0.82, device.Model.RedGain, 3);
+        Assert.Equal(0.86, device.Model.GreenGain, 3);
+        Assert.Equal(0.79, device.Model.BlueGain, 3);
+        Assert.Equal(6000, device.Model.ColorTemperatureK);
+        Assert.Equal(1.5f, device.Model.Gamma, 3);
+        Assert.Equal(20, settings.BlackThreshold);
+        Assert.Equal(10, settings.MinBrightnessPercent);
+        Assert.Equal(150, settings.SaturationPercent);
+        Assert.Null(ui.Main.Notice);
+        Assert.False(ui.Main.HasNotice);
+
+        // 2. CancelCommand reverts all 10 edited values without setting a revert notice.
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var cancelSession = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        device.BrightnessPercent = 30;
+        device.RelativeBrightnessPercent = 85;
+        device.RedGainPercent = 40;
+        device.GreenGainPercent = 45;
+        device.BlueGainPercent = 35;
+        device.ColorTemperatureK = 9000;
+        device.Gamma = 2.2;
+        settings.BlackThreshold = 40;
+        settings.MinBrightnessPercent = 20;
+        settings.SaturationPercent = 190;
+        UiHarness.Pump();
+
+        await cancelSession.CancelCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Null(page.Calibration);
+        Assert.False(page.IsCalibrating);
+        Assert.Equal(0.64, device.Model.Brightness, 3);
+        Assert.Equal(0.45f, device.Model.RelativeBrightness, 3);
+        Assert.Equal(0.82, device.Model.RedGain, 3);
+        Assert.Equal(0.86, device.Model.GreenGain, 3);
+        Assert.Equal(0.79, device.Model.BlueGain, 3);
+        Assert.Equal(6000, device.Model.ColorTemperatureK);
+        Assert.Equal(1.5f, device.Model.Gamma, 3);
+        Assert.Equal(20, settings.BlackThreshold);
+        Assert.Equal(10, settings.MinBrightnessPercent);
+        Assert.Equal(150, settings.SaturationPercent);
+        Assert.Null(ui.Main.Notice);
+        Assert.False(ui.Main.HasNotice);
+
+        // 3. Implicit exit with no slider edits closes silently without a notice.
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var cleanSession = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        Assert.False(cleanSession.HasUnsavedChanges);
+
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => page.Calibration is null && ui.Main.CalibrationOutputForTesting is null, Timeout));
+        Assert.Null(ui.Main.Notice);
+        Assert.False(ui.Main.HasNotice);
+        Assert.Empty(ui.BindingErrors);
+    }
+
 }
