@@ -1,0 +1,975 @@
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Data;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
+using Avalonia.Platform;
+using Avalonia.Rendering;
+using Avalonia.Threading;
+using Sparkie.Core.Color;
+using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
+
+namespace Sparkie.App.Controls;
+
+/// <summary>
+/// Interactive 2D room spatial scene preview for the Ambient page. Renders configured lights at their 2D room
+/// positions around the monitor, animates the active <see cref="LightingScenes"/> wave at 25 FPS, and overlays a
+/// draggable 0–360° directional flow vector when <see cref="SpatialScenes"/> is enabled.
+/// </summary>
+[SuppressMessage(
+    "Reliability",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Avalonia Control lifecycle disposes _backdropBitmap in OnDetachedFromVisualTree.")]
+public sealed class SpatialScenePreview : Control, ICustomHitTest
+{
+    public static readonly StyledProperty<IReadOnlyList<PreviewLayer>?> LayersProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, IReadOnlyList<PreviewLayer>?>(nameof(Layers));
+
+    public static readonly StyledProperty<double> AspectRatioProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, double>(nameof(AspectRatio), 16.0 / 9.0);
+
+    public static readonly StyledProperty<string?> SceneIdProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, string?>(nameof(SceneId), "aurora");
+
+    public static readonly StyledProperty<bool> SpatialScenesProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, bool>(nameof(SpatialScenes), true);
+
+    public static readonly StyledProperty<double> DirectionDegreesProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, double>(
+            nameof(DirectionDegrees),
+            0.0,
+            defaultBindingMode: BindingMode.TwoWay);
+
+    public static readonly StyledProperty<double> SceneSpeedPercentProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, double>(nameof(SceneSpeedPercent), 100.0);
+
+    public static readonly StyledProperty<double> BrightnessPercentProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, double>(nameof(BrightnessPercent), 85.0);
+
+    public static readonly StyledProperty<bool> IsActiveProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, bool>(nameof(IsActive));
+
+    private const int BackdropWidth = 48;
+    private const int BackdropHeight = 28;
+    private const double FrameCornerRadius = 12;
+    private const double GridStep = 28;
+    private const double CardinalHitRadius = 14;
+
+    private static readonly IBrush CanvasFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0C, 0x0E, 0x13));
+    private static readonly IPen CanvasBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x23, 0x27, 0x31)), 1);
+    private static readonly IPen GridPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x24, 0x4A, 0x55, 0x68)), 1);
+    private static readonly IBrush MonitorFillBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xD8, 0x0E, 0x10, 0x16));
+    private static readonly IPen MonitorBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x88, 0x4A, 0x52, 0x64)), 1.25);
+    private static readonly IBrush MonitorStandBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x23, 0x27, 0x33));
+    private static readonly IBrush DeviceHousingBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xCC, 0x13, 0x16, 0x1E));
+    private static readonly IPen DeviceHousingPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)), 1);
+    private static readonly IBrush TagFillBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xD6, 0x0C, 0x0E, 0x13));
+    private static readonly IPen TagBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x88, 0x2E, 0x33, 0x40)), 1);
+    private static readonly IBrush TagTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xC9, 0xCE, 0xD8));
+    private static readonly IPen CompassRingPen = new ImmutablePen(
+        new ImmutableSolidColorBrush(Color.FromArgb(0x70, 0xA3, 0xAA, 0xB7)),
+        1,
+        new ImmutableDashStyle([3, 5], 0));
+    private static readonly IPen CardinalTickPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0xB0, 0xC9, 0xCE, 0xD8)), 1.5);
+    private static readonly IPen ActiveCardinalTickPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2);
+    private static readonly IPen ArrowGlowPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xA9, 0x4D)), 5, lineCap: PenLineCap.Round);
+    private static readonly IPen ArrowShaftPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 2, lineCap: PenLineCap.Round);
+    private static readonly IBrush ArrowHandleFill = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor);
+    private static readonly IPen ArrowHandleBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x0C, 0x0E, 0x13)), 2);
+    private static readonly IPen ArrowChevronPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x1B, 0x12, 0x08)), 1.6, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+    private static readonly IBrush CenterDotBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xAA, 0xFF, 0xA9, 0x4D));
+    private static readonly IBrush DegreePillFill = new ImmutableSolidColorBrush(Color.FromArgb(0xE8, 0x0C, 0x0E, 0x13));
+    private static readonly IPen DegreePillBorder = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xA9, 0x4D)), 1);
+    private static readonly IBrush DegreePillTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xB8, 0x66));
+    private static readonly IBrush PerDevicePillTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xA3, 0xAA, 0xB7));
+    private static readonly Typeface LabelTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
+
+    private readonly DispatcherTimer _timer;
+    private readonly BrushCache _brushes = new();
+    private readonly TextLayoutCache _text = new(LabelTypeface);
+    private readonly Vector2[] _backdropCoords;
+    private readonly Vector3[] _backdropLinear = new Vector3[BackdropWidth * BackdropHeight];
+    private readonly byte[] _backdropPixels = new byte[BackdropWidth * BackdropHeight * 4];
+
+    private readonly List<Rect> _placedTags = [];
+
+    private WriteableBitmap? _backdropBitmap;
+    private Vector2[] _coordBuffer = [];
+    private Vector3[] _linearBuffer = [];
+    private double _sceneTime;
+    private long _lastTickTimestamp;
+    private bool _isAttached;
+    private bool _isDraggingDirection;
+    private Window? _hostWindow;
+    private Cursor? _handCursor;
+
+    private Point _compassCenter;
+    private double _compassRadius;
+    private Point _arrowTip;
+
+    static SpatialScenePreview()
+    {
+        AffectsRender<SpatialScenePreview>(
+            LayersProperty,
+            AspectRatioProperty,
+            SceneIdProperty,
+            SpatialScenesProperty,
+            DirectionDegreesProperty,
+            SceneSpeedPercentProperty,
+            BrightnessPercentProperty,
+            IsActiveProperty);
+    }
+
+    public SpatialScenePreview()
+    {
+        ClipToBounds = true;
+        _backdropCoords = BuildBackdropCoords();
+        _timer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(40), // 25 FPS
+        };
+        _timer.Tick += OnAnimationTick;
+    }
+
+    public IReadOnlyList<PreviewLayer>? Layers
+    {
+        get => GetValue(LayersProperty);
+        set => SetValue(LayersProperty, value);
+    }
+
+    public double AspectRatio
+    {
+        get => GetValue(AspectRatioProperty);
+        set => SetValue(AspectRatioProperty, value);
+    }
+
+    public string? SceneId
+    {
+        get => GetValue(SceneIdProperty);
+        set => SetValue(SceneIdProperty, value);
+    }
+
+    public bool SpatialScenes
+    {
+        get => GetValue(SpatialScenesProperty);
+        set => SetValue(SpatialScenesProperty, value);
+    }
+
+    public double DirectionDegrees
+    {
+        get => GetValue(DirectionDegreesProperty);
+        set => SetValue(DirectionDegreesProperty, value);
+    }
+
+    public double SceneSpeedPercent
+    {
+        get => GetValue(SceneSpeedPercentProperty);
+        set => SetValue(SceneSpeedPercentProperty, value);
+    }
+
+    public double BrightnessPercent
+    {
+        get => GetValue(BrightnessPercentProperty);
+        set => SetValue(BrightnessPercentProperty, value);
+    }
+
+    public bool IsActive
+    {
+        get => GetValue(IsActiveProperty);
+        set => SetValue(IsActiveProperty, value);
+    }
+
+    internal bool IsAnimationRunningForTesting => _timer.IsEnabled;
+
+    internal Point CompassCenterForTesting => _compassCenter;
+
+    internal double CompassRadiusForTesting => _compassRadius;
+
+    internal Point ArrowTipForTesting => _arrowTip;
+
+    public bool HitTest(Point point) => IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _isAttached = true;
+        if (TopLevel.GetTopLevel(this) is Window window)
+        {
+            _hostWindow = window;
+            _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
+        }
+
+        UpdateAnimationState();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _isAttached = false;
+        _isDraggingDirection = false;
+        if (_hostWindow is not null)
+        {
+            _hostWindow.PropertyChanged -= OnHostWindowPropertyChanged;
+            _hostWindow = null;
+        }
+
+        _timer.Stop();
+        _backdropBitmap?.Dispose();
+        _backdropBitmap = null;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsActiveProperty || change.Property == IsVisibleProperty)
+        {
+            UpdateAnimationState();
+        }
+        else if (change.Property == SpatialScenesProperty && !SpatialScenes)
+        {
+            _isDraggingDirection = false;
+            Cursor = null;
+        }
+    }
+
+    private void OnHostWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        // Closing to the tray hides the window without detaching this control, so both have to restart the animation.
+        if (e.Property == Window.WindowStateProperty || e.Property == IsVisibleProperty)
+        {
+            UpdateAnimationState();
+        }
+    }
+
+    private void UpdateAnimationState()
+    {
+        var shouldRun = _isAttached
+            && IsActive
+            && IsVisible
+            && (_hostWindow is null || (_hostWindow.IsVisible && _hostWindow.WindowState != WindowState.Minimized));
+
+        if (shouldRun)
+        {
+            if (!_timer.IsEnabled)
+            {
+                _lastTickTimestamp = Stopwatch.GetTimestamp();
+                _timer.Start();
+            }
+        }
+        else if (_timer.IsEnabled)
+        {
+            _timer.Stop();
+        }
+    }
+
+    private void OnAnimationTick(object? sender, EventArgs e)
+    {
+        if (!IsEffectivelyVisible || (_hostWindow is not null && _hostWindow.WindowState == WindowState.Minimized))
+        {
+            _timer.Stop();
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        var elapsed = _lastTickTimestamp > 0
+            ? Math.Clamp(Stopwatch.GetElapsedTime(_lastTickTimestamp, now).TotalSeconds, 0.0, 0.25)
+            : 0.04;
+        _lastTickTimestamp = now;
+
+        var speed = Math.Clamp(SceneSpeedPercent / 100.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
+        _sceneTime += elapsed * speed;
+        if (_sceneTime > 1_000_000.0)
+        {
+            _sceneTime %= 10_000.0;
+        }
+
+        InvalidateVisual();
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        if (!SpatialScenes || Bounds.Width < 16 || Bounds.Height < 16)
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        var pos = point.Position;
+        if (TryHitCardinalMarker(pos, out var cardinalDegrees))
+        {
+            SetCurrentValue(DirectionDegreesProperty, cardinalDegrees);
+            _isDraggingDirection = true;
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
+        _isDraggingDirection = true;
+        UpdateDirectionFromPointer(pos, e.KeyModifiers);
+        e.Pointer.Capture(this);
+        e.Handled = true;
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (!SpatialScenes)
+        {
+            return;
+        }
+
+        var pos = e.GetPosition(this);
+        if (_isDraggingDirection)
+        {
+            UpdateDirectionFromPointer(pos, e.KeyModifiers);
+            e.Handled = true;
+            return;
+        }
+
+        var desired = _handCursor ??= new Cursor(StandardCursorType.Hand);
+        if (!ReferenceEquals(Cursor, desired))
+        {
+            Cursor = desired;
+        }
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (!_isDraggingDirection)
+        {
+            return;
+        }
+
+        _isDraggingDirection = false;
+        if (ReferenceEquals(e.Pointer.Captured, this))
+        {
+            e.Pointer.Capture(null);
+        }
+
+        e.Handled = true;
+        InvalidateVisual();
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        _isDraggingDirection = false;
+    }
+
+    private bool TryHitCardinalMarker(Point pos, out double degrees)
+    {
+        if (_compassRadius <= 4)
+        {
+            degrees = 0;
+            return false;
+        }
+
+        ReadOnlySpan<(double Angle, double Dx, double Dy)> cardinals =
+        [
+            (0.0, 1.0, 0.0),
+            (90.0, 0.0, 1.0),
+            (180.0, -1.0, 0.0),
+            (270.0, 0.0, -1.0),
+        ];
+
+        for (var i = 0; i < cardinals.Length; i++)
+        {
+            var (angle, dx, dy) = cardinals[i];
+            var marker = new Point(
+                _compassCenter.X + (dx * _compassRadius),
+                _compassCenter.Y + (dy * _compassRadius));
+            if (Distance(pos, marker) <= CardinalHitRadius)
+            {
+                degrees = angle;
+                return true;
+            }
+        }
+
+        degrees = 0;
+        return false;
+    }
+
+    private void UpdateDirectionFromPointer(Point pos, KeyModifiers modifiers)
+    {
+        var dx = pos.X - _compassCenter.X;
+        var dy = pos.Y - _compassCenter.Y;
+        if ((dx * dx) + (dy * dy) < 9.0)
+        {
+            return;
+        }
+
+        var deg = Math.Atan2(dy, dx) * (180.0 / Math.PI);
+        if (deg < 0.0)
+        {
+            deg += 360.0;
+        }
+
+        if (modifiers.HasFlag(KeyModifiers.Shift))
+        {
+            deg = Math.Round(deg / 15.0) * 15.0;
+        }
+        else
+        {
+            deg = Math.Round(deg);
+        }
+
+        deg %= 360.0;
+        if (deg < 0.0)
+        {
+            deg += 360.0;
+        }
+
+        SetCurrentValue(DirectionDegreesProperty, deg);
+        InvalidateVisual();
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        base.Render(context);
+        var bounds = new Rect(Bounds.Size);
+        if (bounds.Width < 16 || bounds.Height < 16)
+        {
+            return;
+        }
+
+        var scene = LightingScenes.Find(SceneId);
+        var brightness = (float)Math.Clamp(BrightnessPercent / 100.0, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+        var angleRadians = (float)(DirectionDegrees * (Math.PI / 180.0));
+        var innerBounds = bounds.Deflate(0.5);
+        var clipRect = new RoundedRect(innerBounds, FrameCornerRadius);
+
+        // 1. Canvas background and clipped interior.
+        _placedTags.Clear();
+        context.DrawRectangle(CanvasFillBrush, null, innerBounds, FrameCornerRadius, FrameCornerRadius);
+        using (context.PushClip(clipRect))
+        {
+            // 2. Live 2D wave backdrop (spatial room field when Room sync is active).
+            if (SpatialScenes)
+            {
+                DrawSpatialBackdrop(context, bounds, scene, angleRadians, brightness);
+            }
+
+            // 3. Subtle room coordinate grid.
+            DrawRoomGrid(context, bounds);
+
+            // 4. Compute monitor rectangle centered with room margins for surrounding lights.
+            var monitor = ComputeMonitorRect(bounds);
+            DrawMonitor(context, monitor);
+
+            // 5. Render each configured light at its 2D room position with live scene colors.
+            var layers = Layers;
+            if (layers is { Count: > 0 })
+            {
+                for (var i = 0; i < layers.Count; i++)
+                {
+                    DrawLayer(context, layers[i], i, monitor, scene, angleRadians, brightness);
+                }
+            }
+
+            // 6. Interactive 0–360° directional flow arrow overlay (or Per-device indicator).
+            DrawDirectionOverlay(context, monitor, bounds);
+        }
+
+        // Crisp outer frame border.
+        context.DrawRectangle(null, CanvasBorderPen, innerBounds, FrameCornerRadius, FrameCornerRadius);
+    }
+
+    private void DrawSpatialBackdrop(DrawingContext context, Rect bounds, LightingScene scene, float angleRadians, float brightness)
+    {
+        scene.RenderSpatial(_backdropLinear, _backdropCoords, _sceneTime, angleRadians);
+
+        _backdropBitmap ??= new WriteableBitmap(
+            new PixelSize(BackdropWidth, BackdropHeight),
+            new Avalonia.Vector(96, 96),
+            PixelFormat.Bgra8888,
+            AlphaFormat.Premul);
+
+        // Subtle atmospheric wave glow behind the monitor & lights.
+        var alphaScale = 0.30f * (0.45f + (0.55f * brightness));
+        for (var i = 0; i < _backdropLinear.Length; i++)
+        {
+            var c = _backdropLinear[i];
+            var r = Srgb.FromLinear(c.X * brightness);
+            var g = Srgb.FromLinear(c.Y * brightness);
+            var b = Srgb.FromLinear(c.Z * brightness);
+            var a = (byte)Math.Clamp((int)MathF.Round(alphaScale * 255f), 0, 255);
+            var premul = a / 255f;
+            var offset = i * 4;
+            _backdropPixels[offset] = (byte)(b * premul);
+            _backdropPixels[offset + 1] = (byte)(g * premul);
+            _backdropPixels[offset + 2] = (byte)(r * premul);
+            _backdropPixels[offset + 3] = a;
+        }
+
+        using (var locked = _backdropBitmap.Lock())
+        {
+            const int rowBytes = BackdropWidth * 4;
+            for (var y = 0; y < BackdropHeight; y++)
+            {
+                Marshal.Copy(_backdropPixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
+            }
+        }
+
+        context.DrawImage(_backdropBitmap, new Rect(0, 0, BackdropWidth, BackdropHeight), bounds);
+    }
+
+    private static void DrawRoomGrid(DrawingContext context, Rect bounds)
+    {
+        for (var x = GridStep; x < bounds.Width; x += GridStep)
+        {
+            context.DrawLine(GridPen, new Point(x, 0), new Point(x, bounds.Height));
+        }
+
+        for (var y = GridStep; y < bounds.Height; y += GridStep)
+        {
+            context.DrawLine(GridPen, new Point(0, y), new Point(bounds.Width, y));
+        }
+    }
+
+    private Rect ComputeMonitorRect(Rect bounds)
+    {
+        var ratio = double.IsFinite(AspectRatio) && AspectRatio > 0.2 ? Math.Clamp(AspectRatio, 0.5, 4.0) : 16.0 / 9.0;
+        var marginX = Math.Max(68, bounds.Width * 0.28);
+        var marginY = Math.Max(26, bounds.Height * 0.21);
+        var availW = Math.Max(56, bounds.Width - (2 * marginX));
+        var availH = Math.Max(36, bounds.Height - (2 * marginY));
+
+        var width = Math.Min(availW, availH * ratio);
+        var height = width / ratio;
+        var x = (bounds.Width - width) * 0.5;
+        var y = ((bounds.Height - height) * 0.5) - 6;
+        return new Rect(x, Math.Max(16, y), width, height);
+    }
+
+    private static void DrawMonitor(DrawingContext context, Rect monitor)
+    {
+        // Subtle stand beneath the display.
+        var stemW = Math.Clamp(monitor.Width * 0.10, 10, 20);
+        var stemH = Math.Clamp(monitor.Height * 0.11, 5, 10);
+        var baseW = Math.Clamp(monitor.Width * 0.28, 30, 58);
+        var stemRect = new Rect(monitor.Center.X - (stemW * 0.5), monitor.Bottom, stemW, stemH);
+        var baseRect = new Rect(monitor.Center.X - (baseW * 0.5), stemRect.Bottom - 1, baseW, 3);
+        context.DrawRectangle(MonitorStandBrush, null, stemRect, 1, 1);
+        context.DrawRectangle(MonitorStandBrush, null, baseRect, 1.5, 1.5);
+
+        // Display frame.
+        context.DrawRectangle(MonitorFillBrush, MonitorBorderPen, monitor, 8, 8);
+    }
+
+    private void DrawLayer(
+        DrawingContext context,
+        PreviewLayer layer,
+        int layerIndex,
+        Rect monitor,
+        LightingScene scene,
+        float angleRadians,
+        float brightness)
+    {
+        var opacity = layer.Enabled ? 1.0 : 0.32;
+        using var _ = opacity < 0.99 ? context.PushOpacity(opacity) : default;
+
+        if (layer.PhysicalLayout is { Nodes.Count: > 0 } layout)
+        {
+            DrawPhysicalLayer(context, layer, layout, layerIndex, monitor, scene, angleRadians, brightness);
+            return;
+        }
+
+        DrawZoneFallbackLayer(context, layer, monitor, scene, angleRadians, brightness);
+    }
+
+    private void DrawPhysicalLayer(
+        DrawingContext context,
+        PreviewLayer layer,
+        DevicePhysicalLayout layout,
+        int layerIndex,
+        Rect monitor,
+        LightingScene scene,
+        float angleRadians,
+        float brightness)
+    {
+        var screenAspect = monitor.Height > 1 ? monitor.Width / monitor.Height : RoomPlacement.DefaultScreenAspect;
+        var hasCustomTransform = layer.RoomTransform.HasValue;
+        var transform = layer.RoomTransform?.Clamped()
+            ?? RoomPlacement.DefaultTransform(layout, layer.Zones, layerIndex, screenAspect);
+        var (baseW, baseH) = RoomPlacement.BaseFootprint(layout, screenAspect);
+
+        // For unplaced dual light bars, spread them cleanly outside the left and right edges of the monitor.
+        if (!hasCustomTransform && layout.Shape == DeviceShapeKind.DualLightBars)
+        {
+            baseW = Math.Max(baseW, screenAspect * 1.62);
+            baseH = Math.Max(baseH, 0.88);
+        }
+
+        var widthPx = Math.Max(12, baseW * transform.Scale * monitor.Height);
+        var heightPx = Math.Max(12, baseH * transform.Scale * monitor.Height);
+        var centerPx = new Point(
+            Math.Clamp(monitor.X + (transform.X * monitor.Width), 16, Math.Max(16, Bounds.Width - 16)),
+            Math.Clamp(monitor.Y + (transform.Y * monitor.Height), 16, Math.Max(16, Bounds.Height - 24)));
+        var localRect = new Rect(centerPx.X - (widthPx * 0.5), centerPx.Y - (heightPx * 0.5), widthPx, heightPx);
+
+        var nodeCount = layout.Nodes.Count;
+        var segmentCount = Math.Max(nodeCount, layer.Zones.Count);
+        EnsureEvalBuffers(segmentCount);
+
+        var linearSpan = _linearBuffer.AsSpan(0, segmentCount);
+        if (SpatialScenes)
+        {
+            var coordSpan = _coordBuffer.AsSpan(0, segmentCount);
+            for (var i = 0; i < segmentCount; i++)
+            {
+                coordSpan[i] = new Vector2((float)transform.X, (float)transform.Y);
+            }
+
+            for (var i = 0; i < nodeCount; i++)
+            {
+                var node = layout.Nodes[i];
+                if ((uint)node.VisualIndex >= (uint)segmentCount)
+                {
+                    continue;
+                }
+
+                var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
+                var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
+                var (nx, ny) = RoomPlacement.MapLocalPoint(layout, transform, localCx, localCy, screenAspect);
+                coordSpan[node.VisualIndex] = new Vector2((float)nx, (float)ny);
+            }
+
+            scene.RenderSpatial(linearSpan, coordSpan, _sceneTime, angleRadians);
+        }
+        else
+        {
+            // Per-device mode: each light runs RenderLinear independently with a subtle deterministic phase offset.
+            scene.RenderLinear(linearSpan, _sceneTime + (layerIndex * 0.85));
+        }
+
+        var rad = transform.RotationDeg * (Math.PI / 180.0);
+        var matrix = Matrix.CreateTranslation(-centerPx.X, -centerPx.Y)
+            * Matrix.CreateRotation(rad)
+            * Matrix.CreateTranslation(centerPx.X, centerPx.Y);
+
+        var isOpenFrameShape = layout.Shape is DeviceShapeKind.TvPerimeter or DeviceShapeKind.DualLightBars;
+
+        using (context.PushTransform(matrix))
+        {
+            if (!isOpenFrameShape)
+            {
+                // Soft ambient glow halo + subtle dark housing behind compact lamps/strips.
+                var midColor = ToRgb(linearSpan[segmentCount / 2], brightness);
+                var haloBrush = _brushes.Get(0x38, midColor.R, midColor.G, midColor.B);
+                context.DrawRectangle(haloBrush, null, localRect.Inflate(7), 10, 10);
+
+                var housing = localRect.Inflate(2.5);
+                context.DrawRectangle(DeviceHousingBrush, DeviceHousingPen, housing, 5, 5);
+            }
+
+            for (var i = 0; i < nodeCount; i++)
+            {
+                var node = layout.Nodes[i];
+                var segRect = new Rect(
+                    localRect.X + (node.Bounds.X * localRect.Width),
+                    localRect.Y + (node.Bounds.Y * localRect.Height),
+                    Math.Max(3.5, node.Bounds.W * localRect.Width),
+                    Math.Max(3.5, node.Bounds.H * localRect.Height));
+
+                var idx = Math.Clamp(node.VisualIndex, 0, segmentCount - 1);
+                var rgb = ToRgb(linearSpan[idx], brightness);
+                var brush = _brushes.Get(rgb);
+
+                if (isOpenFrameShape)
+                {
+                    var segHalo = _brushes.Get(0x36, rgb.R, rgb.G, rgb.B);
+                    context.DrawRectangle(segHalo, null, segRect.Inflate(3.5), 5, 5);
+                }
+
+                if (node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome)
+                {
+                    context.DrawEllipse(brush, null, segRect.Center, segRect.Width * 0.5, segRect.Height * 0.5);
+                }
+                else
+                {
+                    var cornerR = Math.Min(3.0, Math.Min(segRect.Width, segRect.Height) * 0.35);
+                    context.DrawRectangle(brush, null, segRect, cornerR, cornerR);
+                }
+            }
+        }
+
+        // Compute axis-aligned bounds for label tag placement.
+        var frameRect = localRect.Inflate(3);
+        Span<Point> corners =
+        [
+            matrix.Transform(frameRect.TopLeft),
+            matrix.Transform(frameRect.TopRight),
+            matrix.Transform(frameRect.BottomRight),
+            matrix.Transform(frameRect.BottomLeft),
+        ];
+        var aabb = BoundsOf(corners);
+        var preferTop = layout.Shape == DeviceShapeKind.TvPerimeter;
+        var preferSide = layout.Shape == DeviceShapeKind.DualLightBars;
+        DrawDeviceTag(context, layer.Name, aabb, preferTop, preferSide);
+    }
+
+    private void DrawZoneFallbackLayer(
+        DrawingContext context,
+        PreviewLayer layer,
+        Rect monitor,
+        LightingScene scene,
+        float angleRadians,
+        float brightness)
+    {
+        var count = Math.Max(1, layer.Zones.Count);
+        EnsureEvalBuffers(count);
+        var linearSpan = _linearBuffer.AsSpan(0, count);
+        var coordSpan = _coordBuffer.AsSpan(0, count);
+
+        for (var i = 0; i < count; i++)
+        {
+            if (i < layer.Zones.Count && layer.Zones[i] is RectN z)
+            {
+                coordSpan[i] = new Vector2((float)(z.X + (z.W * 0.5)), (float)(z.Y + (z.H * 0.5)));
+            }
+            else
+            {
+                coordSpan[i] = new Vector2((i + 0.5f) / count, 0.5f);
+            }
+        }
+
+        if (SpatialScenes)
+        {
+            scene.RenderSpatial(linearSpan, coordSpan, _sceneTime, angleRadians);
+        }
+        else
+        {
+            scene.RenderLinear(linearSpan, _sceneTime);
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var pt = new Point(
+                monitor.X + (coordSpan[i].X * monitor.Width),
+                monitor.Y + (coordSpan[i].Y * monitor.Height));
+            var rgb = ToRgb(linearSpan[i], brightness);
+            context.DrawEllipse(_brushes.Get(0x40, rgb.R, rgb.G, rgb.B), null, pt, 10, 10);
+            context.DrawEllipse(_brushes.Get(rgb), null, pt, 4.5, 4.5);
+        }
+    }
+
+    private void DrawDeviceTag(DrawingContext context, string name, Rect aabb, bool preferTop, bool preferSide)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        var text = _text.Get(name, 9.5, TagTextBrush);
+        const double padX = 5.0;
+        const double padY = 1.5;
+        var tagW = text.Width + (padX * 2);
+        var tagH = text.Height + (padY * 2);
+
+        var maxX = Math.Max(6, Bounds.Width - tagW - 6);
+        var maxY = Math.Max(4, Bounds.Height - tagH - 4);
+        var centeredX = Math.Clamp(aabb.Center.X - (tagW * 0.5), 6, maxX);
+
+        Span<Point> candidates = preferTop
+            ? [
+                new Point(centeredX, Math.Clamp(aabb.Top - tagH - 3, 4, maxY)),
+                new Point(6, 6),
+                new Point(centeredX, Math.Clamp(aabb.Bottom + 3, 4, maxY)),
+            ]
+            : preferSide
+            ? [
+                new Point(Math.Clamp(aabb.Left - 2, 6, maxX), Math.Clamp(aabb.Bottom + 3, 4, maxY)),
+                new Point(Math.Clamp(aabb.Left - 2, 6, maxX), Math.Clamp(aabb.Top - tagH - 3, 4, maxY)),
+                new Point(centeredX, Math.Clamp(aabb.Bottom + 3, 4, maxY)),
+            ]
+            : [
+                new Point(centeredX, Math.Clamp(aabb.Bottom + 3, 4, maxY)),
+                new Point(Math.Clamp(aabb.Right + 6, 6, maxX), Math.Clamp(aabb.Center.Y - (tagH * 0.5), 4, maxY)),
+                new Point(Math.Clamp(aabb.Left - tagW - 6, 6, maxX), Math.Clamp(aabb.Center.Y - (tagH * 0.5), 4, maxY)),
+                new Point(centeredX, Math.Clamp(aabb.Top - tagH - 3, 4, maxY)),
+            ];
+
+        var tagRect = new Rect(candidates[0], new Size(tagW, tagH));
+        for (var c = 0; c < candidates.Length; c++)
+        {
+            var candidate = new Rect(candidates[c], new Size(tagW, tagH));
+            if (!OverlapsAnyTag(candidate))
+            {
+                tagRect = candidate;
+                break;
+            }
+        }
+
+        _placedTags.Add(tagRect);
+        context.DrawRectangle(TagFillBrush, TagBorderPen, tagRect, 4, 4);
+        context.DrawText(text, new Point(tagRect.X + padX, tagRect.Y + padY));
+    }
+
+    private bool OverlapsAnyTag(Rect candidate)
+    {
+        for (var i = 0; i < _placedTags.Count; i++)
+        {
+            if (_placedTags[i].Inflate(2).Intersects(candidate))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void DrawDirectionOverlay(DrawingContext context, Rect monitor, Rect bounds)
+    {
+        _compassCenter = monitor.Center;
+        _compassRadius = Math.Clamp(Math.Min(monitor.Width, monitor.Height) * 0.34, 22, 42);
+
+        if (!SpatialScenes)
+        {
+            _arrowTip = _compassCenter;
+            var label = _text.Get("Per-device motion", 10, PerDevicePillTextBrush);
+            var pillW = label.Width + 14;
+            var pillH = label.Height + 6;
+            var pillRect = new Rect(
+                _compassCenter.X - (pillW * 0.5),
+                _compassCenter.Y - (pillH * 0.5),
+                pillW,
+                pillH);
+            context.DrawRectangle(DegreePillFill, TagBorderPen, pillRect, pillH * 0.5, pillH * 0.5);
+            context.DrawText(label, new Point(pillRect.X + 7, pillRect.Y + 3));
+            return;
+        }
+
+        // Subtle dashed compass ring.
+        context.DrawEllipse(null, CompassRingPen, _compassCenter, _compassRadius, _compassRadius);
+
+        // Four cardinal ticks (0° right, 90° down, 180° left, 270° up).
+        var normDeg = ((Math.Round(DirectionDegrees) % 360) + 360) % 360;
+        ReadOnlySpan<(double Angle, double Dx, double Dy)> cardinals =
+        [
+            (0.0, 1.0, 0.0),
+            (90.0, 0.0, 1.0),
+            (180.0, -1.0, 0.0),
+            (270.0, 0.0, -1.0),
+        ];
+        for (var i = 0; i < cardinals.Length; i++)
+        {
+            var (angle, dx, dy) = cardinals[i];
+            var inner = new Point(_compassCenter.X + (dx * (_compassRadius - 4)), _compassCenter.Y + (dy * (_compassRadius - 4)));
+            var outer = new Point(_compassCenter.X + (dx * (_compassRadius + 3)), _compassCenter.Y + (dy * (_compassRadius + 3)));
+            var pen = Math.Abs(normDeg - angle) < 0.5 ? ActiveCardinalTickPen : CardinalTickPen;
+            context.DrawLine(pen, inner, outer);
+        }
+
+        // Directional flow vector shaft + draggable arrowhead handle.
+        var rad = DirectionDegrees * (Math.PI / 180.0);
+        var cos = Math.Cos(rad);
+        var sin = Math.Sin(rad);
+        var tail = new Point(_compassCenter.X - (cos * (_compassRadius * 0.35)), _compassCenter.Y - (sin * (_compassRadius * 0.35)));
+        _arrowTip = new Point(_compassCenter.X + (cos * _compassRadius), _compassCenter.Y + (sin * _compassRadius));
+
+        context.DrawLine(ArrowGlowPen, tail, _arrowTip);
+        context.DrawLine(ArrowShaftPen, tail, _arrowTip);
+        context.DrawEllipse(CenterDotBrush, null, _compassCenter, 2.5, 2.5);
+
+        // Circular draggable handle with crisp directional chevron inside.
+        const double handleRadius = 8.0;
+        context.DrawEllipse(ArrowHandleFill, ArrowHandleBorderPen, _arrowTip, handleRadius, handleRadius);
+
+        var perpX = -sin;
+        var perpY = cos;
+        var tipFront = new Point(_arrowTip.X + (cos * 3.0), _arrowTip.Y + (sin * 3.0));
+        var wing1 = new Point(_arrowTip.X - (cos * 2.2) + (perpX * 3.2), _arrowTip.Y - (sin * 2.2) + (perpY * 3.2));
+        var wing2 = new Point(_arrowTip.X - (cos * 2.2) - (perpX * 3.2), _arrowTip.Y - (sin * 2.2) - (perpY * 3.2));
+        context.DrawLine(ArrowChevronPen, wing1, tipFront);
+        context.DrawLine(ArrowChevronPen, wing2, tipFront);
+
+        // Crisp degree pill badge anchored in the top-right corner so it never collides with lights around the monitor.
+        var degreeLabel = FormatDirectionLabel(normDeg);
+        var text = _text.Get(degreeLabel, 10, DegreePillTextBrush);
+        var pillWidth = text.Width + 14;
+        var pillHeight = text.Height + 6;
+        var pillRect2 = new Rect(bounds.Width - pillWidth - 8, 8, pillWidth, pillHeight);
+        context.DrawRectangle(DegreePillFill, DegreePillBorder, pillRect2, pillHeight * 0.5, pillHeight * 0.5);
+        context.DrawText(text, new Point(pillRect2.X + 7, pillRect2.Y + 3));
+    }
+
+    private void EnsureEvalBuffers(int count)
+    {
+        if (_coordBuffer.Length < count)
+        {
+            _coordBuffer = new Vector2[count];
+        }
+
+        if (_linearBuffer.Length < count)
+        {
+            _linearBuffer = new Vector3[count];
+        }
+    }
+
+    private static Vector2[] BuildBackdropCoords()
+    {
+        var coords = new Vector2[BackdropWidth * BackdropHeight];
+        for (var y = 0; y < BackdropHeight; y++)
+        {
+            var ny = ((y + 0.5f) / BackdropHeight * 1.6f) - 0.3f;
+            for (var x = 0; x < BackdropWidth; x++)
+            {
+                var nx = ((x + 0.5f) / BackdropWidth * 1.6f) - 0.3f;
+                coords[(y * BackdropWidth) + x] = new Vector2(nx, ny);
+            }
+        }
+
+        return coords;
+    }
+
+    private static Rgb ToRgb(Vector3 linear, float brightness) => new(
+        Srgb.FromLinear(linear.X * brightness),
+        Srgb.FromLinear(linear.Y * brightness),
+        Srgb.FromLinear(linear.Z * brightness));
+
+    private static string FormatDirectionLabel(double deg) => deg switch
+    {
+        0 => "0° →",
+        90 => "90° ↓",
+        180 => "180° ←",
+        270 => "270° ↑",
+        _ => $"{deg:0}°",
+    };
+
+    private static double Distance(Point a, Point b)
+    {
+        var dx = a.X - b.X;
+        var dy = a.Y - b.Y;
+        return Math.Sqrt((dx * dx) + (dy * dy));
+    }
+
+    private static Rect BoundsOf(ReadOnlySpan<Point> pts)
+    {
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        for (var i = 0; i < pts.Length; i++)
+        {
+            var p = pts[i];
+            if (p.X < minX) minX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+
+        return new Rect(minX, minY, Math.Max(0, maxX - minX), Math.Max(0, maxY - minY));
+    }
+}

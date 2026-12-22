@@ -124,20 +124,27 @@
           </StackPanel>
 
           <!-- Runtime notice / update outcome banner content -->
-          <Grid Grid.Column="1" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8" IsVisible="{Binding IsNoticeBannerActive}">
-            <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
-            <Border Grid.Column="1" Name="NoticeQueuedBadge" Classes="bannerQueueBadge" IsVisible="{Binding HasQueuedBanners}">
-              <TextBlock Text="{Binding QueuedBannersText}" />
-            </Border>
-            <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
-                    IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
-                    Command="{Binding RetryNoticeCommand}" />
-            <Button Grid.Column="3" Content="View log" VerticalAlignment="Center"
-                    IsVisible="{Binding ShowNoticeLogAction}"
-                    Command="{Binding ViewLogFromNoticeCommand}" />
-            <Button Grid.Column="4" Content="Dismiss" VerticalAlignment="Center"
-                    Command="{Binding DismissNoticeCommand}" />
-          </Grid>
+          <StackPanel Grid.Column="1" Spacing="6" IsVisible="{Binding IsNoticeBannerActive}">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+              <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
+              <Border Grid.Column="1" Name="NoticeQueuedBadge" Classes="bannerQueueBadge" IsVisible="{Binding HasQueuedBanners}">
+                <TextBlock Text="{Binding QueuedBannersText}" />
+              </Border>
+              <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
+                      IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
+                      Command="{Binding RetryNoticeCommand}" />
+              <Button Grid.Column="3" Content="View log" VerticalAlignment="Center"
+                      IsVisible="{Binding ShowNoticeLogAction}"
+                      Command="{Binding ViewLogFromNoticeCommand}" />
+              <Button Grid.Column="4" Content="Dismiss" VerticalAlignment="Center"
+                      Command="{Binding DismissNoticeCommand}" />
+            </Grid>
+            <TextBlock Name="NoticeUpdateErrorText"
+                       Classes="caption error"
+                       Text="{Binding UpdateError}"
+                       IsVisible="{Binding ShowNoticeUpdateError}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
         </Grid>
       </Border>
       <ContentControl Content="{Binding CurrentPageViewModel}" />

@@ -66,9 +66,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     private string _searchText = string.Empty;
     private string _appliedSearchText = string.Empty;
     private Choice<LogSeverityFilter> _selectedSeverityFilter;
-    private bool _followLatest = true;
-    private string? _folderError;
-    private LogLine? _selectedLine;
+    private bool _isConfirmingClear;
     private bool _disposed;
 
     public LogPageViewModel(
@@ -87,6 +85,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
             : Path.GetDirectoryName(Sparkie.Core.Config.ConfigStore.DefaultPath) ?? string.Empty;
         _diagnosticsProvider = diagnosticsProvider ?? CreateDefaultDiagnostics;
         _openFolder = openFolder ?? ShellLauncher.Open;
+        FollowLatest = true;
 
         var debounceInterval = searchDebounce ?? DefaultSearchDebounce;
         if (debounceInterval > TimeSpan.Zero)
@@ -183,35 +182,64 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool FollowLatest
+    [ObservableProperty]
+    public partial bool FollowLatest { get; set; }
+
+    partial void OnFollowLatestChanged(bool value)
     {
-        get => _followLatest;
-        set
+        if (value && Lines.Count > 0)
         {
-            if (SetProperty(ref _followLatest, value) && value && Lines.Count > 0)
-            {
-                ScrollToLatestRequested?.Invoke();
-            }
+            ScrollToLatestRequested?.Invoke();
         }
     }
 
-    public LogLine? SelectedLine
-    {
-        get => _selectedLine;
-        set
-        {
-            if (SetProperty(ref _selectedLine, value))
-            {
-                OnPropertyChanged(nameof(HasSelectedLine));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedLine))]
+    public partial LogLine? SelectedLine { get; set; }
 
-    public bool HasSelectedLine => _selectedLine is not null;
+    public bool HasSelectedLine => SelectedLine is not null;
 
     public bool HasVisibleLines => Lines.Count > 0;
 
     public bool HasBufferedLines => _buffer.Count > 0;
+
+    public bool HasHiddenBufferedLines => _buffer.Count > Lines.Count;
+
+    public string ClearButtonLabel => HasHiddenBufferedLines ? "Clear all" : "Clear";
+
+    public bool IsConfirmingClear
+    {
+        get => _isConfirmingClear;
+        private set
+        {
+            if (SetProperty(ref _isConfirmingClear, value))
+            {
+                OnPropertyChanged(nameof(ClearConfirmMessage));
+            }
+        }
+    }
+
+    public string ClearConfirmMessage
+    {
+        get
+        {
+            var hiddenCount = _buffer.Count - Lines.Count;
+            if (hiddenCount <= 0)
+            {
+                return string.Empty;
+            }
+
+            if (Lines.Count == 0)
+            {
+                return _buffer.Count == 1
+                    ? "Clear the 1 buffered log entry? It is currently hidden by the active filter."
+                    : $"Clear all {_buffer.Count} buffered log entries? They are currently hidden by the active filter.";
+            }
+
+            var hiddenLabel = hiddenCount == 1 ? "1 entry" : $"{hiddenCount} entries";
+            return $"Clear all {_buffer.Count} buffered log entries? This includes {hiddenLabel} hidden by the active filter.";
+        }
+    }
 
     public bool IsEmptyLog => _buffer.Count == 0;
 
@@ -227,17 +255,9 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
                 : string.Create(CultureInfo.InvariantCulture, $"{_buffer.Count} entries")
             : string.Create(CultureInfo.InvariantCulture, $"Showing {Lines.Count} of {_buffer.Count} buffered");
 
-    public string? FolderError
-    {
-        get => _folderError;
-        private set
-        {
-            if (SetProperty(ref _folderError, value))
-            {
-                OnPropertyChanged(nameof(HasFolderError));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFolderError))]
+    public partial string? FolderError { get; private set; }
 
     public bool HasFolderError => !string.IsNullOrWhiteSpace(FolderError);
 
@@ -252,7 +272,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
         var diagnostics = _diagnosticsProvider();
         var searchState = string.IsNullOrWhiteSpace(_appliedSearchText) ? "(none)" : $"\"{_appliedSearchText.Trim()}\"";
-        var showDetailsState = ShowDebug ? "On" : "Off";
+        var captureDebugState = ShowDebug ? "On" : "Off";
 
         var sb = new StringBuilder();
         sb.AppendLine("Sparkie diagnostics");
@@ -261,7 +281,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         sb.Append("Capture: ").AppendLine(diagnostics.CaptureProvider);
         sb.Append("Devices: ").AppendLine(diagnostics.DeviceCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
         sb.Append("Filter: Severity=").Append(SelectedSeverityFilter.Label)
-          .Append(", ShowDetails=").Append(showDetailsState)
+          .Append(", CaptureDebug=").Append(captureDebugState)
           .Append(", Search=").Append(searchState)
           .Append(", Visible=").Append(Lines.Count).Append('/').Append(_buffer.Count)
           .AppendLine();
@@ -283,9 +303,30 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(HasBufferedLines))]
     private void Clear()
     {
+        if (_buffer.Count == 0)
+        {
+            return;
+        }
+
+        if (HasHiddenBufferedLines)
+        {
+            IsConfirmingClear = true;
+            return;
+        }
+
+        ExecuteClear();
+    }
+
+    [RelayCommand]
+    private void ConfirmClear() => ExecuteClear();
+
+    [RelayCommand]
+    private void CancelClear() => IsConfirmingClear = false;
+
+    private void ExecuteClear()
+    {
         StopSearchDebounce();
         _appliedSearchText = _searchText;
-
         while (_incoming.TryDequeue(out _))
         {
         }
@@ -293,6 +334,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         _buffer.Clear();
         Lines.Clear();
         SelectedLine = null;
+        IsConfirmingClear = false;
         NotifyListStateChanged();
     }
 
@@ -326,6 +368,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
         {
             RebuildVisibleLines(notifyScroll: FollowLatest);
         }
+        IsConfirmingClear = false;
 
         if (_buffer.Count > 0 && Lines.Count == 0 && _selectedSeverityFilter.Value != LogSeverityFilter.All)
         {
@@ -461,6 +504,7 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private void RebuildVisibleLines(bool notifyScroll)
     {
+        IsConfirmingClear = false;
         Lines.Clear();
         foreach (var line in _buffer)
         {
@@ -485,8 +529,16 @@ public sealed partial class LogPageViewModel : ObservableObject, IDisposable
 
     private void NotifyListStateChanged()
     {
+        if (_isConfirmingClear && !HasHiddenBufferedLines)
+        {
+            IsConfirmingClear = false;
+        }
+
         OnPropertyChanged(nameof(HasVisibleLines));
         OnPropertyChanged(nameof(HasBufferedLines));
+        OnPropertyChanged(nameof(HasHiddenBufferedLines));
+        OnPropertyChanged(nameof(ClearButtonLabel));
+        OnPropertyChanged(nameof(ClearConfirmMessage));
         OnPropertyChanged(nameof(IsEmptyLog));
         OnPropertyChanged(nameof(IsZeroFilterMatches));
         OnPropertyChanged(nameof(BufferedCount));
