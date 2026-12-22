@@ -107,14 +107,19 @@
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
 
       <!-- Header -->
-      <Grid ColumnDefinitions="*,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Ambient lighting" />
           <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" />
         </StackPanel>
-        <Button Grid.Column="1" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
+        <Button Grid.Column="1" VerticalAlignment="Center" Margin="16,0,10,0"
+                IsVisible="{Binding Main.IsSyncing}"
+                Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Content="Turn off"
+                ToolTip.Tip="Turn all lights off and return them to normal" />
+        <Button Grid.Column="2" Classes="power" Classes.on="{Binding IsAmbientPowerOn}" VerticalAlignment="Center"
                 Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                ToolTip.Tip="Turn solid colour or scene lighting on or off">
+                ToolTip.Tip="{Binding AmbientPowerToolTip}">
           <StackPanel Orientation="Horizontal" Spacing="10">
             <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
             <TextBlock Text="{Binding AmbientPowerText}" VerticalAlignment="Center" />
@@ -150,6 +155,27 @@
                     SelectedItem="{Binding SelectedTarget}"
                     AutomationProperties.Name="Apply to light"
                     ToolTip.Tip="Choose whether to update all lights or set a custom mode for one light" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                      IsVisible="{Binding IsTargetingAllLights}">
+            <Border Name="OverrideCountBadge"
+                    IsVisible="{Binding HasAnyOverrides}"
+                    Background="{StaticResource AccentFillBrush}"
+                    BorderBrush="{StaticResource NoticeBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="10,4"
+                    VerticalAlignment="Center">
+              <TextBlock Text="{Binding OverrideCountText}"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="{StaticResource AccentTextBrush}"
+                         VerticalAlignment="Center" />
+            </Border>
+            <Button Content="Reset all"
+                    IsVisible="{Binding HasAnyOverrides}"
+                    Command="{Binding ClearAllOverridesCommand}"
+                    ToolTip.Tip="Clear all custom per-light modes and follow the shared mode" />
+          </StackPanel>
           <Button Content="Reset"
                   IsVisible="{Binding SelectedTargetHasOverride}"
                   Command="{Binding ClearSelectedTargetOverrideCommand}"

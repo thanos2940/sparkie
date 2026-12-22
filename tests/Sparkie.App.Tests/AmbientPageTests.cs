@@ -1131,4 +1131,299 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task SetRoomEnabled_disabling_last_ambient_room_updates_dots_power_labels_and_tray_immediately()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Living room";
+        config.Devices[1].Room = "Living room";
+        config.Devices[2].Room = "Bedroom";
+        config.Devices[2].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(0xFF, 0xA8, 0x5C),
+            Brightness = 0.80,
+        };
+
+        await using var ui = UiHarness.Create(config);
+        var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
+        var ambientDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "AmbientActiveDot");
+
+        // Start syncing in mixed mode (Living room on screen sync, Bedroom on ambient).
+        await ui.Main.StartSyncAsync();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsMixedMode, Timeout));
+        UiHarness.Pump();
+
+        Assert.True(syncDot.IsVisible);
+        Assert.True(ambientDot.IsVisible);
+        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+        Assert.Equal("Switch to ambient", ui.Main.AmbientPage.AmbientPowerText);
+        Assert.Equal("Mixed on", ui.Main.TrayPowerButtonText);
+        Assert.Equal("Sparkie · Mixed lighting on", ui.Main.TrayToolTipText);
+
+        var notifiedProperties = new HashSet<string>(StringComparer.Ordinal);
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+            {
+                notifiedProperties.Add(e.PropertyName);
+            }
+        };
+
+        // Disable the Bedroom room holding the only ambient light.
+        ui.Main.SetRoomEnabled("Bedroom", false);
+        UiHarness.Pump();
+
+        Assert.True(syncDot.IsVisible);
+        Assert.False(ambientDot.IsVisible);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.True(ui.Main.IsScreenSyncOnlyActive);
+        Assert.Equal("Sync on", ui.Main.PowerButtonText);
+        Assert.Equal("Switch to ambient", ui.Main.AmbientPage.AmbientPowerText);
+        Assert.Equal("Sync on", ui.Main.TrayPowerButtonText);
+        Assert.Equal("Sparkie · Screen sync on", ui.Main.TrayToolTipText);
+        Assert.Contains(nameof(MainViewModel.TrayPowerButtonText), notifiedProperties);
+        Assert.Contains(nameof(MainViewModel.TrayPowerButtonToolTip), notifiedProperties);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Solid_color_edits_on_all_lights_clear_per_light_overrides()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        // Start solid ambient on all lights.
+        vm.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientOnlyActive, Timeout));
+
+        var desk = ui.Main.Devices[2];
+        var customOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(0x10, 0x20, 0x30),
+            Brightness = 0.70,
+        };
+
+        // 1. Hue slider edit clears per-light override.
+        desk.SetLightingOverride(customOverride);
+        UiHarness.Pump();
+        Assert.True(ui.Main.HasAnyLightingOverrides);
+        Assert.True(vm.IsTargetingAllLights);
+
+        vm.Hue = 180;
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Null(desk.Model.LightingOverride);
+        Assert.Equal(ui.Host.Config.Lighting.SolidColor, desk.EffectiveLighting.SolidColor);
+
+        // 2. Saturation slider edit clears per-light override.
+        desk.SetLightingOverride(customOverride);
+        UiHarness.Pump();
+        Assert.True(ui.Main.HasAnyLightingOverrides);
+
+        vm.SaturationPercent = 45;
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Null(desk.Model.LightingOverride);
+        Assert.Equal(ui.Host.Config.Lighting.SolidColor, desk.EffectiveLighting.SolidColor);
+
+        // 3. Valid hex input clears per-light override.
+        desk.SetLightingOverride(customOverride);
+        UiHarness.Pump();
+        Assert.True(ui.Main.HasAnyLightingOverrides);
+
+        vm.HexColor = "#33CC66";
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Null(desk.Model.LightingOverride);
+        Assert.Equal(new Rgb(0x33, 0xCC, 0x66), desk.EffectiveLighting.SolidColor);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Apply_to_bar_shows_override_count_and_reset_all_when_all_lights_selected()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        var vm = ui.Main.AmbientPage;
+
+        var badge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "OverrideCountBadge");
+        var resetAll = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Reset all"));
+        Assert.False(badge.IsVisible);
+        Assert.False(resetAll.IsVisible);
+
+        // Create two per-light overrides.
+        ui.Main.Devices[1].SetLightingOverride(new LightingSettings { Mode = LightingMode.SolidColor, SolidColor = new Rgb(0xFF, 0x80, 0x40) });
+        ui.Main.Devices[2].SetLightingOverride(new LightingSettings { Mode = LightingMode.Scene, SceneId = LightingScenes.All[0].Id });
+        UiHarness.Pump();
+
+        Assert.True(vm.IsTargetingAllLights);
+        Assert.True(vm.HasAnyOverrides);
+        Assert.Equal(2, vm.OverrideCount);
+        Assert.Equal("2 custom", vm.OverrideCountText);
+        Assert.True(badge.IsVisible);
+        Assert.True(resetAll.IsVisible);
+        Assert.Contains("2 custom", ui.VisibleTexts());
+        Assert.Contains("Reset all", ui.VisibleTexts());
+
+        // Switching to a single light hides bulk controls and shows single-light Reset.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, ui.Main.Devices[2]));
+        UiHarness.Pump();
+        Assert.False(badge.IsEffectivelyVisible);
+        Assert.False(resetAll.IsEffectivelyVisible);
+        var singleReset = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Reset"));
+        Assert.True(singleReset.IsVisible);
+
+        // Switching back to All lights and clicking Reset all clears every override.
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.True(badge.IsEffectivelyVisible);
+        Assert.True(resetAll.IsEffectivelyVisible);
+
+        resetAll.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(vm.HasAnyOverrides);
+        Assert.Equal(0, vm.OverrideCount);
+        Assert.False(badge.IsVisible);
+        Assert.False(resetAll.IsVisible);
+        Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Mixed_mode_power_controls_show_turn_off_and_switch_without_active_glow_on_both_pages()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[2].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(0xFF, 0xA8, 0x5C),
+            Brightness = 0.80,
+        };
+
+        await using var ui = UiHarness.Create(config);
+        await ui.Main.StartSyncAsync();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsMixedMode, Timeout));
+
+        // Ambient page in mixed mode: secondary Turn off visible, primary shows Switch to ambient without active glow.
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        var vm = ui.Main.AmbientPage;
+        var ambientTurnOff = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Turn off"));
+        var ambientPower = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
+        Assert.True(ambientTurnOff.IsVisible);
+        Assert.Same(ui.Main.TurnOffCommand, ambientTurnOff.Command);
+        Assert.Equal("Switch to ambient", vm.AmbientPowerText);
+        Assert.False(vm.IsAmbientPowerOn);
+        Assert.DoesNotContain("on", ambientPower.Classes);
+        Assert.Equal("Switch all lights to ambient lighting", ToolTip.GetTip(ambientPower));
+        ui.Screenshot("ambient-mixed-mode-all-lights");
+
+        // Sync page in mixed mode: secondary Turn off visible, primary shows Switch to sync without active glow.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        var syncTurnOff = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Turn off"));
+        var syncPower = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
+        Assert.True(syncTurnOff.IsVisible);
+        Assert.Same(ui.Main.TurnOffCommand, syncTurnOff.Command);
+        Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+        Assert.DoesNotContain("on", syncPower.Classes);
+        Assert.Equal("Switch all lights to live screen sync. (Ctrl+Shift+S)", ToolTip.GetTip(syncPower));
+        ui.Screenshot("sync-mixed-mode-header");
+
+        // Clicking Sync power button in mixed mode switches all lights to ScreenSync without stopping the engine.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncOnlyActive);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Equal("Sync on", ui.Main.PowerButtonText);
+        Assert.Contains("on", syncPower.Classes);
+        Assert.False(syncTurnOff.IsVisible);
+
+        // Re-enter mixed mode and verify Ambient power button switches all lights to ambient.
+        ui.Main.Devices[2].SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(0xFF, 0xA8, 0x5C),
+            Brightness = 0.80,
+        });
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsMixedMode);
+
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.True(vm.IsAmbientPowerOn);
+
+        // Clicking Ambient Turn off stops all lighting.
+        ambientTurnOff = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Turn off"));
+        Assert.True(ambientTurnOff.IsVisible);
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ambientTurnOff.IsVisible);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Single_light_ambient_on_disables_light_without_creating_screensync_override()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        // Start global ambient mode across all lights (no per-light overrides).
+        vm.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientOnlyActive, Timeout));
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+
+        // Select Desk Lamp and click Ambient on -> disables Desk Lamp without creating a ScreenSync override.
+        var desk = ui.Main.Devices[2];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.True(vm.IsAmbientPowerOn);
+        Assert.Equal($"Turn {desk.Title} off", vm.AmbientPowerToolTip);
+
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(desk.Enabled);
+        Assert.Null(desk.Model.LightingOverride);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.Equal("Ambient off", vm.AmbientPowerText);
+        Assert.False(vm.IsAmbientPowerOn);
+        Assert.Equal($"Turn {desk.Title} on with ambient lighting", vm.AmbientPowerToolTip);
+
+        // Clicking Ambient off re-enables Desk Lamp in global ambient mode without creating an override.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(desk.Enabled);
+        Assert.Null(desk.Model.LightingOverride);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.True(vm.IsAmbientPowerOn);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

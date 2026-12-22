@@ -146,6 +146,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public bool HasAnyOverrides => _main.HasAnyLightingOverrides;
 
+    public int OverrideCount => _main.LightingOverrideCount;
+
+    public string OverrideCountText => $"{OverrideCount} custom";
+
     public ObservableCollection<LightingSwatchItemViewModel> WhiteSwatches { get; }
 
     public ObservableCollection<LightingSwatchItemViewModel> ColorSwatches { get; }
@@ -166,8 +170,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     }
 
     public bool IsAmbientActive => _selectedTarget.Device is { } device
-        ? _main.IsSyncing && device.IsAmbientEffective
+        ? _main.IsSyncing && device.Enabled && device.IsAmbientEffective
         : _main.IsAmbientActive;
+
+    public bool IsAmbientPowerOn => _selectedTarget.Device is { } device
+        ? _main.IsSyncing && device.Enabled && device.IsAmbientEffective
+        : _main.IsAmbientOnlyActive;
 
     public string AmbientPowerText
     {
@@ -175,7 +183,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             if (_selectedTarget.Device is { } device)
             {
-                return !_main.IsSyncing ? "Ambient off"
+                return !_main.IsSyncing || !device.Enabled ? "Ambient off"
                     : device.IsAmbientEffective ? "Ambient on"
                     : "Switch to ambient";
             }
@@ -186,6 +194,24 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
+    public string AmbientPowerToolTip
+    {
+        get
+        {
+            if (_selectedTarget.Device is { } device)
+            {
+                return !_main.IsSyncing || !device.Enabled ? $"Turn {device.Title} on with ambient lighting"
+                    : device.IsAmbientEffective ? $"Turn {device.Title} off"
+                    : $"Switch {device.Title} to ambient lighting";
+            }
+
+            return _main.IsAmbientOnlyActive ? "Turn ambient lighting off and return your lights to normal"
+                : _main.IsMixedMode ? "Switch all lights to ambient lighting"
+                : _main.IsScreenSyncActive ? "Switch your lights from screen sync to ambient lighting"
+                : "Turn ambient lighting on";
+        }
+    }
+
     public string AmbientHeadline
     {
         get
@@ -193,6 +219,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             if (!_main.IsSyncing)
             {
                 return "Off — turn on to set a colour or scene";
+            }
+
+            if (_selectedTarget.Device is { Enabled: false } disabledDevice)
+            {
+                return $"{disabledDevice.Title}: Off — turn on to set a colour or scene";
             }
 
             var target = TargetLighting;
@@ -250,7 +281,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(AmbientHeadline));
                 OnPropertyChanged(nameof(SelectedTargetHasOverride));
-                OnPropertyChanged(nameof(HasAnyOverrides));
+                NotifyOverridePropertiesChanged();
                 _selectedTarget.Device?.NotifyLightingModeChanged();
                 if (!IsAmbientActive && !_main.IsScreenSyncActive)
                 {
@@ -283,7 +314,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SceneSpeedText));
                 OnPropertyChanged(nameof(SelectedTargetHasOverride));
-                OnPropertyChanged(nameof(HasAnyOverrides));
+                NotifyOverridePropertiesChanged();
                 _selectedTarget.Device?.NotifyLightingModeChanged();
                 _main.ConfigChanged();
             }
@@ -304,7 +335,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SpatialModeText));
                 OnPropertyChanged(nameof(SelectedTargetHasOverride));
-                OnPropertyChanged(nameof(HasAnyOverrides));
+                NotifyOverridePropertiesChanged();
                 _main.ConfigChanged();
             }
         }
@@ -340,7 +371,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SceneDirectionText));
                 OnPropertyChanged(nameof(SelectedTargetHasOverride));
-                OnPropertyChanged(nameof(HasAnyOverrides));
+                NotifyOverridePropertiesChanged();
                 _main.ConfigChanged();
             }
         }
@@ -508,29 +539,27 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         if (_selectedTarget.Device is { } targetDevice)
         {
-            if (_main.IsSyncing && targetDevice.IsAmbientEffective)
+            if (_main.IsSyncing && targetDevice.Enabled && targetDevice.IsAmbientEffective)
             {
-                if (_main.Host.Config.Lighting.Mode == LightingMode.ScreenSync)
-                {
-                    targetDevice.ClearLightingOverride(notify: false);
-                }
-                else
-                {
-                    var next = targetDevice.EffectiveLighting.Clone();
-                    next.Mode = LightingMode.ScreenSync;
-                    targetDevice.SetLightingOverride(next, notify: false);
-                }
-
-                _main.ConfigChanged();
+                targetDevice.Enabled = false;
                 _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
                 _main.RefreshLightingStatus();
                 SyncControlsFromTarget();
                 return;
             }
 
-            var editable = GetOrCreateEditableLighting();
-            editable.Mode = _activeAmbientTab;
-            targetDevice.NotifyLightingModeChanged();
+            if (!targetDevice.Enabled)
+            {
+                targetDevice.Enabled = true;
+            }
+
+            if (!targetDevice.IsAmbientEffective || TargetLighting.Mode != _activeAmbientTab)
+            {
+                var editable = GetOrCreateEditableLighting();
+                editable.Mode = _activeAmbientTab;
+                targetDevice.NotifyLightingModeChanged();
+            }
+
             await EnsureAmbientRunningAsync();
             return;
         }
@@ -557,7 +586,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
-        OnPropertyChanged(nameof(HasAnyOverrides));
+        NotifyOverridePropertiesChanged();
         _selectedTarget.Device?.NotifyLightingModeChanged();
         _ = EnsureAmbientRunningAsync(modeChanged);
     }
@@ -573,7 +602,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
-        OnPropertyChanged(nameof(HasAnyOverrides));
+        NotifyOverridePropertiesChanged();
         _selectedTarget.Device?.NotifyLightingModeChanged();
         RefreshSelections();
         _ = EnsureAmbientRunningAsync(modeChanged);
@@ -621,7 +650,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
         else
         {
-            OnPropertyChanged(nameof(HasAnyOverrides));
+            NotifyOverridePropertiesChanged();
         }
     }
 
@@ -633,7 +662,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(IsAmbientActive));
+        OnPropertyChanged(nameof(IsAmbientPowerOn));
         OnPropertyChanged(nameof(AmbientPowerText));
+        OnPropertyChanged(nameof(AmbientPowerToolTip));
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
@@ -642,8 +673,15 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SceneDirectionDegrees));
         OnPropertyChanged(nameof(SceneDirectionText));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
-        OnPropertyChanged(nameof(HasAnyOverrides));
+        NotifyOverridePropertiesChanged();
         RefreshSelections();
+    }
+
+    private void NotifyOverridePropertiesChanged()
+    {
+        OnPropertyChanged(nameof(HasAnyOverrides));
+        OnPropertyChanged(nameof(OverrideCount));
+        OnPropertyChanged(nameof(OverrideCountText));
     }
 
     private void SyncControlsFromTarget()
@@ -723,21 +761,22 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private void SetSolidColor(Rgb color, bool updateHsb = true, bool activate = true)
     {
+        var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
         var editable = GetOrCreateEditableLighting();
         editable.SolidColor = color;
         SyncFromSolidColor(color, updateHsb);
         RefreshSwatchSelections();
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
-        OnPropertyChanged(nameof(HasAnyOverrides));
+        NotifyOverridePropertiesChanged();
         _selectedTarget.Device?.NotifyLightingModeChanged();
         var shouldActivate = activate && (IsTargetingAllLights
-            ? (!IsAmbientActive || TargetLighting.Mode != LightingMode.SolidColor)
+            ? (cleared || !IsAmbientActive || TargetLighting.Mode != LightingMode.SolidColor)
             : (!_main.IsSyncing || editable.Mode != LightingMode.SolidColor));
         if (shouldActivate)
         {
             _activeAmbientTab = LightingMode.SolidColor;
-            var modeChanged = editable.Mode != LightingMode.SolidColor;
+            var modeChanged = cleared || editable.Mode != LightingMode.SolidColor;
             editable.Mode = LightingMode.SolidColor;
             OnPropertyChanged(nameof(IsSolidMode));
             OnPropertyChanged(nameof(IsSceneMode));
@@ -746,6 +785,15 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         else
         {
             _main.ConfigChanged();
+            if (cleared)
+            {
+                if (_main.IsSyncing)
+                {
+                    _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                }
+
+                _main.RefreshLightingStatus();
+            }
         }
     }
 

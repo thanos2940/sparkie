@@ -27,7 +27,7 @@
           </StackPanel>
         </ToggleButton>
         <Button Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0"
-                IsVisible="{Binding Main.IsAmbientOnlyActive}"
+                IsVisible="{Binding Main.IsAmbientActive}"
                 Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
                 Content="Turn off"
                 ToolTip.Tip="Turn all lights off and return them to normal" />
