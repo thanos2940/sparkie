@@ -473,6 +473,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public string SpatialModeText => TargetLighting.SpatialScenes ? "Room sync" : "Per device";
 
+    public string ActiveSceneId => LightingScenes.Find(TargetLighting.SceneId).Id;
+
     public double SceneDirectionDegrees
     {
         get => Math.Round(TargetLighting.SceneDirectionDegrees);
@@ -869,6 +871,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             editable.SceneId = resolvedSceneId;
         }
 
+        OnPropertyChanged(nameof(ActiveSceneId));
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         NotifyOverridePropertiesChanged();
@@ -975,6 +978,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SpatialModeText));
         OnPropertyChanged(nameof(SceneDirectionDegrees));
         OnPropertyChanged(nameof(SceneDirectionText));
+        OnPropertyChanged(nameof(ActiveSceneId));
         NotifyOverridePropertiesChanged();
         NotifyEffectiveBrightnessChanged();
         RefreshSelections();

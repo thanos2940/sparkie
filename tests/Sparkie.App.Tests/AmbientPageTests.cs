@@ -1135,6 +1135,201 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Spatial_scene_preview_drags_direction_snaps_cardinals_and_pauses_when_hidden_or_minimized()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<SpatialScenePreview>().Single(p => p.Name == "SpatialScenePreview");
+        var directionSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "SceneDirectionSlider");
+
+        Assert.True(preview.IsEffectivelyVisible);
+        Assert.Equal("Spatial scene preview", AutomationProperties.GetName(preview));
+        Assert.True(preview.IsAnimationRunningForTesting);
+
+        // Dragging the flow vector to 45° updates ViewModel, readout, slider, and live config.
+        var center = preview.CompassCenterForTesting;
+        var radius = preview.CompassRadiusForTesting;
+        Assert.True(radius >= 20, $"Expected visible compass radius, got {radius}.");
+
+        var startWin = preview.TranslatePoint(preview.ArrowTipForTesting, ui.Window)!.Value;
+        var diagOffset = radius * Math.Sqrt(0.5);
+        var target45Win = preview.TranslatePoint(new Point(center.X + diagOffset, center.Y + diagOffset), ui.Window)!.Value;
+
+        ui.Window.MouseDown(startWin, MouseButton.Left);
+        UiHarness.Pump();
+        ui.Window.MouseMove(target45Win);
+        UiHarness.Pump();
+        ui.Window.MouseUp(target45Win, MouseButton.Left);
+        UiHarness.Pump();
+
+        Assert.InRange(vm.SceneDirectionDegrees, 43.0, 47.0);
+        Assert.Equal($"{vm.SceneDirectionDegrees:0}°", vm.SceneDirectionText);
+        Assert.Equal(vm.SceneDirectionDegrees, directionSlider.Value, 3);
+        Assert.Equal(vm.SceneDirectionDegrees, ui.Host.Config.Lighting.SceneDirectionDegrees, 3);
+        ui.Screenshot("ambient-scenes-45deg");
+
+        // Clicking cardinal markers snaps cleanly to 90°, 180°, 270°, and 0°.
+        Click(ui.Window, preview, new Point(center.X, center.Y + radius));
+        Assert.Equal(90.0, vm.SceneDirectionDegrees);
+        Assert.Equal("90° ↓", vm.SceneDirectionText);
+
+        Click(ui.Window, preview, new Point(center.X - radius, center.Y));
+        Assert.Equal(180.0, vm.SceneDirectionDegrees);
+        Assert.Equal("180° ←", vm.SceneDirectionText);
+
+        Click(ui.Window, preview, new Point(center.X, center.Y - radius));
+        Assert.Equal(270.0, vm.SceneDirectionDegrees);
+        Assert.Equal("270° ↑", vm.SceneDirectionText);
+
+        Click(ui.Window, preview, new Point(center.X + radius, center.Y));
+        Assert.Equal(0.0, vm.SceneDirectionDegrees);
+        Assert.Equal("0° →", vm.SceneDirectionText);
+
+        // Toggling Spatial sync off switches to Per device, disables slider, and ignores canvas drags.
+        vm.SpatialScenes = false;
+        UiHarness.Pump();
+        Assert.False(directionSlider.IsEnabled);
+        ui.Screenshot("ambient-scenes-per-device");
+
+        Click(ui.Window, preview, new Point(center.X, center.Y + radius));
+        Assert.Equal(0.0, vm.SceneDirectionDegrees);
+
+        // Minimizing the window pauses the preview timer; restoring resumes it.
+        ui.Window.WindowState = WindowState.Minimized;
+        UiHarness.Pump();
+        Assert.False(preview.IsAnimationRunningForTesting);
+
+        ui.Window.WindowState = WindowState.Normal;
+        UiHarness.Pump();
+        Assert.True(preview.IsAnimationRunningForTesting);
+
+        // Closing to the tray hides the window; reopening it from the tray must bring the animation back.
+        ui.Window.Hide();
+        UiHarness.Pump();
+        Assert.False(preview.IsAnimationRunningForTesting);
+
+        ui.Window.Show();
+        UiHarness.Pump();
+        Assert.True(preview.IsAnimationRunningForTesting);
+
+        // Switching to Solid colour tab hides Scenes & effects and stops the preview timer.
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+        Assert.False(preview.IsAnimationRunningForTesting);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_split_stage_reflows_at_1000px_with_unclipped_controls_and_comfortable_sliders()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<SpatialScenePreview>().Single(p => p.Name == "SpatialScenePreview");
+        var controlsGrid = ui.Window.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "SceneControlsGrid");
+        var sliders = controlsGrid.GetVisualDescendants().OfType<Slider>().ToList();
+        var tiles = controlsGrid.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("sceneControlTile")).ToList();
+        Assert.Equal(3, sliders.Count);
+        Assert.Equal(4, tiles.Count);
+
+        // Wide (1280px): preview sits beside the 2x2 controls grid, all controls unclipped with comfortable slider widths.
+        var widePreviewRect = WindowRect(ui.Window, preview);
+        var wideControlsRect = WindowRect(ui.Window, controlsGrid);
+        Assert.True(widePreviewRect.Right <= wideControlsRect.Left + 1,
+            $"Expected preview ({widePreviewRect}) beside controls ({wideControlsRect}) at 1280px.");
+        Assert.All(tiles, t => Assert.True(WindowRect(ui.Window, t).Right <= 1280, $"Control tile clipped at 1280px: {WindowRect(ui.Window, t)}"));
+        Assert.All(sliders, s => Assert.True(s.Bounds.Width >= 120, $"Slider too narrow at 1280px: {s.Bounds.Width}px"));
+
+        // Narrow (1000px): preview stacks cleanly above the 2x2 controls grid with generous slider travel.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+
+        var narrowPreviewRect = WindowRect(ui.Window, preview);
+        var narrowControlsRect = WindowRect(ui.Window, controlsGrid);
+        Assert.True(narrowPreviewRect.Bottom <= narrowControlsRect.Top + 1,
+            $"Expected preview ({narrowPreviewRect}) stacked above controls ({narrowControlsRect}) at 1000px.");
+        Assert.True(narrowPreviewRect.Right <= 1000, $"Preview clipped at 1000px: {narrowPreviewRect}");
+        Assert.All(tiles, t => Assert.True(WindowRect(ui.Window, t).Right <= 1000, $"Control tile clipped at 1000px: {WindowRect(ui.Window, t)}"));
+        Assert.All(sliders, s => Assert.True(s.Bounds.Width >= 250, $"Slider too narrow when stacked at 1000px: {s.Bounds.Width}px"));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_scene_cards_and_swatch_pills_keep_constant_1px_border_zero_shift_and_focus_states()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var focusRingBrush = Assert.IsAssignableFrom<IBrush>(Application.Current!.Resources["FocusRingBrush"]);
+        var focusRingShadow = Assert.IsType<BoxShadows>(Application.Current.Resources["FocusRingShadow"]);
+
+        // 1. Swatch pills in Solid colour mode: constant 1px border and zero layout shift on selection.
+        var swatchButtons = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("swatchPill")).ToList();
+        Assert.Equal(16, swatchButtons.Count);
+        var swatchRectsBefore = swatchButtons.Select(b => WindowRect(ui.Window, b)).ToList();
+
+        vm.ColorSwatches[2].SelectCommand.Execute(null); // Amber
+        UiHarness.Pump();
+        var swatchRectsAfter = swatchButtons.Select(b => WindowRect(ui.Window, b)).ToList();
+        for (var i = 0; i < swatchButtons.Count; i++)
+        {
+            Assert.Equal(new Thickness(1), swatchButtons[i].BorderThickness);
+            Assert.Equal(swatchRectsBefore[i], swatchRectsAfter[i]);
+        }
+
+        // 2. Scene cards in Scenes & effects mode: constant 1px border, zero layout shift, and focus-visible ring.
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+
+        var sceneButtons = ui.Window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("sceneCard")).ToList();
+        Assert.Equal(10, sceneButtons.Count);
+        var sceneRectsBefore = sceneButtons.Select(b => WindowRect(ui.Window, b)).ToList();
+
+        vm.Scenes[3].SelectCommand.Execute(null); // Ocean
+        UiHarness.Pump();
+        var sceneRectsAfter = sceneButtons.Select(b => WindowRect(ui.Window, b)).ToList();
+        for (var i = 0; i < sceneButtons.Count; i++)
+        {
+            Assert.Equal(new Thickness(1), sceneButtons[i].BorderThickness);
+            var presenter = sceneButtons[i].GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+                .Single(p => p.Name == "PART_ContentPresenter");
+            Assert.Equal(new Thickness(1), presenter.BorderThickness);
+            Assert.Equal(sceneRectsBefore[i], sceneRectsAfter[i]);
+        }
+
+        // Keyboard Tab focus on both unselected and selected scene cards applies FocusRingBrush + FocusRingShadow with constant 1px border.
+        foreach (var card in new[] { sceneButtons[1], sceneButtons[3] })
+        {
+            TopLevel.GetTopLevel(card)?.FocusManager?.Focus(null);
+            UiHarness.Pump();
+            Assert.True(card.Focus(NavigationMethod.Tab));
+            UiHarness.Pump();
+
+            var presenter = card.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+                .Single(p => p.Name == "PART_ContentPresenter");
+            Assert.Equal(focusRingBrush, presenter.BorderBrush);
+            Assert.Equal(focusRingShadow, presenter.BoxShadow);
+            Assert.Equal(new Thickness(1), presenter.BorderThickness);
+        }
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_brightness_hierarchy_and_mode_menu_deduplication()
     {
         var config = UiTests.DemoConfig();
