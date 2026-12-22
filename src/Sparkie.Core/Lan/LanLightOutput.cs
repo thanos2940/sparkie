@@ -41,6 +41,7 @@ public sealed class LanLightOutput : LightOutputBase
     private static readonly TimeSpan StartReplyTimeout = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan PollReplyTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RelocateTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan StartupPollWakeInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>Razer on/off is a single unacknowledged datagram, so it is sent this many times, this far apart.</summary>
     private const int RazerSwitchRepeats = 3;
@@ -92,27 +93,7 @@ public sealed class LanLightOutput : LightOutputBase
         var ip = _address ??= ParseAddress(Device.Address);
         var mode = Device.LanMode;
 
-        var answering = await StartAsync(ip, ct).ConfigureAwait(false) is not null;
-        if (!answering && DeviceId is { Length: > 0 } knownId)
-        {
-            // It may have been given a new IP address: look for it by device id.
-            SetState(OutputState.Connecting, "Looking for the light on the network...");
-            if (await RelocateAsync(ip, knownId, ct).ConfigureAwait(false) is { } found)
-            {
-                answering = true;
-                if (!found.Equals(ip))
-                {
-                    ip = found;
-                    await StartAsync(ip, ct).ConfigureAwait(false);
-                }
-            }
-        }
-
-        if (!answering)
-        {
-            WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
-                "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
-        }
+        await PrepareLightAsync(ip, ct).ConfigureAwait(false);
 
         var frame = Array.Empty<Rgb>();
         var lastSent = Array.Empty<Rgb>();
@@ -122,7 +103,7 @@ public sealed class LanLightOutput : LightOutputBase
         var lastReply = Clock.Elapsed;
         var lastStatusPoll = Clock.Elapsed;
         var lastAlivePoll = Clock.Elapsed;
-        var lastRelocate = answering ? TimeSpan.Zero : Clock.Elapsed;
+        var lastRelocate = TimeSpan.Zero;
         SegmentScheduler? scheduler = null;
         var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
         var packedPtRealBuffer = new byte[16 * GoveeBle.FrameLength];
@@ -133,15 +114,18 @@ public sealed class LanLightOutput : LightOutputBase
         var pendingRearm = false;
         var pendingRepaint = false;
         var pendingPtRealDrain = false;
+        var answering = false;
+        var initialProbePending = true;
         Task<bool?>? statusPoll = null;
-        Task<LanDeviceStatus?>? alivePoll = null;
+        Task<LanDeviceStatus?>? alivePoll = _lan.QueryStatusAsync(ip, StartReplyTimeout, ct);
         Task<IPAddress?>? relocation = null;
-        Task? learning = answering && DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
+        Task? learning = null;
 
         // Replies keep the status honest: it says when the light isn't answering, and stops saying so once it does.
         void Heard(TimeSpan at)
         {
             lastReply = at;
+            initialProbePending = false;
             if (!answering)
             {
                 answering = true;
@@ -168,6 +152,29 @@ public sealed class LanLightOutput : LightOutputBase
                 lastArm = Clock.Elapsed;
             }
 
+            if (alivePoll is { IsCompleted: true })
+            {
+                if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
+                {
+                    answering = true;
+                    lastReply = Clock.Elapsed;
+                    learning ??= DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
+                }
+                else
+                {
+                    WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
+                        "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
+                    if (DeviceId is { Length: > 0 } knownId && relocation is null)
+                    {
+                        lastRelocate = Clock.Elapsed;
+                        relocation = RelocateAsync(ip, knownId, ct);
+                    }
+                }
+
+                initialProbePending = false;
+                alivePoll = null;
+            }
+
             SetState(OutputState.Running, answering ? DescribeMode(mode) : NotRepliedYet);
             Log.Info(Source, $"Streaming to {ip} using {DescribeMode(mode)}");
 
@@ -188,6 +195,11 @@ public sealed class LanLightOutput : LightOutputBase
                     waitTimeout = remainingKeepAlive <= TimeSpan.Zero
                         ? TimeSpan.Zero
                         : TimeSpan.FromMilliseconds(Math.Ceiling(remainingKeepAlive.TotalMilliseconds));
+                }
+
+                if ((initialProbePending || relocation is not null) && waitTimeout > StartupPollWakeInterval)
+                {
+                    waitTimeout = StartupPollWakeInterval;
                 }
 
                 var got = await WaitForFrameAsync(waitTimeout, ct).ConfigureAwait(false);
@@ -226,9 +238,27 @@ public sealed class LanLightOutput : LightOutputBase
                             Log.Debug(Source, $"No answer to the streaming status query; re-enabling streaming every {BlindRearmPeriod.TotalSeconds:0} s instead.");
                         }
                     }
-                    else if (wasPendingStatusSupportCheck)
+                    else
                     {
-                        unansweredPolls = 0;
+                        if (wasPendingStatusSupportCheck)
+                        {
+                            unansweredPolls = 0;
+                        }
+
+                        if (initialProbePending)
+                        {
+                            initialProbePending = false;
+                            if (!answering)
+                            {
+                                WarnThrottled("nostatus", $"No reply from {ip}. Check the IP, that LAN Control is on in the Govee Home app, " +
+                                    "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
+                                if (DeviceId is { Length: > 0 } knownId && relocation is null)
+                                {
+                                    lastRelocate = now;
+                                    relocation = RelocateAsync(ip, knownId, ct);
+                                }
+                            }
+                        }
                     }
 
                     alivePoll = null;
@@ -279,6 +309,7 @@ public sealed class LanLightOutput : LightOutputBase
                             ip = found;
                             statusPoll = null;
                             alivePoll = null;
+                            initialProbePending = false;
                             pendingStatusSupportCheck = false;
                             statusSupported = null;
                             unansweredPolls = 0;
@@ -288,7 +319,7 @@ public sealed class LanLightOutput : LightOutputBase
                             pendingRepaint = true;
                             scheduler?.Reset();
 
-                            await StartAsync(ip, ct).ConfigureAwait(false);
+                            await PrepareLightAsync(ip, ct).ConfigureAwait(false);
                             if (mode == LanStreamMode.Razer)
                             {
                                 await ArmRazerAsync(ip, ct).ConfigureAwait(false);
@@ -451,8 +482,8 @@ public sealed class LanLightOutput : LightOutputBase
         _ => "Wi-Fi segment commands",
     };
 
-    /// <summary>Optionally turns the light on at full hardware brightness, then asks for its state. Null if it doesn't answer.</summary>
-    private async Task<LanDeviceStatus?> StartAsync(IPAddress ip, CancellationToken ct)
+    /// <summary>Optionally turns the light on at full hardware brightness before streaming starts.</summary>
+    private async Task PrepareLightAsync(IPAddress ip, CancellationToken ct)
     {
         if (Device.TurnOnWhenSyncStarts)
         {
@@ -462,8 +493,6 @@ public sealed class LanLightOutput : LightOutputBase
             // stay dim during screen sync. Sent before arming Razer mode so it never kicks the light out of streaming.
             await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
         }
-
-        return await _lan.QueryStatusAsync(ip, StartReplyTimeout, ct).ConfigureAwait(false);
     }
 
     /// <summary>

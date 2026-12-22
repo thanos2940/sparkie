@@ -1437,20 +1437,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _testStatusTimer.Stop();
         }
 
-        if (IsSyncing && TestingDevice is { } device)
+        var previous = TestingDevice;
+        if (IsSyncing && previous is { } device)
         {
             Host.Engine.SetTestPattern(device.Id, null);
-        }
-
-        await Host.Tests.StopAsync();
-        if (!IsSyncing)
-        {
-            TestingDevice?.ClearRuntime("Not syncing");
         }
 
         TestingDevice = null;
         ActiveTestPattern = null;
         TestDescription = null;
+
+        await Host.Tests.StopAsync();
+        if (!IsSyncing)
+        {
+            previous?.ClearRuntime("Not syncing");
+        }
     }
 
     private async Task StopCalibrationCoreAsync()
