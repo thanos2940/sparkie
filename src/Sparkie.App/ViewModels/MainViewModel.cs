@@ -1604,7 +1604,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             LightsPage.OnDeviceModelChanged(device);
         }
 
-        RefreshRoomGroupStates();
+        RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
         if (IsSyncing)
         {
@@ -1614,42 +1614,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ConfigChanged();
     }
 
-    internal static string NormalizeRoomKey(string? room) => (room ?? string.Empty).Trim();
-
-    internal static List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> BuildRoomGroups(IEnumerable<DeviceViewModel> devices)
-    {
-        var byKey = new Dictionary<string, (string Name, List<DeviceViewModel> Devices)>(StringComparer.OrdinalIgnoreCase);
-        var ungrouped = new List<DeviceViewModel>();
-        foreach (var device in devices)
-        {
-            var trimmed = NormalizeRoomKey(device.Room);
-            if (trimmed.Length == 0)
-            {
-                ungrouped.Add(device);
-                continue;
-            }
-
-            if (!byKey.TryGetValue(trimmed, out var entry))
-            {
-                entry = (trimmed, []);
-                byKey[trimmed] = entry;
-            }
-
-            entry.Devices.Add(device);
-        }
-
-        var result = byKey.Values
-            .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => (Key: g.Name, g.Name, IsUngrouped: false, g.Devices))
-            .ToList();
-
-        if (ungrouped.Count > 0)
-        {
-            result.Add((string.Empty, DeviceRoomGroupViewModel.UngroupedName, true, ungrouped));
-        }
-
-        return result;
-    }
+    internal static string NormalizeRoomKey(string? room) => RoomGroupSync.NormalizeRoomKey(room);
 
     private void NormalizeDeviceSortOrders()
     {
@@ -1680,60 +1645,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             FlatDevices.Clear();
         }
 
-        var desired = BuildRoomGroups(Devices);
-        if (MatchesCurrentRoomGroups(desired))
-        {
-            RefreshRoomGroupStates();
-        }
-        else
-        {
-            RoomGroups.Clear();
-            foreach (var (key, name, isUngrouped, members) in desired)
-            {
-                RoomGroups.Add(new DeviceRoomGroupViewModel(key, name, isUngrouped, members, (group, enabled) => SetRoomEnabled(group.Key, enabled)));
-            }
-        }
-
+        RoomGroupSync.Sync(RoomGroups, Devices, (group, enabled) => SetRoomEnabled(group.Key, enabled));
         HasRoomGroups = true;
         OnPropertyChanged(nameof(ShowFlatDevices));
-    }
-
-    private bool MatchesCurrentRoomGroups(List<(string Key, string Name, bool IsUngrouped, List<DeviceViewModel> Devices)> desired)
-    {
-        if (RoomGroups.Count != desired.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            var current = RoomGroups[i];
-            var target = desired[i];
-            if (!string.Equals(current.Name, target.Name, StringComparison.Ordinal) ||
-                current.IsUngrouped != target.IsUngrouped ||
-                current.Devices.Count != target.Devices.Count)
-            {
-                return false;
-            }
-
-            for (var j = 0; j < target.Devices.Count; j++)
-            {
-                if (!ReferenceEquals(current.Devices[j], target.Devices[j]))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private void RefreshRoomGroupStates()
-    {
-        foreach (var group in RoomGroups)
-        {
-            group.RefreshState();
-        }
     }
 
     internal static void SyncCollectionInPlace<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)

@@ -1,0 +1,42 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Controls.RoomGroupHeader"
+             x:Name="Root"
+             x:DataType="vm:DeviceRoomGroupViewModel">
+  <UserControl.Styles>
+    <Style Selector="Grid.roomHeader">
+      <Setter Property="ColumnSpacing" Value="12" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact Grid.roomHeader">
+      <Setter Property="ColumnSpacing" Value="8" />
+    </Style>
+    <Style Selector="StackPanel.roomHeaderLabels">
+      <Setter Property="Spacing" Value="8" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact StackPanel.roomHeaderLabels">
+      <Setter Property="Spacing" Value="6" />
+    </Style>
+    <Style Selector="TextBlock.roomHeaderName">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact TextBlock.roomHeaderName">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+  </UserControl.Styles>
+  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto">
+    <StackPanel Classes="roomHeaderLabels" Orientation="Horizontal" VerticalAlignment="Center">
+      <TextBlock Classes="roomHeaderName" Text="{Binding Name}" VerticalAlignment="Center" />
+      <TextBlock Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
+    </StackPanel>
+    <ToggleSwitch Grid.Column="1" Classes="bare"
+                  IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
+                  VerticalAlignment="Center"
+                  ToolTip.Tip="{Binding ToggleToolTip}"
+                  AutomationProperties.Name="{Binding Name, StringFormat='Toggle all lights in {0}'}" />
+  </Grid>
+</UserControl>
