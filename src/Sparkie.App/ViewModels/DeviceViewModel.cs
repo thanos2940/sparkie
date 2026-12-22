@@ -26,8 +26,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Model = model;
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
-        SetLightingModeCommand = new RelayCommand<LightingMode>(SetLightingModeOverride);
-        ClearLightingOverrideCommand = new RelayCommand(() => ClearLightingOverride());
         StatusText = "Not syncing";
         RateText = string.Empty;
         Colors = [];
@@ -35,10 +33,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
     }
 
     public DeviceConfig Model { get; }
-
-    public IRelayCommand<LightingMode> SetLightingModeCommand { get; }
-
-    public IRelayCommand ClearLightingOverrideCommand { get; }
 
     public bool HasLightingOverride => Model.LightingOverride is not null;
 
@@ -97,6 +91,12 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
         return true;
     }
+
+    [RelayCommand]
+    private void SetLightingMode(LightingMode mode) => SetLightingModeOverride(mode);
+
+    [RelayCommand]
+    private void ClearLightingOverride() => ClearLightingOverride(notify: true);
 
     public void NotifyLightingModeChanged()
     {
