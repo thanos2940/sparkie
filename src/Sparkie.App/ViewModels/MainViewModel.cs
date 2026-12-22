@@ -1607,11 +1607,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public void SetRoomEnabled(string roomKey, bool enabled)
     {
         var normalizedKey = (roomKey ?? string.Empty).Trim();
+        SetDevicesEnabled(
+            Devices.Where(device => string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase)),
+            enabled);
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.Enabled"/> for the specified lights in one batch.</summary>
+    public void SetDevicesEnabled(IEnumerable<DeviceViewModel> devices, bool enabled)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
         var changedDevices = new List<DeviceViewModel>();
-        foreach (var device in Devices)
+        foreach (var device in devices)
         {
-            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
-                device.SetEnabledSilent(enabled))
+            if (Devices.Contains(device) && device.SetEnabledSilent(enabled))
             {
                 changedDevices.Add(device);
             }
@@ -1639,18 +1647,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for every light in the given room in one batch.</summary>
     public void SetRoomBrightness(string roomKey, double brightnessPercent)
     {
+        var normalizedKey = NormalizeRoomKey(roomKey);
+        SetDevicesBrightness(
+            Devices.Where(device => string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase)),
+            brightnessPercent);
+    }
+
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for the specified lights in one batch.</summary>
+    public void SetDevicesBrightness(IEnumerable<DeviceViewModel> devices, double brightnessPercent)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
         if (!double.IsFinite(brightnessPercent))
         {
             return;
         }
 
-        var normalizedKey = NormalizeRoomKey(roomKey);
         var brightness = Math.Clamp(Math.Round(brightnessPercent) / 100.0, 0.0, 1.0);
         var changed = false;
-        foreach (var device in Devices)
+        foreach (var device in devices)
         {
-            if (string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase) &&
-                device.SetBrightnessSilent(brightness))
+            if (Devices.Contains(device) && device.SetBrightnessSilent(brightness))
             {
                 changed = true;
             }

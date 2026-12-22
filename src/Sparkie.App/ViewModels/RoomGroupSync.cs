@@ -48,7 +48,7 @@ internal static class RoomGroupSync
         return result;
     }
 
-    internal static bool Matches(IReadOnlyList<DeviceRoomGroupViewModel> current, IReadOnlyList<RoomGroupSpec> desired)
+    internal static bool Matches(IReadOnlyList<DeviceRoomGroupViewModel> current, IReadOnlyList<RoomGroupSpec> desired, bool isFiltered = false)
     {
         if (current.Count != desired.Count)
         {
@@ -62,6 +62,7 @@ internal static class RoomGroupSync
             if (!string.Equals(currentGroup.Key, targetGroup.Key, StringComparison.Ordinal) ||
                 !string.Equals(currentGroup.Name, targetGroup.Name, StringComparison.Ordinal) ||
                 currentGroup.IsUngrouped != targetGroup.IsUngrouped ||
+                currentGroup.IsFiltered != isFiltered ||
                 currentGroup.Devices.Count != targetGroup.Devices.Count)
             {
                 return false;
@@ -107,9 +108,10 @@ internal static class RoomGroupSync
         ObservableCollection<DeviceRoomGroupViewModel> target,
         IReadOnlyList<RoomGroupSpec> desired,
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
-        Action<DeviceRoomGroupViewModel, double>? setBrightness = null)
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
+        bool isFiltered = false)
     {
-        if (Matches(target, desired))
+        if (Matches(target, desired, isFiltered))
         {
             RefreshStates(target);
             return false;
@@ -118,7 +120,7 @@ internal static class RoomGroupSync
         target.Clear();
         foreach (var spec in desired)
         {
-            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled, setBrightness));
+            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled, setBrightness, isFiltered));
         }
 
         return true;
@@ -128,6 +130,7 @@ internal static class RoomGroupSync
         ObservableCollection<DeviceRoomGroupViewModel> target,
         IEnumerable<DeviceViewModel> devices,
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
-        Action<DeviceRoomGroupViewModel, double>? setBrightness = null)
-        => Sync(target, BuildGroups(devices), setEnabled, setBrightness);
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
+        bool isFiltered = false)
+        => Sync(target, BuildGroups(devices), setEnabled, setBrightness, isFiltered);
 }

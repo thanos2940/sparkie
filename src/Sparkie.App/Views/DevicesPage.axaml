@@ -789,6 +789,16 @@
             <TextBlock Classes="h2" Text="Select a light" HorizontalAlignment="Center" />
             <TextBlock Classes="muted" TextAlignment="Center" Text="Pick a light on the left to change its settings, or use Find lights to add one." />
           </StackPanel>
+
+          <StackPanel Margin="28,26" Spacing="10" IsVisible="{Binding ShowNoMatches}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+            <TextBlock Classes="h2" Text="No matching lights" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" TextAlignment="Center" Text="Adjust your search or clear the filter to view and edit your configured lights." />
+            <Button Classes="accent"
+                    HorizontalAlignment="Center"
+                    Content="Clear filter"
+                    Command="{Binding ClearSearchCommand}"
+                    AutomationProperties.Name="Clear filter" />
+          </StackPanel>
         </Grid>
       </ScrollViewer>
       </Grid>

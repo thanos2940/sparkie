@@ -19,11 +19,13 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         bool isUngrouped,
         IEnumerable<DeviceViewModel> devices,
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
-        Action<DeviceRoomGroupViewModel, double>? setBrightness = null)
+        Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
+        bool isFiltered = false)
     {
         Key = key;
         Name = name;
         IsUngrouped = isUngrouped;
+        IsFiltered = isFiltered;
         _setEnabled = setEnabled;
         _setBrightness = setBrightness;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
@@ -37,6 +39,9 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
     public string Name { get; }
 
     public bool IsUngrouped { get; }
+
+    /// <summary>True when this group represents search-filtered lights rather than the full room.</summary>
+    public bool IsFiltered { get; }
 
     public ObservableCollection<DeviceViewModel> Devices { get; }
 
@@ -113,7 +118,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         }
     }
 
-    public string BrightnessToolTip => $"Brightness for all lights in {Name}";
+    public string BrightnessToolTip => $"Brightness for {Scope} lights in {Name}";
 
     public string CountSummary
     {
@@ -134,15 +139,17 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public string CompactCount => $"{EnabledCount}/{Devices.Count}";
 
+    private string Scope => IsFiltered ? "matching" : "all";
+
     public string ToggleToolTip => IsAllEnabled
-        ? $"Turn off all lights in {Name}"
+        ? $"Turn off {Scope} lights in {Name}"
         : IsPartiallyEnabled
-            ? $"{EnabledCount} of {Devices.Count} lights on in {Name} — click to turn on all lights in {Name}"
-            : $"Turn on all lights in {Name}";
+            ? $"{EnabledCount} of {Devices.Count} {(IsFiltered ? "matching lights" : "lights")} on in {Name} — click to turn on {Scope} lights in {Name}"
+            : $"Turn on {Scope} lights in {Name}";
 
     public string ToggleAutomationName => IsPartiallyEnabled
-        ? $"Toggle all lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns all on)"
-        : $"Toggle all lights in {Name}";
+        ? $"Toggle {Scope} lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns {(IsFiltered ? "matching lights" : "all")} on)"
+        : $"Toggle {Scope} lights in {Name}";
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
