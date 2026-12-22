@@ -158,7 +158,7 @@ public sealed class RoomGroupingAndOrderingTests
             Assert.Contains("Ungrouped", trayTexts);
             // 3 room toggles + 5 individual light toggles = 8 ToggleSwitches.
             Assert.Equal(8, flyoutView.GetVisualDescendants().OfType<ToggleSwitch>().Count());
-            ui.Screenshot(flyoutWindow, "rooms-tray-flyout");
+            UiHarness.Screenshot(flyoutWindow, "rooms-tray-flyout");
 
             // Clearing all Room values restores the flat layout with no empty group headers.
             foreach (var device in ui.Main.Devices)
@@ -951,7 +951,7 @@ public sealed class RoomGroupingAndOrderingTests
             UiHarness.Pump();
             Assert.Equal(65, deskBars.BrightnessPercent);
             Assert.Equal(65, monitorStrip.BrightnessPercent);
-            ui.Screenshot(flyoutWindow, "rooms-tray-brightness");
+            UiHarness.Screenshot(flyoutWindow, "rooms-tray-brightness");
 
             desk.ToggleRoomCommand.Execute(null);
             UiHarness.Pump();
@@ -1237,7 +1237,7 @@ public sealed class RoomGroupingAndOrderingTests
             Assert.Equal(desk.ToggleAutomationName, AutomationProperties.GetName(trayDeskSwitch));
             Assert.DoesNotContain("partial", trayWallSwitch.Classes);
             Assert.DoesNotContain("partial", trayStudioSwitch.Classes);
-            ui.Screenshot(flyoutWindow, "rooms-partial-tray-flyout");
+            UiHarness.Screenshot(flyoutWindow, "rooms-partial-tray-flyout");
 
             // Toggling the partial room on enables all lights in one save transition and clears partial state.
             var saveTransitions = 0;
@@ -1363,7 +1363,7 @@ public sealed class RoomGroupingAndOrderingTests
                     $"Narrow card width {cardRect.Width:F1} exceeds window width {narrowWindow.Width:F1}");
             }
 
-            ui.Screenshot(narrowWindow, "rooms-light-cards-narrow-340");
+            UiHarness.Screenshot(narrowWindow, "rooms-light-cards-narrow-340");
         }
         finally
         {

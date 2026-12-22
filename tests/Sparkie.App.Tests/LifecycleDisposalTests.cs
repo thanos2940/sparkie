@@ -258,12 +258,6 @@ public sealed class LifecycleDisposalTests
 
         public double PacketsPerSecond => 0;
 
-        public event EventHandler? StatusChanged
-        {
-            add { }
-            remove { }
-        }
-
         public event EventHandler<string>? AddressChanged
         {
             add { }

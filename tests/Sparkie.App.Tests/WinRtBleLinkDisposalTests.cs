@@ -144,7 +144,9 @@ public sealed class WinRtBleLinkDisposalTests
 
         Exception CreateException() => exceptionKind switch
         {
+#pragma warning disable CA2201 // Intentionally simulating WinRT COMException during teardown testing.
             InjectedExceptionKind.Com => new COMException("Simulated WinRT COM failure"),
+#pragma warning restore CA2201
             InjectedExceptionKind.ObjectDisposed => new ObjectDisposedException("WinRtProxy"),
             InjectedExceptionKind.InvalidOperation => new InvalidOperationException("Simulated invalid WinRT state"),
             InjectedExceptionKind.UnauthorizedAccess => new UnauthorizedAccessException("Simulated revoked Bluetooth access"),

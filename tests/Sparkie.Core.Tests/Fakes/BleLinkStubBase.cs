@@ -13,9 +13,9 @@ public abstract class BleLinkStubBase : IBleLink, IBleLinkFactory
 
     public virtual bool IsRadioConnecting => false;
 
-    public virtual event Action<byte[]>? Notification;
+    public event Action<byte[]>? Notification;
 
-    public virtual event Action? Disconnected;
+    public event Action? Disconnected;
 
     public virtual IBleLink Create(string address, bool highThroughput)
     {
@@ -35,7 +35,11 @@ public abstract class BleLinkStubBase : IBleLink, IBleLinkFactory
 
     public virtual Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
 
-    public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public virtual ValueTask DisposeAsync()
+    {
+        GC.SuppressFinalize(this);
+        return ValueTask.CompletedTask;
+    }
 
     protected void RaiseNotification(byte[] data) => Notification?.Invoke(data);
 

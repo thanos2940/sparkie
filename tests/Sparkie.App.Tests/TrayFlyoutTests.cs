@@ -68,7 +68,7 @@ public sealed class TrayFlyoutTests
             Assert.Equal(0.42, ui.Host.Config.Color.Brightness, 3);
 
             Assert.Empty(ui.Main.ScreenStripColors);
-            ui.Screenshot(window, "tray-flyout-idle");
+            UiHarness.Screenshot(window, "tray-flyout-idle");
 
             // The flyout is its own window: the Sync page still has exactly one preview.
             ui.ShowPage(AppPage.Sync);
@@ -115,13 +115,13 @@ public sealed class TrayFlyoutTests
             var first = ui.Main.ScreenStripColors;
             Assert.True(await UiHarness.WaitUntilAsync(() => !ReferenceEquals(first, ui.Main.ScreenStripColors), Timeout));
             Assert.Same(ui.Main.ScreenStripColors, strip.Colors);
-            ui.Screenshot(window, "tray-flyout-on");
+            UiHarness.Screenshot(window, "tray-flyout-on");
 
             // All mode: one colour, the screen's average.
             ui.Main.SettingsPage.IsAllMode = true;
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.ScreenStripColors.Count == 1, Timeout));
             Assert.False(ui.Host.Engine.PreviewFrames);
-            ui.Screenshot(window, "tray-flyout-on-all");
+            UiHarness.Screenshot(window, "tray-flyout-on-all");
 
             await ui.Main.StopSyncAsync();
             UiHarness.Pump();
@@ -182,7 +182,7 @@ public sealed class TrayFlyoutTests
             Assert.Equal(0.45, ui.Host.Config.Lighting.Brightness, 3);
             Assert.Equal(0.85, ui.Host.Config.Color.Brightness, 3);
 
-            ui.Screenshot(window, "tray-flyout-ambient");
+            UiHarness.Screenshot(window, "tray-flyout-ambient");
 
             // Switch to screen sync: Part/All reappear, labels update, and brightness slider adjusts Color.Brightness.
             await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
@@ -328,7 +328,7 @@ public sealed class TrayFlyoutTests
                 $"Tray status: {ui.Main.TrayHeadline}, strip[0]: {(ui.Main.ScreenStripColors.Count > 0 ? ui.Main.ScreenStripColors[0].ToHex() : "empty")}");
             Assert.True(warmWhite.IsSelected);
             Assert.False(ui.Host.Engine.PreviewFrames);
-            ui.Screenshot(window, "tray-flyout-solid");
+            UiHarness.Screenshot(window, "tray-flyout-solid");
 
             // Switch to Scenes: contextual row shows compact scene pills (Aurora, Sunset, Fireplace, Ocean).
             ui.Main.AmbientPage.BrightnessPercent = 85;
@@ -349,7 +349,7 @@ public sealed class TrayFlyoutTests
             }
 
             Assert.False(ui.Host.Engine.PreviewFrames);
-            ui.Screenshot(window, "tray-flyout-scene-aurora");
+            UiHarness.Screenshot(window, "tray-flyout-scene-aurora");
 
             // Selecting Sunset updates the active scene and brightness still targets Lighting.Brightness.
             var sunset = vm.QuickScenes.Single(s => s.Id == "sunset");
@@ -515,7 +515,7 @@ public sealed class TrayFlyoutTests
             Assert.Contains("Reset all", mixedTexts);
             Assert.Contains("Solid", mixedTexts);
             Assert.False(ui.Host.Engine.PreviewFrames);
-            ui.Screenshot(window, "tray-flyout-mixed");
+            UiHarness.Screenshot(window, "tray-flyout-mixed");
 
             // Stopping while mixed shows "Mixed off" and preserves overrides.
             await vm.TogglePowerCommand.ExecuteAsync(null);
@@ -670,7 +670,7 @@ public sealed class TrayFlyoutTests
             Assert.True(ui.Main.IsTrayFlyoutVisible);
             Assert.False(ui.Host.Engine.PreviewFrames);
             Assert.InRange(flyout.Bounds.Width, 379, 400);
-            ui.Screenshot(flyout, "tray-flyout-window");
+            UiHarness.Screenshot(flyout, "tray-flyout-window");
 
             // Escape hides it.
             flyout.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
@@ -783,7 +783,7 @@ public sealed class TrayFlyoutTests
             var rainbowPill = pills.Single(p => p.DataContext is LightingSceneItemViewModel { Id: "rainbow" });
             Assert.Contains("selected", rainbowPill.Classes);
             Assert.DoesNotContain("selected", cyberpunkPill.Classes);
-            ui.Screenshot(flyout, "tray-flyout-all-scenes");
+            UiHarness.Screenshot(flyout, "tray-flyout-all-scenes");
 
             // Clicking the Ambient shortcut hides the flyout, opens the main window, navigates to Ambient, and activates the Scenes tab.
             await ui.Main.StopSyncAsync();
@@ -1267,7 +1267,7 @@ public sealed class TrayFlyoutTests
             Assert.Equal(60, deviceSliders[2].Value);
             Assert.Contains("60%", UiHarness.VisibleTexts(view));
 
-            ui.Screenshot(window, "tray-flyout-per-light-brightness");
+            UiHarness.Screenshot(window, "tray-flyout-per-light-brightness");
 
             // Adjusting a per-light slider persists DeviceConfig.Brightness without changing global brightness or other lights.
             var globalBefore = globalSlider.Value;
@@ -1367,7 +1367,7 @@ public sealed class TrayFlyoutTests
                 .ToList();
             Assert.Equal(LightingScenes.All.Count, pills.Count);
 
-            ui.Screenshot(flyout, "tray-flyout-150dpi-pinned-top");
+            UiHarness.Screenshot(flyout, "tray-flyout-150dpi-pinned-top");
 
             // Scrolling the single body keeps header and footer pinned at identical window coordinates.
             var powerTopBefore = powerButton.TranslatePoint(default, flyout)!.Value.Y;
@@ -1382,7 +1382,7 @@ public sealed class TrayFlyoutTests
             AssertCompletelyInsideWindow(openButton, flyout);
             AssertCompletelyInsideWindow(quitButton, flyout);
 
-            ui.Screenshot(flyout, "tray-flyout-150dpi-pinned-scrolled");
+            UiHarness.Screenshot(flyout, "tray-flyout-150dpi-pinned-scrolled");
             AssertNoBindingErrors(ui);
         }
         finally
@@ -1473,7 +1473,7 @@ public sealed class TrayFlyoutTests
             var footerBorder = compactFlyout.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FooterBorder");
             Assert.DoesNotContain("scrollable", footerBorder.Classes);
 
-            ui.Screenshot(compactFlyout, "tray-flyout-compact-solid");
+            UiHarness.Screenshot(compactFlyout, "tray-flyout-compact-solid");
             AssertNoBindingErrors(compactUi);
         }
         finally

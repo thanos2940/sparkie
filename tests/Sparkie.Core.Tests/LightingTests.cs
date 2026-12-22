@@ -1883,7 +1883,7 @@ public class LightingTests
         Assert.Equal(1, capture.CreateCount);
         Assert.Equal(0, capture.DisposeCount);
 
-        var enablesBefore = Volatile.Read(ref device.RazerEnables);
+        var enablesBefore = device.RazerEnables;
         Assert.True(enablesBefore >= 2);
 
         // Switch Light B live to Scene mode while Light A stays in ScreenSync — no reconnects.
@@ -1898,7 +1898,7 @@ public class LightingTests
         await device.WaitForRazerFrameAsync(
             f => f.Length == 6 && f.Any(c => c.DistanceTo(lampWarm) > 25),
             TimeSpan.FromSeconds(5));
-        Assert.Equal(enablesBefore, Volatile.Read(ref device.RazerEnables));
+        Assert.Equal(enablesBefore, device.RazerEnables);
 
         // Switch Light A to SolidColor too — now zero slots use ScreenSync, so capture must be disposed without reconnecting outputs.
         var lampBlue = new Rgb(20, 90, 255);
@@ -1921,7 +1921,7 @@ public class LightingTests
         }
 
         Assert.Equal(1, capture.DisposeCount);
-        Assert.Equal(enablesBefore, Volatile.Read(ref device.RazerEnables));
+        Assert.Equal(enablesBefore, device.RazerEnables);
 
         await engine.StopAsync();
     }

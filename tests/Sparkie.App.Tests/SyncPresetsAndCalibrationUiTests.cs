@@ -169,7 +169,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         // Step 2 (Mid-Grey & Gamma): changing global RelativeBrightness must NOT change the output sent to the light.
         await cal.GoToStepAsync(1);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
         var baselineFrame = ui.Light.RazerFrames.Last()[0];
 
         var beforeCount = ui.Light.RazerFrames.Count;
@@ -585,7 +585,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
 
         // 1. Leaving AppPage.Lights stops calibration output.
         await page.StartCalibrationCommand.ExecuteAsync(null);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
         var disablesBeforePageLeave = ui.Light.RazerDisables;
         ui.Main.CurrentPage = AppPage.Sync;
         UiHarness.Pump();
@@ -638,7 +638,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
 
         var cal = page.Calibration!;
         Assert.Equal(0, cal.StepIndex);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
         var step1Baseline = ui.Light.RazerFrames.Last()[0];
 
         // Step 1 (White Balance): non-zero per-device RelativeBrightness must not alter output or reset the saved value.
@@ -726,7 +726,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
             ui.ShowPage(AppPage.Lights);
 
             await ui.Main.StartSyncAsync();
-            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout), $"[{name}] Sync never produced frames.");
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout), $"[{name}] Sync never produced frames.");
 
             var startTask = page.StartCalibrationCommand.ExecuteAsync(null);
             Assert.False(startTask.IsCompleted, $"[{name}] Expected StopSyncAsync to be pending during calibration startup.");
@@ -1016,7 +1016,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         UiHarness.Pump();
 
         var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
         var disablesBeforeCancel = ui.Light.RazerDisables;
 
         // Mutate all 7 per-light properties and all 3 global settings during the session.
@@ -1109,7 +1109,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
             await page.StartCalibrationCommand.ExecuteAsync(null);
             UiHarness.Pump();
             Assert.NotNull(page.Calibration);
-            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout), $"[{name}] Calibration output never started.");
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout), $"[{name}] Calibration output never started.");
             var disablesBeforeExit = ui.Light.RazerDisables;
 
             // Mutate all 7 per-light fields and all 3 global fields.
@@ -1175,7 +1175,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
         await cal.GoToStepAsync(4);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
         var disablesBeforeDone = ui.Light.RazerDisables;
 
         device.BrightnessPercent = 64;

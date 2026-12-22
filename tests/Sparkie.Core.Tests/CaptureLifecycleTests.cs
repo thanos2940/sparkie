@@ -40,7 +40,7 @@ public class CaptureLifecycleTests
                 && s.CaptureError is null
                 && s.CaptureNotice is null
                 && s.ScreenAverage is { R: > 200, G: < 30, B: < 30 }
-                && link.Frames.Count > 0;
+                && !link.Frames.IsEmpty;
         }, 5000));
 
         Assert.Equal(1, provider.CreateCount);

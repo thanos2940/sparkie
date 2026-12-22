@@ -289,8 +289,8 @@ public sealed class WgcCapturePolicyTests
     [Fact]
     public void PortableCaptureProvider_GetWindows_ReturnsEmptyList()
     {
-        IScreenCaptureProvider provider = new PortableCaptureProvider();
-        Assert.Empty(provider.GetWindows());
+        var provider = new PortableCaptureProvider();
+        Assert.Empty(((IScreenCaptureProvider)provider).GetWindows());
     }
 
     [Fact]

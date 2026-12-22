@@ -158,7 +158,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         // Submit Frame A at t=0: slot 1 sends Red.
         Rgb red = new(255, 0, 0), blue = new(0, 0, 255), green = new(0, 255, 0);
         ble.Submit([red, red, green, green]);
-        await StepUntilAsync(time, () => link.Frames.Count >= 1, TimeSpan.FromMilliseconds(40), ct);
+        await StepUntilAsync(time, () => !link.Frames.IsEmpty, TimeSpan.FromMilliseconds(40), ct);
         Assert.Equal(GoveeBle.SegmentColor(red, 0b1111), link.Frames.First());
 
         // Submit Frame B well before MaxFps 100 ms interval (at ~4-10 ms).
@@ -1001,8 +1001,8 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         // A mode switch is a colour setting: the light keeps its stream (switched on once, the command is sent three
         // times) and is never switched off or re-armed.
-        Assert.Equal(3, Volatile.Read(ref light.RazerEnables));
-        Assert.Equal(0, Volatile.Read(ref light.RazerDisables));
+        Assert.Equal(3, light.RazerEnables);
+        Assert.Equal(0, light.RazerDisables);
 
         await engine.StopAsync();
         await Task.Delay(20, ct);

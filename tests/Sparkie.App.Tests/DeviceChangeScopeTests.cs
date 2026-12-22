@@ -308,7 +308,7 @@ public sealed class DeviceChangeScopeTests
         UiHarness.Pump();
 
         await ui.Main.LightsPage.StartCalibrationCommand.ExecuteAsync(null);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
 
         var layersBefore = ui.Main.Preview.Layers;
         var lightsLayoutBefore = ui.Main.LightsPage.SelectedDeviceLayout;
@@ -341,7 +341,7 @@ public sealed class DeviceChangeScopeTests
 
         await ui.Main.LightsPage.TestCommand.ExecuteAsync("White");
         Assert.Same(device, ui.Main.TestingDevice);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
 
         var layersBefore = ui.Main.Preview.Layers;
         var lightsLayoutBefore = ui.Main.LightsPage.SelectedDeviceLayout;

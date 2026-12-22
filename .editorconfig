@@ -7,3 +7,5 @@ dotnet_diagnostic.CA1716.severity = none
 [tests/**/*.cs]
 # Keep xUnit underscore_separated test method naming convention.
 dotnet_diagnostic.CA1707.severity = none
+# Keep inline constant arrays readable in test assertions.
+dotnet_diagnostic.CA1861.severity = none

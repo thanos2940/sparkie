@@ -805,14 +805,14 @@ public class ConnectivityAndLifecycleTests
         Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan1" && o.State == OutputState.Running), 3000));
 
         // 1. Reconfigure same IP from Razer -> ColorWc: replacement must wait for Razer teardown (3 disable packets) before sending colorwc.
-        var disablesBefore = Volatile.Read(ref fakeLan.RazerDisables);
+        var disablesBefore = fakeLan.RazerDisables;
         config.Devices[0].LanMode = LanStreamMode.ColorWc;
         engine.UpdateConfig(config);
 
         var colorWcOutput = Assert.Single(engine.Outputs);
         Assert.Equal(OutputState.Stopped, colorWcOutput.State);
 
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref fakeLan.RazerDisables) >= disablesBefore + 3, 3000));
+        Assert.True(SpinWait.SpinUntil(() => fakeLan.RazerDisables >= disablesBefore + 3, 3000));
         Assert.True(SpinWait.SpinUntil(() => fakeLan.Commands.Contains("colorwc"), 3000));
 
         var commands = fakeLan.Commands.ToArray();
@@ -826,14 +826,14 @@ public class ConnectivityAndLifecycleTests
         engine.UpdateConfig(config);
         Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Any(o => o.Device.Id == "lan1" && o.State == OutputState.Running), 3000));
 
-        disablesBefore = Volatile.Read(ref fakeLan.RazerDisables);
+        disablesBefore = fakeLan.RazerDisables;
         config.Devices[0].Address = "127.0.0.2";
         config.Devices[0].LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId.ToLowerInvariant();
         engine.UpdateConfig(config);
 
         var sameIdReplacement = Assert.Single(engine.Outputs);
         Assert.Equal(OutputState.Stopped, sameIdReplacement.State);
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref fakeLan.RazerDisables) >= disablesBefore + 3, 3000));
+        Assert.True(SpinWait.SpinUntil(() => fakeLan.RazerDisables >= disablesBefore + 3, 3000));
         Assert.True(SpinWait.SpinUntil(() => sameIdReplacement.State != OutputState.Stopped, 3000));
 
         // 3. Correct a dead IP address (no LanDeviceId) to a live IP: starts immediately without waiting for any unrelated stop.
@@ -1048,8 +1048,8 @@ public class ConnectivityAndLifecycleTests
         output.Start();
 
         await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.True(Volatile.Read(ref link.InvalidateCachedServicesCalls) >= 1);
-        Assert.Equal(0, Volatile.Read(ref link.Connects));
+        Assert.True(link.InvalidateCachedServicesCalls >= 1);
+        Assert.Equal(0, link.Connects);
     }
 
     [Fact]
@@ -1076,8 +1076,8 @@ public class ConnectivityAndLifecycleTests
 
         await output.DisposeAsync();
 
-        Assert.Equal(0, Volatile.Read(ref link.InvalidateCachedServicesCalls));
-        Assert.Equal(0, Volatile.Read(ref link.Connects));
+        Assert.Equal(0, link.InvalidateCachedServicesCalls);
+        Assert.Equal(0, link.Connects);
     }
 
     [Fact]
@@ -1995,6 +1995,7 @@ public class ConnectivityAndLifecycleTests
         {
             disposing.TrySetResult();
             await releaseDispose;
+            await base.DisposeAsync();
         }
     }
 
@@ -2096,7 +2097,7 @@ public class ConnectivityAndLifecycleTests
             {
                 await Task.Delay(30);
                 RaiseDisconnected();
-            });
+            }, CancellationToken.None);
             return Task.CompletedTask;
         }
     }
@@ -2106,6 +2107,12 @@ public class ConnectivityAndLifecycleTests
         private int _readAttempts;
         private int _writesDuringFailedAttempt;
 
+        public TransientVersionReadErrorBleLink()
+        {
+            Inner.Notification += RaiseNotification;
+            Inner.Disconnected += RaiseDisconnected;
+        }
+
         public FakeBleLink Inner { get; } = new() { Encrypted = true, AcceptTagLength = 16, Sku = "H1270" };
 
         public int WritesDuringFailedAttempt => Volatile.Read(ref _writesDuringFailedAttempt);
@@ -2113,18 +2120,6 @@ public class ConnectivityAndLifecycleTests
         public override string Address => Inner.Address;
 
         public override int MaxWriteLength => Inner.MaxWriteLength;
-
-        public override event Action<byte[]>? Notification
-        {
-            add => Inner.Notification += value;
-            remove => Inner.Notification -= value;
-        }
-
-        public override event Action? Disconnected
-        {
-            add => Inner.Disconnected += value;
-            remove => Inner.Disconnected -= value;
-        }
 
         public override IBleLink Create(string address, bool highThroughput)
         {
@@ -2154,7 +2149,11 @@ public class ConnectivityAndLifecycleTests
             return Inner.WriteAsync(data, ct);
         }
 
-        public override ValueTask DisposeAsync() => Inner.DisposeAsync();
+        public override async ValueTask DisposeAsync()
+        {
+            await Inner.DisposeAsync();
+            await base.DisposeAsync();
+        }
     }
 
     private sealed class DisconnectDuringVersionReadBleLink : BleLinkStubBase
@@ -2172,7 +2171,7 @@ public class ConnectivityAndLifecycleTests
             {
                 await Task.Delay(30);
                 RaiseDisconnected();
-            });
+            }, CancellationToken.None);
             return never.Task;
         }
 
@@ -2465,12 +2464,6 @@ public class ConnectivityAndLifecycleTests
         public double PacketsPerSecond => 0;
 
         public int DisposeCount => Volatile.Read(ref _disposeCount);
-
-        public event EventHandler? StatusChanged
-        {
-            add { }
-            remove { }
-        }
 
         public event EventHandler<string>? AddressChanged
         {

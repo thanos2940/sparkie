@@ -269,7 +269,7 @@ public class WarningBannerTests
             (new NotSupportedException(sentinel), "complete that action"),
             (new AggregateException(new IOException(sentinel)), "file"),
             (new TargetInvocationException(new UnauthorizedAccessException(sentinel)), "permission"),
-            (new Exception(sentinel), "Sparkie is still running"),
+            (new KeyNotFoundException(sentinel), "Sparkie is still running"),
         };
 
         foreach (var (exception, expectedFragment) in cases)
