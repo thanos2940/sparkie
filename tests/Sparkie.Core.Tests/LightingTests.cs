@@ -250,6 +250,274 @@ public class LightingTests
     }
 
     [Fact]
+    public void ResolveSpatialCoordinates_UsesRoomTransform_WithTranslationScaleRotation_AndGroupCentroids()
+    {
+        var strip = new DeviceConfig
+        {
+            Id = "desk-strip",
+            Name = "Desk Strip",
+            Sku = "H6199",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            SegmentCount = 4,
+            Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Top }],
+            SegmentRegions =
+            [
+                new SegmentRegionMapping { SegmentIndex = 0, Area = new RectN(0.0, 0.0, 0.2, 0.2) },
+                new SegmentRegionMapping { SegmentIndex = 1, Area = new RectN(0.2, 0.0, 0.2, 0.2) },
+                new SegmentRegionMapping { SegmentIndex = 2, Area = new RectN(0.4, 0.0, 0.2, 0.2) },
+                new SegmentRegionMapping { SegmentIndex = 3, Area = new RectN(0.6, 0.0, 0.2, 0.2) },
+            ],
+            Groups = [new SegmentGroup { Start = 0, Count = 2 }],
+        };
+
+        var transform = new RoomTransform(-0.20, 1.15, 1.40, 90.0);
+        transform.ApplyTo(strip);
+
+        var layout = DeviceGeometryBuilder.Build(strip);
+        var zones = LayoutBuilder.ResolveVisualZones(strip);
+        var leaders = SegmentGroups.Leaders(4, strip.Groups);
+
+        var resolved = SyncEngine.ResolveSpatialCoordinates(
+        [
+            new SyncEngine.SpatialCoordinateSpec(zones, leaders, 4, strip, layout),
+        ]);
+
+        var expected = new Vector2[4];
+        foreach (var node in layout.Nodes)
+        {
+            var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
+            var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
+            var (nx, ny) = RoomPlacement.MapLocalPoint(layout, transform, localCx, localCy);
+            expected[node.VisualIndex] = new Vector2((float)nx, (float)ny);
+        }
+
+        // Group [0, 1] is phase-locked to its room-space centroid.
+        var groupCentroid = (expected[0] + expected[1]) * 0.5f;
+        Assert.Equal(groupCentroid.X, resolved[0][0].X, 4);
+        Assert.Equal(groupCentroid.Y, resolved[0][0].Y, 4);
+        Assert.Equal(groupCentroid.X, resolved[0][1].X, 4);
+        Assert.Equal(groupCentroid.Y, resolved[0][1].Y, 4);
+
+        // Ungrouped segments match unclamped MapLocalPoint coordinates (including off-screen X < 0 / Y > 1).
+        Assert.Equal(expected[2].X, resolved[0][2].X, 4);
+        Assert.Equal(expected[2].Y, resolved[0][2].Y, 4);
+        Assert.Equal(expected[3].X, resolved[0][3].X, 4);
+        Assert.Equal(expected[3].Y, resolved[0][3].Y, 4);
+        Assert.True(resolved[0][0].X < 0f, $"Expected off-screen left X < 0, got {resolved[0][0].X}");
+        Assert.True(resolved[0][3].Y > 1f, $"Expected off-screen bottom Y > 1, got {resolved[0][3].Y}");
+    }
+
+    [Fact]
+    public void ResolveSpatialCoordinates_KeepsPairedLeftSideLampsOnLeft_ForRoomTransformAndLegacyEdgeZones()
+    {
+        // Two single-zone lamps placed on the left side of the monitor with RoomTransform stay on the left (x < 0.5).
+        var lampA = new DeviceConfig
+        {
+            Id = "lamp-a",
+            Name = "Left Lamp A",
+            Sku = "H6008",
+            SegmentCount = 1,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        };
+        var lampB = new DeviceConfig
+        {
+            Id = "lamp-b",
+            Name = "Left Lamp B",
+            Sku = "H6008",
+            SegmentCount = 1,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+        };
+        new RoomTransform(-0.18, 0.45, 1.0, 0.0).ApplyTo(lampA);
+        new RoomTransform(-0.18, 0.45, 1.0, 0.0).ApplyTo(lampB);
+
+        var placedLeft = SyncEngine.ResolveSpatialCoordinates(
+        [
+            new SyncEngine.SpatialCoordinateSpec([RectN.Full], null, 1, lampA),
+            new SyncEngine.SpatialCoordinateSpec([RectN.Full], null, 1, lampB),
+        ]);
+
+        var lampLayout = DeviceGeometryBuilder.Build(lampA);
+        var bulbNode = Assert.Single(lampLayout.Nodes);
+        var (expectedLeftX, expectedLeftY) = RoomPlacement.MapLocalPoint(
+            lampLayout,
+            new RoomTransform(-0.18, 0.45, 1.0, 0.0),
+            bulbNode.Bounds.X + (bulbNode.Bounds.W * 0.5),
+            bulbNode.Bounds.Y + (bulbNode.Bounds.H * 0.5));
+
+        Assert.Equal((float)expectedLeftX, placedLeft[0][0].X, 4);
+        Assert.Equal((float)expectedLeftY, placedLeft[0][0].Y, 4);
+        Assert.Equal((float)expectedLeftX, placedLeft[1][0].X, 4);
+        Assert.Equal((float)expectedLeftY, placedLeft[1][0].Y, 4);
+        Assert.All(placedLeft, c => Assert.True(c[0].X < 0.5f));
+
+        // Two legacy single-zone lamps with identical left-edge zones stay at x = 0.1 (never staggered to 0.25 / 0.75).
+        var leftEdge = new RectN(0.0, 0.0, 0.2, 1.0);
+        var legacyLeft = SyncEngine.ResolveSpatialCoordinates(
+        [
+            ([leftEdge], null, 1),
+            ([leftEdge], null, 1),
+        ]);
+
+        Assert.Equal(0.1f, legacyLeft[0][0].X, 4);
+        Assert.Equal(0.5f, legacyLeft[0][0].Y, 4);
+        Assert.Equal(0.1f, legacyLeft[1][0].X, 4);
+        Assert.Equal(0.5f, legacyLeft[1][0].Y, 4);
+
+        // Two lamps explicitly placed at screen center (0.5, 0.5) via RoomTransform are not staggered.
+        new RoomTransform(0.5, 0.5, 1.0, 0.0).ApplyTo(lampA);
+        new RoomTransform(0.5, 0.5, 1.0, 0.0).ApplyTo(lampB);
+        var placedCenter = SyncEngine.ResolveSpatialCoordinates(
+        [
+            new SyncEngine.SpatialCoordinateSpec([RectN.Full], null, 1, lampA),
+            new SyncEngine.SpatialCoordinateSpec([RectN.Full], null, 1, lampB),
+        ]);
+
+        Assert.Equal(0.5f, placedCenter[0][0].X, 4);
+        Assert.Equal(0.5f, placedCenter[1][0].X, 4);
+    }
+
+    [Fact]
+    public async Task SyncEngine_RoomTransformUpdate_ChangesLiveSpatialSceneOutput_WithoutModifyingSegmentRegions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var lampDeviceA = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var lampDeviceB = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = lampDeviceA.CommandPort,
+            ScanPort = lampDeviceA.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot[]? latestSnapshots = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count == 2)
+            {
+                Volatile.Write(ref latestSnapshots, [.. snap.Devices]);
+            }
+        };
+
+        var manualLeftArea = new RectN(0.0, 0.0, 0.2, 1.0);
+        var bulbA = new DeviceConfig
+        {
+            Id = "lamp-a",
+            Name = "Lamp A",
+            Sku = "H6008",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            RazerStartDelayMs = 0,
+            SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = manualLeftArea }],
+        };
+        var bulbB = new DeviceConfig
+        {
+            Id = "lamp-b",
+            Name = "Lamp B",
+            Sku = "H6008",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            Address = "127.0.0.2",
+            SegmentCount = 1,
+            RazerStartDelayMs = 0,
+            SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = manualLeftArea }],
+        };
+        new RoomTransform(-0.20, 0.5, 1.0, 0.0).ApplyTo(bulbA);
+        new RoomTransform(-0.20, 0.5, 1.0, 0.0).ApplyTo(bulbB);
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0.0,
+            },
+            Devices = [bulbA, bulbB],
+        };
+
+        engine.Start(config);
+
+        // Both lamps placed on the left side stay in phase with identical colours.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? inPhaseSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[1].VisualColors[0]) <= 2)
+            {
+                inPhaseSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(inPhaseSnap);
+
+        // Move Lamp B to the right side via RoomTransform without changing SegmentRegions -> colours diverge live.
+        new RoomTransform(1.20, 0.5, 1.0, 0.0).ApplyTo(bulbB);
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? movedSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[1].VisualColors[0]) > 15)
+            {
+                movedSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(movedSnap);
+        Assert.Equal(manualLeftArea, Assert.Single(bulbB.SegmentRegions).Area);
+
+        // Reset both transforms -> both fall back to their identical left-edge SegmentRegions and stay in phase.
+        RoomTransform.Clear(bulbA);
+        RoomTransform.Clear(bulbB);
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? resetSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 1 }, { VisualColors.Count: 1 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[1].VisualColors[0]) <= 2)
+            {
+                resetSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(resetSnap);
+        Assert.Equal(manualLeftArea, Assert.Single(bulbB.SegmentRegions).Area);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
     public async Task SyncEngine_SpatialScenes_DifferentiatesLeftRightBulbs_TogglesLiveToPerDevice_WithZeroCapture()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -10,6 +10,7 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -188,6 +189,82 @@ public sealed class RoomPlacementUiTests
         layout.IsRoomPlacementMode = false;
         await layout.StopSelectionLightAsync();
         Assert.False(layout.IsSelectionLit);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_CommitAndResetRoomTransform_UpdatesLiveSpatialSceneWithoutAlteringSegmentRegions()
+    {
+        var manualArea = new RectN(0.0, 0.0, 0.2, 1.0);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "strip-a",
+                    Name = "Desk Strip",
+                    Sku = "",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "LAN",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Top }],
+                    SegmentRegions = [.. Enumerable.Range(0, 6).Select(i => new SegmentRegionMapping { SegmentIndex = i, Area = manualArea })],
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+        var rainbowScene = ui.Main.AmbientPage.Scenes.Single(s => s.Id == "rainbow");
+        rainbowScene.SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout));
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        layout.ShowSelectionOnLight = false;
+        var strip = ui.Main.Devices[0];
+        layout.SelectedDevice = strip;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        // Place horizontally at 0 deg -> under a 0 deg horizontal wave, first and last segments have distinct colours.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        UiHarness.Pump();
+
+        var horizontalSpread = await UiHarness.WaitUntilAsync(
+            () => ui.Light.RazerFrames.LastOrDefault() is { Length: 6 } f && f[0].DistanceTo(f[5]) > 15,
+            Timeout);
+        Assert.True(horizontalSpread, "Expected horizontal placed strip to show distinct end-to-end colours in spatial scene.");
+        Assert.All(strip.Model.SegmentRegions, r => Assert.Equal(manualArea, r.Area));
+
+        // Rotate to 90 deg -> all segments share the same X coordinate, so end-to-end colours converge.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 90.0)));
+        UiHarness.Pump();
+
+        var verticalAligned = await UiHarness.WaitUntilAsync(
+            () => ui.Light.RazerFrames.LastOrDefault() is { Length: 6 } f && f[0].DistanceTo(f[5]) <= 2,
+            Timeout);
+        Assert.True(verticalAligned, "Expected 90-degree rotated strip to converge to uniform phase under a 0-degree horizontal wave.");
+        Assert.All(strip.Model.SegmentRegions, r => Assert.Equal(manualArea, r.Area));
+
+        // ResetRoomTransform clears Canvas* and refreshes SyncEngine back to legacy zones (all manualArea -> uniform phase).
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(strip.Model.HasRoomTransform);
+        Assert.All(strip.Model.SegmentRegions, r => Assert.Equal(manualArea, r.Area));
+
+        await ui.Main.AmbientPage.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Main.IsSyncing, Timeout));
+        Assert.Empty(ui.BindingErrors);
     }
 
     private static AppConfig MultiLightDeskConfig()

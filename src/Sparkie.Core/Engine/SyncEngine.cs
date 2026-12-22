@@ -1000,6 +1000,13 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
+    internal readonly record struct SpatialCoordinateSpec(
+        RectN?[] Zones,
+        int[]? Leaders,
+        int Channels,
+        DeviceConfig? Device = null,
+        DevicePhysicalLayout? Layout = null);
+
     private static void AssignSpatialCoordinates(DeviceSlot[] slots)
     {
         if (slots.Length == 0)
@@ -1007,11 +1014,16 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        var specs = new (RectN?[] Zones, int[]? Leaders, int Channels)[slots.Length];
+        var specs = new SpatialCoordinateSpec[slots.Length];
         for (var i = 0; i < slots.Length; i++)
         {
             var cfg = slots[i].Config;
-            specs[i] = (cfg.Zones, cfg.Leaders, Math.Max(1, cfg.Device.EffectiveSegmentCount));
+            specs[i] = new SpatialCoordinateSpec(
+                cfg.Zones,
+                cfg.Leaders,
+                Math.Max(1, cfg.Device.EffectiveSegmentCount),
+                cfg.Device,
+                cfg.Layout);
         }
 
         var resolved = ResolveSpatialCoordinates(specs);
@@ -1023,40 +1035,41 @@ public sealed class SyncEngine : IAsyncDisposable
 
     internal static Vector2[][] ResolveSpatialCoordinates(IReadOnlyList<(RectN?[] Zones, int[]? Leaders, int Channels)> slots)
     {
+        var specs = new SpatialCoordinateSpec[slots.Count];
+        for (var i = 0; i < slots.Count; i++)
+        {
+            var (zones, leaders, channels) = slots[i];
+            specs[i] = new SpatialCoordinateSpec(zones, leaders, channels);
+        }
+
+        return ResolveSpatialCoordinates(specs);
+    }
+
+    internal static Vector2[][] ResolveSpatialCoordinates(IReadOnlyList<SpatialCoordinateSpec> slots)
+    {
         var result = new Vector2[slots.Count][];
-        var singlePointBuckets = new Dictionary<(int X, int Y), List<(int SlotIndex, float CenterY)>>();
+        var centeredLegacySlots = new List<(int SlotIndex, float CenterY)>();
 
         for (var s = 0; s < slots.Count; s++)
         {
-            var (zones, leaders, rawChannels) = slots[s];
-            var channels = Math.Max(1, rawChannels);
-            var coords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
+            var spec = slots[s];
+            var channels = Math.Max(1, spec.Channels);
+            var hasRoomTransform = spec.Device?.HasRoomTransform == true;
+            var coords = BuildDeviceSpatialCoordinates(spec.Device, spec.Layout, spec.Zones, spec.Leaders, channels);
             result[s] = coords;
 
-            if (TryGetSinglePointCenter(coords, out var center))
+            if (!hasRoomTransform && TryGetSinglePointCenter(coords, out var center) && IsDefaultScreenCenter(center))
             {
-                var key = ((int)Math.Round(center.X * 10000f), (int)Math.Round(center.Y * 10000f));
-                if (!singlePointBuckets.TryGetValue(key, out var bucket))
-                {
-                    bucket = [];
-                    singlePointBuckets[key] = bucket;
-                }
-
-                bucket.Add((s, center.Y));
+                centeredLegacySlots.Add((s, center.Y));
             }
         }
 
-        foreach (var bucket in singlePointBuckets.Values)
+        if (centeredLegacySlots.Count >= 2)
         {
-            if (bucket.Count < 2)
+            for (var k = 0; k < centeredLegacySlots.Count; k++)
             {
-                continue;
-            }
-
-            for (var k = 0; k < bucket.Count; k++)
-            {
-                var (slotIndex, centerY) = bucket[k];
-                var fallbackX = (k + 0.5f) / bucket.Count;
+                var (slotIndex, centerY) = centeredLegacySlots[k];
+                var fallbackX = (k + 0.5f) / centeredLegacySlots.Count;
                 result[slotIndex].AsSpan().Fill(new Vector2(fallbackX, centerY));
             }
         }
@@ -1064,7 +1077,61 @@ public sealed class SyncEngine : IAsyncDisposable
         return result;
     }
 
-    private static Vector2[] BuildDeviceSpatialCoordinates(RectN?[] zones, int[]? leaders, int channels)
+    private static Vector2[] BuildDeviceSpatialCoordinates(
+        DeviceConfig? device,
+        DevicePhysicalLayout? layout,
+        RectN?[] zones,
+        int[]? leaders,
+        int channels)
+    {
+        if (device is not null && RoomTransform.FromDevice(device) is { } transform)
+        {
+            return BuildRoomSpatialCoordinates(layout ?? DeviceGeometryBuilder.Build(device), transform, leaders, channels);
+        }
+
+        return BuildLegacyZoneSpatialCoordinates(zones, leaders, channels);
+    }
+
+    private static Vector2[] BuildRoomSpatialCoordinates(
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        int[]? leaders,
+        int channels)
+    {
+        var clamped = transform.Clamped();
+        var coords = new Vector2[channels];
+        var hasNode = new bool[channels];
+
+        for (var i = 0; i < layout.Nodes.Count; i++)
+        {
+            var node = layout.Nodes[i];
+            if ((uint)node.VisualIndex >= (uint)channels)
+            {
+                continue;
+            }
+
+            var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
+            var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
+            var (nx, ny) = RoomPlacement.MapLocalPoint(layout, clamped, localCx, localCy);
+            coords[node.VisualIndex] = new Vector2((float)nx, (float)ny);
+            hasNode[node.VisualIndex] = true;
+        }
+
+        for (var i = 0; i < channels; i++)
+        {
+            if (!hasNode[i])
+            {
+                var localX = channels == 1 ? 0.5 : (i + 0.5) / channels;
+                var (nx, ny) = RoomPlacement.MapLocalPoint(layout, clamped, localX, 0.5);
+                coords[i] = new Vector2((float)nx, (float)ny);
+            }
+        }
+
+        ApplyGroupLeaderCentroids(coords, hasNode, leaders);
+        return coords;
+    }
+
+    private static Vector2[] BuildLegacyZoneSpatialCoordinates(RectN?[] zones, int[]? leaders, int channels)
     {
         var coords = new Vector2[channels];
         var hasZone = new bool[channels];
@@ -1108,43 +1175,52 @@ public sealed class SyncEngine : IAsyncDisposable
             }
         }
 
-        if (leaders is not null)
+        ApplyGroupLeaderCentroids(coords, hasZone, leaders);
+        return coords;
+    }
+
+    private static void ApplyGroupLeaderCentroids(Vector2[] coords, bool[] hasValid, int[]? leaders)
+    {
+        if (leaders is null)
         {
-            var limit = Math.Min(leaders.Length, channels);
-            var sumValid = new Vector2[limit];
-            var countValid = new int[limit];
-            var sumAll = new Vector2[limit];
-            var countAll = new int[limit];
+            return;
+        }
 
-            for (var i = 0; i < limit; i++)
-            {
-                var leader = leaders[i];
-                if ((uint)leader < (uint)limit)
-                {
-                    sumAll[leader] += coords[i];
-                    countAll[leader]++;
-                    if (hasZone[i])
-                    {
-                        sumValid[leader] += coords[i];
-                        countValid[leader]++;
-                    }
-                }
-            }
+        var limit = Math.Min(leaders.Length, coords.Length);
+        var sumValid = new Vector2[limit];
+        var countValid = new int[limit];
+        var sumAll = new Vector2[limit];
+        var countAll = new int[limit];
 
-            for (var i = 0; i < limit; i++)
+        for (var i = 0; i < limit; i++)
+        {
+            var leader = leaders[i];
+            if ((uint)leader < (uint)limit)
             {
-                var leader = leaders[i];
-                if ((uint)leader < (uint)limit && countAll[leader] > 1)
+                sumAll[leader] += coords[i];
+                countAll[leader]++;
+                if (hasValid[i])
                 {
-                    coords[i] = countValid[leader] > 0
-                        ? sumValid[leader] / countValid[leader]
-                        : sumAll[leader] / countAll[leader];
+                    sumValid[leader] += coords[i];
+                    countValid[leader]++;
                 }
             }
         }
 
-        return coords;
+        for (var i = 0; i < limit; i++)
+        {
+            var leader = leaders[i];
+            if ((uint)leader < (uint)limit && countAll[leader] > 1)
+            {
+                coords[i] = countValid[leader] > 0
+                    ? sumValid[leader] / countValid[leader]
+                    : sumAll[leader] / countAll[leader];
+            }
+        }
     }
+
+    private static bool IsDefaultScreenCenter(Vector2 center) =>
+        MathF.Abs(center.X - 0.5f) <= 1e-4f && MathF.Abs(center.Y - 0.5f) <= 1e-4f;
 
     private static Vector2 ZoneCenter(RectN zone) =>
         new((float)(zone.X + (zone.W * 0.5)), (float)(zone.Y + (zone.H * 0.5)));
@@ -1683,6 +1759,7 @@ public sealed class SyncEngine : IAsyncDisposable
         /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
         internal sealed record SlotConfig(
             DeviceConfig Device,
+            DevicePhysicalLayout Layout,
             RectN?[] Zones,
             int[]? Leaders,
             int[] VisualToHardware,
@@ -1712,8 +1789,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
-                var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, Math.Max(1, device.EffectiveSegmentCount));
-                return new SlotConfig(device, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene);
+                var spatialCoords = BuildDeviceSpatialCoordinates(device, layout, zones, leaders, Math.Max(1, device.EffectiveSegmentCount));
+                return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene);
             }
         }
     }
