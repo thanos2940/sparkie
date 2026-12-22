@@ -645,8 +645,8 @@
                         <ContentControl.ContentTemplate>
                           <DataTemplate x:DataType="vm:GuidedCalibrationViewModel">
                             <Border Classes="card" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="14,10">
-                              <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
-                                <!-- Pinned step header -->
+                              <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+                                <!-- Step header -->
                                 <StackPanel Grid.Row="0" Spacing="4">
                                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                                     <StackPanel Spacing="2">
@@ -658,9 +658,8 @@
                                   <TextBlock Classes="muted" Text="{Binding Guidance}" />
                                 </StackPanel>
 
-                                <!-- Bounded scrollable swatch + slider body -->
-                                <ScrollViewer Grid.Row="1" MaxHeight="185" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                                  <StackPanel Spacing="6" Grid.IsSharedSizeScope="True">
+                                <!-- Swatch + slider body -->
+                                <StackPanel Grid.Row="1" Spacing="6" Grid.IsSharedSizeScope="True">
                                     <!-- Compact horizontal swatch strip -->
                                     <Border Background="{StaticResource SubtleFill2Brush}" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,7">
                                       <StackPanel Spacing="6">
@@ -811,15 +810,16 @@
                                                                   ShowGamma="{Binding ShowMoreGammaControl}"
                                                                   ShowRgbGains="{Binding ShowMoreRgbGainControls}" />
                                     </Expander>
-                                  </StackPanel>
-                                </ScrollViewer>
+                                </StackPanel>
 
-                                <!-- Pinned navigation footer -->
+                                <!-- Navigation footer -->
                                 <StackPanel Grid.Row="2" Spacing="8">
                                   <Border Height="1" Background="{StaticResource LineBrush}" />
-                                  <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Button Content="Reset to factory" Command="{Binding ResetToDefaultsCommand}" />
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                    <Button Content="Reset to defaults" Command="{Binding ResetToDefaultsCommand}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Classes="caption" Text="Leaving without clicking Done reverts edits"
+                                               TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                       <Button Content="Previous" IsEnabled="{Binding CanGoPrevious}" Command="{Binding PreviousStepCommand}" />
                                       <Button Classes="accent" Content="Next" IsVisible="{Binding CanGoNext}" Command="{Binding NextStepCommand}" />
                                       <Button Classes="accent" Content="Done" IsVisible="{Binding !CanGoNext}" Command="{Binding DoneCommand}" />

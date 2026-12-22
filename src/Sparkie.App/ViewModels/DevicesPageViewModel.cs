@@ -876,7 +876,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         await session.StartAsync();
     }
 
-    public async Task CloseCalibrationAsync()
+    public async Task CloseCalibrationAsync(bool commit = false)
     {
         if (Calibration is not { } session)
         {
@@ -885,6 +885,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         Calibration = null;
         session.Abort();
+        if (!commit)
+        {
+            session.RestoreSnapshot();
+        }
+
         session.Dispose();
         await _main.StopCalibrationAsync();
     }

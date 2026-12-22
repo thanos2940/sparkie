@@ -43,7 +43,7 @@ public sealed partial class CalibrationSwatchViewModel : ObservableObject
 public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisposable
 {
     private readonly MainViewModel _main;
-    private readonly Func<Task> _onDone;
+    private readonly Func<bool, Task> _onClose;
     private readonly CancellationTokenSource _cts = new();
     private readonly double _initialBrightness;
     private readonly float _initialRelativeBrightness;
@@ -56,13 +56,14 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     private readonly double _initialMinBrightnessPercent;
     private readonly double _initialSaturationPercent;
     private bool _closed;
+    private bool _restored;
     private bool _disposed;
 
-    public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<Task> onDone)
+    public GuidedCalibrationViewModel(MainViewModel main, DeviceViewModel device, Func<bool, Task> onClose)
     {
         _main = main;
         Device = device;
-        _onDone = onDone;
+        _onClose = onClose;
         _initialBrightness = device.Model.Brightness;
         _initialRelativeBrightness = device.Model.RelativeBrightness;
         _initialRedGain = device.Model.RedGain;
@@ -193,18 +194,29 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     [RelayCommand]
     public void RestoreGlobalSettings()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         Settings.BlackThreshold = _initialBlackThreshold;
         Settings.MinBrightnessPercent = _initialMinBrightnessPercent;
         Settings.SaturationPercent = _initialSaturationPercent;
-        OnPropertyChanged(nameof(HasGlobalChanges));
+        if (!_closed)
+        {
+            OnPropertyChanged(nameof(HasGlobalChanges));
+        }
     }
 
-    [RelayCommand]
-    public Task DoneAsync() => _onDone();
-
-    [RelayCommand]
-    public Task CancelAsync()
+    /// <summary>Restores all per-light and global colour settings to their pre-session snapshot.</summary>
+    public void RestoreSnapshot()
     {
+        if (_restored || _disposed)
+        {
+            return;
+        }
+
+        _restored = true;
         Device.RestoreColorCalibration(
             _initialBrightness,
             _initialRelativeBrightness,
@@ -214,7 +226,22 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
             _initialColorTemperatureK,
             _initialGamma);
         RestoreGlobalSettings();
-        return _onDone();
+    }
+
+    [RelayCommand]
+    public Task DoneAsync() => _closed || _disposed ? Task.CompletedTask : _onClose(true);
+
+    [RelayCommand]
+    public Task CancelAsync()
+    {
+        if (_closed || _disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        Abort();
+        RestoreSnapshot();
+        return _onClose(false);
     }
 
     public Task GoToStepAsync(int index)
@@ -257,6 +284,11 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_closed || _disposed)
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(e.PropertyName)
             || e.PropertyName is nameof(SettingsPageViewModel.BlackThreshold)
                 or nameof(SettingsPageViewModel.MinBrightnessPercent)
