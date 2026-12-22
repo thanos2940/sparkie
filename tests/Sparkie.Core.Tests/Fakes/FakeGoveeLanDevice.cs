@@ -64,6 +64,8 @@ public sealed class FakeGoveeLanDevice : IDisposable
 
     public ConcurrentQueue<(Rgb Color, int Kelvin)> ColorWcFrames { get; } = new();
 
+    public ConcurrentQueue<long> ColorWcTimestamps { get; } = new();
+
     public ConcurrentQueue<int> BrightnessValues { get; } = new();
 
     /// <summary>Gradient flag of the latest razer frame.</summary>
@@ -205,6 +207,7 @@ public sealed class FakeGoveeLanDevice : IDisposable
                     (byte)Math.Clamp(colorObj.GetProperty("g").GetInt32(), 0, 255),
                     (byte)Math.Clamp(colorObj.GetProperty("b").GetInt32(), 0, 255));
                 var kelvin = data.TryGetProperty("colorTemInKelvin", out var k) && k.TryGetInt32(out var kv) ? kv : 0;
+                ColorWcTimestamps.Enqueue(Stopwatch.GetTimestamp());
                 ColorWcFrames.Enqueue((rgb, kelvin));
                 break;
             case "brightness":

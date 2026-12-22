@@ -462,10 +462,7 @@ public sealed class LanTransportTests : IDisposable
         };
         output.Start();
         output.Submit([new Rgb(120, 120, 120)]);
-        Assert.True(SpinWait.SpinUntil(() => _light.Commands.Any(c => c == "colorwc"), 5000), "expected initial colorwc frame");
-
-        var initialCount = _light.Commands.Count(c => c == "colorwc");
-        var sw = Stopwatch.StartNew();
+        Assert.True(SpinWait.SpinUntil(() => !_light.ColorWcTimestamps.IsEmpty, 5000), "expected initial colorwc frame");
 
         // Submit three near-identical frames (distance <= 1 with Max > 30) that ColorWc skips;
         // skipping must not reset the keep-alive wait back to a full 450 ms.
@@ -476,12 +473,13 @@ public sealed class LanTransportTests : IDisposable
         }
 
         Assert.True(
-            SpinWait.SpinUntil(() => _light.Commands.Count(c => c == "colorwc") > initialCount, 3000),
+            SpinWait.SpinUntil(() => _light.ColorWcTimestamps.Count > 1, 3000),
             "expected ColorWc keep-alive after skipped frames");
-        sw.Stop();
 
         // With remaining keep-alive waits, the resend lands near 450 ms (whereas resetting the full wait on the 3rd skip would exceed 780 ms).
-        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(380), TimeSpan.FromMilliseconds(700));
+        // Measured where it arrives: on a busy machine this test's own delays above can finish long after the light got the resend.
+        var arrivals = _light.ColorWcTimestamps.ToArray();
+        Assert.InRange(Stopwatch.GetElapsedTime(arrivals[0], arrivals[1]), TimeSpan.FromMilliseconds(380), TimeSpan.FromMilliseconds(700));
     }
 
     [Fact]
