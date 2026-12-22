@@ -150,11 +150,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     /// <summary>Installs the downloaded update: Sparkie closes and opens again as the new version.</summary>
     [RelayCommand]
-    private void RestartAndUpdate()
-    {
-        CloseRequested?.Invoke();
-        Main.InstallUpdateCommand.Execute(null);
-    }
+    private void RestartAndUpdate() => Main.InstallUpdateCommand.Execute(null);
 
     [RelayCommand]
     private void Quit()

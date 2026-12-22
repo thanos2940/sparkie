@@ -15,14 +15,16 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class SettingsPageViewModel : ViewModelBase
 {
     private readonly MainViewModel _main;
+    private readonly Func<string, ShellLaunchResult>? _openFolder;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
     private ColorSettings? _colorResetSnapshot;
 
-    public SettingsPageViewModel(MainViewModel main)
+    public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
         _main = main;
+        _openFolder = openFolder;
         StartupProblem = main.Host.Platform.Startup?.StartupProblem;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
@@ -36,6 +38,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     [ObservableProperty]
     public partial bool ShowAdvancedColour { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFolderError))]
+    public partial string? FolderError { get; private set; }
+
+    public bool HasFolderError => !string.IsNullOrWhiteSpace(FolderError);
 
     public MainViewModel Main => _main;
 
@@ -502,7 +510,23 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void OpenSettingsFolder() => ShellLauncher.Open(Path.GetDirectoryName(ConfigPath) ?? ConfigPath);
+    private void OpenSettingsFolder()
+    {
+        var folder = Path.GetDirectoryName(ConfigPath) ?? ConfigPath;
+        var result = (_openFolder ?? _main.OpenShell)(folder);
+        if (result.Succeeded)
+        {
+            FolderError = null;
+            return;
+        }
+
+        var reason = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "Unknown error" : result.ErrorMessage;
+        FolderError = $"Couldn't open settings folder ({folder}): {reason}";
+        _main.Host.Log.Warn("Settings", FolderError);
+    }
+
+    [RelayCommand]
+    private void DismissFolderError() => FolderError = null;
 
     protected override void OnModelChanged()
     {

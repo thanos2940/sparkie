@@ -228,6 +228,20 @@
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />
           <TextBlock Classes="caption" Text="{Binding Main.UpdateStatusText}" IsVisible="{Binding Main.HasUpdateStatus}" />
           <TextBlock Classes="caption error" Text="{Binding Main.UpdateError}" IsVisible="{Binding Main.HasUpdateError}" />
+          <Border x:Name="FolderErrorBanner"
+                  Classes="notice"
+                  IsVisible="{Binding HasFolderError}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <TextBlock x:Name="FolderErrorText"
+                         Text="{Binding FolderError}"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="1"
+                      Content="Dismiss"
+                      VerticalAlignment="Center"
+                      Command="{Binding DismissFolderErrorCommand}" />
+            </Grid>
+          </Border>
         </StackPanel>
       </Border>
     </StackPanel>
