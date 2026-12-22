@@ -353,9 +353,11 @@ public sealed class AmbientPageTests
         tv.ApplyRuntime(OutputState.Unavailable, "Bluetooth unavailable");
         UiHarness.Pump();
 
-        Assert.Contains("Reconnecting…", UiHarness.VisibleTexts(cards[2]));
-        Assert.Contains("Bluetooth unavailable", UiHarness.VisibleTexts(cards[1]));
-        Assert.DoesNotContain("Reconnecting…", UiHarness.VisibleTexts(cards[0]));
+        var cardControls = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, cardControls.Count);
+        Assert.Contains("Reconnecting…", UiHarness.VisibleTexts(cardControls[2]));
+        Assert.Contains("Bluetooth unavailable", UiHarness.VisibleTexts(cardControls[1]));
+        Assert.DoesNotContain("Reconnecting…", UiHarness.VisibleTexts(cardControls[0]));
         ui.Screenshot("ambient-solid-problems");
 
         // Clicking a card's gear navigates to Lights with that device selected and does not toggle Enabled.
@@ -1129,6 +1131,107 @@ public sealed class AmbientPageTests
         Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
 
         await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_brightness_hierarchy_and_mode_menu_deduplication()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        config.Lighting.Brightness = 0.85;
+        config.Devices[0].Brightness = 1.0;
+        config.Devices[1].Brightness = 0.75;
+        config.Devices[2].Brightness = 0.80;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var desk = ui.Main.Devices[2];
+
+        // All lights targeted: Ambient brightness sliders are labeled clearly and effective readout is hidden.
+        var solidEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SolidEffectiveBrightnessText");
+        var sceneEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SceneEffectiveBrightnessText");
+        Assert.False(solidEffective.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        var ambientSliders = ui.Window.GetVisualDescendants().OfType<Slider>()
+            .Where(s => AutomationProperties.GetName(s) == "Ambient brightness")
+            .ToList();
+        Assert.Equal(2, ambientSliders.Count);
+
+        // Targeting a single light (85% Ambient brightness x 80% Light cap = 68% effective) displays the readout.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+
+        Assert.True(solidEffective.IsVisible);
+        Assert.Equal("Effective: 68% (85% × 80% cap)", solidEffective.Text);
+        ui.Screenshot("ambient-single-light-effective-68");
+
+        // Changing either Ambient brightness or the light's Light cap updates the effective readout immediately.
+        desk.BrightnessPercent = 50;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 43% (85% × 50% cap)", solidEffective.Text);
+
+        vm.BrightnessPercent = 60;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 30% (60% × 50% cap)", solidEffective.Text);
+
+        // Scene tab also shows the compact effective readout with the full breakdown in its tooltip.
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+        Assert.True(sceneEffective.IsVisible);
+        Assert.Equal("Effective: 30%", sceneEffective.Text);
+        Assert.Equal("Effective: 30% (60% × 50% cap)", ToolTip.GetTip(sceneEffective));
+
+        // Returning to All lights hides the effective output readout.
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.False(solidEffective.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        // Mode menu deduplication: selecting the current global mode keeps or clears LightingOverride to null.
+        var bars = ui.Main.Devices[0];
+        var barsCard = ui.Window.GetVisualDescendants().OfType<LightCardControl>().First();
+        var barsModeButton = Assert.Single(barsCard.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("modePill"));
+        var flyout = Assert.IsType<MenuFlyout>(barsModeButton.Flyout);
+        var followSharedItem = flyout.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Follow shared mode"));
+
+        // Global mode is ScreenSync -> picking ScreenSync does NOT allocate an override.
+        Assert.False(bars.HasLightingOverride);
+        bars.SetLightingModeCommand.Execute(LightingMode.ScreenSync);
+        UiHarness.Pump();
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.False(bars.HasLightingOverride);
+        flyout.ShowAt(barsModeButton);
+        UiHarness.Pump();
+        Assert.False(followSharedItem.IsVisible);
+        flyout.Hide();
+        UiHarness.Pump();
+
+        // Picking SolidColor allocates an override and reveals Follow shared mode.
+        bars.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+        Assert.NotNull(bars.Model.LightingOverride);
+        Assert.True(bars.HasLightingOverride);
+        flyout.ShowAt(barsModeButton);
+        UiHarness.Pump();
+        Assert.True(followSharedItem.IsVisible);
+        flyout.Hide();
+        UiHarness.Pump();
+
+        // Picking ScreenSync (the current global mode) clears the override and hides Follow shared mode.
+        bars.SetLightingModeCommand.Execute(LightingMode.ScreenSync);
+        UiHarness.Pump();
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.False(bars.HasLightingOverride);
+        flyout.ShowAt(barsModeButton);
+        UiHarness.Pump();
+        Assert.False(followSharedItem.IsVisible);
+        flyout.Hide();
+        UiHarness.Pump();
+
         Assert.Empty(ui.BindingErrors);
     }
 }

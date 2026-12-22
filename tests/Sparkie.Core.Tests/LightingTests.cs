@@ -1637,4 +1637,60 @@ public class LightingTests
             throw new InvalidOperationException("Simulated DXGI capture failure.");
         }
     }
+
+    [Fact]
+    public void LightingSettings_MatchesForActiveMode_ComparesOnlyRelevantModeFields()
+    {
+        var global = new LightingSettings
+        {
+            Mode = LightingMode.ScreenSync,
+            SolidColor = new Rgb(255, 168, 92),
+            Brightness = 0.85,
+            SceneId = "aurora",
+            SceneSpeed = 1.0,
+            SpatialScenes = true,
+            SceneDirectionDegrees = 45,
+        };
+
+        // ScreenSync matches regardless of unused ambient fields.
+        var syncOther = global.Clone();
+        syncOther.SolidColor = new Rgb(10, 20, 30);
+        syncOther.Brightness = 0.25;
+        syncOther.SceneId = "ocean";
+        Assert.True(syncOther.MatchesForActiveMode(global));
+
+        // SolidColor checks color and brightness, ignoring scene fields.
+        global.Mode = LightingMode.SolidColor;
+        var solidSame = global.Clone();
+        solidSame.SceneId = "sunset";
+        solidSame.SceneSpeed = 2.0;
+        Assert.True(solidSame.MatchesForActiveMode(global));
+
+        var solidDiffColor = global.Clone();
+        solidDiffColor.SolidColor = new Rgb(0, 128, 255);
+        Assert.False(solidDiffColor.MatchesForActiveMode(global));
+
+        var solidDiffBrightness = global.Clone();
+        solidDiffBrightness.Brightness = 0.50;
+        Assert.False(solidDiffBrightness.MatchesForActiveMode(global));
+
+        // Scene checks scene id, brightness, speed, spatial flag, and direction when spatial.
+        global.Mode = LightingMode.Scene;
+        var sceneSame = global.Clone();
+        sceneSame.SolidColor = new Rgb(1, 2, 3);
+        Assert.True(sceneSame.MatchesForActiveMode(global));
+
+        var sceneDiffId = global.Clone();
+        sceneDiffId.SceneId = "fireplace";
+        Assert.False(sceneDiffId.MatchesForActiveMode(global));
+
+        var sceneDiffDir = global.Clone();
+        sceneDiffDir.SceneDirectionDegrees = 90;
+        Assert.False(sceneDiffDir.MatchesForActiveMode(global));
+
+        // When SpatialScenes is false, SceneDirectionDegrees is ignored.
+        global.SpatialScenes = false;
+        sceneDiffDir.SpatialScenes = false;
+        Assert.True(sceneDiffDir.MatchesForActiveMode(global));
+    }
 }

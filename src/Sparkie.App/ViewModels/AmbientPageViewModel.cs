@@ -248,6 +248,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 var editable = GetOrCreateEditableLighting();
                 editable.Brightness = clamped;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(EffectiveBrightnessPercent));
+                OnPropertyChanged(nameof(EffectiveBrightnessText));
+                OnPropertyChanged(nameof(EffectiveBrightnessCompactText));
                 OnPropertyChanged(nameof(AmbientHeadline));
                 OnPropertyChanged(nameof(SelectedTargetHasOverride));
                 OnPropertyChanged(nameof(HasAnyOverrides));
@@ -264,6 +267,18 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             }
         }
     }
+
+    public double EffectiveBrightnessPercent => _selectedTarget.Device is { } device
+        ? Math.Round(TargetLighting.Brightness * device.Model.Brightness * 100, MidpointRounding.AwayFromZero)
+        : BrightnessPercent;
+
+    public string EffectiveBrightnessText => _selectedTarget.Device is { } device
+        ? $"Effective: {EffectiveBrightnessPercent:0}% ({BrightnessPercent:0}% × {device.BrightnessPercent:0}% cap)"
+        : string.Empty;
+
+    public string EffectiveBrightnessCompactText => _selectedTarget.Device is not null
+        ? $"Effective: {EffectiveBrightnessPercent:0}%"
+        : string.Empty;
 
     public double SceneSpeedPercent
     {
@@ -643,6 +658,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SceneDirectionText));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
         OnPropertyChanged(nameof(HasAnyOverrides));
+        OnPropertyChanged(nameof(EffectiveBrightnessPercent));
+        OnPropertyChanged(nameof(EffectiveBrightnessText));
+        OnPropertyChanged(nameof(EffectiveBrightnessCompactText));
         RefreshSelections();
     }
 
