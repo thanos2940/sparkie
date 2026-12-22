@@ -8,6 +8,8 @@ namespace Sparkie.Core.Engine;
 
 public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? bluetooth, ILog log)
 {
+    private readonly BleConnectHistory _connectHistory = new();
+
     public GoveeLanClient Lan { get; } = lan;
 
     public IBluetoothPlatform? Bluetooth { get; } = bluetooth;
@@ -22,7 +24,7 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
     {
         TransportKind.Lan => new LanLightOutput(device, Lan, log),
         _ when Bluetooth is null => new UnavailableOutput(device, "Bluetooth control needs the Windows build of Sparkie"),
-        _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate),
+        _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate) { ConnectHistory = _connectHistory },
     };
 
     /// <summary>

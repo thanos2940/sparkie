@@ -15,19 +15,11 @@ namespace Sparkie.Core.Ble;
 /// </summary>
 public sealed class BleLightOutput : LightOutputBase
 {
-    private static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(1.5);
-    private static readonly TimeSpan DefaultEchoDrainThreshold = TimeSpan.FromMilliseconds(120);
-    private static readonly TimeSpan DefaultEchoRecoveryThreshold = TimeSpan.FromMilliseconds(70);
-    private static readonly TimeSpan DefaultEchoFenceDelay = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan DefaultEchoFenceMaxWait = TimeSpan.FromMilliseconds(1200);
+    private static readonly BleFlowTimes DefaultFlowTimes = new();
     private static readonly TimeSpan BackpressureWriteThreshold = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan MinPostWriteGap = TimeSpan.FromMilliseconds(2);
     private static readonly TimeSpan SingleColorRefresh = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RazerRefresh = TimeSpan.FromSeconds(1);
-    private const double MaxEchoDrainMs = 1200.0;
-    private const double MinAdaptivePpsFactor = 0.35;
-    private const double AdaptivePpsBackoffMultiplier = 0.85;
-    private const double SiblingConnectingMaxPps = 4.0;
 
     /// <summary>Longest wait for new colours before checking for refreshes and keep-alives.</summary>
     private static readonly TimeSpan IdleWait = TimeSpan.FromMilliseconds(250);
@@ -63,6 +55,11 @@ public sealed class BleLightOutput : LightOutputBase
     private TaskCompletionSource<int?>? _segmentCountRequest;
     private volatile WakeableTimer? _waitingForFrame;
 
+    private readonly BleTopSpeed _topSpeed = new();
+
+    /// <summary>The light answered no AA 01 during its latest connection.</summary>
+    private bool _neverAnswers;
+
     /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
     public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
         : base(device, log)
@@ -79,17 +76,20 @@ public sealed class BleLightOutput : LightOutputBase
 
     internal TimeSpan WriteTimeout { get; init; } = DefaultWriteTimeout;
 
-    internal TimeSpan KeepAliveInterval { get; init; } = DefaultKeepAliveInterval;
+    internal TimeSpan KeepAliveInterval { get; init; } = DefaultFlowTimes.KeepAlive;
 
-    internal TimeSpan EchoDrainThreshold { get; init; } = DefaultEchoDrainThreshold;
+    internal TimeSpan EchoDrainThreshold { get; init; } = DefaultFlowTimes.SlowAnswer;
 
-    internal TimeSpan EchoRecoveryThreshold { get; init; } = DefaultEchoRecoveryThreshold;
+    internal TimeSpan EchoRecoveryThreshold { get; init; } = DefaultFlowTimes.FastAnswer;
 
-    internal TimeSpan EchoFenceDelay { get; init; } = DefaultEchoFenceDelay;
+    internal TimeSpan EchoFenceDelay { get; init; } = DefaultFlowTimes.Overdue;
 
-    internal TimeSpan EchoFenceMaxWait { get; init; } = DefaultEchoFenceMaxWait;
+    internal TimeSpan EchoFenceMaxWait { get; init; } = DefaultFlowTimes.Lost;
 
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>Shared by every Bluetooth output, like the connect gate.</summary>
+    internal BleConnectHistory ConnectHistory { get; init; } = new();
 
     /// <summary>How long to wait for each readback page before giving up.</summary>
     internal TimeSpan ReadbackReplyTimeout { get; init; } = TimeSpan.FromMilliseconds(800);
@@ -182,32 +182,23 @@ public sealed class BleLightOutput : LightOutputBase
             var mode = Device.BleMode;
             var nextSlot = Now();
 
-            var echoGate = new Lock();
-            var pendingKeepAlives = new Queue<TimeSpan>(4);
-            var hasKeepAliveEcho = false;
-            var awaitingKeepAliveEcho = false;
-            var keepAliveSentAt = TimeSpan.Zero;
-            var drainUntil = TimeSpan.Zero;
-            var drainTriggered = false;
-            var adaptivePpsFactor = 1.0;
-            var echoCount = 0;
+            // Decides how fast this light gets messages, from how long it takes to answer AA 01.
+            var flow = new BleFlowController(
+                nextSlot,
+                Device.BlePacketsPerSecond,
+                link.ConnectionIntervalMs,
+                new BleFlowTimes
+                {
+                    KeepAlive = KeepAliveInterval,
+                    SlowAnswer = EchoDrainThreshold,
+                    FastAnswer = EchoRecoveryThreshold,
+                    Overdue = EchoFenceDelay,
+                    Lost = EchoFenceMaxWait,
+                },
+                _neverAnswers,
+                message => Log.Debug(Source, message));
             var replies = new ReplyTracker();
-
-            int ReadEchoCount()
-            {
-                lock (echoGate)
-                {
-                    return echoCount;
-                }
-            }
-
-            double ReadAdaptivePpsFactor()
-            {
-                lock (echoGate)
-                {
-                    return adaptivePpsFactor;
-                }
-            }
+            var stats = new BleSessionStats(nextSlot);
 
             void OnStreamingNotification(byte[] data)
             {
@@ -218,70 +209,22 @@ public sealed class BleLightOutput : LightOutputBase
                     return;
                 }
 
-                if (!IsKeepAliveEcho(data, session))
+                if (ReadKind(data, session) is not { } kind)
                 {
                     return;
                 }
 
-                var arrivedAt = Now();
-                TimeSpan? drainLoggedRtt = null;
-                var drainDuration = TimeSpan.Zero;
-
-                lock (echoGate)
+                if (kind != (GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive))
                 {
-                    hasKeepAliveEcho = true;
-                    while (pendingKeepAlives.Count > 0 && arrivedAt - pendingKeepAlives.Peek() > TimeSpan.FromSeconds(4))
-                    {
-                        pendingKeepAlives.Dequeue();
-                    }
-
-                    if (!pendingKeepAlives.TryDequeue(out var sentAt))
-                    {
-                        awaitingKeepAliveEcho = false;
-                        return;
-                    }
-
-                    echoCount++;
-                    if (pendingKeepAlives.TryPeek(out var nextOldest))
-                    {
-                        keepAliveSentAt = nextOldest;
-                        awaitingKeepAliveEcho = true;
-                    }
-                    else
-                    {
-                        awaitingKeepAliveEcho = false;
-                    }
-
-                    var rtt = arrivedAt - sentAt;
-                    if (rtt > EchoDrainThreshold)
-                    {
-                        drainDuration = TimeSpan.FromMilliseconds(Math.Min(rtt.TotalMilliseconds * 0.85, MaxEchoDrainMs));
-                        var candidate = arrivedAt + drainDuration;
-                        if (candidate > drainUntil)
-                        {
-                            drainUntil = candidate;
-                        }
-
-                        adaptivePpsFactor = Math.Max(MinAdaptivePpsFactor, adaptivePpsFactor * AdaptivePpsBackoffMultiplier);
-                        drainTriggered = true;
-                        drainLoggedRtt = rtt;
-                    }
-                    else if (rtt < EchoRecoveryThreshold)
-                    {
-                        adaptivePpsFactor = Math.Min(1.0, adaptivePpsFactor + 0.05);
-                    }
+                    stats.OtherReply(kind);
+                    return;
                 }
 
+                flow.Answered(Now());
                 timer.Wake();
-                if (drainLoggedRtt is { } highRtt)
-                {
-                    Log.Debug(
-                        Source,
-                        $"Bluetooth queue buildup detected (keep-alive RTT {highRtt.TotalMilliseconds:0} ms); pausing {drainDuration.TotalMilliseconds:0} ms to drain stale packets.");
-                }
             }
 
-            async Task Write(ReadOnlyMemory<byte> frame)
+            async Task Write(ReadOnlyMemory<byte> frame, bool takesSlot = true)
             {
                 if (lost.Task.IsCompleted)
                 {
@@ -335,7 +278,9 @@ public sealed class BleLightOutput : LightOutputBase
                 // backpressure slows a write past 20 ms, pace from end so slow writes never burst back-to-back.
                 var end = Now();
                 var writeDuration = end - start;
-                var effectiveSlot = EffectiveSlot(Device, link, ReadAdaptivePpsFactor());
+                flow.MessageSent();
+                stats.Sent(writeDuration);
+                var effectiveSlot = takesSlot ? TimeSpan.FromSeconds(1.0 / Math.Clamp(flow.Rate, 1.0, 200.0)) : MinPostWriteGap;
                 if (writeDuration > BackpressureWriteThreshold)
                 {
                     nextSlot = end + TimeSpan.FromTicks(Math.Max(effectiveSlot.Ticks, (long)(writeDuration.Ticks * 1.5)));
@@ -420,7 +365,6 @@ public sealed class BleLightOutput : LightOutputBase
                 var single = new Rgb[1];
                 var mixed = Array.Empty<Rgb>();
                 var lastWrite = Now();
-                var lastKeepAlive = lastWrite;
                 TimeSpan? lastTake = null;
                 var unsent = false;
                 var postColorBrightnessPending = Device.TurnOnWhenSyncStarts;
@@ -435,7 +379,14 @@ public sealed class BleLightOutput : LightOutputBase
                         var frameInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(device.MaxFps, 1, 60));
 
                         // One write per slot.
-                        await DelayUntilAsync(nextSlot).ConfigureAwait(false);
+                        ThrowIfEnded();
+                        while (flow.WakeAt(nextSlot) - Now() is var wait && wait > TimeSpan.Zero)
+                        {
+                            await timer.WaitAsync(wait).ConfigureAwait(false);
+                            ThrowIfEnded();
+                            stats.Woke(Now() - nextSlot);
+                        }
+
                         if (Interlocked.Exchange(ref _segmentCountRequest, null) is { } countRequest)
                         {
                             countRequest.TrySetResult(await QuerySegmentCountAsync().ConfigureAwait(false));
@@ -443,102 +394,34 @@ public sealed class BleLightOutput : LightOutputBase
                         }
 
                         var now = Now();
+                        if (stats.IsSummaryDue(now))
+                        {
+                            Log.Debug(Source, stats.Summarize(now, flow.TakeSummary(), device.BlePacketsPerSecond));
+                        }
 
                         // Govee BLE firmware drops connections after ~10-55 s without periodic AA 01 keep-alives,
-                        // even while colour frames are actively streaming. Also serves as an end-to-end RTT / queue-depth probe.
-                        if (now - lastKeepAlive >= KeepAliveInterval)
+                        // even while colour frames are actively streaming. Their answers also tell how fast this light
+                        // can take messages, so a busy one gets AA 01 more often.
+                        var topSpeed = _topSpeed.At(TimeProvider.GetElapsedTime(0), device.BlePacketsPerSecond);
+                        var step = flow.Next(now, topSpeed, link.ConnectionIntervalMs, SiblingState(link));
+                        if (step.Action == BleFlowAction.SendCheck)
                         {
-                            lock (echoGate)
-                            {
-                                var probeSentAt = Now();
-                                while (pendingKeepAlives.Count > 0 && (pendingKeepAlives.Count >= 3 || probeSentAt - pendingKeepAlives.Peek() > TimeSpan.FromSeconds(4)))
-                                {
-                                    pendingKeepAlives.Dequeue();
-                                }
-
-                                pendingKeepAlives.Enqueue(probeSentAt);
-                                keepAliveSentAt = pendingKeepAlives.Peek();
-                                awaitingKeepAliveEcho = true;
-                            }
-
-                            await Write(KeepAliveFrame).ConfigureAwait(false);
-                            if (!replies.Any && ++replies.SilentKeepAlives == SilentKeepAliveLimit)
+                            await Write(KeepAliveFrame, step.TakesSlot).ConfigureAwait(false);
+                            if (step.IsKeepAlive && !replies.Any && ++replies.SilentKeepAlives == SilentKeepAliveLimit)
                             {
                                 Log.Warn(Source, "The light hasn't answered any command yet (not even keep-alives); it may not accept Bluetooth control from this PC.");
                             }
-                            var sentAt = Now();
-                            lastKeepAlive = sentAt;
-                            lastWrite = sentAt;
+
+                            lastWrite = Now();
                             continue;
                         }
 
-                        // Check queue-drain deadline (from high echo RTT) and hard echo fence (caps buffered lag to < ~250 ms).
-                        TimeSpan activeDrainUntil;
-                        var resetTakeAfterDrain = false;
-                        var fenced = false;
-                        var fenceEchoCount = 0;
-                        var fenceUntil = TimeSpan.Zero;
-                        TimeSpan? fenceTimedOutAfter = null;
-                        double? fenceTimedOutFactor = null;
-                        lock (echoGate)
+                        if (step.Action == BleFlowAction.Wait)
                         {
-                            activeDrainUntil = drainUntil;
-                            if (drainTriggered && now >= activeDrainUntil)
-                            {
-                                drainTriggered = false;
-                                resetTakeAfterDrain = true;
-                            }
-
-                            if (hasKeepAliveEcho && awaitingKeepAliveEcho)
-                            {
-                                var awaitingFor = now - keepAliveSentAt;
-                                if (awaitingFor >= EchoFenceMaxWait)
-                                {
-                                    awaitingKeepAliveEcho = false;
-                                    pendingKeepAlives.Clear();
-                                    adaptivePpsFactor = Math.Max(MinAdaptivePpsFactor, adaptivePpsFactor * AdaptivePpsBackoffMultiplier);
-                                    fenceTimedOutAfter = awaitingFor;
-                                    fenceTimedOutFactor = adaptivePpsFactor;
-                                }
-                                else if (awaitingFor >= EchoFenceDelay)
-                                {
-                                    fenced = true;
-                                    fenceEchoCount = echoCount;
-                                    fenceUntil = keepAliveSentAt + EchoFenceMaxWait;
-                                }
-                            }
-                        }
-
-                        if (fenceTimedOutAfter is { } timedOutAfter && fenceTimedOutFactor is { } updatedFactor)
-                        {
-                            Log.Debug(
-                                Source,
-                                $"Keep-alive echo fence timed out after {timedOutAfter.TotalMilliseconds:0} ms; backing off adaptive PPS factor to {updatedFactor:0.00}.");
-                        }
-
-                        if (resetTakeAfterDrain)
-                        {
-                            lastTake = null;
-                        }
-
-                        if (now < activeDrainUntil)
-                        {
-                            var nextKeepAlive = lastKeepAlive + KeepAliveInterval;
-                            var wakeAt = activeDrainUntil < nextKeepAlive ? activeDrainUntil : nextKeepAlive;
-                            await DelayUntilAsync(wakeAt).ConfigureAwait(false);
-                            continue;
-                        }
-
-                        if (fenced)
-                        {
-                            var nextKeepAlive = lastKeepAlive + KeepAliveInterval;
-                            var wakeAt = fenceUntil < nextKeepAlive ? fenceUntil : nextKeepAlive;
-                            while (wakeAt - Now() is var wait && wait > TimeSpan.Zero && ReadEchoCount() == fenceEchoCount)
-                            {
-                                await timer.WaitAsync(wait).ConfigureAwait(false);
-                                ThrowIfEnded();
-                            }
-
+                            // Any answer ends the wait. Then the newest colours go out at once.
+                            await timer.WaitAsync(step.Until - now).ConfigureAwait(false);
+                            ThrowIfEnded();
+                            nextSlot = Now();
                             lastTake = null;
                             continue;
                         }
@@ -568,7 +451,7 @@ public sealed class BleLightOutput : LightOutputBase
                                         };
                                     }
 
-                                    ApplyCongestionTolerance(scheduler, ReadAdaptivePpsFactor());
+                                    ApplyCongestionTolerance(scheduler, flow.FullRate / device.BlePacketsPerSecond);
                                     if (frame.Length >= segments && scheduler.Plan(frame.AsSpan(0, segments), 1, now.TotalSeconds, updates) == 1)
                                     {
                                         GoveeBle.WriteSegmentColor(plainTxBuffer, updates[0].Color, updates[0].Mask);
@@ -670,7 +553,7 @@ public sealed class BleLightOutput : LightOutputBase
                         }
 
                         // Nothing to send yet.
-                        var until = lastKeepAlive + KeepAliveInterval;
+                        var until = flow.KeepAliveDue;
                         if (mode != BleStreamMode.Segments && HasPendingFrame && lastTake is { } last)
                         {
                             // New colours are waiting for the frame-rate cap.
@@ -694,6 +577,7 @@ public sealed class BleLightOutput : LightOutputBase
                 {
                     _waitingForFrame = null;
                     link.Notification -= OnStreamingNotification;
+                    _neverAnswers = flow.NeverAnswers;
                     if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
                     {
                         try
@@ -727,6 +611,17 @@ public sealed class BleLightOutput : LightOutputBase
             {
                 throw new IOException(NoReplyMessage);
             }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                Log.Info(Source, stats.DescribeLoss(Now(), flow, link, SiblingState(link) != BleSibling.None));
+                var dropped = TimeProvider.GetElapsedTime(0);
+                if (_topSpeed.Dropped(dropped, Device.BlePacketsPerSecond))
+                {
+                    Log.Info(Source, $"The light keeps dropping its connection, so it gets at most {_topSpeed.At(dropped, Device.BlePacketsPerSecond):0} messages/s for now.");
+                }
+
+                throw;
+            }
             finally
             {
                 timeoutCts.Dispose();
@@ -738,39 +633,29 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
-    private static void ApplyCongestionTolerance(SegmentScheduler scheduler, double adaptivePpsFactor)
+    /// <param name="rateShare">Share of the light's messages-per-second setting that it gets right now.</param>
+    private static void ApplyCongestionTolerance(SegmentScheduler scheduler, double rateShare)
     {
-        if (adaptivePpsFactor >= 0.85)
+        if (rateShare >= 0.85)
         {
             scheduler.ChangeThreshold = 3;
             scheduler.GroupTolerance = 6;
             return;
         }
 
-        var t = Math.Clamp((0.85 - adaptivePpsFactor) / (0.85 - MinAdaptivePpsFactor), 0.0, 1.0);
+        var t = Math.Clamp((0.85 - rateShare) / 0.5, 0.0, 1.0);
         scheduler.ChangeThreshold = 3 + (int)Math.Round(t * 2.0);
         scheduler.GroupTolerance = 6 + (int)Math.Round(t * 6.0);
     }
 
-    private TimeSpan EffectiveSlot(DeviceConfig device, IBleLink link, double adaptivePpsFactor)
-    {
-        var pps = Math.Clamp(device.BlePacketsPerSecond, 1, 200) * adaptivePpsFactor;
-
-        if (link.ConnectionIntervalMs is { } intervalMs and > 0)
-        {
-            var maxByInterval = Math.Max(5.0, 1000.0 / Math.Max(intervalMs * 0.75, 10.0));
-            pps = Math.Min(pps, maxByInterval);
-        }
-
-        // While another BLE light is actively establishing a GATT connection on the shared adapter,
-        // throttle streaming lights so they don't pile stale WriteWithoutResponse frames into Windows' buffer.
-        if (link.IsRadioConnecting || _connectGate is { CurrentCount: 0 })
-        {
-            pps = Math.Min(pps, SiblingConnectingMaxPps);
-        }
-
-        return TimeSpan.FromSeconds(1.0 / Math.Clamp(pps, 1.0, 200.0));
-    }
+    /// <summary>
+    /// Whether another light is connecting on the shared adapter. Streaming at full rate meanwhile starves that light and
+    /// piles stale WriteWithoutResponse frames into Windows' buffer.
+    /// </summary>
+    private BleSibling SiblingState(IBleLink link) =>
+        !link.IsRadioConnecting && _connectGate is not { CurrentCount: 0 } ? BleSibling.None
+        : ConnectHistory.LastFailed ? BleSibling.ConnectingAfterFailure
+        : BleSibling.Connecting;
 
     /// <summary>Decodes a segment readback notification (decrypting on an encrypted session); null when it is not a valid readback.</summary>
     private static byte[]? DecodeSegmentReadback(byte[] data, GoveeBleSession? session)
@@ -819,28 +704,21 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
-    private static bool IsKeepAliveEcho(byte[] data, GoveeBleSession? session)
+    /// <summary>The first two bytes of a notification, which tell what it answers; null when it can't be read.</summary>
+    private static (byte Head, byte Command)? ReadKind(byte[] data, GoveeBleSession? session)
     {
         if (data is null || data.Length < 2)
         {
-            return false;
+            return null;
         }
 
-        if (data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
+        if (session is null || (data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive))
         {
-            return true;
+            return (data[0], data[1]);
         }
 
-        if (session is not null)
-        {
-            Span<byte> plain = data.Length <= 256 ? stackalloc byte[256] : new byte[data.Length];
-            if (session.TryOpen(data, plain, out var written))
-            {
-                return written >= 2 && plain[0] == GoveeBle.HeadQuery && plain[1] == GoveeBle.CmdKeepAlive;
-            }
-        }
-
-        return false;
+        Span<byte> plain = data.Length <= 256 ? stackalloc byte[256] : new byte[data.Length];
+        return session.TryOpen(data, plain, out var written) && written >= 2 ? (plain[0], plain[1]) : null;
     }
 
     private static string Describe(BleStreamMode mode) => mode switch
@@ -897,6 +775,7 @@ public sealed class BleLightOutput : LightOutputBase
             try
             {
                 await link.ConnectAsync(timeout.Token).ConfigureAwait(false);
+                ConnectHistory.LastFailed = false;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -904,6 +783,11 @@ public sealed class BleLightOutput : LightOutputBase
                 throw new TimeoutException(
                     $"Connecting took longer than {ConnectTimeout.TotalSeconds:0} s. The light may be out of range or connected to a phone.");
             }
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            ConnectHistory.LastFailed = true;
+            throw;
         }
         finally
         {

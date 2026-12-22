@@ -1,0 +1,490 @@
+using Sparkie.Core.Ble;
+using Xunit;
+
+namespace Sparkie.Core.Tests;
+
+/// <summary>The rules of <see cref="BleFlowController"/> one by one. <see cref="BleFlowControlTests"/> covers how they work together.</summary>
+public sealed class BleFlowControllerTests
+{
+    [Theory]
+    [InlineData(null, 40)]
+    [InlineData(15.0, 40)]
+    [InlineData(60.0, 22.2)]
+    public void It_starts_with_what_the_connection_interval_allows(double? interval, double rate) =>
+        Assert.Equal(rate, new Sender(interval: interval).Rate, 1);
+
+    [Fact]
+    public void Quick_answers_raise_the_rate_step_by_step_up_to_the_setting()
+    {
+        var sender = new Sender(interval: 60);
+        for (var previous = sender.Rate; previous < 40; previous = sender.Rate)
+        {
+            sender.Run(100);
+            Assert.InRange(sender.Rate, previous, 1.11 * previous);
+            Assert.True(sender.Now < 5000);
+        }
+
+        sender.Run(5000);
+
+        Assert.Equal(40, sender.Rate);
+        Assert.Equal(0, sender.Flow.TakeSummary().Pauses);
+    }
+
+    [Theory]
+    [InlineData(200, 250)]
+    [InlineData(40, 275)]
+    [InlineData(20, 550)]
+    public void A_busy_light_is_checked_every_ten_messages_but_at_most_four_times_a_second(double setting, double gap)
+    {
+        var sender = new Sender(setting);
+
+        sender.Run(5000);
+
+        Assert.All(sender.CheckGaps(), actual => Assert.InRange(actual, gap - 1, gap + 51));
+    }
+
+    [Fact]
+    public void A_light_with_little_to_send_only_gets_keep_alives()
+    {
+        var sender = new Sender { ColorGap = 200 };
+
+        sender.Run(10_000);
+
+        Assert.All(sender.CheckGaps(), gap => Assert.InRange(gap, 1500, 1526));
+    }
+
+    [Fact]
+    public void A_late_answer_shows_what_the_connection_carries()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.Carries = 10;
+
+        sender.Run(2500);
+
+        Assert.InRange(sender.Rate, 8.5, 9.5);
+        Assert.Contains(sender.Log, line => line.Contains("carries about 10 messages/s", StringComparison.Ordinal));
+
+        // Colours paused until everything sent before had arrived. After that, none waits longer than a moment.
+        sender.LongestQueue = 0;
+        sender.Run(2000);
+        Assert.InRange(sender.LongestQueue, 0, 2);
+    }
+
+    [Fact]
+    public void A_light_that_answers_slowly_but_keeps_up_is_not_slowed_down()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.AnswerTime = 200;
+
+        sender.Run(10_000);
+
+        Assert.Equal(40, sender.Rate);
+        Assert.Equal(1, sender.Flow.TakeSummary().Pauses);
+    }
+
+    [Fact]
+    public void Running_into_the_same_limit_again_makes_it_more_patient()
+    {
+        var sender = new Sender { Carries = 20 };
+
+        sender.Run(90_000);
+
+        var limits = sender.LogTimes("carries about").ToArray();
+        var gaps = limits.Zip(limits.Skip(1), (a, b) => b - a).ToArray();
+        Assert.True(gaps.Length > 4);
+        Assert.InRange(gaps[0], 3000, 6000);
+        Assert.InRange(gaps[1], 6000, 9000);
+        Assert.All(gaps.Skip(2), gap => Assert.InRange(gap, 12_000, 15_000));
+    }
+
+    [Fact]
+    public void One_missing_answer_costs_a_short_pause_and_a_little_speed()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.LoseAnswers(1);
+
+        sender.Run(3000);
+
+        Assert.Contains(sender.Log, line => line.Contains("missing; sending 34 messages/s", StringComparison.Ordinal));
+        Assert.InRange(sender.LongestColorGap, 100, 700);
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Fact]
+    public void Without_answers_colours_go_on_after_a_while()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.LoseAnswers(int.MaxValue);
+
+        sender.Run(2000);
+
+        Assert.Equal(0.7 * 40, sender.Rate, 1);
+        Assert.InRange(sender.LongestColorGap, 1200, 1300);
+    }
+
+    [Fact]
+    public void A_quiet_light_that_answers_late_pauses_and_slows_down_but_keeps_a_third_of_its_rate()
+    {
+        var sender = new Sender { ColorGap = 200, AnswerTime = 160 };
+
+        sender.Run(1700);
+
+        Assert.Equal(0.85 * 40, sender.Rate, 1);
+        Assert.Contains(sender.Log, line => line.Contains("pausing 136 ms", StringComparison.Ordinal));
+
+        // After three answers, 160 ms is known to be normal for this light.
+        sender.Run(30_000);
+        Assert.Equal(40, sender.Rate);
+        Assert.Equal(3, sender.Log.Count(line => line.Contains("pausing", StringComparison.Ordinal)));
+
+        sender.AnswerTime = 600;
+        sender.Run(30_000);
+        Assert.Equal(0.35 * 40, sender.Rate, 1);
+    }
+
+    [Fact]
+    public void A_light_that_never_answers_gets_fewer_messages_only_until_that_is_clear()
+    {
+        var sender = new Sender();
+        sender.LoseAnswers(int.MaxValue);
+
+        sender.Run(1000);
+        Assert.Equal(10, sender.Rate);
+        Assert.False(sender.Flow.NeverAnswers);
+
+        sender.Run(1000);
+        Assert.Equal(40, sender.Rate);
+        Assert.True(sender.Flow.NeverAnswers);
+
+        sender.Run(20_000);
+        Assert.Equal(40, sender.Rate);
+        Assert.InRange(sender.LongestColorGap, 0, 125);
+        Assert.All(sender.CheckGaps(), gap => Assert.Equal(1500, gap, 50.0));
+    }
+
+    [Fact]
+    public void A_light_known_never_to_answer_is_not_tried_out_again_until_it_does()
+    {
+        var sender = new Sender(neverAnswers: true);
+        sender.LoseAnswers(1);
+
+        sender.Run(2500);
+        Assert.True(sender.Flow.NeverAnswers);
+        Assert.InRange(sender.LongestColorGap, 0, 51);
+
+        sender.Run(2500);
+        Assert.False(sender.Flow.NeverAnswers);
+        Assert.Contains(sender.CheckGaps(), gap => gap < 300);
+    }
+
+    [Fact]
+    public void A_light_that_leaves_answers_out_is_no_longer_measured()
+    {
+        var sender = new Sender();
+        for (var i = 0; i < 5; i++)
+        {
+            sender.Run(1000);
+            sender.LoseAnswers(1);
+        }
+
+        sender.Run(3000);
+        Assert.Contains(sender.Log, line => line.Contains("left out 5 of", StringComparison.Ordinal));
+
+        Assert.Equal(40, sender.Rate);
+
+        // It stays connected, but never waits for an answer again.
+        var checks = sender.Checks.Count;
+        sender.LongestColorGap = 0;
+        sender.LoseAnswers(2);
+        sender.Run(9000);
+        Assert.InRange(sender.Checks.Count - checks, 5, 7);
+        Assert.InRange(sender.LongestColorGap, 0, 100);
+    }
+
+    [Fact]
+    public void A_new_connection_interval_starts_over()
+    {
+        var sender = new Sender(interval: 15);
+        sender.Run(3000);
+        Assert.Equal(40, sender.Rate);
+
+        sender.Interval = 60;
+        sender.AnswerTime = 120;
+        sender.Run(50);
+        Assert.InRange(sender.Rate, 22, 25);
+
+        // An answer to a check from before may still be quick. It is forgotten after a while.
+        sender.Run(25_000);
+        Assert.Equal(40, sender.Rate);
+        Assert.Equal(0, sender.Flow.TakeSummary().Pauses);
+    }
+
+    [Fact]
+    public void A_changed_setting_applies_at_once()
+    {
+        var sender = new Sender();
+        sender.Run(1000);
+
+        sender.Setting = 100;
+        sender.Run(50);
+        Assert.Equal(100, sender.Rate);
+
+        sender.Setting = 15;
+        sender.Run(50);
+        Assert.Equal(15, sender.Rate);
+    }
+
+    [Fact]
+    public void A_changed_setting_does_not_lift_a_limit_of_the_connection()
+    {
+        var sender = new Sender { Carries = 10 };
+        sender.Run(4000);
+
+        sender.Setting = 100;
+        sender.Run(200);
+
+        Assert.InRange(sender.Rate, 8, 11);
+    }
+
+    [Fact]
+    public void While_another_light_connects_quick_answers_allow_up_to_half_the_rate()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+
+        sender.Sibling = BleSibling.Connecting;
+        sender.Run(300);
+        Assert.InRange(sender.Rate, 4, 6);
+
+        sender.Run(3000);
+        Assert.Equal(20, sender.Rate);
+
+        sender.Sibling = BleSibling.None;
+        sender.Run(200);
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Theory]
+    [InlineData(BleSibling.Connecting, 80)]
+    [InlineData(BleSibling.ConnectingAfterFailure, 30)]
+    public void While_another_light_connects_slow_answers_or_a_failure_before_keep_the_rate_low(object sibling, double answerTime)
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+
+        sender.Sibling = (BleSibling)sibling;
+        sender.AnswerTime = answerTime;
+        sender.Run(8000);
+        Assert.Equal(4, sender.Rate);
+
+        sender.Sibling = BleSibling.None;
+        sender.Run(300);
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Fact]
+    public void Lost_answers_while_another_light_connects_do_not_count_against_the_light()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+
+        sender.Sibling = BleSibling.Connecting;
+        sender.LoseAnswers(3);
+        sender.Run(6000);
+        sender.Sibling = BleSibling.None;
+        sender.Run(300);
+
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity, 0, 0)]
+    [InlineData(3, 0, 0)]
+    [InlineData(double.PositiveInfinity, int.MaxValue, 0)]
+    [InlineData(double.PositiveInfinity, int.MaxValue, 400)]
+    [InlineData(20, 0, 300)]
+    public void The_light_hears_from_the_sender_every_one_and_a_half_seconds(double carries, int lost, double colorGap)
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.Carries = carries;
+        sender.ColorGap = colorGap;
+        sender.LoseAnswers(lost);
+
+        sender.Run(20_000);
+
+        // One slot of the lowest rate may come in between.
+        Assert.All(sender.CheckGaps(), gap => Assert.InRange(gap, 0, 1750));
+    }
+
+    [Fact]
+    public void An_overdue_answer_is_noticed_between_two_slots()
+    {
+        // One slot every 125 ms. An answer is overdue after 100 ms here.
+        var sender = new Sender(setting: 8, interval: 15);
+        sender.Run(4000);
+        sender.LoseAnswers(int.MaxValue);
+        sender.Run(2000);
+
+        Assert.Equal(100, sender.CheckGaps().Min(), 1.0);
+    }
+
+    [Fact]
+    public void The_summary_covers_the_time_since_the_previous_one()
+    {
+        var sender = new Sender();
+        sender.Run(3000);
+        var first = sender.Flow.TakeSummary();
+        sender.LoseAnswers(1);
+        sender.Run(3000);
+        var second = sender.Flow.TakeSummary();
+
+        Assert.All(first.AnswerTimes, time => Assert.Equal(30, time, 1.0));
+        Assert.Equal(0, first.Pauses);
+
+        // One answer is lost, and the last one may still be on its way.
+        Assert.Equal(sender.Checks.Count, first.Checks + second.Checks);
+        Assert.InRange(first.Checks + second.Checks - first.AnswerTimes.Length - second.AnswerTimes.Length, 1, 2);
+        Assert.Equal(1, second.Pauses);
+        Assert.InRange(second.PausedMs, 50, 700);
+    }
+
+    /// <summary>
+    /// Sends to a simulated light the way <see cref="BleLightOutput"/> does. Messages arrive one after another at the speed
+    /// the connection carries, and the light answers every check some time after it arrived. Times are in milliseconds.
+    /// </summary>
+    private sealed class Sender
+    {
+        private readonly Queue<double> _answers = new();
+        private readonly List<(double At, string Line)> _log = [];
+        private double _nextSlot;
+        private double _nextColor;
+        private double _lastArrival;
+        private double? _lastColor;
+        private int _answersToLose;
+        private bool _waiting;
+
+        public Sender(double setting = 40, double? interval = null, bool neverAnswers = false)
+        {
+            Setting = setting;
+            Interval = interval;
+            Flow = new BleFlowController(TimeSpan.Zero, setting, interval, neverAnswers: neverAnswers, trace: line => _log.Add((Now, line)));
+        }
+
+        public BleFlowController Flow { get; }
+
+        public double Now { get; private set; }
+
+        public double Rate => Flow.Rate;
+
+        public double Setting { get; set; }
+
+        public double? Interval { get; set; }
+
+        public BleSibling Sibling { get; set; }
+
+        /// <summary>Messages per second the connection carries.</summary>
+        public double Carries { get; set; } = double.PositiveInfinity;
+
+        public double AnswerTime { get; set; } = 30;
+
+        /// <summary>Time between new colours; 0 for as many as possible.</summary>
+        public double ColorGap { get; set; }
+
+        public List<(double At, bool IsKeepAlive)> Checks { get; } = [];
+
+        public double LongestColorGap { get; set; }
+
+        /// <summary>Most messages that waited for the connection when a new one was sent.</summary>
+        public double LongestQueue { get; set; }
+
+        public IEnumerable<string> Log => _log.Select(entry => entry.Line);
+
+        public IEnumerable<double> LogTimes(string text) =>
+            _log.Where(entry => entry.Line.Contains(text, StringComparison.Ordinal)).Select(entry => entry.At);
+
+        public double[] CheckGaps() => [.. Checks.Zip(Checks.Skip(1), (a, b) => b.At - a.At)];
+
+        public void LoseAnswers(int count) => _answersToLose = count;
+
+        public void Run(double ms)
+        {
+            var end = Now + ms;
+            for (var steps = 0; ; steps++)
+            {
+                Assert.True(steps < 100_000, $"Stuck at {Now} ms.");
+                var wake = _waiting ? _nextSlot : Flow.WakeAt(At(_nextSlot)).TotalMilliseconds;
+                if (_answers.TryPeek(out var answer) && answer <= Math.Min(wake, end))
+                {
+                    _answers.Dequeue();
+                    Now = Math.Max(Now, answer);
+                    Flow.Answered(At(Now));
+                    if (_waiting)
+                    {
+                        (_waiting, _nextSlot) = (false, Now);
+                    }
+                }
+                else if (wake > end)
+                {
+                    Now = end;
+                    return;
+                }
+                else
+                {
+                    Now = Math.Max(Now, wake);
+                    _waiting = false;
+                    Act(Flow.Next(At(Now), Setting, Interval, Sibling));
+                }
+            }
+        }
+
+        private static TimeSpan At(double ms) => TimeSpan.FromTicks((long)Math.Ceiling(ms * TimeSpan.TicksPerMillisecond));
+
+        private void Act(BleFlowStep step)
+        {
+            switch (step.Action)
+            {
+                case BleFlowAction.Wait:
+                    (_waiting, _nextSlot) = (true, step.Until.TotalMilliseconds);
+                    break;
+
+                case BleFlowAction.SendCheck:
+                    Checks.Add((Now, step.IsKeepAlive));
+                    var arrival = Send(step.TakesSlot);
+                    if (_answersToLose > 0)
+                    {
+                        _answersToLose--;
+                    }
+                    else
+                    {
+                        _answers.Enqueue(arrival + AnswerTime);
+                    }
+
+                    break;
+
+                case BleFlowAction.SendColors when Now + 0.001 < _nextColor:
+                    _nextSlot = Math.Min(Math.Min(_nextColor, Flow.KeepAliveDue.TotalMilliseconds), Now + 250);
+                    break;
+
+                default:
+                    LongestColorGap = Math.Max(LongestColorGap, Now - (_lastColor ?? Now));
+                    _lastColor = Now;
+                    _nextColor = Now + ColorGap;
+                    Send(takesSlot: true);
+                    break;
+            }
+        }
+
+        private double Send(bool takesSlot)
+        {
+            Flow.MessageSent();
+            _nextSlot = Now + (takesSlot ? 1000 / Rate : 2);
+            LongestQueue = Math.Max(LongestQueue, (_lastArrival - Now) * Carries / 1000);
+            return _lastArrival = Math.Max(Now, _lastArrival) + (1000 / Carries);
+        }
+    }
+}
