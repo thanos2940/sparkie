@@ -133,7 +133,7 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Contains("Ungrouped", ambientTexts);
         ui.Screenshot("rooms-ambient-page");
 
-        // 4. TrayFlyoutView shows compact grouped sections within Width=380 and MaxHeight=240.
+        // 4. TrayFlyoutView shows compact grouped sections within Width=380 inside the single body ScrollViewer.
         var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
         var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
         var flyoutWindow = new Window
@@ -148,7 +148,8 @@ public sealed class RoomGroupingAndOrderingTests
         {
             Assert.Equal(380, flyoutView.Width);
             var scroller = Assert.Single(flyoutView.GetVisualDescendants().OfType<ScrollViewer>());
-            Assert.Equal(240, scroller.MaxHeight);
+            Assert.Equal("BodyScrollViewer", scroller.Name);
+            Assert.Empty(scroller.GetVisualDescendants().OfType<ScrollViewer>());
             var trayTexts = UiHarness.VisibleTexts(flyoutView).ToList();
             Assert.Contains("Desk", trayTexts);
             Assert.Contains("Wall", trayTexts);

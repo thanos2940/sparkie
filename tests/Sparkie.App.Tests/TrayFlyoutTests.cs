@@ -1305,6 +1305,223 @@ public sealed class TrayFlyoutTests
     }
 
     [AvaloniaFact]
+    public async Task Scenes_mode_at_150_percent_dpi_pins_header_and_footer_with_single_scroll_viewer()
+    {
+        var config = FiveLightConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "aurora";
+
+        var handler = new UpdateUiTests.FakeReleaseHandler();
+        await using var ui = UiHarness.Create(config, handler);
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        vm.IsSceneMode = true;
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        try
+        {
+            // 1920x1080 at 150% DPI scaling with a 72px taskbar leaves 1008px working height -> 648 DIP MaxHeight.
+            var area = new PixelRect(0, 0, 1920, 1008);
+            var anchor = new TrayFlyoutAnchor(FullHd, area, Scaling: 1.5, Cursor: new PixelPoint(1750, 1044), MarginPx: 18);
+            flyout.MaxHeight = Math.Max(200, (area.Height / anchor.Scaling) - 24);
+            Assert.Equal(648, flyout.MaxHeight, 3);
+            flyout.SetAnchor(anchor);
+            flyout.Place(TrayFlyoutPlacement.EstimateSize(null, flyout.MaxHeight));
+            flyout.Show();
+            UiHarness.Pump();
+
+            Assert.True(flyout.Bounds.Height <= 648.5, $"Expected flyout height <= 648 DIPs, got {flyout.Bounds.Height:0.##}.");
+            AssertAnchored(flyout, anchor);
+
+            // Exactly one ScrollViewer in the entire TrayFlyoutWindow visual tree (no nested ScrollViewer).
+            var scrollers = flyout.GetVisualDescendants().OfType<ScrollViewer>().ToList();
+            var bodyScroller = Assert.Single(scrollers);
+            Assert.Empty(bodyScroller.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.True(bodyScroller.Extent.Height > bodyScroller.Viewport.Height + 0.5,
+                $"Expected body to scroll at 648 DIP cap (extent={bodyScroller.Extent.Height:0.##}, viewport={bodyScroller.Viewport.Height:0.##}).");
+
+            // Header and footer separators turn on when content overflows.
+            var headerBorder = flyout.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "HeaderBorder");
+            var footerBorder = flyout.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FooterBorder");
+            Assert.Contains("scrollable", headerBorder.Classes);
+            Assert.Contains("scrollable", footerBorder.Classes);
+
+            // Pinned header and pinned footer (including update banner, Open Sparkie, Quit) stay completely inside window bounds.
+            var powerButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
+            var colorStrip = flyout.GetVisualDescendants().OfType<ColorStrip>().Single();
+            var restartButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Restart & update"));
+            var openButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Open Sparkie"));
+            var quitButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Quit"));
+
+            AssertCompletelyInsideWindow(powerButton, flyout);
+            AssertCompletelyInsideWindow(colorStrip, flyout);
+            AssertCompletelyInsideWindow(restartButton, flyout);
+            AssertCompletelyInsideWindow(openButton, flyout);
+            AssertCompletelyInsideWindow(quitButton, flyout);
+
+            // All 10 built-in scene pills remain rendered.
+            var pills = flyout.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("trayPill") && b.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(LightingScenes.All.Count, pills.Count);
+
+            ui.Screenshot(flyout, "tray-flyout-150dpi-pinned-top");
+
+            // Scrolling the single body keeps header and footer pinned at identical window coordinates.
+            var powerTopBefore = powerButton.TranslatePoint(default, flyout)!.Value.Y;
+            var openTopBefore = openButton.TranslatePoint(default, flyout)!.Value.Y;
+            var maxOffset = Math.Max(0, bodyScroller.Extent.Height - bodyScroller.Viewport.Height);
+            bodyScroller.Offset = new Vector(0, maxOffset);
+            UiHarness.Pump();
+
+            Assert.Equal(powerTopBefore, powerButton.TranslatePoint(default, flyout)!.Value.Y, 1);
+            Assert.Equal(openTopBefore, openButton.TranslatePoint(default, flyout)!.Value.Y, 1);
+            AssertCompletelyInsideWindow(restartButton, flyout);
+            AssertCompletelyInsideWindow(openButton, flyout);
+            AssertCompletelyInsideWindow(quitButton, flyout);
+
+            ui.Screenshot(flyout, "tray-flyout-150dpi-pinned-scrolled");
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Hd_1366x768_overflow_and_compact_mode_shrink_cleanly_with_pinned_footer()
+    {
+        var config = FiveLightConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "sunset";
+
+        var handler = new UpdateUiTests.FakeReleaseHandler();
+        await using var ui = UiHarness.Create(config, handler);
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        vm.IsSceneMode = true;
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        try
+        {
+            // 1366x768 laptop at 100% scaling with 48px taskbar -> 720px working height -> 696 DIP MaxHeight.
+            var bounds768 = new PixelRect(0, 0, 1366, 768);
+            var area768 = new PixelRect(0, 0, 1366, 720);
+            var anchor768 = new TrayFlyoutAnchor(bounds768, area768, Scaling: 1.0, Cursor: new PixelPoint(1260, 744), MarginPx: 12);
+            flyout.MaxHeight = Math.Max(200, (area768.Height / anchor768.Scaling) - 24);
+            Assert.Equal(696, flyout.MaxHeight, 3);
+            flyout.SetAnchor(anchor768);
+            flyout.Place(TrayFlyoutPlacement.EstimateSize(null, flyout.MaxHeight));
+            flyout.Show();
+            UiHarness.Pump();
+
+            Assert.True(flyout.Bounds.Height <= 696.5, $"Expected flyout height <= 696 DIPs, got {flyout.Bounds.Height:0.##}.");
+            AssertAnchored(flyout, anchor768);
+
+            var bodyScroller = Assert.Single(flyout.GetVisualDescendants().OfType<ScrollViewer>());
+            var restartButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Restart & update"));
+            var openButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Open Sparkie"));
+            var quitButton = flyout.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Quit"));
+            AssertCompletelyInsideWindow(restartButton, flyout);
+            AssertCompletelyInsideWindow(openButton, flyout);
+            AssertCompletelyInsideWindow(quitButton, flyout);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+
+        // Compact mode with two lights and no update banner: flyout shrinks below MaxHeight, hides scrollbar, and re-anchors.
+        var compactConfig = UiTests.DemoConfig();
+        compactConfig.Devices.RemoveAt(2);
+        compactConfig.Lighting.Mode = LightingMode.SolidColor;
+
+        await using var compactUi = UiHarness.Create(compactConfig);
+        var compactVm = new TrayFlyoutViewModel(compactUi.Main, () => { }, () => { });
+        compactVm.IsSolidColorMode = true;
+        var compactFlyout = new TrayFlyoutWindow { DataContext = compactVm };
+
+        try
+        {
+            var area150 = new PixelRect(0, 0, 1920, 1008);
+            var anchor150 = new TrayFlyoutAnchor(FullHd, area150, Scaling: 1.5, Cursor: new PixelPoint(1750, 1044), MarginPx: 18);
+            compactFlyout.MaxHeight = Math.Max(200, (area150.Height / anchor150.Scaling) - 24);
+            compactFlyout.SetAnchor(anchor150);
+            compactFlyout.Place(TrayFlyoutPlacement.EstimateSize(null, compactFlyout.MaxHeight));
+            compactFlyout.Show();
+            UiHarness.Pump();
+
+            Assert.True(compactFlyout.Bounds.Height < compactFlyout.MaxHeight - 20,
+                $"Expected compact flyout to shrink below MaxHeight ({compactFlyout.Bounds.Height:0.##} < {compactFlyout.MaxHeight:0.##}).");
+            AssertAnchored(compactFlyout, anchor150);
+
+            var bodyScroller = Assert.Single(compactFlyout.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.True(bodyScroller.Extent.Height <= bodyScroller.Viewport.Height + 0.5,
+                $"Expected no scroll overflow in compact mode (extent={bodyScroller.Extent.Height:0.##}, viewport={bodyScroller.Viewport.Height:0.##}).");
+
+            var footerBorder = compactFlyout.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FooterBorder");
+            Assert.DoesNotContain("scrollable", footerBorder.Classes);
+
+            ui.Screenshot(compactFlyout, "tray-flyout-compact-solid");
+            AssertNoBindingErrors(compactUi);
+        }
+        finally
+        {
+            compactFlyout.AllowClose = true;
+            compactFlyout.Close();
+            compactVm.Dispose();
+        }
+    }
+
+    private static AppConfig FiveLightConfig()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices.Add(new DeviceConfig
+        {
+            Name = "Monitor Left",
+            Sku = "H6056",
+            Transport = TransportKind.Lan,
+            Address = "192.168.1.24",
+            SegmentCount = 6,
+            Brightness = 0.80,
+        });
+        config.Devices.Add(new DeviceConfig
+        {
+            Name = "Monitor Right",
+            Sku = "H6056",
+            Transport = TransportKind.Lan,
+            Address = "192.168.1.25",
+            SegmentCount = 6,
+            Brightness = 0.80,
+        });
+        return config;
+    }
+
+    private static void AssertCompletelyInsideWindow(Visual control, Window window)
+    {
+        Assert.True(control.IsEffectivelyVisible, $"Expected {control} to be visible.");
+        var topLeft = control.TranslatePoint(new Point(0, 0), window);
+        var bottomRight = control.TranslatePoint(new Point(control.Bounds.Width, control.Bounds.Height), window);
+        Assert.NotNull(topLeft);
+        Assert.NotNull(bottomRight);
+        Assert.True(topLeft.Value.X >= -0.5 && topLeft.Value.Y >= -0.5,
+            $"Control {control} top-left {topLeft.Value} is outside window bounds {window.Bounds}.");
+        Assert.True(bottomRight.Value.X <= window.Bounds.Width + 0.5 && bottomRight.Value.Y <= window.Bounds.Height + 0.5,
+            $"Control {control} bottom-right {bottomRight.Value} is outside window bounds {window.Bounds}.");
+    }
+
+    [AvaloniaFact]
     public async Task All_overridden_lights_drive_tray_mode_power_label_and_ambient_brightness()
     {
         var config = UiTests.DemoConfig();
