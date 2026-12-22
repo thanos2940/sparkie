@@ -173,9 +173,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private static bool IsTestPatternBackend(CaptureBackendKind kind) =>
         kind is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
 
-    [RelayCommand]
-    private void ExitTestPattern() => UseLiveScreen();
-
     public double TargetFps
     {
         get => Capture.TargetFps;

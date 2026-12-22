@@ -27,7 +27,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
         StatusText = "Not syncing";
-        RateText = string.Empty;
         Colors = [];
         VisualColors = [];
     }
@@ -39,8 +38,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public LightingSettings EffectiveLighting => Model.LightingOverride ?? _getGlobalLighting?.Invoke() ?? DefaultLighting;
 
     public LightingMode EffectiveLightingMode => EffectiveLighting.Mode;
-
-    public bool IsScreenSyncEffective => EffectiveLightingMode == LightingMode.ScreenSync;
 
     public bool IsAmbientEffective => EffectiveLightingMode != LightingMode.ScreenSync;
 
@@ -103,7 +100,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasLightingOverride));
         OnPropertyChanged(nameof(EffectiveLighting));
         OnPropertyChanged(nameof(EffectiveLightingMode));
-        OnPropertyChanged(nameof(IsScreenSyncEffective));
         OnPropertyChanged(nameof(IsAmbientEffective));
         OnPropertyChanged(nameof(LightingModeBadge));
         OnPropertyChanged(nameof(LightingModeToolTip));
@@ -551,10 +547,6 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     partial void OnStatusTextChanged(string value) => RaiseRuntimeDerived();
 
-    [ObservableProperty]
-    public partial string RateText { get; private set; }
-
-    partial void OnRateTextChanged(string value) => RaiseRuntimeDerived();
     /// <summary>Colour updates per second sent to the light while it is running; 0 otherwise.</summary>
     [ObservableProperty]
     public partial double FramesPerSecond { get; private set; }

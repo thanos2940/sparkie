@@ -414,11 +414,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : IsScreenSyncActive ? "Stop sync"
         : "Stop ambient";
 
-    public string SyncStateText => !IsSyncing ? "Not syncing"
-        : IsMixedMode ? "Mixed lighting active"
-        : IsScreenSyncActive ? "Syncing with your screen"
-        : "Ambient lighting active";
-
     /// <summary>The Live sync power button's label: "Sync on" when screen sync is active, "Switch to sync" during ambient lighting, or "Sync off" when idle.</summary>
     public string PowerButtonText => IsScreenSyncActive ? "Sync on"
         : IsAmbientActive ? "Switch to sync"
@@ -428,16 +423,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public string PowerButtonToolTip => IsAmbientActive
         ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
         : "Turn screen sync on or off. When it is off your lights go back to normal. (Ctrl+Shift+S)";
-
-    /// <summary>The tray flyout power button's label: reflects the active mode ("Sync on", "Mixed on", "Ambient on", or "Sync off").</summary>
-    public string TrayPowerButtonText => !IsSyncing ? "Sync off"
-        : IsMixedMode ? "Mixed on"
-        : IsScreenSyncActive ? "Sync on"
-        : "Ambient on";
-
-    public string TrayPowerButtonToolTip => IsAmbientOnlyActive
-        ? "Turn ambient lighting off and return your lights to normal."
-        : "Turn screen sync on or off. When it is off your lights go back to normal.";
 
     /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
@@ -474,10 +459,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
         }
     }
-
-    public string ActiveBrightnessToolTip => IsAmbientOnlyActive
-        ? "How bright the ambient lighting is"
-        : "How bright the synced colours are";
 
     /// <summary>The global lighting mode (Live sync, Solid colour, or Scenes).</summary>
     public LightingMode LightingMode => Host.Config.Lighting.Mode;
@@ -623,12 +604,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         return true;
-    }
-
-    internal void AppendGeneralNotice(string text)
-    {
-        _generalNotice = string.IsNullOrEmpty(_generalNotice) ? text : $"{_generalNotice} {text}";
-        RefreshNotice();
     }
 
     /// <summary>
@@ -2692,7 +2667,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
-        OnPropertyChanged(nameof(SyncStateText));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));

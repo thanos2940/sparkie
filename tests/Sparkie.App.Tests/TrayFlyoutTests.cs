@@ -1266,6 +1266,51 @@ public sealed class TrayFlyoutTests
             window.Close();
         }
     }
+
+    [AvaloniaFact]
+    public async Task QuickScenes_is_stable_and_fires_no_PropertyChanged_on_ambient_changes_while_brightness_still_propagates()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.SolidColor;
+        config.Lighting.Brightness = 0.70;
+
+        await using var ui = UiHarness.Create(config);
+        using var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+
+        var initialScenes = vm.QuickScenes;
+        Assert.Equal(LightingScenes.All.Count, initialScenes.Count);
+
+        var changedProperties = new List<string?>();
+        vm.PropertyChanged += (_, e) => changedProperties.Add(e.PropertyName);
+
+        // Ambient brightness changes in Solid mode propagate BrightnessPercent without touching QuickScenes.
+        ui.Main.AmbientPage.BrightnessPercent = 55;
+        UiHarness.Pump();
+        Assert.Same(initialScenes, vm.QuickScenes);
+        Assert.DoesNotContain(nameof(TrayFlyoutViewModel.QuickScenes), changedProperties);
+        Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), changedProperties);
+        Assert.Equal(55, vm.BrightnessPercent);
+
+        // Selecting a scene and changing brightness in Scene mode still propagates BrightnessPercent without changing QuickScenes.
+        changedProperties.Clear();
+        ui.Main.AmbientPage.SelectScene("cyberpunk");
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Main.IsAmbientActive && string.Equals(ui.Host.Config.Lighting.SceneId, "cyberpunk", StringComparison.OrdinalIgnoreCase),
+            Timeout));
+        UiHarness.Pump();
+
+        Assert.Same(initialScenes, vm.QuickScenes);
+        Assert.DoesNotContain(nameof(TrayFlyoutViewModel.QuickScenes), changedProperties);
+
+        changedProperties.Clear();
+        ui.Main.AmbientPage.BrightnessPercent = 80;
+        UiHarness.Pump();
+
+        Assert.Same(initialScenes, vm.QuickScenes);
+        Assert.DoesNotContain(nameof(TrayFlyoutViewModel.QuickScenes), changedProperties);
+        Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), changedProperties);
+        Assert.Equal(80, vm.BrightnessPercent);
+    }
 }
 
 internal static class TrayFlyoutWindowTestExtensions
