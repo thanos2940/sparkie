@@ -20,7 +20,7 @@ namespace Sparkie.App.Tests;
 /// <summary>A Sparkie window on the headless platform, wired to a fake LAN light and fake Bluetooth.</summary>
 public sealed class UiHarness : IAsyncDisposable
 {
-    private static readonly BindingErrorSink Sink = new();
+    private readonly BindingErrorSink _sink = new();
 
     private UiHarness(
         AppConfig config,
@@ -32,8 +32,7 @@ public sealed class UiHarness : IAsyncDisposable
         IStartupRegistration? startup,
         IScreenCaptureProvider? captureProvider)
     {
-        Logger.Sink = Sink;
-        Sink.Clear();
+        Logger.Sink = _sink;
         Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(Directory);
         ConfigPath = Path.Combine(Directory, "config.json");
@@ -102,7 +101,7 @@ public sealed class UiHarness : IAsyncDisposable
 
     public MainWindow Window { get; }
 
-    public IReadOnlyList<string> BindingErrors => Sink.Snapshot();
+    public IReadOnlyList<string> BindingErrors => _sink.Snapshot();
 
     public static UiHarness Create(
         AppConfig config,
@@ -160,7 +159,7 @@ public sealed class UiHarness : IAsyncDisposable
     public string Screenshot(string name) => Screenshot(Window, name);
 
     /// <summary>Saves what another window (such as the tray flyout) shows, next to the main window's screenshots.</summary>
-    public string Screenshot(TopLevel topLevel, string name)
+    public static string Screenshot(TopLevel topLevel, string name)
     {
         Pump();
         using var frame = topLevel.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");

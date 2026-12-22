@@ -113,7 +113,7 @@ public sealed class ArrangeAndSegmentToolsTests
 
         await ui.Main.StartSyncAsync();
         Assert.True(ui.Main.IsSyncing);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.HasOutputFor(bars.Id) && ui.Light.RazerFrames.Count > 0, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.HasOutputFor(bars.Id) && !ui.Light.RazerFrames.IsEmpty, Timeout));
 
         layout.SelectedSegments = [3];
         var v2h = layout.VisualToHardware;
@@ -2217,7 +2217,7 @@ public sealed class TransitionStyleUiTests
         ui.ShowPage(AppPage.Settings);
         settings.ShowAdvancedColour = true;
         UiHarness.Pump();
-        var toggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => (t.OnContent as string)?.StartsWith("Adaptive smoothing") == true);
+        var toggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => (t.OnContent as string)?.StartsWith("Adaptive smoothing", StringComparison.Ordinal) == true);
         Assert.False(toggle.IsEnabled);
         Assert.Contains(ui.VisibleTexts(), t => t.Contains("Applies when Smooth blend is off", StringComparison.Ordinal));
 

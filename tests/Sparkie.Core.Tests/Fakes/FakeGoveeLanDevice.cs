@@ -22,6 +22,8 @@ public sealed class FakeGoveeLanDevice : IDisposable
     private readonly int _replyPort;
     private readonly ConcurrentQueue<long> _arrivals = new();
     private volatile bool _disposed;
+    private int _razerEnables;
+    private int _razerDisables;
 
     public FakeGoveeLanDevice(int replyPort, string sku = "H6056", string deviceId = DefaultDeviceId)
     {
@@ -63,8 +65,9 @@ public sealed class FakeGoveeLanDevice : IDisposable
     /// <summary>Gradient flag of the latest razer frame.</summary>
     public bool LastGradient { get; private set; }
 
-    public int RazerEnables;
-    public int RazerDisables;
+    public int RazerEnables => Volatile.Read(ref _razerEnables);
+
+    public int RazerDisables => Volatile.Read(ref _razerDisables);
 
     /// <summary>Gaps between consecutive datagrams on the command port, in arrival order.</summary>
     public IReadOnlyList<TimeSpan> CommandGaps()
@@ -207,11 +210,11 @@ public sealed class FakeGoveeLanDevice : IDisposable
             if (RazerArmed)
             {
                 RazerEnableTimestamps.Enqueue(Stopwatch.GetTimestamp());
-                Interlocked.Increment(ref RazerEnables);
+                Interlocked.Increment(ref _razerEnables);
             }
             else
             {
-                Interlocked.Increment(ref RazerDisables);
+                Interlocked.Increment(ref _razerDisables);
             }
 
             return;

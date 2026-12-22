@@ -151,7 +151,7 @@ public sealed class RoomGroupingAndOrderingTests
             Assert.Contains("Ungrouped", trayTexts);
             // 3 room toggles + 5 individual light toggles = 8 ToggleSwitches.
             Assert.Equal(8, flyoutView.GetVisualDescendants().OfType<ToggleSwitch>().Count());
-            ui.Screenshot(flyoutWindow, "rooms-tray-flyout");
+            UiHarness.Screenshot(flyoutWindow, "rooms-tray-flyout");
 
             // Clearing all Room values restores the flat layout with no empty group headers.
             foreach (var device in ui.Main.Devices)

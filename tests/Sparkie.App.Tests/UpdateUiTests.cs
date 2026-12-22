@@ -473,7 +473,7 @@ public sealed class UpdateUiTests
             Assert.Contains("Sparkie 9.9.9 is ready to install", texts);
             Assert.Contains("Restart & update", texts);
             Assert.Equal("Restart and update to 9.9.9", ui.Main.TrayUpdateText);
-            ui.Screenshot(window, "tray-flyout-update-ready");
+            UiHarness.Screenshot(window, "tray-flyout-update-ready");
 
             flyout.RestartAndUpdateCommand.Execute(null);
             UiHarness.Pump();

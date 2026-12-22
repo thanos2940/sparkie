@@ -518,7 +518,7 @@ public sealed class AmbientPageTests
     private static Rect WindowRect(Window window, Visual visual) =>
         new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
 
-    private static void AssertNoOverlaps(IReadOnlyList<Rect> rects)
+    private static void AssertNoOverlaps(List<Rect> rects)
     {
         for (var i = 0; i < rects.Count; i++)
         {

@@ -6,6 +6,7 @@
     <SupportedOSPlatformVersion Condition="'$(SparkieTargetWindows)' == 'true'">10.0.19041.0</SupportedOSPlatformVersion>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>

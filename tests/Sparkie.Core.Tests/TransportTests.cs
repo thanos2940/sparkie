@@ -379,7 +379,7 @@ public sealed class LanTransportTests : IDisposable
         };
         output.Start();
         output.Submit([new Rgb(120, 120, 120)]);
-        Assert.True(SpinWait.SpinUntil(() => _light.Commands.Count(c => c == "colorwc") >= 1, 5000), "expected initial colorwc frame");
+        Assert.True(SpinWait.SpinUntil(() => _light.Commands.Any(c => c == "colorwc"), 5000), "expected initial colorwc frame");
 
         var initialCount = _light.Commands.Count(c => c == "colorwc");
         var sw = Stopwatch.StartNew();
@@ -416,7 +416,7 @@ public sealed class LanTransportTests : IDisposable
         await using var output = new LanLightOutput(device, _client, NullLog.Instance);
         output.Start();
         output.Submit([new Rgb(10, 0, 0)]);
-        Assert.True(SpinWait.SpinUntil(() => _light.RazerFrames.Count >= 1, 5000), "expected initial frame");
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty, 5000), "expected initial frame");
 
         // Increase MaxFps live from 1 FPS (1000 ms slot) to 30 FPS (33 ms slot); nextFrameSlot must clamp immediately.
         output.UpdateSettings(new DeviceConfig
@@ -456,7 +456,7 @@ public sealed class LanTransportTests : IDisposable
         await using var output = new LanLightOutput(device, _client, NullLog.Instance);
         output.Start();
         output.Submit([new Rgb(1, 0, 0)]);
-        Assert.True(SpinWait.SpinUntil(() => _light.RazerFrames.Count >= 1, 5000), "expected initial frame");
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty, 5000), "expected initial frame");
 
         // Drive 12 additional frames continuously at 25 FPS (40 ms/frame -> ~480 ms).
         var before = _light.RazerFrames.Count;

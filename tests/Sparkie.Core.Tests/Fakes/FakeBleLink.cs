@@ -10,6 +10,8 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 {
     private readonly ConcurrentQueue<long> _writeTimes = new();
     private GoveeBleSession? _deviceSession;
+    private int _connects;
+    private int _invalidateCachedServicesCalls;
 
     public string Address { get; private set; } = "A4:C1:38:11:22:33";
 
@@ -36,9 +38,9 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
     /// <summary>Shared between links to see how many connect at the same time.</summary>
     public ConnectTracker? Tracker { get; set; }
 
-    public int Connects;
+    public int Connects => Volatile.Read(ref _connects);
 
-    public int InvalidateCachedServicesCalls;
+    public int InvalidateCachedServicesCalls => Volatile.Read(ref _invalidateCachedServicesCalls);
 
     public Action? OnConnectStarted { get; set; }
 
@@ -80,13 +82,13 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
             Tracker?.Exit();
         }
 
-        Interlocked.Increment(ref Connects);
+        Interlocked.Increment(ref _connects);
         _deviceSession = null;
     }
 
     public void InvalidateCachedServices()
     {
-        Interlocked.Increment(ref InvalidateCachedServicesCalls);
+        Interlocked.Increment(ref _invalidateCachedServicesCalls);
         OnInvalidateCachedServices?.Invoke();
     }
 
@@ -107,12 +109,12 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
             if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && SegmentReadbackCount is int count)
             {
                 var page = FakeReadback.Page(data[2], count);
-                _ = Task.Run(() => Notification?.Invoke(page));
+                _ = Task.Run(() => Notification?.Invoke(page), CancellationToken.None);
             }
             else if (EchoKeepAlives && data.Length >= 2 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdKeepAlive)
             {
                 var echo = GoveeBle.Frame(GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive, 0x01);
-                _ = Task.Run(() => Notification?.Invoke(echo));
+                _ = Task.Run(() => Notification?.Invoke(echo), CancellationToken.None);
             }
 
             return Task.CompletedTask;
@@ -137,7 +139,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
             // The light decrypts with (txIvKey, device key); model that with a session whose rx side is the client's tx.
             _deviceSession = new GoveeBleSession(GoveeBleCrypto.DeriveDeviceKey(deviceInfo), rxIvKey, txIvKey, tagLength);
-            _ = Task.Run(() => Notification?.Invoke(response));
+            _ = Task.Run(() => Notification?.Invoke(response), CancellationToken.None);
             return Task.CompletedTask;
         }
 

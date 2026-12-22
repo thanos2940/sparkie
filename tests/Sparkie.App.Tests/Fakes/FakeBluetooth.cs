@@ -8,9 +8,11 @@ namespace Sparkie.App.Tests.Fakes;
 /// <summary>Bluetooth that "finds" a fixed set of advertisements and accepts every write.</summary>
 public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
 {
+    private int _writes;
+
     public List<BleAdvertisement> Advertisements { get; } = [];
 
-    public int Writes;
+    public int Writes => Volatile.Read(ref _writes);
 
     /// <summary>Every light answers segment readback (AA A5) with this many segments; null leaves it unanswered.</summary>
     public int? SegmentReadbackCount { get; set; }
@@ -63,12 +65,12 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
 
         public Task WriteAsync(byte[] data, CancellationToken ct)
         {
-            Interlocked.Increment(ref owner.Writes);
+            Interlocked.Increment(ref owner._writes);
             owner.Frames.Enqueue(data);
             if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && owner.SegmentReadbackCount is int count)
             {
                 var page = FakeReadback.Page(data[2], count);
-                _ = Task.Run(() => Notification?.Invoke(page));
+                _ = Task.Run(() => Notification?.Invoke(page), CancellationToken.None);
             }
 
             return Task.CompletedTask;
