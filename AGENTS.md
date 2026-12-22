@@ -10,7 +10,7 @@ Build the fastest, most responsive, and easiest-to-calibrate screen-synced light
 
 ## Repository Layout
 - `src/Sparkie.Core` — Cross-platform core (no Windows dependencies):
-  - `Ble/`, `Lan/`, `Protocol/`: Govee BLE 20-byte XOR frames, AES-128-GCM v2 handshake, LAN JSON, DreamView Razer `BB ... B0/B1/B2`, `ptReal` batching.
+  - `Ble/`, `Lan/`, `Protocol/`: Govee BLE 20-byte XOR frames, AES-128-GCM v2 handshake, LAN JSON, DreamView Razer `BB ... B0/B1/B2`, `ptReal` batching. `Ble/BleFlowController` decides how fast each Bluetooth light gets messages.
   - `Color/`: Linear-light `Srgb`, `ColorProcessor`, `OneEuroFilter`, `ColorTemperature`, `CalibrationPresets`, `RelativeBrightness`.
   - `Capture/`: `FrameSampler` (zero-alloc summed-area table), `ScRgb` HDR conversion, `LetterboxDetector`.
   - `Layout/`: `DeviceGeometry` (natural shapes for all 20 SKUs), `SegmentCalibration` (`VisualToHardware` permutation), `SegmentRegionMapping`, `LayoutBuilder`, `CustomSegmentLayout` + `ArrangeGrid` (hand-arranged segments and their snapping grid tools), `SegmentGroup` (merges, typed segment ranges), `SegmentSpread` (level-aware area slicing), `LayoutHistory` (undo/redo of a light's layout).
@@ -18,9 +18,9 @@ Build the fastest, most responsive, and easiest-to-calibrate screen-synced light
   - `Engine/`: `SyncEngine`, `DeviceTestRunner`, `EngineSnapshot`.
   - `Cloud/`: Govee developer API light-name import & matcher.
   - `Updates/`: `GitHubReleaseClient` (latest release, download, `MZ` + SHA-256 verification) and `UpdateInstaller` (the downloaded exe's own install mode; see *Self-update* below).
-- `src/Sparkie.Platform.Windows` — DXGI Desktop Duplication (with HDR & automatic recovery from transient interruptions), Windows Graphics Capture (single windows, rotated displays), GDI as last fallback, `DisplayConfig` SDR white level, WinRT Bluetooth LE (`WinRtBleLink`, `WinRtBleScanner`), and 1 ms timer / power-throttling opt-out.
+- `src/Sparkie.Platform.Windows` — DXGI Desktop Duplication (with HDR & automatic recovery from transient interruptions), Windows Graphics Capture (single windows, rotated displays), GDI as last fallback, `DisplayConfig` SDR white level, WinRT Bluetooth LE (`WinRtBleLink`, `WinRtBleScanner`), and 1 ms timer / power-throttling opt-out / process priority while syncing.
 - `src/Sparkie.App` — Avalonia 12 desktop UI with **compiled bindings** (`x:DataType`) and `CommunityToolkit.Mvvm`. `Services/AppUpdater` keeps downloads in `%LOCALAPPDATA%\Sparkie\Updates` and starts the installer; `Services/SystemUpdateProcesses` is its Windows side (PID wait, UAC `runas`, relaunch); `ViewModels/MainViewModel.Updates.cs` drives background download, the banner and **Restart & update**.
-- `tests/Sparkie.Core.Tests` — Protocol vectors, colour math, geometry/calibration, latency/performance, and simulated LAN/BLE end-to-end tests.
+- `tests/Sparkie.Core.Tests` — Protocol vectors, colour math, geometry/calibration, latency/performance, and simulated LAN/BLE end-to-end tests. `BleFlowControlTests` run the real Bluetooth sender against simulated radios on a simulated clock (`Fakes/SimulatedBleRadio.cs`).
 - `tests/Sparkie.App.Tests` — Avalonia Headless Skia UI tests (supports `SPARKIE_SCREENSHOTS=<dir>`).
 
 ## Build, Test & Publish
@@ -34,8 +34,8 @@ Build the fastest, most responsive, and easiest-to-calibrate screen-synced light
 See `.claude/memory/hardware-findings.md` for full real-hardware evidence. Key non-negotiable rules:
 1. **BLE hardware brightness on connect:** Send **`33 04 64` (`100`) ONLY** — never send `33 04 FE` or `33 04 FF` after it (verified on real `H6008` and `H6199` hardware to actively *dim* the light).
 2. **`H6008` `SingleColorAlt` (`33 05 0D`) RGB cap:** Cap R/G/B bytes at **`254` (`0xFE`)** in `BleLightOutput` (verified on real `H6008` FW `1.00.59`: `FF FF FF` is noticeably dimmer than `FE FE FE`).
-3. **Continuous `AA 01` keep-alive:** Send `AA 01` every ~1.5 s **even while colour frames are actively streaming**; Govee BLE firmware drops clients after 10–55 s without it, and `AA 01` notifications also power the live RTT queue-drain fence.
-4. **BLE anti-lag flow control:** Keep `PrepareAsync` (passive shared watcher) and `NegotiateAsync` outside `_connectGate`; switch to `Balanced` when `>= 3` BLE links are active; throttle sibling BLE lights during GATT paging; use `WriteValueAsync` for `WriteWithoutResponse` and post-write backpressure spacing.
+3. **Continuous `AA 01` keep-alive:** Send `AA 01` every ~1.5 s **even while colour frames are actively streaming**; Govee BLE firmware drops clients after 10–55 s without it. Busy lights get it more often, because the answers show `BleFlowController` how much the connection carries.
+4. **BLE anti-lag flow control:** Keep `PrepareAsync` (passive shared watcher) and `NegotiateAsync` outside `_connectGate`; use `Balanced` for every link when there are `>= 3` BLE lights, counted by `BleLinkSpeedPolicy` from `PrepareAsync` until 2 min after a loss; use `WriteValueAsync` for `WriteWithoutResponse` and post-write backpressure spacing. Every message of a streaming light goes through `BleFlowController`, and during another light's GATT paging it holds connected lights at 4 messages/s, faster only on quick answers and never after a failed attempt. Change its limits only with `BleFlowControlTests` in view: a limit that helps one kind of connection easily ruins another.
 5. **DXGI Auto recovery:** Never permanently downgrade DXGI HDR to SDR GDI on transient `DXGI_ERROR_ACCESS_LOST` / `E_ACCESSDENIED` interruptions.
 
 ## Self-update (Do Not Regress!)

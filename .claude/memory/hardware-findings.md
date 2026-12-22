@@ -27,17 +27,18 @@ All findings below were verified directly against the owner's physical Govee lig
 
 ### 3. Continuous `AA 01` Keep-Alive During Streaming
 - **Evidence:** When `AA 01` was only sent during idle gaps, `H6054` in `RazerExperimental` dropped at exact `10.1 s` intervals and `H6008` dropped every `24–70 s` during active streaming.
-- **Rule:** Send `AA 01` every `1.5 s` independently of colour writes, even while actively streaming.
+- **Rule:** Send `AA 01` at the latest `1.5 s` after the previous one, independently of colour writes, even while actively streaming.
 
 ### 4. Windows WinRT BLE Queue Lag & Multi-Link Starvation
 - **Evidence:** With 3 BLE lights on one Windows adapter (`H6054`, `H6199`, `H6008`):
   - Two `ThroughputOptimized` links starved the 3rd light (`H6008`), causing disconnects every ~40 s.
   - While `H6008` spent 4–9 s reconnecting, `WriteWithoutResponse` kept returning immediately into Windows' `bthport.sys` transit buffer, accumulating multi-second progressive lag on `H6054` and `H6199`.
-- **Rule:** Keep all 4 anti-lag layers in `BleLightOutput.cs` and `WinRtBleLink.cs`:
-  1. `AA 01` -> `_notify` RTT echo fence & queue drain (`rtt > 120 ms` pauses writes to drain buffer back to 0 ms lag).
-  2. Switch to `Balanced` when `>= 3` BLE links are active + read Windows 11 `GetConnectionParameters().ConnectionInterval`.
-  3. Throttle sibling BLE lights to `4 pkt/s` while `_connectGate` is held by another connecting light.
+- **Rule:** Keep all 4 anti-lag layers in `BleFlowController.cs`, `BleLightOutput.cs` and `WinRtBleLink.cs`:
+  1. The light's answers to `AA 01` show the queue. A busy light gets one about 4 times a second; when an answer is late, colours pause, a closing `AA 01` measures what the link carries, and the rate goes just below that. A light with little to send keeps the fixed limits (`rtt > 120 ms` pauses).
+  2. `Balanced` for every link when there are `>= 3` BLE lights + read Windows 11 `GetConnectionParameters().ConnectionInterval`. `BleLinkSpeedPolicy` counts a light from `PrepareAsync` until 2 min after a loss, so the others don't go back to the fast mode while a dropped light reconnects.
+  3. Sibling BLE lights start at `4 pkt/s` while `_connectGate` is held by another connecting light. The owner agreed (2026-12-22) that they may speed up, to half their rate, while their answers stay quick; after a failed attempt they stay at 4.
   4. Use lightweight `WriteValueAsync` for `WriteWithoutResponse` and post-write backpressure spacing when `writeDuration > 20 ms`.
+- **Not verified on the real lights yet (2026-12-22):** the limits in `BleFlowController` come from simulated radios (`SimulatedBleRadio.cs`). Still open: whether every light answers `AA 01` reliably 4 times a second, whether `H617C` answers at all, and the real answer times and link timeouts. The 10-second debug lines in `sparkie.log` show all of that.
 
 ### 5. Wi-Fi LAN UDP Port 4002 Contention
 - **Evidence:** `sparkie.log` caught `SocketException` on UDP 4002 when Govee Desktop / SignalRGB / OpenRGB was running.

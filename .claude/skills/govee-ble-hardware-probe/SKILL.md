@@ -17,7 +17,9 @@ Get-Content "$env:APPDATA\Sparkie\sparkie.log" -Tail 80
 Look specifically for:
 - `UDP port 4002 is already in use` → Govee Desktop, SignalRGB, Razer Synapse, or OpenRGB is intercepting LAN discovery replies.
 - `is not an IP address` → User switched a BLE device to Wi-Fi without updating its MAC address to an IPv4 address.
-- Repeated `Bluetooth connection lost` on one light → Check keep-alive cadence, adapter load (`>= 3` BLE lights should use `Balanced`), or phone Govee Home holding the link.
+- `Connection lost after …` on one light → The line says when the light last answered, its messages/s, connection interval, link timeout and whether another light was connecting. Check keep-alive cadence, adapter load (`>= 3` BLE lights should use `Balanced`), or phone Govee Home holding the link.
+- With *Capture debug logs* on, `Last 10 s: …` per Bluetooth light → `limit` below `setting` means its connection carries less than the setting. Answers far above `normal` mean a queue; unanswered `AA 01` mean the light leaves answers out. `at most … ms late` is Sparkie itself waking up late (busy PC).
+- `Last 10 s: … pictures, … ms old` from `Capture` → Far above 5 ms on average means the GPU is too busy to finish pictures in time.
 
 ## 2. Probing Real BLE Hardware Directly
 Before connecting to a Govee light directly over BLE, ensure:
