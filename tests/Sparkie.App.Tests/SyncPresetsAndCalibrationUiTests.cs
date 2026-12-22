@@ -649,11 +649,12 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Equal(step1Baseline, ui.Light.RazerFrames.Last()[0]);
         Assert.Equal(80, bars.RelativeBrightnessPercent);
 
+        // After a step change, a frame of the previous step may still be on its way: wait for the new colour.
         // Step 2 (Mid-Grey & Gamma): non-zero per-device RelativeBrightness must be suppressed.
         beforeCount = ui.Light.RazerFrames.Count;
         await cal.GoToStepAsync(1);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount && ui.Light.RazerFrames.Last()[0] != step1Baseline, Timeout));
         var step2WithDeviceBoost = ui.Light.RazerFrames.Last()[0];
 
         beforeCount = ui.Light.RazerFrames.Count;
@@ -667,7 +668,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         beforeCount = ui.Light.RazerFrames.Count;
         await cal.GoToStepAsync(2);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount && ui.Light.RazerFrames.Last()[0] != step2Baseline, Timeout));
         var step3Baseline = ui.Light.RazerFrames.Last()[0];
 
         beforeCount = ui.Light.RazerFrames.Count;
@@ -683,7 +684,7 @@ public sealed class SyncPresetsAndCalibrationUiTests
         beforeCount = ui.Light.RazerFrames.Count;
         await cal.GoToStepAsync(1);
         UiHarness.Pump();
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > beforeCount && ui.Light.RazerFrames.Last()[0] != step3Boosted, Timeout));
         Assert.Equal(step2Baseline, ui.Light.RazerFrames.Last()[0]);
         Assert.Equal(80, bars.RelativeBrightnessPercent);
         Assert.Equal(0.8f, bars.Model.RelativeBrightness, 3);
