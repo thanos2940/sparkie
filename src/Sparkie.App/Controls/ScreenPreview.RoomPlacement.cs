@@ -14,24 +14,39 @@ public sealed partial class ScreenPreview
     private const double RoomRotateHandleRadius = 5.5;
     private const double RoomScaleHandleHitRadius = 7.0;
     private const double RoomViewportInset = 12.0;
+    private const double RoomCornerHandlePad = (HandleSize * 0.5) + 1.0;
+    private const double RoomRotateHandlePad = RoomRotateHandleRadius + 1.0;
+    private const double RoomHandleEdgePad = 2.0;
 
     private static readonly IBrush RoomBackdropBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x13, 0x16, 0x1E), 0.78);
     private static readonly IPen RoomBackdropPen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.20), 1);
     private static readonly IPen RoomSelectedFramePen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.75, new ImmutableDashStyle([4, 3], 0));
     private static readonly IPen RoomRotateStemPen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.5);
+    private static readonly IBrush RoomRotateHandleBrush = new ImmutableSolidColorBrush(PreviewDrawing.AccentColor);
+    private static readonly IPen RoomRotateHandlePen = new ImmutablePen(Brushes.White, 1.5);
     private static readonly IBrush RoomTagFill = new ImmutableSolidColorBrush(Color.FromRgb(0x10, 0x12, 0x18), 0.86);
     private static readonly IBrush RoomTagTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xE8, 0xEC, 0xF4));
 
     private readonly List<RoomHit> _roomHits = [];
-    private bool _hasRoomTransforms;
 
     private string? _roomEditLayerId;
+    private DevicePhysicalLayout? _roomEditLayout;
     private RoomTransform _roomEditStart;
     private RoomTransform _roomEditCurrent;
     private Point _roomEditCenterPx;
     private double _roomScaleStartDist;
     private double _roomRotateStartAngle;
     private bool _roomDragged;
+
+    private readonly record struct RoomGeometry(
+        Point CenterPx,
+        Rect LocalRect,
+        Rect FrameRect,
+        Matrix Matrix,
+        Point[] CornersPx,
+        Point RotateStemAnchorPx,
+        Point RotateHandlePx,
+        Rect AxisAlignedBounds);
 
     private readonly record struct RoomHit(
         string LayerId,
@@ -91,24 +106,6 @@ public sealed partial class ScreenPreview
         return null;
     }
 
-    private static bool HasAnyRoomTransform(IReadOnlyList<PreviewLayer>? layers)
-    {
-        if (layers is null)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < layers.Count; i++)
-        {
-            if (layers[i].RoomTransform.HasValue)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private bool IsLayerRoomPlaced(PreviewLayer layer) =>
         layer.PhysicalLayout is not null && (layer.RoomTransform.HasValue || IsRoomPlacementMode);
 
@@ -125,7 +122,8 @@ public sealed partial class ScreenPreview
         }
 
         var screenAspect = screen.Height > 1 ? screen.Width / screen.Height : RoomPlacement.DefaultScreenAspect;
-        return RoomPlacement.DefaultTransform(layer.PhysicalLayout!, layer.Zones, layerIndex, screenAspect);
+        var defaultTransform = RoomPlacement.DefaultTransform(layer.PhysicalLayout!, layer.Zones, layerIndex, screenAspect);
+        return ClampTransformCenterToViewport(layer.PhysicalLayout!, defaultTransform, screen, new Rect(Bounds.Size));
     }
 
     private void DrawRoomPlacedLight(
@@ -137,6 +135,169 @@ public sealed partial class ScreenPreview
     {
         var layout = layer.PhysicalLayout!;
         var transform = ResolveRoomTransform(layer, layerIndex, screen);
+        var viewport = new Rect(Bounds.Size);
+        var geo = ComputeRoomGeometry(layout, transform, screen, viewport);
+        var localRect = geo.LocalRect;
+        var matrix = geo.Matrix;
+
+        var colors = layer.Colors;
+        var count = Math.Max(1, layout.Nodes.Count);
+        var walk = isHighlighted && HighlightSegment is int w && (uint)w < (uint)count ? HighlightSegment : null;
+
+        if (IsRoomPlacementMode)
+        {
+            using (context.PushTransform(matrix))
+            {
+                // Subtle dark housing behind the light's segments so overlapping shapes read clearly.
+                var housing = localRect.Inflate(3);
+                context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, housing, 5, 5);
+                DrawRoomSegments(context, layout, localRect, colors, count, walk);
+            }
+        }
+        else
+        {
+            // Outside Room Placement mode, saved room lights render as subtle perimeter ghosts strictly outside the monitor interior.
+            using (context.PushGeometryClip(CreateOutsideMonitorClip(viewport, screen)))
+            using (context.PushOpacity(isHighlighted ? 0.42 : 1.0))
+            using (context.PushTransform(matrix))
+            {
+                DrawRoomSegments(context, layout, localRect, colors, count, walk);
+            }
+
+            // Only register non-overlapping perimeter segments for single-click light switching outside the monitor bounds.
+            for (var i = 0; i < layout.Nodes.Count; i++)
+            {
+                var node = layout.Nodes[i];
+                var segRect = new Rect(
+                    localRect.X + (node.Bounds.X * localRect.Width),
+                    localRect.Y + (node.Bounds.Y * localRect.Height),
+                    Math.Max(3, node.Bounds.W * localRect.Width),
+                    Math.Max(3, node.Bounds.H * localRect.Height));
+                var worldSegRect = TransformRect(segRect, matrix);
+                if (!worldSegRect.Intersects(screen) && worldSegRect.Intersects(viewport))
+                {
+                    _blockHits.Add((layer.Id, node.VisualIndex, worldSegRect));
+                }
+            }
+        }
+
+        _roomHits.Add(new RoomHit(
+            layer.Id,
+            transform,
+            geo.CenterPx,
+            geo.FrameRect.Width,
+            geo.FrameRect.Height,
+            transform.RotationDeg,
+            geo.AxisAlignedBounds,
+            geo.CornersPx,
+            geo.RotateHandlePx));
+
+        if (IsRoomPlacementMode)
+        {
+            if (isHighlighted)
+            {
+                using (context.PushTransform(matrix))
+                {
+                    context.DrawRectangle(RoomSelectedFramePen, geo.FrameRect, 4);
+                }
+
+                context.DrawLine(RoomRotateStemPen, geo.RotateStemAnchorPx, geo.RotateHandlePx);
+                context.DrawEllipse(RoomRotateHandleBrush, RoomRotateHandlePen, geo.RotateHandlePx, RoomRotateHandleRadius, RoomRotateHandleRadius);
+
+                for (var c = 0; c < geo.CornersPx.Length; c++)
+                {
+                    var p = geo.CornersPx[c];
+                    var h = new Rect(p.X - (HandleSize * 0.5), p.Y - (HandleSize * 0.5), HandleSize, HandleSize);
+                    context.DrawRectangle(HandleBrush, HandlePen, h, 1.5, 1.5);
+                }
+            }
+
+            var tagBounds = geo.AxisAlignedBounds;
+            if (isHighlighted && geo.RotateHandlePx.Y > tagBounds.Bottom)
+            {
+                var bottom = geo.RotateHandlePx.Y + RoomRotateHandleRadius + 2;
+                tagBounds = new Rect(tagBounds.X, tagBounds.Y, tagBounds.Width, bottom - tagBounds.Y);
+            }
+
+            DrawRoomDeviceTag(context, layer.Name, tagBounds, isHighlighted);
+        }
+    }
+
+    private void DrawRoomSegments(
+        DrawingContext context,
+        DevicePhysicalLayout layout,
+        Rect localRect,
+        IReadOnlyList<Rgb>? colors,
+        int count,
+        int? walk)
+    {
+        for (var i = 0; i < layout.Nodes.Count; i++)
+        {
+            var node = layout.Nodes[i];
+            var segRect = new Rect(
+                localRect.X + (node.Bounds.X * localRect.Width),
+                localRect.Y + (node.Bounds.Y * localRect.Height),
+                Math.Max(3, node.Bounds.W * localRect.Width),
+                Math.Max(3, node.Bounds.H * localRect.Height));
+
+            Rgb rgb;
+            IPen? pen = null;
+            if (walk is int lit)
+            {
+                rgb = node.VisualIndex == lit ? (node.VisualIndex == 0 ? WalkFirst : Rgb.White) : WalkDark;
+                if (node.VisualIndex == lit)
+                {
+                    pen = WalkBlockPen;
+                }
+            }
+            else
+            {
+                rgb = colors is not null && (uint)node.VisualIndex < (uint)colors.Count
+                    ? colors[node.VisualIndex]
+                    : PlaceholderColor(node.VisualIndex, count);
+            }
+
+            var brush = _brushes.Get(rgb);
+            if (node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome)
+            {
+                context.DrawEllipse(brush, pen, segRect.Center, segRect.Width * 0.5, segRect.Height * 0.5);
+            }
+            else
+            {
+                var cornerR = Math.Min(3.0, Math.Min(segRect.Width, segRect.Height) * 0.3);
+                context.DrawRectangle(brush, pen, segRect, cornerR, cornerR);
+            }
+        }
+    }
+
+    private static StreamGeometry CreateOutsideMonitorClip(Rect viewport, Rect screen)
+    {
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.SetFillRule(FillRule.EvenOdd);
+            AddRect(ctx, viewport);
+            AddRect(ctx, screen);
+        }
+
+        return geometry;
+
+        static void AddRect(StreamGeometryContext ctx, Rect rect)
+        {
+            ctx.BeginFigure(rect.TopLeft, isFilled: true);
+            ctx.LineTo(rect.TopRight);
+            ctx.LineTo(rect.BottomRight);
+            ctx.LineTo(rect.BottomLeft);
+            ctx.EndFigure(isClosed: true);
+        }
+    }
+
+    private static RoomGeometry ComputeRoomGeometry(
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        Rect screen,
+        Rect viewport)
+    {
         var screenAspect = screen.Height > 1 ? screen.Width / screen.Height : RoomPlacement.DefaultScreenAspect;
         var (baseW, baseH) = RoomPlacement.BaseFootprint(layout, screenAspect);
 
@@ -146,86 +307,13 @@ public sealed partial class ScreenPreview
             screen.X + (transform.X * screen.Width),
             screen.Y + (transform.Y * screen.Height));
         var localRect = new Rect(centerPx.X - (widthPx * 0.5), centerPx.Y - (heightPx * 0.5), widthPx, heightPx);
+        var frameRect = localRect.Inflate(4);
 
         var rad = transform.RotationDeg * (Math.PI / 180.0);
         var matrix = Matrix.CreateTranslation(-centerPx.X, -centerPx.Y)
             * Matrix.CreateRotation(rad)
             * Matrix.CreateTranslation(centerPx.X, centerPx.Y);
 
-        var colors = layer.Colors;
-        var count = Math.Max(1, layout.Nodes.Count);
-        var walk = isHighlighted && HighlightSegment is int w && (uint)w < (uint)count ? HighlightSegment : null;
-        var selected = isHighlighted && !IsRoomPlacementMode ? MarkSelected(count) : null;
-
-        using (context.PushTransform(matrix))
-        {
-            // Subtle dark housing behind the light's segments so overlapping shapes read clearly.
-            var housing = localRect.Inflate(3);
-            context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, housing, 5, 5);
-
-            Rect? firstNodeRect = null;
-            for (var i = 0; i < layout.Nodes.Count; i++)
-            {
-                var node = layout.Nodes[i];
-                var segRect = new Rect(
-                    localRect.X + (node.Bounds.X * localRect.Width),
-                    localRect.Y + (node.Bounds.Y * localRect.Height),
-                    Math.Max(3, node.Bounds.W * localRect.Width),
-                    Math.Max(3, node.Bounds.H * localRect.Height));
-
-                Rgb rgb;
-                IPen? pen = null;
-                if (walk is int lit)
-                {
-                    rgb = node.VisualIndex == lit ? (node.VisualIndex == 0 ? WalkFirst : Rgb.White) : WalkDark;
-                    if (node.VisualIndex == lit)
-                    {
-                        pen = WalkBlockPen;
-                    }
-                }
-                else
-                {
-                    rgb = colors is not null && (uint)node.VisualIndex < (uint)colors.Count
-                        ? colors[node.VisualIndex]
-                        : PlaceholderColor(node.VisualIndex, count);
-                }
-
-                var brush = _brushes.Get(rgb);
-                if (node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome)
-                {
-                    context.DrawEllipse(brush, pen, segRect.Center, segRect.Width * 0.5, segRect.Height * 0.5);
-                }
-                else
-                {
-                    var cornerR = Math.Min(3.0, Math.Min(segRect.Width, segRect.Height) * 0.3);
-                    context.DrawRectangle(brush, pen, segRect, cornerR, cornerR);
-                }
-
-                if (selected is not null && (uint)node.VisualIndex < (uint)count && selected[node.VisualIndex])
-                {
-                    context.DrawRectangle(SelectedBlockPen, segRect.Inflate(1.5), 3);
-                }
-
-                if (node.VisualIndex == 0)
-                {
-                    firstNodeRect = segRect;
-                }
-
-                if (!IsRoomPlacementMode)
-                {
-                    _blockHits.Add((layer.Id, node.VisualIndex, TransformRect(segRect, matrix)));
-                }
-            }
-
-            if (isHighlighted && firstNodeRect is { } first && !IsRoomPlacementMode)
-            {
-                context.DrawRectangle(FirstBlockPen, first.Inflate(1.5), 3);
-                DrawFirstBadge(context, first);
-            }
-        }
-
-        // Compute rotated corners and rotation handle in control coordinates for handles and hit-testing.
-        var frameRect = localRect.Inflate(4);
         var corners = new Point[]
         {
             matrix.Transform(frameRect.TopLeft),
@@ -234,42 +322,49 @@ public sealed partial class ScreenPreview
             matrix.Transform(frameRect.BottomLeft),
         };
         var topMid = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top));
-        var rotateHandle = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top - RoomRotateStem));
+        var topRotate = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top - RoomRotateStem));
+        var bottomMid = matrix.Transform(new Point(frameRect.Center.X, frameRect.Bottom));
+        var bottomRotate = matrix.Transform(new Point(frameRect.Center.X, frameRect.Bottom + RoomRotateStem));
+        var (stemAnchor, rotateHandle) = ResolveRotateHandle(topMid, topRotate, bottomMid, bottomRotate, viewport);
 
         var aabb = BoundsOf(corners);
-        _roomHits.Add(new RoomHit(
-            layer.Id,
-            transform,
-            centerPx,
-            frameRect.Width,
-            frameRect.Height,
-            transform.RotationDeg,
-            aabb,
-            corners,
-            rotateHandle));
+        return new RoomGeometry(centerPx, localRect, frameRect, matrix, corners, stemAnchor, rotateHandle, aabb);
+    }
 
-        if (IsRoomPlacementMode)
+    private static (Point Anchor, Point Handle) ResolveRotateHandle(
+        Point topMid,
+        Point topRotate,
+        Point bottomMid,
+        Point bottomRotate,
+        Rect viewport)
+    {
+        if (viewport.Width <= 0 || viewport.Height <= 0)
         {
-            if (isHighlighted)
-            {
-                using (context.PushTransform(matrix))
-                {
-                    context.DrawRectangle(RoomSelectedFramePen, frameRect, 4);
-                }
-
-                context.DrawLine(RoomRotateStemPen, topMid, rotateHandle);
-                context.DrawEllipse(HandleBrush, HandlePen, rotateHandle, RoomRotateHandleRadius, RoomRotateHandleRadius);
-
-                for (var c = 0; c < corners.Length; c++)
-                {
-                    var p = corners[c];
-                    var h = new Rect(p.X - (HandleSize * 0.5), p.Y - (HandleSize * 0.5), HandleSize, HandleSize);
-                    context.DrawRectangle(HandleBrush, HandlePen, h, 1.5, 1.5);
-                }
-            }
-
-            DrawRoomDeviceTag(context, layer.Name, aabb, isHighlighted);
+            return (topMid, topRotate);
         }
+
+        var pad = RoomRotateHandlePad + RoomHandleEdgePad;
+        var topExceedsTopInset = topRotate.Y < RoomViewportInset;
+        var topOvershoot = PointOvershoot(topRotate, viewport, pad);
+        if (!topExceedsTopInset && topOvershoot <= 0)
+        {
+            return (topMid, topRotate);
+        }
+
+        var bottomOvershoot = PointOvershoot(bottomRotate, viewport, pad);
+        if (bottomOvershoot < topOvershoot || (topExceedsTopInset && bottomRotate.Y > topRotate.Y && bottomOvershoot <= topOvershoot))
+        {
+            return (bottomMid, bottomRotate);
+        }
+
+        return (topMid, topRotate);
+    }
+
+    private static double PointOvershoot(Point point, Rect viewport, double pad)
+    {
+        var ox = Math.Max(0, pad - point.X) + Math.Max(0, point.X - (viewport.Width - pad));
+        var oy = Math.Max(0, pad - point.Y) + Math.Max(0, point.Y - (viewport.Height - pad));
+        return ox + oy;
     }
 
     private void DrawRoomDeviceTag(DrawingContext context, string name, Rect aabb, bool isHighlighted)
@@ -351,6 +446,7 @@ public sealed partial class ScreenPreview
     {
         _mode = mode;
         _roomEditLayerId = hit.LayerId;
+        _roomEditLayout = Layers is { } layers ? FindLayer(layers, hit.LayerId)?.PhysicalLayout : null;
         _roomEditStart = hit.Transform;
         _roomEditCurrent = hit.Transform;
         _roomEditCenterPx = hit.CenterPx;
@@ -381,6 +477,9 @@ public sealed partial class ScreenPreview
             _roomDragged = true;
         }
 
+        var viewport = new Rect(Bounds.Size);
+        var layout = _roomEditLayout ?? (Layers is { } layers ? FindLayer(layers, _roomEditLayerId)?.PhysicalLayout : null);
+
         switch (_mode)
         {
             case DragMode.RoomMove:
@@ -390,17 +489,12 @@ public sealed partial class ScreenPreview
                 var newCenterX = _roomEditCenterPx.X + dxPx;
                 var newCenterY = _roomEditCenterPx.Y + dyPx;
 
-                // Keep the device center inside the visible ScreenPreview viewport AND within normalized room bounds.
-                var minPxX = Math.Min(RoomViewportInset, Bounds.Width * 0.5);
-                var maxPxX = Math.Max(minPxX, Bounds.Width - RoomViewportInset);
-                var minPxY = Math.Min(RoomViewportInset, Bounds.Height * 0.5);
-                var maxPxY = Math.Max(minPxY, Bounds.Height - RoomViewportInset);
-                newCenterX = Math.Clamp(newCenterX, minPxX, maxPxX);
-                newCenterY = Math.Clamp(newCenterY, minPxY, maxPxY);
-
                 var nx = screen.Width > 0 ? (newCenterX - screen.X) / screen.Width : _roomEditStart.X;
                 var ny = screen.Height > 0 ? (newCenterY - screen.Y) / screen.Height : _roomEditStart.Y;
-                _roomEditCurrent = new RoomTransform(nx, ny, _roomEditStart.Scale, _roomEditStart.RotationDeg).Clamped();
+                var candidate = new RoomTransform(nx, ny, _roomEditStart.Scale, _roomEditStart.RotationDeg).Clamped();
+                _roomEditCurrent = layout is not null
+                    ? ClampTransformCenterToViewport(layout, candidate, screen, viewport)
+                    : candidate;
                 break;
             }
 
@@ -408,11 +502,14 @@ public sealed partial class ScreenPreview
             {
                 var dist = Distance(pos, _roomEditCenterPx);
                 var ratio = _roomScaleStartDist > 1e-6 ? dist / _roomScaleStartDist : 1.0;
-                _roomEditCurrent = new RoomTransform(
+                var candidate = new RoomTransform(
                     _roomEditStart.X,
                     _roomEditStart.Y,
                     _roomEditStart.Scale * ratio,
                     _roomEditStart.RotationDeg).Clamped();
+                _roomEditCurrent = layout is not null
+                    ? ClampTransformScaleToViewport(layout, candidate, screen, viewport)
+                    : candidate;
                 break;
             }
 
@@ -425,17 +522,210 @@ public sealed partial class ScreenPreview
                     nextDeg = Math.Round(nextDeg / 15.0) * 15.0;
                 }
 
-                _roomEditCurrent = new RoomTransform(
+                var candidate = new RoomTransform(
                     _roomEditStart.X,
                     _roomEditStart.Y,
                     _roomEditStart.Scale,
                     nextDeg).Clamped();
+                _roomEditCurrent = layout is not null
+                    ? ClampTransformRotateToViewport(layout, _roomEditStart, nextDeg, candidate, screen, viewport)
+                    : candidate;
                 break;
             }
         }
 
         InvalidateVisual();
         e.Handled = true;
+    }
+
+    private static bool FitsAllHandles(DevicePhysicalLayout layout, RoomTransform transform, Rect screen, Rect viewport)
+    {
+        if (viewport.Width <= 0 || viewport.Height <= 0 || screen.Width <= 0 || screen.Height <= 0)
+        {
+            return true;
+        }
+
+        var geo = ComputeRoomGeometry(layout, transform, screen, viewport);
+        var cornerPad = RoomCornerHandlePad + RoomHandleEdgePad;
+        for (var i = 0; i < geo.CornersPx.Length; i++)
+        {
+            if (PointOvershoot(geo.CornersPx[i], viewport, cornerPad) > 0)
+            {
+                return false;
+            }
+        }
+
+        var rotatePad = RoomRotateHandlePad + RoomHandleEdgePad;
+        return PointOvershoot(geo.RotateHandlePx, viewport, rotatePad) <= 0;
+    }
+
+    private static RoomTransform ClampTransformCenterToViewport(
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        Rect screen,
+        Rect viewport)
+    {
+        var t = transform.Clamped();
+        if (viewport.Width <= 0 || viewport.Height <= 0 || screen.Width <= 0 || screen.Height <= 0)
+        {
+            return t;
+        }
+
+        var geo = ComputeRoomGeometry(layout, t, screen, viewport);
+        var cornerPad = RoomCornerHandlePad + RoomHandleEdgePad;
+        var leftExt = geo.CenterPx.X - geo.AxisAlignedBounds.Left;
+        var rightExt = geo.AxisAlignedBounds.Right - geo.CenterPx.X;
+        var topExt = geo.CenterPx.Y - geo.AxisAlignedBounds.Top;
+        var bottomExt = geo.AxisAlignedBounds.Bottom - geo.CenterPx.Y;
+
+        var minX = Math.Min(viewport.Width * 0.5, leftExt + cornerPad);
+        var maxX = Math.Max(minX, viewport.Width - rightExt - cornerPad);
+        var minY = Math.Min(viewport.Height * 0.5, topExt + cornerPad);
+        var maxY = Math.Max(minY, viewport.Height - bottomExt - cornerPad);
+
+        var cx = Math.Clamp(geo.CenterPx.X, minX, maxX);
+        var cy = Math.Clamp(geo.CenterPx.Y, minY, maxY);
+
+        t = new RoomTransform((cx - screen.X) / screen.Width, (cy - screen.Y) / screen.Height, t.Scale, t.RotationDeg).Clamped();
+        geo = ComputeRoomGeometry(layout, t, screen, viewport);
+
+        // Also ensure the active (possibly flipped) rotation handle stays strictly inside the viewport.
+        var rotatePad = RoomRotateHandlePad + RoomHandleEdgePad;
+        var adjustedX = geo.CenterPx.X;
+        var adjustedY = geo.CenterPx.Y;
+        if (geo.RotateHandlePx.X < rotatePad)
+        {
+            adjustedX += rotatePad - geo.RotateHandlePx.X;
+        }
+        else if (geo.RotateHandlePx.X > viewport.Width - rotatePad)
+        {
+            adjustedX -= geo.RotateHandlePx.X - (viewport.Width - rotatePad);
+        }
+
+        if (geo.RotateHandlePx.Y < rotatePad)
+        {
+            adjustedY += rotatePad - geo.RotateHandlePx.Y;
+        }
+        else if (geo.RotateHandlePx.Y > viewport.Height - rotatePad)
+        {
+            adjustedY -= geo.RotateHandlePx.Y - (viewport.Height - rotatePad);
+        }
+
+        adjustedX = Math.Clamp(adjustedX, minX, maxX);
+        adjustedY = Math.Clamp(adjustedY, minY, maxY);
+
+        return new RoomTransform(
+            (adjustedX - screen.X) / screen.Width,
+            (adjustedY - screen.Y) / screen.Height,
+            t.Scale,
+            t.RotationDeg).Clamped();
+    }
+
+    private static RoomTransform ClampTransformScaleToViewport(
+        DevicePhysicalLayout layout,
+        RoomTransform candidate,
+        Rect screen,
+        Rect viewport)
+    {
+        var clamped = candidate.Clamped();
+        if (FitsAllHandles(layout, clamped, screen, viewport))
+        {
+            return clamped;
+        }
+
+        var minCandidate = new RoomTransform(clamped.X, clamped.Y, RoomTransform.MinScale, clamped.RotationDeg).Clamped();
+        if (!FitsAllHandles(layout, minCandidate, screen, viewport))
+        {
+            return ClampTransformCenterToViewport(layout, minCandidate, screen, viewport);
+        }
+
+        var lo = RoomTransform.MinScale;
+        var hi = clamped.Scale;
+        for (var i = 0; i < 20; i++)
+        {
+            var mid = (lo + hi) * 0.5;
+            var probe = new RoomTransform(clamped.X, clamped.Y, mid, clamped.RotationDeg).Clamped();
+            if (FitsAllHandles(layout, probe, screen, viewport))
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return new RoomTransform(clamped.X, clamped.Y, lo, clamped.RotationDeg).Clamped();
+    }
+
+    private static RoomTransform ClampTransformRotateToViewport(
+        DevicePhysicalLayout layout,
+        RoomTransform start,
+        double targetDeg,
+        RoomTransform candidate,
+        Rect screen,
+        Rect viewport)
+    {
+        if (FitsAllHandles(layout, candidate, screen, viewport))
+        {
+            return candidate;
+        }
+
+        // Preserve center and scale when the starting transform fits: clamp the rotation angle to the furthest valid angle.
+        if (FitsAllHandles(layout, start, screen, viewport))
+        {
+            var lo = 0.0;
+            var hi = 1.0;
+            var delta = targetDeg - start.RotationDeg;
+            for (var i = 0; i < 20; i++)
+            {
+                var mid = (lo + hi) * 0.5;
+                var probe = new RoomTransform(start.X, start.Y, start.Scale, start.RotationDeg + (delta * mid)).Clamped();
+                if (FitsAllHandles(layout, probe, screen, viewport))
+                {
+                    lo = mid;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            return new RoomTransform(start.X, start.Y, start.Scale, start.RotationDeg + (delta * lo)).Clamped();
+        }
+
+        // If the starting transform was already outside viewport bounds, shift inward (and shrink if needed) so handles stay inside Bounds.
+        var shifted = ClampTransformCenterToViewport(layout, candidate, screen, viewport);
+        if (FitsAllHandles(layout, shifted, screen, viewport))
+        {
+            return shifted;
+        }
+
+        var scaleLo = RoomTransform.MinScale;
+        var scaleHi = shifted.Scale;
+        for (var i = 0; i < 20; i++)
+        {
+            var mid = (scaleLo + scaleHi) * 0.5;
+            var probe = ClampTransformCenterToViewport(
+                layout,
+                new RoomTransform(shifted.X, shifted.Y, mid, shifted.RotationDeg),
+                screen,
+                viewport);
+            if (FitsAllHandles(layout, probe, screen, viewport))
+            {
+                scaleLo = mid;
+            }
+            else
+            {
+                scaleHi = mid;
+            }
+        }
+
+        return ClampTransformCenterToViewport(
+            layout,
+            new RoomTransform(shifted.X, shifted.Y, scaleLo, shifted.RotationDeg),
+            screen,
+            viewport);
     }
 
     private void OnRoomPointerReleased(PointerReleasedEventArgs e)
@@ -448,6 +738,7 @@ public sealed partial class ScreenPreview
 
         _mode = DragMode.None;
         _roomEditLayerId = null;
+        _roomEditLayout = null;
         _roomDragged = false;
 
         if (ReferenceEquals(e.Pointer.Captured, this))

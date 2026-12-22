@@ -35,6 +35,7 @@ public sealed partial class LayoutPageViewModel
                 }
 
                 OnPropertyChanged(nameof(AllowStageRegionSelection));
+                OnPropertyChanged(nameof(StagePreviewMaxHeight));
                 OnPropertyChanged(nameof(StepCaption));
                 NotifyRoomPlacement();
                 RequestSelectionLight();
@@ -44,6 +45,9 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>True when the stage allows drawing/resizing screen sampling regions (Step 3 outside Room Placement mode).</summary>
     public bool AllowStageRegionSelection => IsScreenAreasStep && !IsRoomPlacementMode;
+
+    /// <summary>Maximum height of the stage <see cref="ScreenPreview"/>: expands in Room Placement mode so the 16:9 monitor keeps its 300px height alongside the wider room margin.</summary>
+    public double StagePreviewMaxHeight => IsRoomPlacementMode ? 460 : 380;
 
     /// <summary>True when the selected light has a saved 2D room-space transform.</summary>
     public bool HasRoomTransform => SelectedDevice?.Model.HasRoomTransform == true;

@@ -136,7 +136,7 @@
             </StackPanel>
 
             <c:ScreenPreview x:Name="PreviewControl"
-                             MaxHeight="380"
+                             MaxHeight="{Binding StagePreviewMaxHeight}"
                              Focusable="True"
                              IsVisible="{Binding IsStageScreen}"
                              ShowLightsAround="True"

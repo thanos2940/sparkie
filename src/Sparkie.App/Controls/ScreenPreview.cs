@@ -459,9 +459,9 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         set => SetValue(RoomTransformCommittedCommandProperty, value);
     }
 
-    /// <summary>Room left around the monitor: generous room margin when placing/showing room-transformed lights, glow/lights margin otherwise, else just the bezel.</summary>
+    /// <summary>Room left around the monitor: generous room margin in Room Placement mode, glow/lights margin otherwise, else just the bezel.</summary>
     private double OuterMargin =>
-        ShowLightsAround && (IsRoomPlacementMode || _hasRoomTransforms)
+        ShowLightsAround && IsRoomPlacementMode
             ? RoomPlacementMargin
             : ShowGlow || ShowLightsAround ? GlowMargin : BezelMargin;
 
@@ -542,7 +542,9 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _dragStartNorm = NormalizePoint(pos, content);
         _dragCurrentNorm = _dragStartNorm;
 
-        _pressHit = HitBlock(pos) ?? HitZone(pos, content);
+        _pressHit = content.Contains(pos)
+            ? HitZone(pos, content) ?? HitBlock(pos)
+            : HitBlock(pos) ?? HitZone(pos, content);
         _pressOnScreen = screen.Contains(pos) || content.Contains(pos);
 
         // A second plain click on the segment just clicked opens its settings (even on the selection's grip).
@@ -1058,7 +1060,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             }
         }
 
-        if (cursor is null && HitBlock(pos) is not null)
+        if (cursor is null && !content.Contains(pos) && HitBlock(pos) is not null)
         {
             cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
         }
@@ -1067,7 +1069,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         {
             if (!HasSelectedSegments)
             {
-                if (HitZone(pos, content) is not null)
+                if (HitZone(pos, content) is not null || HitBlock(pos) is not null)
                 {
                     cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
                 }
@@ -1075,6 +1077,10 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             else if (screen.Contains(pos) || content.Contains(pos))
             {
                 cursor = _crossCursor ??= new Cursor(StandardCursorType.Cross);
+            }
+            else if (HitBlock(pos) is not null)
+            {
+                cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
             }
         }
 
@@ -1144,18 +1150,6 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 UpdateBitmap(next);
             }
         }
-        else if (change.Property == LayersProperty)
-        {
-            var hasRoom = HasAnyRoomTransform(change.GetNewValue<IReadOnlyList<PreviewLayer>?>());
-            if (hasRoom != _hasRoomTransforms)
-            {
-                _hasRoomTransforms = hasRoom;
-                if (ShowLightsAround)
-                {
-                    InvalidateMeasure();
-                }
-            }
-        }
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -1220,49 +1214,54 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
             if (layers is not null && ShowZones)
             {
-                var highlight = HighlightId;
-                if (highlight is null)
+                var roomMode = IsRoomPlacementMode;
+                var showLabels = ShowLabels && !roomMode;
+                using (context.PushOpacity(roomMode ? 0.28 : 1.0))
                 {
-                    for (var i = 0; i < layers.Count; i++)
+                    var highlight = HighlightId;
+                    if (highlight is null)
                     {
-                        var layer = layers[i];
-                        var opacity = layer.Enabled ? 1.0 : 0.45;
-                        using (context.PushOpacity(opacity))
+                        for (var i = 0; i < layers.Count; i++)
                         {
-                            DrawLayer(context, layer, contentRect, ShowLabels, live, isHighlightedLayer: false);
+                            var layer = layers[i];
+                            var opacity = layer.Enabled ? 1.0 : 0.45;
+                            using (context.PushOpacity(opacity))
+                            {
+                                DrawLayer(context, layer, contentRect, showLabels, live, isHighlightedLayer: false);
+                            }
                         }
                     }
-                }
-                else
-                {
-                    PreviewLayer? highlighted = null;
-                    for (var i = 0; i < layers.Count; i++)
+                    else
                     {
-                        var layer = layers[i];
-                        if (layer.Id == highlight)
+                        PreviewLayer? highlighted = null;
+                        for (var i = 0; i < layers.Count; i++)
                         {
-                            highlighted = layer;
-                            continue;
+                            var layer = layers[i];
+                            if (layer.Id == highlight)
+                            {
+                                highlighted = layer;
+                                continue;
+                            }
+
+                            using (context.PushOpacity(0.22))
+                            {
+                                DrawLayer(context, layer, contentRect, false, live, isHighlightedLayer: false);
+                            }
                         }
 
-                        using (context.PushOpacity(0.22))
+                        if (highlighted is not null)
                         {
-                            DrawLayer(context, layer, contentRect, false, live, isHighlightedLayer: false);
-                        }
-                    }
-
-                    if (highlighted is not null)
-                    {
-                        var opacity = highlighted.Enabled ? 1.0 : 0.45;
-                        using (context.PushOpacity(opacity))
-                        {
-                            DrawLayer(context, highlighted, contentRect, ShowLabels, live, isHighlightedLayer: true);
+                            var opacity = highlighted.Enabled ? 1.0 : 0.45;
+                            using (context.PushOpacity(opacity))
+                            {
+                                DrawLayer(context, highlighted, contentRect, showLabels, live, isHighlightedLayer: true);
+                            }
                         }
                     }
                 }
             }
 
-            if (layers is not null && HighlightId is { } highlightId && FindLayer(layers, highlightId) is { } target)
+            if (layers is not null && !IsRoomPlacementMode && HighlightId is { } highlightId && FindLayer(layers, highlightId) is { } target)
             {
                 if (ShowSelectionBounds)
                 {
@@ -1307,7 +1306,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             DrawLightsAround(context, screen, contentRect, layers);
         }
 
-        if (AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
+        if (!IsRoomPlacementMode && AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
             TrySelectionUnion(contentRect, out _, out var handlesFor))
         {
             DrawSelectionHandles(context, handlesFor, contentRect);
