@@ -21,7 +21,7 @@ public sealed class PreviewChangeTrackingTests
     {
         var link = new FakeBleLink();
         var captures = new List<ControllableCapture>();
-        var provider = new DelegateCaptureProvider(attempt =>
+        var provider = new FakeScreenCaptureProvider(attempt =>
         {
             var capture = new ControllableCapture($"Static #{attempt}");
             lock (captures)
@@ -38,7 +38,7 @@ public sealed class PreviewChangeTrackingTests
             UseBroadcast = false,
             ListenPort = LanTransportTests.FreeUdpPort(),
         });
-        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new SingleLinkBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
         engine.PreviewFrames = true;
 
         var snapshots = new ConcurrentQueue<EngineSnapshot>();
@@ -104,7 +104,7 @@ public sealed class PreviewChangeTrackingTests
     {
         var link = new FakeBleLink();
         var capture = new ControllableCapture("Burst");
-        var provider = new DelegateCaptureProvider(_ => capture);
+        var provider = new FakeScreenCaptureProvider(_ => capture);
 
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
         {
@@ -112,7 +112,7 @@ public sealed class PreviewChangeTrackingTests
             UseBroadcast = false,
             ListenPort = LanTransportTests.FreeUdpPort(),
         });
-        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new SingleLinkBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
         engine.PreviewFrames = true;
 
         var seenBuffers = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
@@ -209,7 +209,7 @@ public sealed class PreviewChangeTrackingTests
     {
         var link = new FakeBleLink();
         var capture = new ControllableCapture("Static Benchmark");
-        var provider = new DelegateCaptureProvider(_ => capture);
+        var provider = new FakeScreenCaptureProvider(_ => capture);
 
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
         {
@@ -217,7 +217,7 @@ public sealed class PreviewChangeTrackingTests
             UseBroadcast = false,
             ListenPort = LanTransportTests.FreeUdpPort(),
         });
-        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new SingleLinkBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
         engine.PreviewFrames = true;
 
         var totalSnapshots = 0;
@@ -268,29 +268,6 @@ public sealed class PreviewChangeTrackingTests
             Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
         });
         return config;
-    }
-
-    private sealed class SingleLinkBluetoothPlatform(IBleLinkFactory links) : IBluetoothPlatform
-    {
-        public IBleLinkFactory Links => links;
-
-        public IBleScanner CreateScanner() => throw new NotSupportedException();
-
-        public Task<string?> CheckAvailabilityAsync() => Task.FromResult<string?>(null);
-    }
-
-    private sealed class DelegateCaptureProvider(Func<int, IScreenCapture> create) : IScreenCaptureProvider
-    {
-        private int _createCount;
-
-        public int CreateCount => Volatile.Read(ref _createCount);
-
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends => [CaptureBackendKind.Auto];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() =>
-            [new MonitorDescriptor(@"\\.\DISPLAY1", "Display 1", 1920, 1080, true)];
-
-        public IScreenCapture Create(CaptureSettings settings) => create(Interlocked.Increment(ref _createCount));
     }
 
     private sealed class ControllableCapture(string description) : IScreenCapture

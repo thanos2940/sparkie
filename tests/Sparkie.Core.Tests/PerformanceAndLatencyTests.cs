@@ -726,7 +726,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, ChromaWeight = 0f, SpatialBlend = 0f, EdgeInset = 0f };
         config.Devices.Add(device);
 
-        var capture = new StaticSplitProvider();
+        var capture = FakeScreenCaptureProvider.Split(description: "static-split");
         await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
 
         DeviceSnapshot? latestSnapshot = null;
@@ -814,7 +814,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     {
         var ct = TestContext.Current.CancellationToken;
         var link = new FakeBleLink();
-        var platform = new DelegatePlatform((_, _) => link);
+        var platform = new DelegateBluetoothPlatform((_, _) => link);
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
         await using var runner = new DeviceTestRunner(new LightOutputFactory(lan, platform, NullLog.Instance));
 
@@ -856,7 +856,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     {
         var ct = TestContext.Current.CancellationToken;
         var link = new FakeBleLink();
-        var platform = new DelegatePlatform((_, _) => link);
+        var platform = new DelegateBluetoothPlatform((_, _) => link);
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
 
         var device = new DeviceConfig
@@ -879,7 +879,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, ChromaWeight = 0f, SpatialBlend = 0f, EdgeInset = 0f };
         config.Devices.Add(device);
 
-        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         // Left half Red (255,0,0) + Right half Blue (0,0,255) averaged in linear light = (188, 0, 188).
@@ -927,7 +927,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
         config.Devices.Add(device);
 
-        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         // Red left half + blue right half averaged in linear light (as SingleChannelMultiZone pins it).
@@ -961,7 +961,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     {
         var ct = TestContext.Current.CancellationToken;
         var link = new FakeBleLink();
-        var platform = new DelegatePlatform((_, _) => link);
+        var platform = new DelegateBluetoothPlatform((_, _) => link);
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
 
         var device = new DeviceConfig
@@ -985,7 +985,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
         config.Devices.Add(device);
 
-        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         var average = new Rgb(188, 0, 188);
@@ -1014,7 +1014,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     {
         var ct = TestContext.Current.CancellationToken;
         var link = new FakeBleLink();
-        var platform = new DelegatePlatform((_, _) => link);
+        var platform = new DelegateBluetoothPlatform((_, _) => link);
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
 
         var device = new DeviceConfig
@@ -1038,7 +1038,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
         config.Devices.Add(device);
 
-        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         var expected = GoveeBle.ManualColor(new Rgb(188, 0, 188), GoveeBle.ModeManualAlt);
@@ -1062,7 +1062,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         config.Color = new ColorSettings { SyncMode = SyncMode.All };
 
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
-        await using var engine = new SyncEngine(new StaticSplitProvider(), new LightOutputFactory(lan, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(lan, null, NullLog.Instance), NullLog.Instance);
         Rgb? published = null;
         engine.SnapshotReady += snap =>
         {
@@ -1458,11 +1458,9 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         }
     }
 
-    private sealed class VirtualTimedBleLink(VirtualTimeProvider time, TimeSpan writeDelay) : IBleLink, IBleLinkFactory
+    private sealed class VirtualTimedBleLink(VirtualTimeProvider time, TimeSpan writeDelay) : BleLinkStubBase
     {
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 244;
+        public override int MaxWriteLength => 244;
 
         public ConcurrentQueue<byte[]> Frames { get; } = new();
 
@@ -1472,25 +1470,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         public int ColorFrameCount => Frames.Count(f => f.Length >= 2 && f[0] == GoveeBle.Command && f[1] == GoveeBle.CmdColor);
 
-        public event Action<byte[]>? Notification;
-
-        public event Action? Disconnected
-        {
-            add { }
-            remove { }
-        }
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
-
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public override async Task WriteAsync(byte[] data, CancellationToken ct)
         {
             var start = time.GetTimestamp();
             if (writeDelay > TimeSpan.Zero)
@@ -1506,90 +1486,29 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             }
         }
 
-        public void RaiseKeepAliveEcho() => Notification?.Invoke(GoveeBle.KeepAlive());
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public void RaiseKeepAliveEcho() => RaiseNotification(GoveeBle.KeepAlive());
     }
 
-    private sealed class DisconnectableWriteBleLink : IBleLink, IBleLinkFactory
+    private sealed class DisconnectableWriteBleLink : BleLinkStubBase
     {
         private readonly TaskCompletionSource _writeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public string Address { get; private set; } = string.Empty;
-
-        public int MaxWriteLength => 20;
 
         public int Connects;
 
         public Task WriteStarted => _writeStarted.Task;
 
-        public event Action<byte[]>? Notification
-        {
-            add { }
-            remove { }
-        }
-
-        public event Action? Disconnected;
-
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct)
+        public override Task ConnectAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref Connects);
             return Task.CompletedTask;
         }
 
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public override async Task WriteAsync(byte[] data, CancellationToken ct)
         {
             _writeStarted.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
         }
 
-        public void SimulateDisconnect() => Disconnected?.Invoke();
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-
-    private sealed class DelegatePlatform(Func<string, bool, IBleLink> create) : IBluetoothPlatform, IBleLinkFactory
-    {
-        public IBleLinkFactory Links => this;
-
-        public IBleLink Create(string address, bool highThroughput) => create(address, highThroughput);
-
-        public IBleScanner CreateScanner() => throw new NotSupportedException();
-
-        public Task<string?> CheckAvailabilityAsync() => Task.FromResult<string?>(null);
-    }
-
-    private sealed class StaticSplitProvider : IScreenCaptureProvider
-    {
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [];
-
-        public IScreenCapture Create(CaptureSettings settings) => new StaticCapture();
-
-        private sealed class StaticCapture : IScreenCapture
-        {
-            private readonly ScreenFrame _frame = new(
-                32,
-                18,
-                Frames.Split(32, 18, new Rgb(255, 0, 0), new Rgb(0, 0, 255)).Bgra,
-                sequence: 1);
-
-            public string Description => "static-split";
-
-            public ScreenFrame? CaptureFrame(int timeoutMs) => _frame;
-
-            public void Dispose()
-            {
-            }
-        }
+        public void SimulateDisconnect() => RaiseDisconnected();
     }
 }

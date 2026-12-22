@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Sparkie.Core.Ble;
-using Sparkie.Core.Protocol;
 using Sparkie.Core.Tests.Fakes;
 
 namespace Sparkie.App.Tests.Fakes;
@@ -47,37 +46,56 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
         }
     }
 
-    private sealed class Link(FakeBluetooth owner, string address) : IBleLink
+    private sealed class Link : IBleLink
     {
-        public string Address { get; } = address;
+        private readonly FakeBluetooth _owner;
+        private readonly FakeBleLink _inner;
 
-        public int MaxWriteLength => 20;
+        public Link(FakeBluetooth owner, string address)
+        {
+            _owner = owner;
+            _inner = new FakeBleLink
+            {
+                MaxWriteLength = 20,
+                ConnectDelay = TimeSpan.FromMilliseconds(50),
+                SegmentReadbackCount = owner.SegmentReadbackCount,
+            };
+            _inner.Create(address, highThroughput: false);
+        }
 
-        public event Action<byte[]>? Notification;
+        public string Address => _inner.Address;
 
-        public event Action? Disconnected;
+        public int MaxWriteLength => _inner.MaxWriteLength;
 
-        public Task ConnectAsync(CancellationToken ct) => Task.Delay(50, ct);
+        public event Action<byte[]>? Notification
+        {
+            add => _inner.Notification += value;
+            remove => _inner.Notification -= value;
+        }
 
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
+        public event Action? Disconnected
+        {
+            add => _inner.Disconnected += value;
+            remove => _inner.Disconnected -= value;
+        }
+
+        public Task ConnectAsync(CancellationToken ct) => _inner.ConnectAsync(ct);
+
+        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => _inner.ReadVersionAsync(ct);
 
         public Task WriteAsync(byte[] data, CancellationToken ct)
         {
-            Interlocked.Increment(ref owner.Writes);
-            owner.Frames.Enqueue(data);
-            if (data.Length >= 3 && data[0] == GoveeBle.HeadQuery && data[1] == GoveeBle.CmdSegmentReadback && owner.SegmentReadbackCount is int count)
+            _inner.SegmentReadbackCount = _owner.SegmentReadbackCount;
+            var task = _inner.WriteAsync(data, ct);
+            Interlocked.Increment(ref _owner.Writes);
+            while (_inner.Frames.TryDequeue(out var frame))
             {
-                var page = FakeReadback.Page(data[2], count);
-                _ = Task.Run(() => Notification?.Invoke(page));
+                _owner.Frames.Enqueue(frame);
             }
 
-            return Task.CompletedTask;
+            return task;
         }
 
-        public ValueTask DisposeAsync()
-        {
-            _ = Disconnected;
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
     }
 }

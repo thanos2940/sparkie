@@ -309,7 +309,7 @@ public sealed class EngineConnectionTests : IDisposable
     public async Task LiveSettingChanges_DoNotReconnect()
     {
         var config = Config(new DeviceConfig { Name = "Bar", Address = "127.0.0.1", SegmentCount = 2, RazerStartDelayMs = 0 });
-        await using var engine = new SyncEngine(new SolidProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Solid(new Rgb(200, 100, 0), initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
         await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(5));
         Assert.False(_light.LastGradient);
@@ -342,7 +342,7 @@ public sealed class EngineConnectionTests : IDisposable
             SegmentCount = 2,
             RazerStartDelayMs = 0,
         });
-        await using var engine = new SyncEngine(new SolidProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Solid(new Rgb(200, 100, 0), initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
         await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(10));
 
@@ -360,7 +360,7 @@ public sealed class EngineConnectionTests : IDisposable
     {
         var timing = new CountingTiming();
         var config = Config(new DeviceConfig { Address = "127.0.0.1", SegmentCount = 1, RazerStartDelayMs = 0 });
-        await using var engine = new SyncEngine(new SolidProvider(), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance, timing);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Solid(new Rgb(200, 100, 0), initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance, timing);
         Assert.Equal(0, timing.Active);
 
         engine.Start(config);
@@ -417,26 +417,6 @@ public sealed class EngineConnectionTests : IDisposable
                 {
                     Interlocked.Decrement(ref owner._active);
                 }
-            }
-        }
-    }
-
-    private sealed class SolidProvider : IScreenCaptureProvider
-    {
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [];
-
-        public IScreenCapture Create(CaptureSettings settings) => new Capture();
-
-        private sealed class Capture : IScreenCapture
-        {
-            public string Description => "solid";
-
-            public ScreenFrame? CaptureFrame(int timeoutMs) => Frames.Split(32, 18, new Rgb(200, 100, 0), new Rgb(200, 100, 0));
-
-            public void Dispose()
-            {
             }
         }
     }

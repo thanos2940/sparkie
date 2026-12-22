@@ -19,10 +19,10 @@ public class CaptureLifecycleTests
     {
         var link = new FakeBleLink();
         var capture = new InternalFallbackCapture();
-        var provider = new DelegateCaptureProvider(_ => capture);
+        var provider = new FakeScreenCaptureProvider(_ => capture);
 
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
-        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new SingleLinkBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
 
         EngineSnapshot? latestSnapshot = null;
         engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
@@ -53,10 +53,10 @@ public class CaptureLifecycleTests
     {
         var link = new FakeBleLink();
         var capture = new ResizingCapture();
-        var provider = new DelegateCaptureProvider(_ => capture);
+        var provider = new FakeScreenCaptureProvider(_ => capture);
 
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
-        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new SingleLinkBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
         engine.PreviewFrames = true;
 
         EngineSnapshot? latestSnapshot = null;
@@ -97,11 +97,11 @@ public class CaptureLifecycleTests
     {
         var link = new FakeBleLink();
         var first = new TransientFailureCapture();
-        var second = new SolidColorCapture(new Rgb(0, 0, 255), "Desktop Duplication · Display 1 · 1920×1080 → 160×90 · HDR");
-        var provider = new DelegateCaptureProvider(attempt => attempt == 1 ? first : second);
+        var second = FakeScreenCapture.Solid(new Rgb(0, 0, 255), width: 160, height: 90, description: "Desktop Duplication · Display 1 · 1920×1080 → 160×90 · HDR", incrementSequence: true);
+        var provider = new FakeScreenCaptureProvider(attempt => attempt == 1 ? first : second);
 
         using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
-        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new SingleLinkBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
 
         EngineSnapshot? latestSnapshot = null;
         engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
@@ -154,29 +154,6 @@ public class CaptureLifecycleTests
         }
 
         return buffer;
-    }
-
-    private sealed class SingleLinkBluetoothPlatform(IBleLinkFactory links) : IBluetoothPlatform
-    {
-        public IBleLinkFactory Links => links;
-
-        public IBleScanner CreateScanner() => throw new NotSupportedException();
-
-        public Task<string?> CheckAvailabilityAsync() => Task.FromResult<string?>(null);
-    }
-
-    private sealed class DelegateCaptureProvider(Func<int, IScreenCapture> factory) : IScreenCaptureProvider
-    {
-        private int _createCount;
-
-        public int CreateCount => Volatile.Read(ref _createCount);
-
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.Auto];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() =>
-            [new MonitorDescriptor(@"\\.\DISPLAY1", "Display 1", 1920, 1080, true)];
-
-        public IScreenCapture Create(CaptureSettings settings) => factory(Interlocked.Increment(ref _createCount));
     }
 
     private sealed class InternalFallbackCapture : IScreenCapture
@@ -251,22 +228,6 @@ public class CaptureLifecycleTests
 
             return new ScreenFrame(160, 90, _red, seq);
         }
-
-        public void Dispose() => Interlocked.Increment(ref _disposes);
-    }
-
-    private sealed class SolidColorCapture(Rgb color, string description) : IScreenCapture
-    {
-        private readonly byte[] _pixels = SolidBgra(160, 90, color);
-        private long _sequence;
-        private int _disposes;
-
-        public string Description => description;
-
-        public int Disposes => Volatile.Read(ref _disposes);
-
-        public ScreenFrame? CaptureFrame(int timeoutMs) =>
-            new(160, 90, _pixels, Interlocked.Increment(ref _sequence));
 
         public void Dispose() => Interlocked.Increment(ref _disposes);
     }

@@ -476,7 +476,7 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
         config.Devices.Add(device);
 
         var snapshots = new ConcurrentQueue<DeviceSnapshot>();
-        await using var engine = new SyncEngine(new SolidCaptureProvider(new Rgb(200, 50, 50)), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Solid(new Rgb(200, 50, 50)), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
         engine.SnapshotReady += snap =>
         {
             if (snap.Devices.Count == 1)
@@ -550,7 +550,7 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
         config.Devices.Add(device);
 
         DeviceSnapshot? latest = null;
-        await using var engine = new SyncEngine(new SolidCaptureProvider(new Rgb(255, 0, 0)), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Solid(new Rgb(255, 0, 0)), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
         engine.SnapshotReady += snap =>
         {
             if (snap.Devices.Count == 1 && snap.Devices[0].Colors.Count == 4)
@@ -757,31 +757,19 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
         }
     }
 
-    private sealed class TimeoutOnceBleLink : IBleLink, IBleLinkFactory
+    private sealed class TimeoutOnceBleLink : BleLinkStubBase
     {
         private int _attempt;
-        public string Address { get; private set; } = string.Empty;
-        public int MaxWriteLength => 20;
         public int Connects;
         public ConcurrentQueue<byte[]> Frames { get; } = new();
-        public event Action<byte[]>? Notification { add { } remove { } }
-        public event Action? Disconnected { add { } remove { } }
 
-        public IBleLink Create(string address, bool highThroughput)
-        {
-            Address = address;
-            return this;
-        }
-
-        public Task ConnectAsync(CancellationToken ct)
+        public override Task ConnectAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref Connects);
             return Task.CompletedTask;
         }
 
-        public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
-
-        public async Task WriteAsync(byte[] data, CancellationToken ct)
+        public override async Task WriteAsync(byte[] data, CancellationToken ct)
         {
             if (Interlocked.Increment(ref _attempt) == 1)
             {
@@ -789,23 +777,6 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
             }
 
             Frames.Enqueue(data);
-        }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-
-    private sealed class SolidCaptureProvider(Rgb color) : IScreenCaptureProvider
-    {
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [];
-        public IScreenCapture Create(CaptureSettings settings) => new SolidCapture(color);
-
-        private sealed class SolidCapture(Rgb color) : IScreenCapture
-        {
-            private readonly ScreenFrame _frame = new(32, 18, Frames.Solid(32, 18, color).Bgra, sequence: 1);
-            public string Description => "solid";
-            public ScreenFrame? CaptureFrame(int timeoutMs) => _frame;
-            public void Dispose() { }
         }
     }
 }

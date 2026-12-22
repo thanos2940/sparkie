@@ -1084,7 +1084,7 @@ public class ArrangementAndSegmentCountTests
         config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0 };
         config.Devices.Add(device);
 
-        await using var engine = new SyncEngine(new SplitScreen(), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
         engine.Start(config);
 
         // Merged segments 0 and 3 (hardware 3 and 0) show the same mixed colour; 1 is red and 2 is blue.
@@ -1153,7 +1153,7 @@ public class ArrangementAndSegmentCountTests
         config.Devices.Add(device);
 
         using var log = new MemoryLog();
-        await using var engine = new SyncEngine(new SplitScreen(), new LightOutputFactory(client, null, log), log);
+        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(), new LightOutputFactory(client, null, log), log);
         var groupedSnapshot = new TaskCompletionSource<IReadOnlyList<Rgb>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var aboveCapOnlySnapshot = new TaskCompletionSource<IReadOnlyList<Rgb>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitingForAboveCapOnly = false;
@@ -1214,33 +1214,6 @@ public class ArrangementAndSegmentCountTests
         Assert.True(double.IsFinite(b.X) && double.IsFinite(b.Y) && double.IsFinite(b.W) && double.IsFinite(b.H), $"Non-finite bounds {b}.");
         Assert.True(b.W >= CustomSegmentLayout.MinNodeSize && b.H >= CustomSegmentLayout.MinNodeSize, $"Collapsed bounds {b}.");
         Assert.True(b.X >= 0 && b.Y >= 0 && b.Right <= 1.0 + 1e-9 && b.Bottom <= 1.0 + 1e-9, $"Off-canvas bounds {b}.");
-    }
-
-    /// <summary>A still screen: red on the left half, blue on the right.</summary>
-    private sealed class SplitScreen : IScreenCaptureProvider
-    {
-        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } = [CaptureBackendKind.TestRainbow];
-
-        public IReadOnlyList<MonitorDescriptor> GetMonitors() => [];
-
-        public IScreenCapture Create(CaptureSettings settings) => new Capture();
-
-        private sealed class Capture : IScreenCapture
-        {
-            private readonly ScreenFrame _frame = new(
-                32,
-                18,
-                Frames.Split(32, 18, new Rgb(255, 0, 0), new Rgb(0, 0, 255)).Bgra,
-                sequence: 1);
-
-            public string Description => "split";
-
-            public ScreenFrame? CaptureFrame(int timeoutMs) => _frame;
-
-            public void Dispose()
-            {
-            }
-        }
     }
 }
 
