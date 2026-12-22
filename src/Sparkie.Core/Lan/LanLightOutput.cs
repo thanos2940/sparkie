@@ -58,6 +58,7 @@ public sealed class LanLightOutput : LightOutputBase
     private const string StoppedReplying = "Sending (light stopped replying)";
 
     private readonly GoveeLanClient _lan;
+    private readonly long _created;
     private volatile IPAddress? _address;
     private volatile string? _learnedDeviceId;
 
@@ -65,7 +66,21 @@ public sealed class LanLightOutput : LightOutputBase
         : base(device, log)
     {
         _lan = lan;
+        _created = TimeProvider.GetTimestamp();
     }
+
+    /// <summary>What frames are spaced and keep-alives are timed with. Waiting for new colours or replies uses the system's clock.</summary>
+    internal TimeProvider TimeProvider
+    {
+        get;
+        init
+        {
+            field = value;
+            _created = value.GetTimestamp();
+        }
+    } = TimeProvider.System;
+
+    private TimeSpan Elapsed => TimeProvider.GetElapsedTime(_created);
 
     /// <summary>Where colours are being sent; differs from the configured address once the light was found elsewhere.</summary>
     internal IPAddress? CurrentAddress => _address;
@@ -104,10 +119,10 @@ public sealed class LanLightOutput : LightOutputBase
         var lastSentBrightness = 0;
         var lastSendTime = TimeSpan.Zero;
         var nextFrameSlot = TimeSpan.Zero;
-        var lastArm = Clock.Elapsed;
-        var lastReply = Clock.Elapsed;
-        var lastStatusPoll = Clock.Elapsed;
-        var lastAlivePoll = Clock.Elapsed;
+        var lastArm = Elapsed;
+        var lastReply = Elapsed;
+        var lastStatusPoll = Elapsed;
+        var lastAlivePoll = Elapsed;
         var lastRelocate = TimeSpan.Zero;
         SegmentScheduler? scheduler = null;
         var updates = new SegmentUpdate[GoveeBle.MaxMaskSegments];
@@ -154,7 +169,7 @@ public sealed class LanLightOutput : LightOutputBase
             if (mode == LanStreamMode.Razer)
             {
                 await ArmRazerAsync(ip, ct).ConfigureAwait(false);
-                lastArm = Clock.Elapsed;
+                lastArm = Elapsed;
             }
 
             if (alivePoll is { IsCompleted: true })
@@ -162,7 +177,7 @@ public sealed class LanLightOutput : LightOutputBase
                 if (alivePoll.IsCompletedSuccessfully && alivePoll.Result is not null)
                 {
                     answering = true;
-                    lastReply = Clock.Elapsed;
+                    lastReply = Elapsed;
                     learning ??= DeviceId.Length == 0 ? LearnDeviceIdAsync(ip, ct) : null;
                 }
                 else
@@ -171,7 +186,7 @@ public sealed class LanLightOutput : LightOutputBase
                         "and that Windows Firewall allows Sparkie on this network. Sending anyway.");
                     if (DeviceId is { Length: > 0 } knownId && relocation is null)
                     {
-                        lastRelocate = Clock.Elapsed;
+                        lastRelocate = Elapsed;
                         relocation = RelocateAsync(ip, knownId, ct);
                     }
                 }
@@ -196,7 +211,7 @@ public sealed class LanLightOutput : LightOutputBase
                 }
                 else
                 {
-                    var remainingKeepAlive = keepAlive - (Clock.Elapsed - lastSendTime);
+                    var remainingKeepAlive = keepAlive - (Elapsed - lastSendTime);
                     waitTimeout = remainingKeepAlive <= TimeSpan.Zero
                         ? TimeSpan.Zero
                         : TimeSpan.FromMilliseconds(Math.Ceiling(remainingKeepAlive.TotalMilliseconds));
@@ -213,7 +228,7 @@ public sealed class LanLightOutput : LightOutputBase
                 var device = Device;
                 var maxFps = mode == LanStreamMode.ColorWc ? Math.Min(device.MaxFps, 15) : device.MaxFps;
                 var minInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(maxFps, 1, 120));
-                var now = Clock.Elapsed;
+                var now = Elapsed;
                 if (nextFrameSlot > now + minInterval)
                 {
                     nextFrameSlot = now + minInterval;
@@ -221,11 +236,11 @@ public sealed class LanLightOutput : LightOutputBase
 
                 if (nextFrameSlot > now)
                 {
-                    await Task.Delay(nextFrameSlot - now, ct).ConfigureAwait(false);
+                    await Task.Delay(nextFrameSlot - now, TimeProvider, ct).ConfigureAwait(false);
                 }
 
                 var fresh = got && TryTakeFrame(ref frame, out frameKelvin, out frameBrightness);
-                now = Clock.Elapsed;
+                now = Elapsed;
 
                 // Results of the background checks started below. Check alivePoll before statusPoll so a
                 // pre-existing completed devStatus reply is never mistaken for fresh proof after a status timeout.
@@ -330,11 +345,11 @@ public sealed class LanLightOutput : LightOutputBase
                             if (mode == LanStreamMode.Razer)
                             {
                                 await ArmRazerAsync(ip, ct).ConfigureAwait(false);
-                                lastArm = Clock.Elapsed;
+                                lastArm = Elapsed;
                                 pendingRearm = false;
                             }
 
-                            now = Clock.Elapsed;
+                            now = Elapsed;
                             lastReply = now;
                         }
                     }
@@ -380,21 +395,21 @@ public sealed class LanLightOutput : LightOutputBase
                     continue;
                 }
 
-                var sendStart = Clock.Elapsed;
+                var sendStart = Elapsed;
                 if (mode == LanStreamMode.Razer)
                 {
                     if (lastSendTime != TimeSpan.Zero && now - lastSendTime > GapRearmPeriod)
                     {
                         // Back from a pause (PC sleep): the light has likely dropped out of streaming mode.
                         await ArmRazerAsync(ip, ct).ConfigureAwait(false);
-                        lastArm = Clock.Elapsed;
+                        lastArm = Elapsed;
                         pendingRearm = false;
                     }
                     else if (pendingRearm)
                     {
                         // Light confirmed it left streaming mode; re-arm reliably with full repeats and start delay.
                         await ArmRazerAsync(ip, ct).ConfigureAwait(false);
-                        lastArm = Clock.Elapsed;
+                        lastArm = Elapsed;
                         pendingRearm = false;
                     }
                     else if ((statusSupported != true || !answering) && now - lastArm > BlindRearmPeriod)
@@ -493,7 +508,7 @@ public sealed class LanLightOutput : LightOutputBase
                 }
 
                 pendingRepaint = false;
-                lastSendTime = Clock.Elapsed;
+                lastSendTime = Elapsed;
                 nextFrameSlot = nextFrameSlot == TimeSpan.Zero || sendStart - nextFrameSlot >= minInterval
                     ? sendStart + minInterval
                     : nextFrameSlot + minInterval;

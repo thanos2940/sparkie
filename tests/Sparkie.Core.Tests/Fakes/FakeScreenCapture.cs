@@ -44,6 +44,9 @@ public sealed class FakeScreenCapture : IScreenCapture
 
     public int Disposes => Volatile.Read(ref _disposes);
 
+    /// <summary>The newest captured frame shows the two halves swapped.</summary>
+    public bool ShowsAlternate => _alternateBgra is not null && Volatile.Read(ref _frameCount) is > 0 and var count && (count & 1) == 0;
+
     public static FakeScreenCapture Solid(
         Rgb color,
         int width = 32,

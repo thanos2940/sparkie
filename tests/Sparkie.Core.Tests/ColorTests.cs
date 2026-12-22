@@ -1900,35 +1900,30 @@ public class ColorPipelineDeduplicationTests
             groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders);
         }
 
-        var swFull = Stopwatch.StartNew();
-        for (var i = 0; i < iterations; i++)
+        // Short batches in turn, and only the fastest of each counts: a busy machine slows some batches down, not all.
+        var full = TimeSpan.MaxValue;
+        var uniform = TimeSpan.MaxValue;
+        var grouped = TimeSpan.MaxValue;
+        for (var round = 0; round < iterations; round++)
         {
-            fullProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            full = Fastest(full, () => fullProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true));
+            uniform = Fastest(uniform, () => uniformProc.ProcessUniformLinear(uniformColor, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true));
+            grouped = Fastest(grouped, () => groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders));
         }
 
-        swFull.Stop();
-
-        var swUniform = Stopwatch.StartNew();
-        for (var i = 0; i < iterations; i++)
+        static TimeSpan Fastest(TimeSpan best, Action process)
         {
-            uniformProc.ProcessUniformLinear(uniformColor, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true);
+            var start = Stopwatch.GetTimestamp();
+            process();
+            var took = Stopwatch.GetElapsedTime(start);
+            return took < best ? took : best;
         }
-
-        swUniform.Stop();
-
-        var swGrouped = Stopwatch.StartNew();
-        for (var i = 0; i < iterations; i++)
-        {
-            groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders);
-        }
-
-        swGrouped.Stop();
 
         Assert.True(
-            swUniform.ElapsedTicks < swFull.ElapsedTicks / 4,
-            $"Expected uniform 255-segment processing ({swUniform.Elapsed.TotalMilliseconds:F2} ms) to be >4x faster than full-span ({swFull.Elapsed.TotalMilliseconds:F2} ms).");
+            uniform < full / 4,
+            $"Expected uniform 255-segment processing ({uniform.TotalMicroseconds:F1} µs) to be >4x faster than full-span ({full.TotalMicroseconds:F1} µs).");
         Assert.True(
-            swGrouped.ElapsedTicks < swFull.ElapsedTicks / 3,
-            $"Expected grouped 255-segment processing ({swGrouped.Elapsed.TotalMilliseconds:F2} ms) to be >3x faster than full-span ({swFull.Elapsed.TotalMilliseconds:F2} ms).");
+            grouped < full / 3,
+            $"Expected grouped 255-segment processing ({grouped.TotalMicroseconds:F1} µs) to be >3x faster than full-span ({full.TotalMicroseconds:F1} µs).");
     }
 }

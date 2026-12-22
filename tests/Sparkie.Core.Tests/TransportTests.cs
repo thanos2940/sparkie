@@ -1134,13 +1134,55 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public async Task ChangingScreen_IsSentEveryFrame()
     {
-        var config = TwoSegmentConfig();
-        await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(alternate: true, initialSequence: 0), new LightOutputFactory(_client, null, NullLog.Instance), NullLog.Instance);
-        engine.Start(config);
-        await _light.WaitForRazerFrameAsync(f => f.Length == 2, TimeSpan.FromSeconds(5));
-        var before = _light.RazerFrames.Count;
-        await Task.Delay(1000, TestContext.Current.CancellationToken);
-        Assert.True(_light.RazerFrames.Count - before >= 15, $"only {_light.RazerFrames.Count - before} frames in a second");
+        // Time only moves on once the light has the newest colours or its output holds them back until their slot, so a
+        // busy machine can't cost frames.
+        var screen = FakeScreenCapture.Split(alternate: true, initialSequence: 0);
+        var clock = new SimulatedClock();
+        var start = clock.GetTimestamp();
+        var firstSecond = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        bool OutputIsDone()
+        {
+            var left = screen.ShowsAlternate ? new Rgb(0, 0, 255) : new Rgb(255, 0, 0);
+            return clock.Armed > 0 || (_light.RazerFrames.LastOrDefault() is { Length: 2 } shown && shown[0] == left);
+        }
+
+        void SleepSimulated(TimeSpan delay)
+        {
+            var end = clock.GetTimestamp() + delay.Ticks;
+            while (!firstSecond.Task.IsCompleted && clock.GetTimestamp() < end)
+            {
+                if (!SpinWait.SpinUntil(OutputIsDone, TimeSpan.FromSeconds(30)))
+                {
+                    firstSecond.TrySetException(new TimeoutException($"A change never reached the light, after {_light.RazerFrames.Count} frames."));
+                    return;
+                }
+
+                clock.Move(TimeSpan.FromTicks(Math.Min(TimeSpan.TicksPerMillisecond, end - clock.GetTimestamp())));
+                clock.FireDue();
+                if (clock.GetElapsedTime(start) >= TimeSpan.FromSeconds(1))
+                {
+                    firstSecond.TrySetResult(_light.RazerFrames.Count);
+                }
+            }
+
+            if (firstSecond.Task.IsCompleted)
+            {
+                Thread.Sleep(delay);
+            }
+        }
+
+        await using var engine = new SyncEngine(
+            new FakeScreenCaptureProvider(_ => screen),
+            device => new LanLightOutput(device, _client, NullLog.Instance) { TimeProvider = clock },
+            NullLog.Instance)
+        {
+            TimeProvider = clock,
+            Sleep = SleepSimulated,
+        };
+        engine.Start(TwoSegmentConfig());
+        var frames = await firstSecond.Task.WaitAsync(TimeSpan.FromMinutes(3), TestContext.Current.CancellationToken);
+        Assert.True(frames >= 15, $"only {frames} frames in a second");
     }
 
     [Fact]

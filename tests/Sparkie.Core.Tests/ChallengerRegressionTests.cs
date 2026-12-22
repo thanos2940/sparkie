@@ -133,7 +133,8 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
                 SegmentCount = n,
             };
 
-            var sw = Stopwatch.StartNew();
+            // The thread's own computing time: waiting for a processor on a busy machine doesn't count.
+            var start = ThreadCpuTime.Now;
             var layout = DeviceGeometryBuilder.Build(device);
             Assert.Equal(expectedShape, layout.Shape);
             Assert.Equal(n, layout.Nodes.Count);
@@ -152,9 +153,9 @@ public sealed class ChallengerRegressionTests(ITestOutputHelper output)
             device.Calibration.ApplyFlipVertical(layout);
             device.Calibration.ApplyFlipVertical(layout);
             Assert.Equal(Enumerable.Range(0, n), device.Calibration.ResolveVisualToHardware(layout));
-            sw.Stop();
-            output.WriteLine($"{sku} N={n}: build + 4x PairReflection took {sw.Elapsed.TotalMilliseconds:0.1} ms");
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"{sku} N={n} took {sw.Elapsed.TotalSeconds:0.2} s");
+            var took = ThreadCpuTime.Now - start;
+            output.WriteLine($"{sku} N={n}: build + 4x PairReflection took {took.TotalMilliseconds:0.0} ms");
+            Assert.True(took < TimeSpan.FromSeconds(2), $"{sku} N={n} took {took.TotalSeconds:0.00} s");
         }
     }
 

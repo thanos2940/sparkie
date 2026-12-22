@@ -74,6 +74,12 @@ public sealed class SyncEngine : IAsyncDisposable
     /// <summary>Raised on the engine thread about 30 times per second while running (4 while previews are off).</summary>
     public event Action<EngineSnapshot>? SnapshotReady;
 
+    /// <summary>What the loop measures its frame times with.</summary>
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>Waits until the next frame is due, on the engine thread.</summary>
+    internal Action<TimeSpan> Sleep { get; init; } = Thread.Sleep;
+
     /// <summary>
     /// Whether snapshots carry a copy of the screen for previews. Turn it off while no preview is visible (the window
     /// is in the tray) to skip the copies and send fewer snapshots.
@@ -513,8 +519,9 @@ public sealed class SyncEngine : IAsyncDisposable
         long lastPreviewSeq = -1;
         ScreenFrame? lastPreviewFrame = null;
         var letterboxEnabled = false;
-        var clock = Stopwatch.StartNew();
-        var lastLoop = clock.Elapsed;
+        var loopStart = TimeProvider.GetTimestamp();
+        TimeSpan Elapsed() => TimeProvider.GetElapsedTime(loopStart);
+        var lastLoop = Elapsed();
         var lastSnapshot = TimeSpan.Zero;
         TimeSpan? nextTick = null;
         TimeSpan? captureRetryAt = null;
@@ -554,7 +561,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 ? Math.Clamp(pipeline.Capture.TargetFps, 5, 120)
                 : ResolveAmbientFps(pipeline.Slots.AsSpan(), static entry => EffectiveMaxFps(entry.Config.Device), pipeline.Capture.TargetFps);
             var interval = TimeSpan.FromSeconds(1.0 / targetFps);
-            var deadline = AdvanceDeadline(nextTick, clock.Elapsed, interval);
+            var deadline = AdvanceDeadline(nextTick, Elapsed(), interval);
             nextTick = deadline;
 
             if (!anyScreenSync)
@@ -579,7 +586,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _captureNotice = null;
                 _captureDescription = pipeline.AmbientDescription;
 
-                var nowLighting = clock.Elapsed;
+                var nowLighting = Elapsed();
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
@@ -617,7 +624,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
                         _wakeSignal.Wait(HiddenSnapshotInterval);
                         nextTick = null;
-                        lastLoop = clock.Elapsed - interval;
+                        lastLoop = Elapsed() - interval;
                         continue;
                     }
 
@@ -669,14 +676,14 @@ public sealed class SyncEngine : IAsyncDisposable
                     solidColorParked = true;
                     _wakeSignal.Wait(HiddenSnapshotInterval);
                     nextTick = null;
-                    lastLoop = clock.Elapsed - interval;
+                    lastLoop = Elapsed() - interval;
                     continue;
                 }
 
-                var lightingRemaining = deadline - clock.Elapsed;
+                var lightingRemaining = deadline - Elapsed();
                 if (lightingRemaining > TimeSpan.FromMilliseconds(1))
                 {
-                    Thread.Sleep(lightingRemaining);
+                    Sleep(lightingRemaining);
                 }
 
                 continue;
@@ -694,7 +701,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 failures = 0;
             }
 
-            if (captureRetryAt is null || clock.Elapsed >= captureRetryAt.Value)
+            if (captureRetryAt is null || Elapsed() >= captureRetryAt.Value)
             {
                 try
                 {
@@ -755,16 +762,16 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
 
                     var retryDelay = DxgiCapturePolicy.GetCaptureRecreateDelay(failures, ex is IOException);
-                    captureRetryAt = clock.Elapsed + retryDelay;
+                    captureRetryAt = Elapsed() + retryDelay;
                 }
             }
 
             if (captureRetryAt is TimeSpan retryAt && !pipeline.HasAmbient && _tests.IsEmpty && _staticFrames.IsEmpty)
             {
-                var remainingRetry = retryAt - clock.Elapsed;
+                var remainingRetry = retryAt - Elapsed();
                 if (remainingRetry > TimeSpan.Zero)
                 {
-                    lastSnapshot = clock.Elapsed;
+                    lastSnapshot = Elapsed();
                     PublishSnapshot(pipeline, null, RectN.Full, null, ref lastPreviewSeq, ref lastPreviewFrame);
                     var waitMs = (int)Math.Min(int.MaxValue, Math.Ceiling(remainingRetry.TotalMilliseconds));
                     _wakeSignal.Wait(Math.Max(1, waitMs));
@@ -773,7 +780,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
             }
 
-            var now = clock.Elapsed;
+            var now = Elapsed();
             var dt = Math.Min((now - lastLoop).TotalSeconds, 0.5);
             lastLoop = now;
 
@@ -860,10 +867,10 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             // Backends that return immediately (test patterns, GDI, ambient) need pacing; Desktop Duplication already waited.
-            var remaining = deadline - clock.Elapsed;
+            var remaining = deadline - Elapsed();
             if (remaining > TimeSpan.FromMilliseconds(1))
             {
-                Thread.Sleep(remaining);
+                Sleep(remaining);
             }
         }
 

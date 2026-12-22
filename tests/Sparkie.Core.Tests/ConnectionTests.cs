@@ -223,27 +223,29 @@ public sealed class LanConnectionTests : IDisposable
 public class BleConnectionTests
 {
     [Fact]
-    public async Task Writes_AreSpacedEvenlyAtThePacketRate()
+    public void Writes_AreSpacedEvenlyAtThePacketRate() => SimulatedBle.Run(simulation =>
     {
-        var link = new FakeBleLink();
+        var link = new FakeBleLink { TimeProvider = simulation.Clock };
         var device = new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:11:22:33", SegmentCount = 8, BlePacketsPerSecond = 40, MaxFps = 60 };
-        await using var output = new BleLightOutput(device, link, NullLog.Instance);
-        output.Start();
+        var output = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            TimeProvider = simulation.Clock,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+        };
+        simulation.Start(output);
 
         // Every frame changes every segment, so there is always more to send than the budget allows.
-        var frame = 0;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(1.2);
-        while (DateTime.UtcNow < deadline)
+        for (var frame = 1; frame <= 80; frame++)
         {
-            frame++;
             output.Submit(Enumerable.Range(0, 8).Select(i => new Rgb((byte)(frame * 40 % 256), (byte)(i * 30), 0)).ToArray());
-            await Task.Delay(15, TestContext.Current.CancellationToken);
+            simulation.Step(TimeSpan.FromMilliseconds(15));
         }
 
         var gaps = link.WriteGaps();
         Assert.True(gaps.Count >= 10, $"only {gaps.Count + 1} writes");
         Assert.All(gaps, gap => Assert.True(gap >= TimeSpan.FromMilliseconds(22), $"burst: {gap.TotalMilliseconds:0.0} ms between writes"));
-    }
+    });
 
     [Fact]
     public async Task Lights_ConnectOneAtATime()

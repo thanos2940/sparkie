@@ -23,10 +23,9 @@ namespace Sparkie.Core.Tests;
 public class PerformanceAndLatencyTests(ITestOutputHelper output)
 {
     [Fact]
-    public async Task BleLightOutput_FastWrite_AvoidsAdditiveDrift_AndSlowWriteEnforcesBackpressure()
+    public void BleLightOutput_FastWrite_AvoidsAdditiveDrift_AndSlowWriteEnforcesBackpressure() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        var time = new VirtualTimeProvider();
+        var time = simulation.Clock;
 
         // 1. Fast write (12 ms <= 20 ms threshold) at 20 pps (50 ms slot):
         //    Baseline (end + slot = 62 ms) yielded ~16.1 pkt/s; drift-free (Max(start + slot, end + 2 ms)) yields 20.0 pkt/s.
@@ -42,18 +41,16 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             TurnOnWhenSyncStarts = false,
         };
 
-        await using (var fastOut = new BleLightOutput(fastDevice, fastLink, NullLog.Instance) { TimeProvider = time })
+        var fastOut = new BleLightOutput(fastDevice, fastLink, NullLog.Instance) { TimeProvider = time, WriteTimeout = SimulatedBle.NoTimeout, ConnectTimeout = SimulatedBle.NoTimeout };
+        simulation.Start(fastOut);
+        for (var i = 0; i < 10; i++)
         {
-            fastOut.Start();
-            await WaitUntilAsync(() => fastOut.State == OutputState.Running, time, ct);
-
-            for (var i = 0; i < 10; i++)
-            {
-                var c = (byte)(30 + (i * 20));
-                fastOut.Submit([new Rgb(c, 0, 0), new Rgb(0, c, 0), new Rgb(0, 0, c), new Rgb(c, c, 0)]);
-                await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(50), ct);
-            }
+            var c = (byte)(30 + (i * 20));
+            fastOut.Submit([new Rgb(c, 0, 0), new Rgb(0, c, 0), new Rgb(0, 0, c), new Rgb(c, c, 0)]);
+            simulation.Step(TimeSpan.FromMilliseconds(50));
         }
+
+        simulation.Stop(fastOut);
 
         var fastSpans = fastLink.WriteSpans.ToArray();
         Assert.True(fastSpans.Length >= 8, $"expected >= 8 fast writes, got {fastSpans.Length}");
@@ -78,18 +75,16 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             TurnOnWhenSyncStarts = false,
         };
 
-        await using (var burstOut = new BleLightOutput(burstDevice, burstLink, NullLog.Instance) { TimeProvider = time })
+        var burstOut = new BleLightOutput(burstDevice, burstLink, NullLog.Instance) { TimeProvider = time, WriteTimeout = SimulatedBle.NoTimeout, ConnectTimeout = SimulatedBle.NoTimeout };
+        simulation.Start(burstOut);
+        for (var i = 0; i < 6; i++)
         {
-            burstOut.Start();
-            await WaitUntilAsync(() => burstOut.State == OutputState.Running, time, ct);
-
-            for (var i = 0; i < 6; i++)
-            {
-                var c = (byte)(20 + (i * 35));
-                burstOut.Submit([new Rgb(c, 0, 0), new Rgb(0, c, 0)]);
-                await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(20), ct);
-            }
+            var c = (byte)(20 + (i * 35));
+            burstOut.Submit([new Rgb(c, 0, 0), new Rgb(0, c, 0)]);
+            simulation.Step(TimeSpan.FromMilliseconds(20));
         }
+
+        simulation.Stop(burstOut);
 
         var burstSpans = burstLink.WriteSpans.ToArray();
         Assert.True(burstSpans.Length >= 4, $"expected >= 4 writes, got {burstSpans.Length}");
@@ -112,18 +107,16 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             TurnOnWhenSyncStarts = false,
         };
 
-        await using (var slowOut = new BleLightOutput(slowDevice, slowLink, NullLog.Instance) { TimeProvider = time })
+        var slowOut = new BleLightOutput(slowDevice, slowLink, NullLog.Instance) { TimeProvider = time, WriteTimeout = SimulatedBle.NoTimeout, ConnectTimeout = SimulatedBle.NoTimeout };
+        simulation.Start(slowOut);
+        for (var i = 0; i < 5; i++)
         {
-            slowOut.Start();
-            await WaitUntilAsync(() => slowOut.State == OutputState.Running, time, ct);
-
-            for (var i = 0; i < 5; i++)
-            {
-                var c = (byte)(40 + (i * 40));
-                slowOut.Submit([new Rgb(c, 10, 0), new Rgb(0, 10, c)]);
-                await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(110), ct);
-            }
+            var c = (byte)(40 + (i * 40));
+            slowOut.Submit([new Rgb(c, 10, 0), new Rgb(0, 10, c)]);
+            simulation.Step(TimeSpan.FromMilliseconds(110));
         }
+
+        simulation.Stop(slowOut);
 
         var slowSpans = slowLink.WriteSpans.ToArray();
         Assert.True(slowSpans.Length >= 4, $"expected >= 4 slow writes, got {slowSpans.Length}");
@@ -132,13 +125,12 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             var postWriteGapMs = (slowSpans[i].StartTicks - slowSpans[i - 1].EndTicks) / (double)TimeSpan.TicksPerMillisecond;
             Assert.True(postWriteGapMs >= 60.0, $"expected >= 60 ms (1.5x) backpressure gap, got {postWriteGapMs:0.0} ms");
         }
-    }
+    });
 
     [Fact]
-    public async Task BleLightOutput_SegmentsMode_PicksUpFreshFrameWithoutMaxFpsHold()
+    public void BleLightOutput_SegmentsMode_PicksUpFreshFrameWithoutMaxFpsHold() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        var time = new VirtualTimeProvider();
+        var time = simulation.Clock;
         var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(4));
         var device = new DeviceConfig
         {
@@ -151,29 +143,27 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             TurnOnWhenSyncStarts = false,
         };
 
-        await using var ble = new BleLightOutput(device, link, NullLog.Instance) { TimeProvider = time };
-        ble.Start();
-        await WaitUntilAsync(() => ble.State == OutputState.Running, time, ct);
+        var ble = new BleLightOutput(device, link, NullLog.Instance) { TimeProvider = time, WriteTimeout = SimulatedBle.NoTimeout, ConnectTimeout = SimulatedBle.NoTimeout };
+        simulation.Start(ble);
 
         // Submit Frame A at t=0: slot 1 sends Red.
         Rgb red = new(255, 0, 0), blue = new(0, 0, 255), green = new(0, 255, 0);
         ble.Submit([red, red, green, green]);
-        await StepUntilAsync(time, () => !link.Frames.IsEmpty, TimeSpan.FromMilliseconds(40), ct);
+        simulation.StepUntil(() => !link.Frames.IsEmpty, TimeSpan.FromMilliseconds(40));
         Assert.Equal(GoveeBle.SegmentColor(red, 0b1111), link.Frames.First());
 
         // Submit Frame B well before MaxFps 100 ms interval (at ~4-10 ms).
         // Slot 2 at 25 ms must immediately plan against Frame B (Blue), NOT stale Frame A (Green).
         ble.Submit([blue, blue, blue, blue]);
-        await StepUntilAsync(time, () => link.Frames.Count >= 2, TimeSpan.FromMilliseconds(40), ct);
+        simulation.StepUntil(() => link.Frames.Count >= 2, TimeSpan.FromMilliseconds(40));
         var second = link.Frames.Skip(1).First();
         Assert.Equal(GoveeBle.SegmentColor(blue, 0b1111), second);
-    }
+    });
 
     [Fact]
-    public async Task BleLightOutput_CongestionScalesSchedulerTolerance_AndRestoresOnRecovery()
+    public void BleLightOutput_CongestionScalesSchedulerTolerance_AndRestoresOnRecovery() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        var time = new VirtualTimeProvider();
+        var time = simulation.Clock;
         var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(2));
         var device = new DeviceConfig
         {
@@ -186,58 +176,62 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             TurnOnWhenSyncStarts = false,
         };
 
-        await using var ble = new BleLightOutput(device, link, NullLog.Instance)
+        var ble = new BleLightOutput(device, link, NullLog.Instance)
         {
             TimeProvider = time,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
             KeepAliveInterval = TimeSpan.FromMilliseconds(500),
             EchoDrainThreshold = TimeSpan.FromMilliseconds(120),
             EchoRecoveryThreshold = TimeSpan.FromMilliseconds(70),
         };
-        ble.Start();
-        await WaitUntilAsync(() => ble.State == OutputState.Running, time, ct);
+        simulation.Start(ble);
 
         // Baseline colour [100, 100, 100].
         var baseColor = new Rgb(100, 100, 100);
         ble.Submit([baseColor, baseColor]);
-        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(50), ct, stepMs: 5);
+        simulation.Step(TimeSpan.FromMilliseconds(50));
 
         // Trigger two high-RTT echoes (> 120 ms) -> adaptivePpsFactor drops 1.0 -> 0.85 -> 0.7225 (< 0.85).
         for (var k = 0; k < 2; k++)
         {
             var kaBefore = link.KeepAliveCount;
-            await StepUntilAsync(time, () => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(700), ct);
-            await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(160), ct, stepMs: 10);
+            simulation.StepUntil(() => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(700));
+            simulation.Step(TimeSpan.FromMilliseconds(160));
             link.RaiseKeepAliveEcho();
             // Advance past drain deadline (160 * 0.85 = 136 ms) while still well before next 500 ms keep-alive.
-            await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(160), ct, stepMs: 10);
+            simulation.Step(TimeSpan.FromMilliseconds(160));
         }
 
         // Under congestion (factor 0.7225), ChangeThreshold scales from 3 to 4; a 4-LSB delta must be suppressed.
         var colorCountBeforeSmallDelta = link.ColorFrameCount;
         ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
-        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(60), ct, stepMs: 10);
+        simulation.Step(TimeSpan.FromMilliseconds(60));
         Assert.Equal(colorCountBeforeSmallDelta, link.ColorFrameCount);
 
         // Send fast echoes (< 70 ms) to recover adaptivePpsFactor back >= 0.85 (0.7225 + 3*0.05 = 0.8725).
         for (var k = 0; k < 4; k++)
         {
             var kaBefore = link.KeepAliveCount;
-            await StepUntilAsync(time, () => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(700), ct);
-            await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 5);
+            simulation.StepUntil(() => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(700));
+            simulation.Step(TimeSpan.FromMilliseconds(10));
             link.RaiseKeepAliveEcho();
         }
 
-        // Once recovered, ChangeThreshold returns to 3; re-submit/wake and verify the 4-LSB delta now emits a packet.
-        ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
-        await StepUntilAsync(time, () => link.ColorFrameCount > colorCountBeforeSmallDelta, TimeSpan.FromMilliseconds(200), ct);
-        Assert.True(link.ColorFrameCount > colorCountBeforeSmallDelta, "expected default ChangeThreshold=3 to restore after RTT recovery");
-    }
+        // Once recovered, ChangeThreshold returns to 3. The unsent delta goes out with the 2 s refresh at the latest, so
+        // settle on a new colour first and verify that a fresh 4-LSB delta now emits a packet right away.
+        ble.Submit([new Rgb(100, 180, 100), new Rgb(100, 180, 100)]);
+        simulation.Step(TimeSpan.FromMilliseconds(60));
+        var colorCountAfterRecovery = link.ColorFrameCount;
+        ble.Submit([new Rgb(104, 180, 100), new Rgb(104, 180, 100)]);
+        simulation.Step(TimeSpan.FromMilliseconds(200));
+        Assert.True(link.ColorFrameCount > colorCountAfterRecovery, "expected default ChangeThreshold=3 to restore after RTT recovery");
+    });
 
     [Fact]
-    public async Task BleLightOutput_EchoFenceTimeout_BacksOffPpsAndTolerance_IgnoresLateEcho_AndRecoversOnFastEchoes()
+    public void BleLightOutput_EchoFenceTimeout_BacksOffPpsAndTolerance_IgnoresLateEcho_AndRecoversOnFastEchoes() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        var time = new VirtualTimeProvider();
+        var time = simulation.Clock;
         var link = new VirtualTimedBleLink(time, TimeSpan.FromMilliseconds(2));
         var device = new DeviceConfig
         {
@@ -250,86 +244,87 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
             TurnOnWhenSyncStarts = false,
         };
 
-        await using var ble = new BleLightOutput(device, link, NullLog.Instance)
+        var ble = new BleLightOutput(device, link, NullLog.Instance)
         {
             TimeProvider = time,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
             KeepAliveInterval = TimeSpan.FromMilliseconds(800),
             EchoFenceDelay = TimeSpan.FromMilliseconds(100),
             EchoFenceMaxWait = TimeSpan.FromMilliseconds(350),
             EchoDrainThreshold = TimeSpan.FromMilliseconds(120),
             EchoRecoveryThreshold = TimeSpan.FromMilliseconds(70),
         };
-        ble.Start();
-        await WaitUntilAsync(() => ble.State == OutputState.Running, time, ct);
+        simulation.Start(ble);
 
-        async Task<double> MeasurePairSpacingMsAsync(Rgb seg0, Rgb seg1)
+        double MeasurePairSpacingMs(Rgb seg0, Rgb seg1)
         {
             var before = link.WriteSpans.Count;
             ble.Submit([seg0, seg1]);
-            await StepUntilAsync(time, () => link.WriteSpans.Count >= before + 2, TimeSpan.FromMilliseconds(250), ct, stepMs: 2);
+            simulation.StepUntil(() => link.WriteSpans.Count >= before + 2, TimeSpan.FromMilliseconds(250));
             var spans = link.WriteSpans.ToArray();
             return (spans[^1].StartTicks - spans[^2].StartTicks) / (double)TimeSpan.TicksPerMillisecond;
         }
 
         // Prime hasKeepAliveEcho with a fast echo (< 70 ms) so echo fence enforcement is active at factor 1.0.
         var ka0 = link.KeepAliveCount;
-        await StepUntilAsync(time, () => link.KeepAliveCount > ka0, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
-        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 2);
+        simulation.StepUntil(() => link.KeepAliveCount > ka0, TimeSpan.FromMilliseconds(1000));
+        simulation.Step(TimeSpan.FromMilliseconds(10));
         link.RaiseKeepAliveEcho();
 
         // Baseline spacing at factor 1.0 (20 pps -> 50 ms slot).
-        var baselineSpacingMs = await MeasurePairSpacingMsAsync(new Rgb(220, 20, 20), new Rgb(20, 20, 220));
+        var baselineSpacingMs = MeasurePairSpacingMs(new Rgb(220, 20, 20), new Rgb(20, 20, 220));
         Assert.InRange(baselineSpacingMs, 48.0, 54.0);
 
         // 1st echo fence timeout: drop echo past EchoFenceMaxWait (350 ms) -> factor 1.0 -> 0.85 (17 pps -> ~58.8 ms slot).
         var ka1 = link.KeepAliveCount;
-        await StepUntilAsync(time, () => link.KeepAliveCount > ka1, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
-        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(380), ct, stepMs: 5);
+        simulation.StepUntil(() => link.KeepAliveCount > ka1, TimeSpan.FromMilliseconds(1000));
+        simulation.Step(TimeSpan.FromMilliseconds(380));
 
         // A late echo arriving after the fence cleared pendingKeepAlives must be ignored (no extra backoff, no drain stall).
         link.RaiseKeepAliveEcho();
-        var afterFirstTimeoutMs = await MeasurePairSpacingMsAsync(new Rgb(20, 220, 20), new Rgb(220, 220, 20));
+        var afterFirstTimeoutMs = MeasurePairSpacingMs(new Rgb(20, 220, 20), new Rgb(220, 220, 20));
         Assert.InRange(afterFirstTimeoutMs, 57.0, 63.0);
 
         // 2nd echo fence timeout: factor 0.85 -> 0.7225 (< 0.85 -> 14.45 pps -> ~69.2 ms slot).
         var ka2 = link.KeepAliveCount;
-        await StepUntilAsync(time, () => link.KeepAliveCount > ka2, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
-        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(380), ct, stepMs: 5);
+        simulation.StepUntil(() => link.KeepAliveCount > ka2, TimeSpan.FromMilliseconds(1000));
+        simulation.Step(TimeSpan.FromMilliseconds(380));
 
         // Late echo after 2nd timeout must also be ignored without pushing factor further down (would be ~81.4 ms).
         link.RaiseKeepAliveEcho();
-        var afterSecondTimeoutMs = await MeasurePairSpacingMsAsync(new Rgb(220, 20, 220), new Rgb(20, 220, 220));
+        var afterSecondTimeoutMs = MeasurePairSpacingMs(new Rgb(220, 20, 220), new Rgb(20, 220, 220));
         Assert.InRange(afterSecondTimeoutMs, 67.0, 74.0);
         Assert.True(afterSecondTimeoutMs > afterFirstTimeoutMs + 5.0, $"expected further slowdown after 2nd timeout, got {afterFirstTimeoutMs:0.1} ms -> {afterSecondTimeoutMs:0.1} ms");
 
         // Settle both segments to [100, 100, 100] and verify SegmentScheduler ChangeThreshold widened from 3 to 4 (< 0.85).
         var beforeSettle = link.ColorFrameCount;
         ble.Submit([new Rgb(100, 100, 100), new Rgb(100, 100, 100)]);
-        await StepUntilAsync(time, () => link.ColorFrameCount > beforeSettle, TimeSpan.FromMilliseconds(200), ct, stepMs: 5);
+        simulation.StepUntil(() => link.ColorFrameCount > beforeSettle, TimeSpan.FromMilliseconds(200));
 
         var countBeforeSmallDelta = link.ColorFrameCount;
         ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
-        await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(100), ct, stepMs: 5);
+        simulation.Step(TimeSpan.FromMilliseconds(100));
         Assert.Equal(countBeforeSmallDelta, link.ColorFrameCount);
 
         // Recover via 6 fast echoes (< 70 ms): 0.7225 + 6 * 0.05 -> clamped to 1.0.
         for (var k = 0; k < 6; k++)
         {
             var kaBefore = link.KeepAliveCount;
-            await StepUntilAsync(time, () => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(1000), ct, stepMs: 5);
-            await StepVirtualTimeAsync(time, TimeSpan.FromMilliseconds(10), ct, stepMs: 2);
+            simulation.StepUntil(() => link.KeepAliveCount > kaBefore, TimeSpan.FromMilliseconds(1000));
+            simulation.Step(TimeSpan.FromMilliseconds(10));
             link.RaiseKeepAliveEcho();
         }
 
         // Default ChangeThreshold=3 is restored, so the 4-LSB delta now emits a colour packet.
         ble.Submit([new Rgb(104, 100, 100), new Rgb(104, 100, 100)]);
-        await StepUntilAsync(time, () => link.ColorFrameCount > countBeforeSmallDelta, TimeSpan.FromMilliseconds(200), ct, stepMs: 5);
+        simulation.StepUntil(() => link.ColorFrameCount > countBeforeSmallDelta, TimeSpan.FromMilliseconds(200));
         Assert.True(link.ColorFrameCount > countBeforeSmallDelta, "expected default ChangeThreshold=3 to restore after fast echo recovery");
 
         // Packet spacing returns to nominal 50 ms slot (factor 1.0).
-        var recoveredSpacingMs = await MeasurePairSpacingMsAsync(new Rgb(240, 10, 10), new Rgb(10, 10, 240));
+        var recoveredSpacingMs = MeasurePairSpacingMs(new Rgb(240, 10, 10), new Rgb(10, 10, 240));
         Assert.InRange(recoveredSpacingMs, 48.0, 54.0);
-    }
+    });
 
     [Fact]
     public async Task BleLightOutput_DisconnectDuringWaitOrWrite_ThrowsAndReconnectsImmediately()
@@ -1725,155 +1720,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private static async Task StepVirtualTimeAsync(VirtualTimeProvider time, TimeSpan duration, CancellationToken ct, int stepMs = 2)
-    {
-        var steps = Math.Max(1, (int)Math.Ceiling(duration.TotalMilliseconds / stepMs));
-        var step = TimeSpan.FromTicks(duration.Ticks / steps);
-        for (var i = 0; i < steps; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-            time.Advance(step);
-            await Task.Delay(1, ct).ConfigureAwait(false);
-        }
-    }
-
-    private static async Task StepUntilAsync(VirtualTimeProvider time, Func<bool> predicate, TimeSpan maxVirtual, CancellationToken ct, int stepMs = 5)
-    {
-        var elapsed = TimeSpan.Zero;
-        var step = TimeSpan.FromMilliseconds(stepMs);
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (!predicate() && elapsed < maxVirtual && DateTime.UtcNow < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            time.Advance(step);
-            elapsed += step;
-            await Task.Delay(1, ct).ConfigureAwait(false);
-        }
-
-        Assert.True(predicate(), "Timed out waiting for virtual time predicate.");
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> predicate, VirtualTimeProvider time, CancellationToken ct)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (!predicate() && DateTime.UtcNow < deadline)
-        {
-            time.Advance(TimeSpan.FromMilliseconds(1));
-            await Task.Delay(1, ct).ConfigureAwait(false);
-        }
-
-        Assert.True(predicate(), "Timed out waiting for condition.");
-    }
-
-    private sealed class VirtualTimeProvider : TimeProvider
-    {
-        private readonly object _gate = new();
-        private readonly List<VirtualTimer> _timers = [];
-        private long _ticks = TimeSpan.FromSeconds(10).Ticks;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-
-        public override long GetTimestamp() => Volatile.Read(ref _ticks);
-
-        public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero).AddTicks(GetTimestamp());
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = new VirtualTimer(this, callback, state);
-            lock (_gate)
-            {
-                _timers.Add(timer);
-            }
-
-            timer.Change(dueTime, period);
-            return timer;
-        }
-
-        public void Advance(TimeSpan delta)
-        {
-            List<(TimerCallback Callback, object? State)>? toFire = null;
-            lock (_gate)
-            {
-                _ticks += delta.Ticks;
-                var now = _ticks;
-                for (var i = 0; i < _timers.Count; i++)
-                {
-                    var t = _timers[i];
-                    if (t.Disposed || t.DueTicks == long.MaxValue || t.DueTicks > now)
-                    {
-                        continue;
-                    }
-
-                    toFire ??= [];
-                    toFire.Add((t.Callback, t.State));
-                    t.DueTicks = t.PeriodTicks > 0 ? now + t.PeriodTicks : long.MaxValue;
-                }
-            }
-
-            if (toFire is not null)
-            {
-                foreach (var (cb, st) in toFire)
-                {
-                    ThreadPool.UnsafeQueueUserWorkItem(static x => x.cb(x.st), (cb, st), preferLocal: false);
-                }
-            }
-        }
-
-        private sealed class VirtualTimer(VirtualTimeProvider owner, TimerCallback callback, object? state) : ITimer
-        {
-            public TimerCallback Callback { get; } = callback;
-            public object? State { get; } = state;
-            public long DueTicks = long.MaxValue;
-            public long PeriodTicks = -1;
-            public bool Disposed;
-
-            public bool Change(TimeSpan dueTime, TimeSpan period)
-            {
-                lock (owner._gate)
-                {
-                    if (Disposed)
-                    {
-                        return false;
-                    }
-
-                    PeriodTicks = period == Timeout.InfiniteTimeSpan ? -1 : period.Ticks;
-                    if (dueTime == Timeout.InfiniteTimeSpan)
-                    {
-                        DueTicks = long.MaxValue;
-                        return true;
-                    }
-
-                    if (dueTime <= TimeSpan.Zero)
-                    {
-                        DueTicks = PeriodTicks > 0 ? owner._ticks + PeriodTicks : long.MaxValue;
-                        ThreadPool.UnsafeQueueUserWorkItem(static x => x.Callback(x.State), this, preferLocal: false);
-                        return true;
-                    }
-
-                    DueTicks = owner._ticks + dueTime.Ticks;
-                    return true;
-                }
-            }
-
-            public void Dispose()
-            {
-                lock (owner._gate)
-                {
-                    Disposed = true;
-                    DueTicks = long.MaxValue;
-                    owner._timers.Remove(this);
-                }
-            }
-
-            public ValueTask DisposeAsync()
-            {
-                Dispose();
-                return ValueTask.CompletedTask;
-            }
-        }
-    }
-
-    private sealed class VirtualTimedBleLink(VirtualTimeProvider time, TimeSpan writeDelay) : BleLinkStubBase
+    private sealed class VirtualTimedBleLink(SimulatedClock time, TimeSpan writeDelay) : BleLinkStubBase
     {
         public override int MaxWriteLength => 244;
 

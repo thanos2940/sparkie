@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using Sparkie.Core.Ble;
 using Sparkie.Core.Protocol;
 
@@ -51,6 +50,9 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public int InvalidateCachedServicesCalls => Volatile.Read(ref _invalidateCachedServicesCalls);
 
+    /// <summary>The clock that <see cref="WriteGaps"/> is measured on.</summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
     public Action? OnConnectStarted { get; set; }
 
     public Action? OnInvalidateCachedServices { get; set; }
@@ -66,7 +68,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
     public IReadOnlyList<TimeSpan> WriteGaps()
     {
         var times = _writeTimes.ToArray();
-        return [.. times.Zip(times.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b))];
+        return [.. times.Zip(times.Skip(1), (a, b) => TimeProvider.GetElapsedTime(a, b))];
     }
 
     public IBleLink Create(string address, bool highThroughput)
@@ -106,7 +108,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
 
     public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
     {
-        _writeTimes.Enqueue(Stopwatch.GetTimestamp());
+        _writeTimes.Enqueue(TimeProvider.GetTimestamp());
         var span = data.Span;
         if (span.Length > MaxWriteLength)
         {

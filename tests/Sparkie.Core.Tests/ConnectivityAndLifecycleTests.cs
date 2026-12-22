@@ -1645,9 +1645,8 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
-    public async Task BleLightOutput_MissingKeepAliveEchoAfterPriorEcho_FencesWritesBrieflyAndRecoversCleanly()
+    public void BleLightOutput_MissingKeepAliveEchoAfterPriorEcho_FencesWritesBrieflyAndRecoversCleanly() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
         var link = new EchoControllableBleLink();
         var device = new DeviceConfig
         {
@@ -1660,47 +1659,47 @@ public class ConnectivityAndLifecycleTests
             TurnOnWhenSyncStarts = false,
         };
 
-        await using var output = new BleLightOutput(device, link, NullLog.Instance)
+        var output = new BleLightOutput(device, link, NullLog.Instance)
         {
+            TimeProvider = simulation.Clock,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
             KeepAliveInterval = TimeSpan.FromMilliseconds(550),
             EchoFenceDelay = TimeSpan.FromMilliseconds(100),
             EchoFenceMaxWait = TimeSpan.FromMilliseconds(360),
         };
 
         var firstKeepAlive = link.PrepareNextKeepAliveSignal();
-        output.Start();
+        simulation.Start(output);
         output.Submit([new Rgb(15, 15, 15)]);
 
         // Echo the first AA 01 immediately (< 70 ms RTT) so BleLightOutput learns this light supports AA 01 echoes.
-        await firstKeepAlive.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        simulation.StepUntil(() => firstKeepAlive.IsCompleted, TimeSpan.FromSeconds(3));
         var secondKeepAlive = link.PrepareNextKeepAliveSignal();
         link.RaiseKeepAliveEcho();
 
         // Wait for the second AA 01 and drop its notification completely.
-        await secondKeepAlive.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        simulation.StepUntil(() => secondKeepAlive.IsCompleted, TimeSpan.FromSeconds(3));
 
         // Wait past EchoFenceDelay (100 ms) so the hard hardware queue fence activates.
-        await Task.Delay(140, ct);
+        simulation.Step(TimeSpan.FromMilliseconds(140));
         var countAtFence = link.ColorFrames.Count;
         var fencedColor = new Rgb(77, 144, 211);
         output.Submit([fencedColor]);
 
         // While inside [100 ms .. 360 ms], colour writes must remain paused waiting for the echo.
-        await Task.Delay(100, ct);
+        simulation.Step(TimeSpan.FromMilliseconds(100));
         Assert.Equal(countAtFence, link.ColorFrames.Count);
 
         // Once EchoFenceMaxWait (360 ms) expires, awaitingKeepAliveEcho clears so a dropped notification never stalls sync.
-        Assert.True(
-            SpinWait.SpinUntil(() => link.ColorFrames.Any(c => c.Color == fencedColor), 2000),
-            "expected streaming to recover cleanly after EchoFenceMaxWait");
+        simulation.StepUntil(() => link.ColorFrames.Any(c => c.Color == fencedColor), TimeSpan.FromSeconds(2));
         Assert.Equal(OutputState.Running, output.State);
         Assert.Equal(1, link.Connects);
-    }
+    });
 
     [Fact]
-    public async Task BleLightOutput_SiblingConnectingOnSharedGate_ThrottlesPacketRateUntilConnected()
+    public void BleLightOutput_SiblingConnectingOnSharedGate_ThrottlesPacketRateUntilConnected() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
         var gate = new SemaphoreSlim(1, 1);
         var streamingLink = new FakeBleLink();
         var connectingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1726,28 +1725,35 @@ public class ConnectivityAndLifecycleTests
             TurnOnWhenSyncStarts = false,
         };
 
-        await using var streamingOutput = new BleLightOutput(streamingDevice, streamingLink, NullLog.Instance, gate);
-        await using var connectingOutput = new BleLightOutput(connectingDevice, connectingLink, NullLog.Instance, gate);
+        var streamingOutput = new BleLightOutput(streamingDevice, streamingLink, NullLog.Instance, gate)
+        {
+            TimeProvider = simulation.Clock,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+        };
+        var connectingOutput = new BleLightOutput(connectingDevice, connectingLink, NullLog.Instance, gate)
+        {
+            TimeProvider = simulation.Clock,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+        };
 
-        streamingOutput.Start();
-        Assert.True(SpinWait.SpinUntil(() => streamingOutput.State == OutputState.Running, 3000));
+        simulation.Start(streamingOutput);
 
         // Sibling enters ConnectGattAsync and holds the shared connect gate (gate.CurrentCount == 0).
-        connectingOutput.Start();
-        await connectingStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        simulation.StartConnecting(connectingOutput, connectingStarted.Task);
         Assert.Equal(0, gate.CurrentCount);
 
         // Let any already-scheduled 25 ms slot complete before measuring the throttled window.
-        await Task.Delay(60, ct);
+        simulation.Step(TimeSpan.FromMilliseconds(60));
         var beforeThrottled = streamingLink.Frames.Count;
         var step = 0;
-        var throttledEnd = DateTime.UtcNow + TimeSpan.FromMilliseconds(650);
-        while (DateTime.UtcNow < throttledEnd)
+        for (var elapsed = 0; elapsed < 650; elapsed += 20)
         {
             step++;
             var b = (byte)(step * 31 % 256);
             streamingOutput.Submit([new Rgb(b, 0, 0), new Rgb(0, b, 0), new Rgb(0, 0, b), new Rgb(b, b, 0)]);
-            await Task.Delay(20, ct);
+            simulation.Step(TimeSpan.FromMilliseconds(20));
         }
 
         var writesWhileConnecting = streamingLink.Frames.Count - beforeThrottled;
@@ -1756,21 +1762,21 @@ public class ConnectivityAndLifecycleTests
 
         // Release the sibling's GATT connect so the gate opens again, and verify full throughput resumes.
         releaseConnect.TrySetResult();
-        Assert.True(SpinWait.SpinUntil(() => gate.CurrentCount == 1, 2000));
+        simulation.Connected();
+        Assert.Equal(1, gate.CurrentCount);
 
         var beforeResumed = streamingLink.Frames.Count;
-        var resumedEnd = DateTime.UtcNow + TimeSpan.FromMilliseconds(450);
-        while (DateTime.UtcNow < resumedEnd)
+        for (var elapsed = 0; elapsed < 450; elapsed += 15)
         {
             step++;
             var b = (byte)(step * 37 % 256);
             streamingOutput.Submit([new Rgb(b, 10, 0), new Rgb(0, b, 10), new Rgb(10, 0, b), new Rgb(b, b, 10)]);
-            await Task.Delay(15, ct);
+            simulation.Step(TimeSpan.FromMilliseconds(15));
         }
 
         var writesAfterConnected = streamingLink.Frames.Count - beforeResumed;
         Assert.True(writesAfterConnected >= 8, $"expected high packet rate to resume after sibling connected, got {writesAfterConnected}");
-    }
+    });
 
     [Fact]
     public async Task BleLightOutput_SlowWriteBackpressureAndConnectionInterval_SpaceNextSlotAfterWriteCompletes()
