@@ -1,13 +1,16 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
+using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -369,6 +372,302 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Null(groupedProblem);
         var deskIds = reloadedGrouped.Devices.Where(d => d.Room == "Desk").Select(d => d.Id).ToArray();
         Assert.Equal(["desk-strip", "desk-bars"], deskIds);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Mixed_mode_batch_room_toggle_updates_sync_ambient_and_tray_indicators_in_one_batch()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        await using var ui = UiHarness.Create(MultiLightConfig());
+
+        // Desk holds the only screen-sync lights; Wall holds ambient-overridden lights; Corner Lamp is off.
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.Main.Devices[3].Room = "Wall";
+        ui.Main.Devices[4].Enabled = false;
+
+        var ambientOverride = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 180, 90),
+            Brightness = 0.80,
+        };
+        ui.Main.Devices[2].SetLightingOverride(ambientOverride.Clone());
+        ui.Main.Devices[3].SetLightingOverride(ambientOverride.Clone());
+        UiHarness.Pump();
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Main.IsSyncing && ui.Main.IsMixedMode && ui.Main.IsScreenSyncActive && ui.Main.IsAmbientActive,
+            timeout));
+
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+
+        var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
+        var ambientDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "AmbientActiveDot");
+        var syncPowerButton = ui.Window.GetVisualDescendants().OfType<SyncPowerButton>().Single();
+        var turnOffButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Turn off");
+
+        var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
+        var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
+        var flyoutWindow = new Window { Width = 380, SizeToContent = SizeToContent.Height, Content = flyoutView };
+        flyoutWindow.Show();
+        UiHarness.Pump();
+        var flyoutNotified = new HashSet<string>(StringComparer.Ordinal);
+        flyoutVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+            {
+                flyoutNotified.Add(e.PropertyName);
+            }
+        };
+
+        try
+        {
+            Assert.True(syncDot.IsVisible);
+            Assert.True(ambientDot.IsVisible);
+            Assert.False(turnOffButton.IsVisible);
+            Assert.Equal("Sync on", ui.Main.PowerButtonText);
+            Assert.Contains("Sync on", UiHarness.VisibleTexts(syncPowerButton));
+            Assert.True(flyoutVm.IsMixedMode);
+
+            ui.Main.FlushSave();
+            var saveTransitions = 0;
+            ui.Main.SaveStateChanged += () => saveTransitions++;
+            flyoutNotified.Clear();
+
+            // Toggle Desk off in one batch: only ambient Wall lights remain active.
+            var desk = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
+            desk.ToggleRoomCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.Equal(1, saveTransitions);
+            Assert.True(ui.Main.HasPendingSave);
+            Assert.False(ui.Main.IsScreenSyncActive);
+            Assert.True(ui.Main.IsAmbientActive);
+            Assert.True(ui.Main.IsAmbientOnlyActive);
+            Assert.False(ui.Main.IsMixedMode);
+
+            Assert.False(syncDot.IsVisible);
+            Assert.True(ambientDot.IsVisible);
+            Assert.True(turnOffButton.IsVisible);
+            Assert.Equal("Switch to sync", ui.Main.PowerButtonText);
+            Assert.Contains("Switch to sync", UiHarness.VisibleTexts(syncPowerButton));
+            Assert.Equal("Ambient lighting is active", ui.Main.SyncPreviewOverlayTitle);
+            Assert.Contains("Ambient lighting is active", ui.VisibleTexts());
+            Assert.Equal("Ambient on", ui.Main.AmbientPage.AmbientPowerText);
+            Assert.Equal("Ambient on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Turn ambient lighting off and return your lights to normal.", ui.Main.TrayPowerButtonToolTip);
+            Assert.Equal("How bright the ambient lighting is", ui.Main.ActiveBrightnessToolTip);
+
+            Assert.False(flyoutVm.IsMixedMode);
+            Assert.Contains(nameof(TrayFlyoutViewModel.IsMixedMode), flyoutNotified);
+            Assert.Contains(nameof(TrayFlyoutViewModel.PowerButtonText), flyoutNotified);
+            Assert.Contains(nameof(TrayFlyoutViewModel.PowerButtonToolTip), flyoutNotified);
+            Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessToolTip), flyoutNotified);
+        }
+        finally
+        {
+            flyoutWindow.Close();
+            flyoutVm.Dispose();
+            await ui.Main.StopSyncAsync();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Mode_changes_and_room_toggles_notify_tray_power_and_brightness_tooltips()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        await using var ui = UiHarness.Create(MultiLightConfig());
+
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.Main.Devices[3].Room = "Wall";
+        ui.Main.Devices[4].Enabled = false;
+        UiHarness.Pump();
+
+        var notified = new HashSet<string>(StringComparer.Ordinal);
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+            {
+                notified.Add(e.PropertyName);
+            }
+        };
+
+        try
+        {
+            // 1. Lighting mode transition raises all three tray label/tooltip properties.
+            await ui.Main.SetLightingModeAsync(LightingMode.SolidColor, startIfStopped: true);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientOnlyActive, timeout));
+            UiHarness.Pump();
+
+            Assert.Contains(nameof(MainViewModel.TrayPowerButtonText), notified);
+            Assert.Contains(nameof(MainViewModel.TrayPowerButtonToolTip), notified);
+            Assert.Contains(nameof(MainViewModel.ActiveBrightnessToolTip), notified);
+            Assert.Equal("Ambient on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Turn ambient lighting off and return your lights to normal.", ui.Main.TrayPowerButtonToolTip);
+            Assert.Equal("How bright the ambient lighting is", ui.Main.ActiveBrightnessToolTip);
+
+            // 2. Switch back to mixed mode (Desk = screen sync, Wall = solid color), then toggle Desk off.
+            await ui.Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, timeout));
+            var solidOverride = new LightingSettings { Mode = LightingMode.SolidColor, SolidColor = new Rgb(255, 160, 80) };
+            ui.Main.Devices[2].SetLightingOverride(solidOverride.Clone());
+            ui.Main.Devices[3].SetLightingOverride(solidOverride.Clone());
+            UiHarness.Pump();
+            Assert.True(ui.Main.IsMixedMode);
+
+            notified.Clear();
+            ui.Main.SetRoomEnabled("Desk", false);
+            UiHarness.Pump();
+
+            Assert.Contains(nameof(MainViewModel.TrayPowerButtonText), notified);
+            Assert.Contains(nameof(MainViewModel.TrayPowerButtonToolTip), notified);
+            Assert.Contains(nameof(MainViewModel.ActiveBrightnessToolTip), notified);
+            Assert.Equal("Ambient on", ui.Main.TrayPowerButtonText);
+            Assert.Equal("Turn ambient lighting off and return your lights to normal.", ui.Main.TrayPowerButtonToolTip);
+            Assert.Equal("How bright the ambient lighting is", ui.Main.ActiveBrightnessToolTip);
+        }
+        finally
+        {
+            await ui.Main.StopSyncAsync();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Partial_room_sets_partial_class_tooltip_accessible_name_and_clears_on_toggle_across_all_views()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+
+        // Desk: 1 of 2 enabled (partial). Studio: 0 of 1 enabled (all off). Wall: 2 of 2 enabled (all on).
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.Main.Devices[3].Room = "Wall";
+        ui.Main.Devices[4].Room = "Studio";
+        ui.Main.Devices[1].Enabled = false;
+        ui.Main.Devices[4].Enabled = false;
+        ui.Main.FlushSave();
+        UiHarness.Pump();
+
+        var desk = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
+        var wall = ui.Main.RoomGroups.Single(g => g.Name == "Wall");
+        var studio = ui.Main.RoomGroups.Single(g => g.Name == "Studio");
+
+        Assert.True(desk.IsPartiallyEnabled);
+        Assert.False(desk.IsAllEnabled);
+        Assert.True(desk.AnyEnabled);
+        Assert.Contains("1 of 2", desk.ToggleToolTip);
+        Assert.Contains("turn on all lights in Desk", desk.ToggleToolTip);
+        Assert.Contains("1 of 2", desk.ToggleAutomationName);
+        Assert.Contains("turns all on", desk.ToggleAutomationName);
+
+        Assert.False(wall.IsPartiallyEnabled);
+        Assert.True(wall.IsAllEnabled);
+        Assert.Equal("Toggle all lights in Wall", wall.ToggleAutomationName);
+
+        Assert.False(studio.IsPartiallyEnabled);
+        Assert.False(studio.IsAllEnabled);
+        Assert.Equal("Toggle all lights in Studio", studio.ToggleAutomationName);
+
+        // 1. LightCardList on SyncPage
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        var syncSwitches = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Where(t => t.DataContext is DeviceRoomGroupViewModel)
+            .ToList();
+        var syncDeskSwitch = syncSwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Desk");
+        var syncWallSwitch = syncSwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Wall");
+        var syncStudioSwitch = syncSwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Studio");
+
+        Assert.Contains("partial", syncDeskSwitch.Classes);
+        Assert.False(syncDeskSwitch.IsChecked);
+        Assert.Equal(desk.ToggleToolTip, ToolTip.GetTip(syncDeskSwitch));
+        Assert.Equal(desk.ToggleAutomationName, AutomationProperties.GetName(syncDeskSwitch));
+        Assert.DoesNotContain("partial", syncWallSwitch.Classes);
+        Assert.True(syncWallSwitch.IsChecked);
+        Assert.DoesNotContain("partial", syncStudioSwitch.Classes);
+        Assert.False(syncStudioSwitch.IsChecked);
+
+        // Verify partial-state template brushes differ from all-off switch.
+        var deskOuter = syncDeskSwitch.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "OuterBorder");
+        var studioOuter = syncStudioSwitch.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "OuterBorder");
+        var deskKnob = syncDeskSwitch.GetVisualDescendants().OfType<Ellipse>().Single(e => e.Name == "SwitchKnobOff");
+        var studioKnob = syncStudioSwitch.GetVisualDescendants().OfType<Ellipse>().Single(e => e.Name == "SwitchKnobOff");
+        Assert.NotEqual(studioOuter.BorderBrush, deskOuter.BorderBrush);
+        Assert.NotEqual(studioOuter.Background, deskOuter.Background);
+        Assert.NotEqual(studioKnob.Fill, deskKnob.Fill);
+        ui.Screenshot("rooms-partial-sync-page");
+
+        // 2. DevicesPage
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+        var lightsSwitches = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Where(t => t.DataContext is DeviceRoomGroupViewModel)
+            .ToList();
+        var lightsDeskSwitch = lightsSwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Desk");
+        var lightsWallSwitch = lightsSwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Wall");
+        var lightsStudioSwitch = lightsSwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Studio");
+
+        Assert.Contains("partial", lightsDeskSwitch.Classes);
+        Assert.Equal(desk.ToggleToolTip, ToolTip.GetTip(lightsDeskSwitch));
+        Assert.Equal(desk.ToggleAutomationName, AutomationProperties.GetName(lightsDeskSwitch));
+        Assert.DoesNotContain("partial", lightsWallSwitch.Classes);
+        Assert.DoesNotContain("partial", lightsStudioSwitch.Classes);
+        ui.Screenshot("rooms-partial-devices-page");
+
+        // 3. TrayFlyoutView
+        var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
+        var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
+        var flyoutWindow = new Window { Width = 380, SizeToContent = SizeToContent.Height, Content = flyoutView };
+        flyoutWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            var traySwitches = flyoutView.GetVisualDescendants().OfType<ToggleSwitch>()
+                .Where(t => t.DataContext is DeviceRoomGroupViewModel)
+                .ToList();
+            var trayDeskSwitch = traySwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Desk");
+            var trayWallSwitch = traySwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Wall");
+            var trayStudioSwitch = traySwitches.Single(t => ((DeviceRoomGroupViewModel)t.DataContext!).Name == "Studio");
+
+            Assert.Contains("partial", trayDeskSwitch.Classes);
+            Assert.Equal(desk.ToggleToolTip, ToolTip.GetTip(trayDeskSwitch));
+            Assert.Equal(desk.ToggleAutomationName, AutomationProperties.GetName(trayDeskSwitch));
+            Assert.DoesNotContain("partial", trayWallSwitch.Classes);
+            Assert.DoesNotContain("partial", trayStudioSwitch.Classes);
+            ui.Screenshot(flyoutWindow, "rooms-partial-tray-flyout");
+
+            // Toggling the partial room on enables all lights in one save transition and clears partial state.
+            var saveTransitions = 0;
+            ui.Main.SaveStateChanged += () => saveTransitions++;
+            trayDeskSwitch.IsChecked = true;
+            UiHarness.Pump();
+
+            Assert.Equal(1, saveTransitions);
+            Assert.True(ui.Main.Devices[0].Enabled);
+            Assert.True(ui.Main.Devices[1].Enabled);
+            Assert.True(desk.IsAllEnabled);
+            Assert.False(desk.IsPartiallyEnabled);
+            Assert.DoesNotContain("partial", trayDeskSwitch.Classes);
+            Assert.DoesNotContain("partial", lightsDeskSwitch.Classes);
+            Assert.Equal("Toggle all lights in Desk", desk.ToggleAutomationName);
+        }
+        finally
+        {
+            flyoutWindow.Close();
+            flyoutVm.Dispose();
+        }
+
         Assert.Empty(ui.BindingErrors);
     }
 }

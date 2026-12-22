@@ -57,6 +57,8 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public bool AnyEnabled => Devices.Any(d => d.Enabled);
 
+    public bool IsPartiallyEnabled => AnyEnabled && !IsAllEnabled;
+
     public string CountSummary
     {
         get
@@ -78,7 +80,13 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public string ToggleToolTip => IsAllEnabled
         ? $"Turn off all lights in {Name}"
-        : $"Turn on all lights in {Name}";
+        : IsPartiallyEnabled
+            ? $"{EnabledCount} of {TotalCount} lights on in {Name} — click to turn on all lights in {Name}"
+            : $"Turn on all lights in {Name}";
+
+    public string ToggleAutomationName => IsPartiallyEnabled
+        ? $"Toggle all lights in {Name} ({EnabledCount} of {TotalCount} lights on, turns all on)"
+        : $"Toggle all lights in {Name}";
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
@@ -90,8 +98,10 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(IsAllEnabled));
         OnPropertyChanged(nameof(AnyEnabled));
+        OnPropertyChanged(nameof(IsPartiallyEnabled));
         OnPropertyChanged(nameof(CountSummary));
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));
+        OnPropertyChanged(nameof(ToggleAutomationName));
     }
 }

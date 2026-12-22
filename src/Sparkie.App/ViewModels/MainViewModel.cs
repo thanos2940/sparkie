@@ -1629,15 +1629,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _zones.Remove(device.Id);
             LayoutPage.OnDeviceModelChanged(device);
             LightsPage.OnDeviceModelChanged(device);
+            AmbientPage.OnDeviceModelChanged(device);
         }
 
         RefreshRoomGroupStates();
         LightsPage.RefreshRoomGroupStates();
-        if (IsSyncing)
-        {
-            UpdateSyncSummary();
-        }
-
+        RefreshLightingStatus();
         ConfigChanged();
     }
 
@@ -2700,12 +2697,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
+        OnPropertyChanged(nameof(TrayPowerButtonText));
+        OnPropertyChanged(nameof(TrayPowerButtonToolTip));
         OnPropertyChanged(nameof(SyncStateText));
         OnPropertyChanged(nameof(TrayToolTipText));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
+        OnPropertyChanged(nameof(ActiveBrightnessToolTip));
     }
 
     private void UpdateSyncSummary()

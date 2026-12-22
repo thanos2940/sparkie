@@ -134,6 +134,28 @@
       <Setter Property="MinWidth" Value="0" />
       <Setter Property="Margin" Value="0,0,-12,0" />
     </Style>
+    <!-- Partial room switch: some lights in the room are on; amber tint and knob distinguish it from both off and all-on. -->
+    <Style Selector="ToggleSwitch.bare.partial /template/ Border#OuterBorder">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pointerover /template/ Border#OuterBorder">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pressed /template/ Border#OuterBorder">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial /template/ Ellipse#SwitchKnobOff">
+      <Setter Property="Fill" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pointerover /template/ Ellipse#SwitchKnobOff">
+      <Setter Property="Fill" Value="{StaticResource FocusRingBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.bare.partial:pressed /template/ Ellipse#SwitchKnobOff">
+      <Setter Property="Fill" Value="{StaticResource AccentBrush}" />
+    </Style>
 
     <Style Selector="TextBlock.h1">
       <Setter Property="FontSize" Value="26" />

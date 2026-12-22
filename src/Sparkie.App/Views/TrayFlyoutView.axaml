@@ -173,10 +173,11 @@
                         <TextBlock Classes="caption" Text="{Binding CompactCount}" VerticalAlignment="Center" />
                       </StackPanel>
                       <ToggleSwitch Grid.Column="1" Classes="bare"
+                                    Classes.partial="{Binding IsPartiallyEnabled}"
                                     IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
                                     VerticalAlignment="Center"
                                     ToolTip.Tip="{Binding ToggleToolTip}"
-                                    AutomationProperties.Name="{Binding Name, StringFormat='Toggle all lights in {0}'}" />
+                                    AutomationProperties.Name="{Binding ToggleAutomationName}" />
                     </Grid>
                     <ItemsControl ItemsSource="{Binding Devices}">
                       <ItemsControl.ItemTemplate>
