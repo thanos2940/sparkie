@@ -110,13 +110,15 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     public static readonly StyledProperty<bool> IsRoomPlacementModeProperty =
         AvaloniaProperty.Register<ScreenPreview, bool>(nameof(IsRoomPlacementMode));
 
-    /// <summary>Executed with a <see cref="RoomTransformEdit"/> while a light is actively dragged, scaled, or rotated in Room Placement mode, or null when the live preview ends.</summary>
-    public static readonly StyledProperty<ICommand?> RoomTransformPreviewCommandProperty =
-        AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformPreviewCommand));
-
     /// <summary>Executed with a <see cref="RoomTransformEdit"/> when a light is moved, scaled, or rotated in Room Placement mode.</summary>
     public static readonly StyledProperty<ICommand?> RoomTransformCommittedCommandProperty =
         AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformCommittedCommand));
+
+    /// <summary>Live 2D room-space transform while the user is dragging, scaling, or rotating a light; null at rest.</summary>
+    public static readonly StyledProperty<RoomTransformEdit?> LiveRoomTransformProperty =
+        AvaloniaProperty.Register<ScreenPreview, RoomTransformEdit?>(
+            nameof(LiveRoomTransform),
+            defaultBindingMode: BindingMode.TwoWay);
 
     /// <summary>Room left around the monitor for the glow.</summary>
     private const double GlowMargin = 40;
@@ -206,6 +208,14 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     private float[]? _glowBlurA;
     private float[]? _glowBlurB;
     private byte[]? _glowPixels;
+    private readonly List<(RectN Zone, Rgb Color)> _glowCacheEntries = [];
+    private Rect _glowCacheScreen;
+    private Rect _glowCacheContent;
+    private bool _glowCacheShowGlow;
+    private bool _glowCacheShowAverageGlow;
+    private IReadOnlyList<PreviewLayer>? _glowCacheLayers;
+    private bool _glowCacheValid;
+    private bool _glowCacheHasImage;
     private ScreenFrame? _bitmapFrame;
     private long _bitmapUploadCount;
     private readonly List<Rect> _groupBuffer = [];
@@ -244,6 +254,8 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     internal bool HasGlowBitmapForTesting => _glowBitmap is not null;
 
     internal int LastGlowDrawCallCountForTesting { get; private set; }
+
+    internal long GlowRecomputeCountForTesting { get; private set; }
 
     /// <summary>What a press on the preview turned into.</summary>
     private enum DragMode
@@ -457,21 +469,21 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         set => SetValue(IsRoomPlacementModeProperty, value);
     }
 
-    public ICommand? RoomTransformPreviewCommand
-    {
-        get => GetValue(RoomTransformPreviewCommandProperty);
-        set => SetValue(RoomTransformPreviewCommandProperty, value);
-    }
-
     public ICommand? RoomTransformCommittedCommand
     {
         get => GetValue(RoomTransformCommittedCommandProperty);
         set => SetValue(RoomTransformCommittedCommandProperty, value);
     }
 
-    /// <summary>Room left around the monitor: generous room margin when placing/showing room-transformed lights, glow/lights margin otherwise, else just the bezel.</summary>
+    public RoomTransformEdit? LiveRoomTransform
+    {
+        get => GetValue(LiveRoomTransformProperty);
+        set => SetValue(LiveRoomTransformProperty, value);
+    }
+
+    /// <summary>Room left around the monitor: generous room margin in Room Placement mode, glow/lights margin otherwise, else just the bezel.</summary>
     private double OuterMargin =>
-        ShowLightsAround && (IsRoomPlacementMode || _hasRoomTransforms)
+        ShowLightsAround && IsRoomPlacementMode
             ? RoomPlacementMargin
             : ShowGlow || ShowLightsAround ? GlowMargin : BezelMargin;
 
@@ -552,7 +564,9 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _dragStartNorm = NormalizePoint(pos, content);
         _dragCurrentNorm = _dragStartNorm;
 
-        _pressHit = HitBlock(pos) ?? HitZone(pos, content);
+        _pressHit = content.Contains(pos)
+            ? HitZone(pos, content) ?? HitBlock(pos)
+            : HitBlock(pos) ?? HitZone(pos, content);
         _pressOnScreen = screen.Contains(pos) || content.Contains(pos);
 
         // A second plain click on the segment just clicked opens its settings (even on the selection's grip).
@@ -745,14 +759,10 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
-        if (_roomEditLayerId is not null)
-        {
-            EmitRoomTransformPreview(null);
-        }
-
         _mode = DragMode.None;
         _roomEditLayerId = null;
         _roomDragged = false;
+        SetCurrentValue(LiveRoomTransformProperty, null);
         InvalidateVisual();
     }
 
@@ -1073,7 +1083,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             }
         }
 
-        if (cursor is null && HitBlock(pos) is not null)
+        if (cursor is null && !content.Contains(pos) && HitBlock(pos) is not null)
         {
             cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
         }
@@ -1082,7 +1092,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         {
             if (!HasSelectedSegments)
             {
-                if (HitZone(pos, content) is not null)
+                if (HitZone(pos, content) is not null || HitBlock(pos) is not null)
                 {
                     cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
                 }
@@ -1090,6 +1100,10 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             else if (screen.Contains(pos) || content.Contains(pos))
             {
                 cursor = _crossCursor ??= new Cursor(StandardCursorType.Cross);
+            }
+            else if (HitBlock(pos) is not null)
+            {
+                cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
             }
         }
 
@@ -1159,17 +1173,21 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 UpdateBitmap(next);
             }
         }
-        else if (change.Property == LayersProperty)
+        else if (change.Property == ShowGlowProperty || change.Property == ShowAverageGlowProperty)
         {
-            var hasRoom = HasAnyRoomTransform(change.GetNewValue<IReadOnlyList<PreviewLayer>?>());
-            if (hasRoom != _hasRoomTransforms)
+            InvalidateGlowCache();
+        }
+        else if (change.Property == IsRoomPlacementModeProperty && !change.GetNewValue<bool>())
+        {
+            if (_mode is DragMode.RoomMove or DragMode.RoomScale or DragMode.RoomRotate)
             {
-                _hasRoomTransforms = hasRoom;
-                if (ShowLightsAround)
-                {
-                    InvalidateMeasure();
-                }
+                _mode = DragMode.None;
             }
+
+            _roomEditLayerId = null;
+            _roomEditLayout = null;
+            _roomDragged = false;
+            SetCurrentValue(LiveRoomTransformProperty, null);
         }
     }
 
@@ -1189,6 +1207,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _bitmap = null;
         _glowBitmap?.Dispose();
         _glowBitmap = null;
+        InvalidateGlowCache();
         _bitmapFrame = null;
     }
 
@@ -1208,6 +1227,14 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         else if (ShowGlow && layers is not null)
         {
             DrawGlow(context, screen, contentRect, layers);
+        }
+
+        _blockHits.Clear();
+        _roomHits.Clear();
+        if (ShowLightsAround && !IsRoomPlacementMode && layers is { Count: > 0 })
+        {
+            // Outside placement mode the lights hang behind the monitor, so they never cover the screen preview or its zones.
+            DrawRoomPlacedLights(context, screen, layers);
         }
 
         context.DrawRectangle(BezelBrush, null, screen.Inflate(BezelMargin), 8, 8);
@@ -1235,49 +1262,54 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
             if (layers is not null && ShowZones)
             {
-                var highlight = HighlightId;
-                if (highlight is null)
+                var roomMode = IsRoomPlacementMode;
+                var showLabels = ShowLabels && !roomMode;
+                using (context.PushOpacity(roomMode ? 0.28 : 1.0))
                 {
-                    for (var i = 0; i < layers.Count; i++)
+                    var highlight = HighlightId;
+                    if (highlight is null)
                     {
-                        var layer = layers[i];
-                        var opacity = layer.Enabled ? 1.0 : 0.45;
-                        using (context.PushOpacity(opacity))
+                        for (var i = 0; i < layers.Count; i++)
                         {
-                            DrawLayer(context, layer, contentRect, ShowLabels, live, isHighlightedLayer: false);
+                            var layer = layers[i];
+                            var opacity = layer.Enabled ? 1.0 : 0.45;
+                            using (context.PushOpacity(opacity))
+                            {
+                                DrawLayer(context, layer, contentRect, showLabels, live, isHighlightedLayer: false);
+                            }
                         }
                     }
-                }
-                else
-                {
-                    PreviewLayer? highlighted = null;
-                    for (var i = 0; i < layers.Count; i++)
+                    else
                     {
-                        var layer = layers[i];
-                        if (layer.Id == highlight)
+                        PreviewLayer? highlighted = null;
+                        for (var i = 0; i < layers.Count; i++)
                         {
-                            highlighted = layer;
-                            continue;
+                            var layer = layers[i];
+                            if (layer.Id == highlight)
+                            {
+                                highlighted = layer;
+                                continue;
+                            }
+
+                            using (context.PushOpacity(0.22))
+                            {
+                                DrawLayer(context, layer, contentRect, false, live, isHighlightedLayer: false);
+                            }
                         }
 
-                        using (context.PushOpacity(0.22))
+                        if (highlighted is not null)
                         {
-                            DrawLayer(context, layer, contentRect, false, live, isHighlightedLayer: false);
-                        }
-                    }
-
-                    if (highlighted is not null)
-                    {
-                        var opacity = highlighted.Enabled ? 1.0 : 0.45;
-                        using (context.PushOpacity(opacity))
-                        {
-                            DrawLayer(context, highlighted, contentRect, ShowLabels, live, isHighlightedLayer: true);
+                            var opacity = highlighted.Enabled ? 1.0 : 0.45;
+                            using (context.PushOpacity(opacity))
+                            {
+                                DrawLayer(context, highlighted, contentRect, showLabels, live, isHighlightedLayer: true);
+                            }
                         }
                     }
                 }
             }
 
-            if (layers is not null && HighlightId is { } highlightId && FindLayer(layers, highlightId) is { } target)
+            if (layers is not null && !IsRoomPlacementMode && HighlightId is { } highlightId && FindLayer(layers, highlightId) is { } target)
             {
                 if (ShowSelectionBounds)
                 {
@@ -1315,14 +1347,17 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             }
         }
 
-        _blockHits.Clear();
-        _roomHits.Clear();
         if (ShowLightsAround && layers is { Count: > 0 })
         {
             DrawLightsAround(context, screen, contentRect, layers);
+            if (IsRoomPlacementMode)
+            {
+                DrawRoomPlacedLights(context, screen, layers);
+                DrawRoomPlacedOverlays(context);
+            }
         }
 
-        if (AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
+        if (!IsRoomPlacementMode && AllowRegionSelection && ShowSelectionBounds && _mode is not (DragMode.Move or DragMode.Resize) &&
             TrySelectionUnion(contentRect, out _, out var handlesFor))
         {
             DrawSelectionHandles(context, handlesFor, contentRect);
@@ -1533,30 +1568,23 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var roomPlaced = IsLayerRoomPlaced(layer);
+            if (IsLayerRoomPlaced(layer))
+            {
+                continue;
+            }
+
             var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
             var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
             using (context.PushOpacity(opacity))
             {
-                if (roomPlaced)
-                {
-                    DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false);
-                }
-                else
-                {
-                    DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
-                }
+                DrawLightAround(context, layer, _lanes[li], screen, content, isHighlighted: false);
             }
         }
 
         if (highlightedIndex >= 0)
         {
             var highlightedLayer = layers[highlightedIndex];
-            if (IsLayerRoomPlaced(highlightedLayer))
-            {
-                DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true);
-            }
-            else
+            if (!IsLayerRoomPlaced(highlightedLayer))
             {
                 DrawLightAround(context, highlightedLayer, _lanes[highlightedIndex], screen, content, isHighlighted: true);
             }
@@ -1711,6 +1739,95 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         context.DrawText(_firstBadgeText, new Point(centre.X - (_firstBadgeText.Width / 2), centre.Y - (_firstBadgeText.Height / 2)));
     }
 
+    private void InvalidateGlowCache()
+    {
+        _glowCacheValid = false;
+        _glowCacheHasImage = false;
+        _glowCacheLayers = null;
+        _glowCacheEntries.Clear();
+    }
+
+    private bool IsGlowCacheMatch(Rect screen, Rect content, IReadOnlyList<PreviewLayer> layers)
+    {
+        if (!_glowCacheValid
+            || (_glowCacheHasImage && _glowBitmap is null)
+            || _glowCacheScreen != screen
+            || _glowCacheContent != content
+            || _glowCacheShowGlow != ShowGlow
+            || _glowCacheShowAverageGlow != ShowAverageGlow
+            || !ReferenceEquals(_glowCacheLayers, layers))
+        {
+            return false;
+        }
+
+        var matched = 0;
+        var cachedCount = _glowCacheEntries.Count;
+        for (var li = 0; li < layers.Count; li++)
+        {
+            var layer = layers[li];
+            if (!layer.Enabled || layer.Colors is not { Count: > 0 } colors)
+            {
+                continue;
+            }
+
+            var count = Math.Min(layer.Zones.Count, colors.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var rgb = colors[i];
+                if (layer.Zones[i] is not RectN zone || rgb.Max < 6)
+                {
+                    continue;
+                }
+
+                if (matched >= cachedCount)
+                {
+                    return false;
+                }
+
+                var entry = _glowCacheEntries[matched++];
+                if (entry.Zone != zone || entry.Color != rgb)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return matched == cachedCount;
+    }
+
+    private void UpdateGlowCacheSnapshot(Rect screen, Rect content, IReadOnlyList<PreviewLayer> layers, bool hasImage)
+    {
+        _glowCacheScreen = screen;
+        _glowCacheContent = content;
+        _glowCacheShowGlow = ShowGlow;
+        _glowCacheShowAverageGlow = ShowAverageGlow;
+        _glowCacheLayers = layers;
+        _glowCacheHasImage = hasImage;
+        _glowCacheValid = true;
+        _glowCacheEntries.Clear();
+
+        for (var li = 0; li < layers.Count; li++)
+        {
+            var layer = layers[li];
+            if (!layer.Enabled || layer.Colors is not { Count: > 0 } colors)
+            {
+                continue;
+            }
+
+            var count = Math.Min(layer.Zones.Count, colors.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var rgb = colors[i];
+                if (layer.Zones[i] is not RectN zone || rgb.Max < 6)
+                {
+                    continue;
+                }
+
+                _glowCacheEntries.Add((zone, rgb));
+            }
+        }
+    }
+
     /// <summary>
     /// Light spilling around the monitor, as the lights behind it would cast it: each zone near an edge glows along
     /// that edge in the colour sent to it (a zone covering most of the screen glows all round). The bezel and screen
@@ -1722,6 +1839,20 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         if (glowBounds.Width <= 0 || glowBounds.Height <= 0)
         {
             LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        if (IsGlowCacheMatch(screen, content, layers))
+        {
+            if (!_glowCacheHasImage)
+            {
+                LastGlowDrawCallCountForTesting = 0;
+                return;
+            }
+
+            using var cachedClip = context.PushClip(new Rect(Bounds.Size));
+            context.DrawImage(_glowBitmap!, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+            LastGlowDrawCallCountForTesting = 1;
             return;
         }
 
@@ -1824,6 +1955,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
         if (!anySegment)
         {
+            UpdateGlowCacheSnapshot(screen, content, layers, hasImage: false);
             LastGlowDrawCallCountForTesting = 0;
             return;
         }
@@ -1888,6 +2020,9 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 Marshal.Copy(pixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
             }
         }
+
+        UpdateGlowCacheSnapshot(screen, content, layers, hasImage: true);
+        GlowRecomputeCountForTesting++;
 
         using var clip = context.PushClip(new Rect(Bounds.Size));
         context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);

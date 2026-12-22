@@ -116,6 +116,22 @@ public partial class LogPage : UserControl
             return;
         }
 
+        ScrollEntriesToEnd();
+
+        // Also scroll after layout passes finish measuring newly added rows.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!this.IsAttachedToVisualTree() || _viewModel is not { FollowLatest: true } || Entries.ItemCount == 0)
+            {
+                return;
+            }
+
+            ScrollEntriesToEnd();
+        }, DispatcherPriority.Background);
+    }
+
+    private void ScrollEntriesToEnd()
+    {
         AttachScrollViewer();
         _isAutoScrolling = true;
         try
@@ -127,27 +143,6 @@ public partial class LogPage : UserControl
         {
             _isAutoScrolling = false;
         }
-
-        // Also scroll after layout passes finish measuring newly added rows.
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (!this.IsAttachedToVisualTree() || _viewModel is not { FollowLatest: true } || Entries.ItemCount == 0)
-            {
-                return;
-            }
-
-            AttachScrollViewer();
-            _isAutoScrolling = true;
-            try
-            {
-                Entries.ScrollIntoView(Entries.ItemCount - 1);
-                _scrollViewer?.ScrollToEnd();
-            }
-            finally
-            {
-                _isAutoScrolling = false;
-            }
-        }, DispatcherPriority.Background);
     }
 
     private void OnScrollViewerPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)

@@ -65,7 +65,7 @@ public sealed class LogPageTests
     }
 
     [AvaloniaFact]
-    public void Unchecking_ShowDebug_immediately_hides_existing_debug_entries_and_blocks_new_ones()
+    public void ShowDebug_controls_capture_only_while_severity_filter_controls_debug_visibility()
     {
         using var log = new MemoryLog { MinimumLevel = LogLevel.Debug };
         log.Debug("BLE", "GATT notification received");
@@ -75,22 +75,60 @@ public sealed class LogPageTests
         Assert.True(vm.ShowDebug);
         Assert.Equal(2, vm.Lines.Count);
 
+        // Turning off ShowDebug stops capturing new debug rows, but All still shows buffered debug rows
         vm.ShowDebug = false;
         Assert.Equal(LogLevel.Info, log.MinimumLevel);
-        Assert.Single(vm.Lines);
-        Assert.Equal(LogLevel.Info, vm.Lines[0].Severity);
+        Assert.Equal(2, vm.Lines.Count);
         Assert.Equal(2, vm.BufferedCount);
 
         // New debug writes are blocked by MemoryLog.MinimumLevel
         log.Debug("BLE", "Should not be recorded");
         vm.Flush();
         Assert.Equal(2, vm.BufferedCount);
-        Assert.Single(vm.Lines);
+        Assert.Equal(2, vm.Lines.Count);
 
-        // Re-enabling ShowDebug brings back previously buffered debug entries
+        // InfoAndAbove hides buffered debug rows; All shows them again without mutating ShowDebug
+        vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.InfoAndAbove);
+        Assert.Single(vm.Lines);
+        Assert.Equal(LogLevel.Info, vm.Lines[0].Severity);
+        Assert.False(vm.ShowDebug);
+
+        vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.All);
+        Assert.Equal(2, vm.Lines.Count);
+        Assert.False(vm.ShowDebug);
+        Assert.Equal(LogLevel.Info, log.MinimumLevel);
+
+        // Re-enabling ShowDebug resumes capturing new debug entries
         vm.ShowDebug = true;
         Assert.Equal(LogLevel.Debug, log.MinimumLevel);
-        Assert.Equal(2, vm.Lines.Count);
+        log.Debug("BLE", "Captured after re-enable");
+        vm.Flush();
+        Assert.Equal(3, vm.BufferedCount);
+        Assert.Equal(3, vm.Lines.Count);
+    }
+
+    [AvaloniaFact]
+    public void ResetFilters_reveals_buffered_debug_rows_without_mutating_MemoryLog_MinimumLevel()
+    {
+        using var log = new MemoryLog { MinimumLevel = LogLevel.Debug };
+        log.Debug("BLE", "Only debug row in buffer");
+        log.MinimumLevel = LogLevel.Info;
+
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        Assert.False(vm.ShowDebug);
+        Assert.Single(vm.Lines);
+
+        // Hide the buffered debug row via InfoAndAbove filter
+        vm.SelectedSeverityFilter = vm.SeverityFilters.Single(f => f.Value == LogSeverityFilter.InfoAndAbove);
+        Assert.Empty(vm.Lines);
+        Assert.True(vm.IsZeroFilterMatches);
+
+        // ResetFilters restores the buffered debug row without turning on global debug capture
+        vm.ResetFiltersCommand.Execute(null);
+        Assert.Single(vm.Lines);
+        Assert.Equal(LogLevel.Debug, vm.Lines[0].Severity);
+        Assert.False(vm.ShowDebug);
+        Assert.Equal(LogLevel.Info, log.MinimumLevel);
     }
 
     [AvaloniaFact]
@@ -133,26 +171,83 @@ public sealed class LogPageTests
         Assert.True(vm.HasVisibleLines);
         Assert.True(vm.ClearCommand.CanExecute(null));
 
-        // Filter to zero matches
+        // Filter to zero matches: Clear stays enabled for buffered rows and prompts before clearing hidden rows
         vm.SearchText = "does-not-exist";
         Assert.False(vm.IsEmptyLog);
         Assert.True(vm.IsZeroFilterMatches);
         Assert.False(vm.HasVisibleLines);
-        Assert.False(vm.ClearCommand.CanExecute(null));
+        Assert.True(vm.HasBufferedLines);
+        Assert.True(vm.ClearCommand.CanExecute(null));
+        Assert.Equal("Clear all", vm.ClearButtonLabel);
         Assert.Equal(string.Empty, vm.AllText());
 
-        // Reset filters brings entries back
+        // Invoking Clear while filtered requests inline confirmation instead of deleting hidden entries immediately
+        vm.ClearCommand.Execute(null);
+        Assert.True(vm.IsConfirmingClear);
+        Assert.Contains("1 buffered log entry", vm.ClearConfirmMessage);
+        Assert.Equal(1, vm.BufferedCount);
+
+        // New entries arriving while confirmation is open update the message
+        log.Warn("LAN", "Second buffered entry");
+        vm.Flush();
+        Assert.True(vm.IsConfirmingClear);
+        Assert.Contains("2 buffered log entries", vm.ClearConfirmMessage);
+
+        // Cancel dismisses confirmation without deleting entries
+        vm.CancelClearCommand.Execute(null);
+        Assert.False(vm.IsConfirmingClear);
+        Assert.Equal(2, vm.BufferedCount);
+
+        // Filter changes also dismiss an open confirmation
+        vm.ClearCommand.Execute(null);
+        Assert.True(vm.IsConfirmingClear);
         vm.ResetFiltersCommand.Execute(null);
+        Assert.False(vm.IsConfirmingClear);
         Assert.False(vm.IsZeroFilterMatches);
         Assert.True(vm.HasVisibleLines);
-        Assert.Single(vm.Lines);
+        Assert.Equal("Clear", vm.ClearButtonLabel);
+        Assert.Equal(2, vm.Lines.Count);
 
-        // Clear transitions to empty log
+        // Clear when unfiltered deletes immediately without confirmation
         vm.ClearCommand.Execute(null);
+        Assert.False(vm.IsConfirmingClear);
         Assert.True(vm.IsEmptyLog);
         Assert.False(vm.IsZeroFilterMatches);
         Assert.False(vm.HasVisibleLines);
         Assert.False(vm.ClearCommand.CanExecute(null));
+    }
+
+    [AvaloniaFact]
+    public void ConfirmClear_drains_incoming_and_deletes_hidden_buffered_entries()
+    {
+        using var log = new MemoryLog();
+        log.Info("App", "Visible info");
+        log.Warn("LAN", "Hidden warning");
+
+        using var vm = new LogPageViewModel(log, "/tmp/sparkie-logs");
+        vm.SearchText = "Visible";
+        Assert.Single(vm.Lines);
+        Assert.Equal(2, vm.BufferedCount);
+        Assert.Equal("Clear all", vm.ClearButtonLabel);
+
+        vm.ClearCommand.Execute(null);
+        Assert.True(vm.IsConfirmingClear);
+        Assert.Contains("2 buffered log entries", vm.ClearConfirmMessage);
+        Assert.Contains("1 entry hidden", vm.ClearConfirmMessage);
+
+        // Enqueue an un-flushed entry before confirming
+        log.Error("Capture", "Pending incoming error");
+        vm.ConfirmClearCommand.Execute(null);
+
+        Assert.False(vm.IsConfirmingClear);
+        Assert.True(vm.IsEmptyLog);
+        Assert.Equal(0, vm.BufferedCount);
+        Assert.Empty(vm.Lines);
+
+        // Flush should see nothing left in _incoming
+        vm.Flush();
+        Assert.Equal(0, vm.BufferedCount);
+        Assert.Empty(vm.Lines);
     }
 
     [AvaloniaFact]
@@ -176,7 +271,7 @@ public sealed class LogPageTests
         Assert.Contains("OS: TestOS 10.0", copied);
         Assert.Contains("Capture: WindowsCaptureProvider (Auto)", copied);
         Assert.Contains("Devices: 3", copied);
-        Assert.Contains("Filter: Severity=Warnings and errors, ShowDetails=Off, Search=\"DXGI\", Visible=1/2", copied);
+        Assert.Contains("Filter: Severity=Warnings and errors, CaptureDebug=Off, Search=\"DXGI\", Visible=1/2", copied);
         Assert.Contains("Transient DXGI retry", copied);
         Assert.DoesNotContain("Connected to desk strip", copied);
         Assert.DoesNotContain("secretuser", copied);
@@ -220,8 +315,15 @@ public sealed class LogPageTests
         var entries = logPage.FindControl<ListBox>("Entries")!;
         var copyButton = logPage.FindControl<Button>("CopyButton")!;
         var clearButton = logPage.FindControl<Button>("ClearButton")!;
+        var showDetailsCheckBox = logPage.FindControl<CheckBox>("ShowDetailsCheckBox")!;
+        var clearConfirmBanner = logPage.FindControl<Border>("ClearConfirmBanner")!;
+        var clearConfirmText = logPage.FindControl<TextBlock>("ClearConfirmText")!;
         var emptyState = logPage.FindControl<StackPanel>("EmptyLogState")!;
         var zeroMatchState = logPage.FindControl<StackPanel>("ZeroMatchesState")!;
+
+        Assert.Equal("Capture debug logs", showDetailsCheckBox.Content);
+        Assert.False(string.IsNullOrWhiteSpace(ToolTip.GetTip(showDetailsCheckBox) as string));
+        Assert.False(clearConfirmBanner.IsVisible);
 
         // Populate enough rows to require vertical scrolling
         for (var i = 0; i < 60; i++)
@@ -287,20 +389,32 @@ public sealed class LogPageTests
         var newMaxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
         Assert.True(scrollViewer.Offset.Y >= newMaxOffset - 8.0);
 
-        // Zero-match filter state
+        // Zero-match filter state: Copy is disabled, Clear all stays enabled and opens inline confirmation
         ui.Main.LogPage.SearchText = "nonexistent-filter-query";
         UiHarness.Pump();
         Assert.True(zeroMatchState.IsVisible);
         Assert.False(emptyState.IsVisible);
         Assert.False(copyButton.IsEnabled);
-        Assert.False(clearButton.IsEnabled);
+        Assert.True(clearButton.IsEnabled);
+        Assert.Equal("Clear all", clearButton.Content);
         ui.Screenshot("log-zero-matches");
+
+        ui.Main.LogPage.ClearCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(clearConfirmBanner.IsVisible);
+        Assert.Contains("buffered log entries", clearConfirmText.Text);
+        ui.Screenshot("log-clear-confirm");
+
+        ui.Main.LogPage.CancelClearCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(clearConfirmBanner.IsVisible);
 
         // Reset filters brings entries back
         ui.Main.LogPage.ResetFiltersCommand.Execute(null);
         UiHarness.Pump();
         Assert.False(zeroMatchState.IsVisible);
         Assert.True(copyButton.IsEnabled);
+        Assert.Equal("Clear", clearButton.Content);
 
         // Narrow window layout check (1000 px minimum width)
         ui.Window.Width = 1000;

@@ -5,9 +5,15 @@ namespace Sparkie.Core.Layout;
 /// <summary>
 /// A light's 2D room-space placement relative to the monitor on the unified layout canvas:
 /// center (<see cref="X"/>, <see cref="Y"/>) in monitor-normalized coordinates where (0.5, 0.5) is the monitor center,
-/// uniform <see cref="Scale"/>, and clockwise <see cref="RotationDeg"/> in degrees.
+/// uniform <see cref="Scale"/>, clockwise <see cref="RotationDeg"/> in degrees, and optional horizontal/vertical flips.
 /// </summary>
-public readonly record struct RoomTransform(double X, double Y, double Scale, double RotationDeg)
+public readonly record struct RoomTransform(
+    double X,
+    double Y,
+    double Scale,
+    double RotationDeg,
+    bool FlipX = false,
+    bool FlipY = false)
 {
     public const double MinCanvasX = -0.35;
     public const double MaxCanvasX = 1.35;
@@ -24,7 +30,9 @@ public readonly record struct RoomTransform(double X, double Y, double Scale, do
         ClampFinite(X, DefaultX, MinCanvasX, MaxCanvasX),
         ClampFinite(Y, DefaultY, MinCanvasY, MaxCanvasY),
         ClampFinite(Scale, DefaultScale, MinScale, MaxScale),
-        NormalizeAngle(RotationDeg));
+        NormalizeAngle(RotationDeg),
+        FlipX,
+        FlipY);
 
     /// <summary>Reads the saved room transform from <paramref name="device"/>, or null when none is set.</summary>
     public static RoomTransform? FromDevice(DeviceConfig device)
@@ -39,7 +47,9 @@ public readonly record struct RoomTransform(double X, double Y, double Scale, do
             device.CanvasX ?? DefaultX,
             device.CanvasY ?? DefaultY,
             device.CanvasScale ?? DefaultScale,
-            device.CanvasRotationDeg ?? 0.0).Clamped();
+            device.CanvasRotationDeg ?? 0.0,
+            device.CanvasFlipX == true,
+            device.CanvasFlipY == true).Clamped();
     }
 
     /// <summary>Writes this clamped room transform onto <paramref name="device"/>.</summary>
@@ -51,6 +61,8 @@ public readonly record struct RoomTransform(double X, double Y, double Scale, do
         device.CanvasY = clamped.Y;
         device.CanvasScale = clamped.Scale;
         device.CanvasRotationDeg = clamped.RotationDeg;
+        device.CanvasFlipX = clamped.FlipX ? true : null;
+        device.CanvasFlipY = clamped.FlipY ? true : null;
     }
 
     /// <summary>Clears any saved room transform from <paramref name="device"/> so it uses legacy auto-slotting.</summary>
@@ -61,6 +73,8 @@ public readonly record struct RoomTransform(double X, double Y, double Scale, do
         device.CanvasY = null;
         device.CanvasScale = null;
         device.CanvasRotationDeg = null;
+        device.CanvasFlipX = null;
+        device.CanvasFlipY = null;
     }
 
     public static double NormalizeAngle(double degrees)
@@ -202,8 +216,10 @@ public static class RoomPlacement
         var footW = baseW * t.Scale;
         var footH = baseH * t.Scale;
 
-        var ux = (localX - 0.5) * footW;
-        var uy = (localY - 0.5) * footH;
+        var lx = t.FlipX ? 1.0 - localX : localX;
+        var ly = t.FlipY ? 1.0 - localY : localY;
+        var ux = (lx - 0.5) * footW;
+        var uy = (ly - 0.5) * footH;
 
         var rad = t.RotationDeg * (Math.PI / 180.0);
         var cos = Math.Cos(rad);

@@ -677,7 +677,9 @@ public sealed partial class LayoutPageViewModel
         }
 
         var selected = SelectedSegments.ToHashSet();
-        if (device.Model.SegmentRegions.RemoveAll(m => m is null || selected.Contains(m.SegmentIndex)) == 0)
+        var removedRegions = device.Model.SegmentRegions.RemoveAll(m => m is null || selected.Contains(m.SegmentIndex));
+        var removedExcluded = device.Model.ExcludedSegments.RemoveAll(selected.Contains);
+        if (removedRegions == 0 && removedExcluded == 0)
         {
             return;
         }
@@ -700,6 +702,8 @@ public sealed partial class LayoutPageViewModel
     {
         OnPropertyChanged(nameof(CanMergeSelection));
         OnPropertyChanged(nameof(CanSplitSelection));
+        OnPropertyChanged(nameof(IsSelectionExcluded));
+        OnPropertyChanged(nameof(ToggleExcludeButtonText));
         OnPropertyChanged(nameof(HasSeveralSelected));
         OnPropertyChanged(nameof(StepCaption));
         OnPropertyChanged(nameof(ScreenDrawHint));

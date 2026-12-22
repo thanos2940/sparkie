@@ -37,6 +37,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     private decimal? _perimeterTop = 18;
     private decimal? _perimeterRight = 10;
     private decimal? _perimeterBottom = 18;
+    private decimal? _perimeterBottomGap = 0;
     private Choice<StartCorner> _perimeterStart = Choices.Corners[0];
 
     private IReadOnlyList<int> _selectedSegments = [];
@@ -87,6 +88,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         CurrentStep = LayoutStep.Shape;
         ShapePreset = ShapePresetKind.StripAround;
         SaveStatus = string.Empty;
+        SyncZonesStatus = string.Empty;
         SnapToGrid = true;
         ArrangeStatus = string.Empty;
         RangeError = string.Empty;
@@ -103,6 +105,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             ForgetRemovedHistories();
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
+            OnPropertyChanged(nameof(CanSyncAllLights));
         };
         main.VisualColorsChanged += OnVisualColorsChanged;
 
@@ -179,8 +182,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         SaveStatus = string.Empty;
         _confirmReapply = false;
         NeedsReapplyConfirm = false;
-        _liveRoomTransform = null;
-        ClearSyncZonesConfirm();
+        ClearRoomPlacementFeedback();
 
         _selectedSegments = [];
         OnPropertyChanged(nameof(SelectedSegments));
@@ -370,6 +372,24 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     public bool HasCustomRegions => SelectedDevice?.Model.SegmentRegions.Count > 0;
 
+    public bool HasExcludedSegments => SelectedDevice?.Model.ExcludedSegments.Count > 0;
+
+    public bool IsSelectionExcluded
+    {
+        get
+        {
+            if (SelectedDevice is not { } device || SelectedSegments.Count == 0 || device.Model.ExcludedSegments.Count == 0)
+            {
+                return false;
+            }
+
+            var excluded = device.Model.ExcludedSegments.ToHashSet();
+            return SelectedSegments.All(excluded.Contains);
+        }
+    }
+
+    public string ToggleExcludeButtonText => IsSelectionExcluded ? "Turn on selected" : "Turn off selected";
+
     public double RegionXPercent
     {
         get => _regionXPercent;
@@ -450,7 +470,28 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public decimal? PerimeterBottom
     {
         get => _perimeterBottom;
-        set => SetPerimeter(ref _perimeterBottom, value);
+        set
+        {
+            if (SetPerimeter(ref _perimeterBottom, value))
+            {
+                ClampPerimeterBottomGap();
+            }
+        }
+    }
+
+    public decimal PerimeterBottomGapMax => Math.Max(0, PerimeterBottom ?? 0);
+
+    public decimal? PerimeterBottomGap
+    {
+        get => _perimeterBottomGap;
+        set
+        {
+            var clamped = Math.Clamp(value ?? 0, 0, PerimeterBottomGapMax);
+            if (SetProperty(ref _perimeterBottomGap, clamped))
+            {
+                OnPropertyChanged(nameof(PerimeterTotalText));
+            }
+        }
     }
 
     public Choice<StartCorner> PerimeterStart
@@ -534,7 +575,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public string StepCaption => IsArrangeMode
         ? "Drag each tile to where that segment really is. Selected tiles light up white on your light."
         : IsRoomPlacementMode
-            ? "Drag any light around the monitor to place it, drag corner squares to scale, or use the top handle to rotate. Click a light to select it."
+            ? "Spatial ambient scenes follow room positions live. Drag lights to place, corners to scale, or the top handle to rotate."
             : CurrentStep switch
     {
         LayoutStep.Shape => "Every light is drawn around the screen. Segment 1 has a white outline and a ‘1’.",
@@ -545,9 +586,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     };
 
     /// <summary>Helper text in the Step 3 card reflecting whether dragging on the screen can draw a custom area.</summary>
-    public string ScreenDrawHint => HasSelectedSegments
-        ? "Drag on the screen to draw a custom area for the selected segments."
-        : "Pick one or more segments first, then drag on the screen to draw a custom area.";
+    public string ScreenDrawHint => IsRoomPlacementMode
+        ? "Room placement is active. Exit room placement to draw screen areas."
+        : HasSelectedSegments
+            ? "Drag on the screen to draw a custom area for the selected segments."
+            : "Pick one or more segments first, then drag on the screen to draw a custom area.";
 
     [RelayCommand]
     private void GoToStep(string? step)
@@ -654,7 +697,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             return;
         }
 
-        if ((HasGroups || HasCustomRegions) && !_confirmReapply)
+        if ((HasGroups || HasCustomRegions || HasExcludedSegments) && !_confirmReapply)
         {
             NeedsReapplyConfirm = true;
             return;
@@ -1224,6 +1267,42 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     }
 
     [RelayCommand]
+    private void ToggleExcludeSelection()
+    {
+        if (SelectedDevice is not { } device || SelectedSegments.Count == 0)
+        {
+            return;
+        }
+
+        var maxSegments = Math.Max(1, device.Model.EffectiveSegmentCount);
+        var selected = SelectedSegments.Where(i => i >= 0 && i < maxSegments).Distinct().ToList();
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        var excluded = device.Model.ExcludedSegments.Where(i => i >= 0 && i < maxSegments).ToHashSet();
+        if (selected.All(excluded.Contains))
+        {
+            foreach (var index in selected)
+            {
+                excluded.Remove(index);
+            }
+        }
+        else
+        {
+            foreach (var index in selected)
+            {
+                excluded.Add(index);
+            }
+        }
+
+        device.Model.ExcludedSegments = excluded.OrderBy(i => i).ToList();
+        _lastEdgePreset = null;
+        NotifyCustomRegionsChanged(device);
+    }
+
+    [RelayCommand]
     private void ClearCustomRegions()
     {
         if (SelectedDevice is not { } device || device.Model.SegmentRegions.Count == 0)
@@ -1265,6 +1344,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
         var selectedSet = new HashSet<int>(sorted);
         device.Model.SegmentRegions.RemoveAll(m => m is null || selectedSet.Contains(m.SegmentIndex));
+        device.Model.ExcludedSegments.RemoveAll(selectedSet.Contains);
 
         if (sorted.Count == 1 || SpreadMode == RegionSpreadAxis.Shared)
         {
@@ -1298,7 +1378,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void NotifyCustomRegionsChanged(DeviceViewModel device)
     {
+        if (!HasCustomRegions)
+        {
+            NeedsSyncZonesConfirm = false;
+        }
+
         OnPropertyChanged(nameof(HasCustomRegions));
+        OnPropertyChanged(nameof(HasExcludedSegments));
+        OnPropertyChanged(nameof(IsSelectionExcluded));
+        OnPropertyChanged(nameof(ToggleExcludeButtonText));
+        OnPropertyChanged(nameof(SyncZonesConfirmText));
         UpdateSummary();
         SyncRegionSlidersFromSelection();
         _main.NotifyDeviceChanged(device);
@@ -1347,7 +1436,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             PerimeterStart.Value, PerimeterClockwise);
         if (runs.Count > 0)
         {
-            SetRuns(device, runs);
+            var gap = Math.Clamp((int)(PerimeterBottomGap ?? 0), 0, (int)(PerimeterBottom ?? 0));
+            var excluded = LayoutBuilder.PerimeterBottomGapSegments(runs, gap);
+            SetRuns(device, runs, excluded);
         }
     }
 
@@ -1417,6 +1508,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         device.Model.Groups.RemoveAll(g => g.Start < 0 || g.Start + g.Count > total);
         device.Model.Groups.Sort((a, b) => a.Start.CompareTo(b.Start));
         device.Model.SegmentRegions.Clear();
+        if (device.Model.ExcludedSegments.Count > 0)
+        {
+            device.Model.ExcludedSegments = device.Model.ExcludedSegments
+                .Select(i => total - 1 - i)
+                .Where(i => i >= 0 && i < total)
+                .Distinct()
+                .OrderBy(i => i)
+                .ToList();
+        }
         RebuildRuns();
         RebuildDeviceGeometry();
         _main.NotifyDeviceChanged(device);
@@ -1634,6 +1734,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     {
         // Every layout change comes through here, so every one of them can be undone.
         ObserveLayout(device);
+        OnPropertyChanged(nameof(CanSyncAllLights));
         if (device == SelectedDevice)
         {
             SaveStatus = string.Empty;
@@ -1641,6 +1742,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             UpdateSummary();
             SyncRegionSlidersFromSelection();
             OnPropertyChanged(nameof(HasCustomRegions));
+            OnPropertyChanged(nameof(HasExcludedSegments));
+            OnPropertyChanged(nameof(IsSelectionExcluded));
+            OnPropertyChanged(nameof(ToggleExcludeButtonText));
             NotifyRoomPlacement();
         }
     }
@@ -1706,6 +1810,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnPropertyChanged(nameof(IsOrientationVertical));
         OnPropertyChanged(nameof(IsOrientationHorizontal));
         OnPropertyChanged(nameof(HasCustomRegions));
+        OnPropertyChanged(nameof(HasExcludedSegments));
         OnPropertyChanged(nameof(HasCustomArrangement));
         NotifySelectionTools();
     }
@@ -1828,11 +1933,12 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnPropertyChanged(nameof(HasGroups));
     }
 
-    private void SetRuns(DeviceViewModel device, List<SegmentRun> runs)
+    private void SetRuns(DeviceViewModel device, List<SegmentRun> runs, List<int>? excludedSegments = null)
     {
         device.Model.Runs = runs;
         device.Model.Groups.Clear();
         device.Model.SegmentRegions.Clear();
+        device.Model.ExcludedSegments = excludedSegments is { Count: > 0 } ? [.. excludedSegments] : [];
         RebuildRuns();
 
         // Rebuilds the drawing, the summary and the sliders (OnDeviceModelChanged).
@@ -1907,6 +2013,19 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var bottom = Count(EdgePreset.Bottom);
         SetPerimeterCounts(left, top, right, bottom);
 
+        var gap = 0;
+        if (SelectedDevice is { } device && device.Model.ExcludedSegments is { Count: > 0 } excluded && excluded.Count <= bottom)
+        {
+            var normalized = excluded.Where(i => i >= 0).Distinct().OrderBy(i => i).ToList();
+            if (normalized.Count > 0 && normalized.Count <= bottom &&
+                LayoutBuilder.PerimeterBottomGapSegments(runs, normalized.Count).SequenceEqual(normalized))
+            {
+                gap = normalized.Count;
+            }
+        }
+
+        SetPerimeterBottomGap(gap);
+
         foreach (var corner in Choices.Corners)
         {
             foreach (var clockwise in new[] { true, false })
@@ -1972,6 +2091,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         }
 
         SetPerimeterCounts(left, top, right, bottom);
+        SetPerimeterBottomGap(0);
     }
 
     private void SetPerimeterCounts(int left, int top, int right, int bottom)
@@ -1984,8 +2104,28 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnPropertyChanged(nameof(PerimeterTop));
         OnPropertyChanged(nameof(PerimeterRight));
         OnPropertyChanged(nameof(PerimeterBottom));
+        ClampPerimeterBottomGap();
         OnPropertyChanged(nameof(PerimeterTotal));
         OnPropertyChanged(nameof(PerimeterTotalText));
+    }
+
+    private void SetPerimeterBottomGap(int gap)
+    {
+        _perimeterBottomGap = Math.Clamp(gap, 0, (int)PerimeterBottomGapMax);
+        OnPropertyChanged(nameof(PerimeterBottomGapMax));
+        OnPropertyChanged(nameof(PerimeterBottomGap));
+        OnPropertyChanged(nameof(PerimeterTotalText));
+    }
+
+    private void ClampPerimeterBottomGap()
+    {
+        OnPropertyChanged(nameof(PerimeterBottomGapMax));
+        var clamped = Math.Clamp(_perimeterBottomGap ?? 0, 0, PerimeterBottomGapMax);
+        if (_perimeterBottomGap != clamped)
+        {
+            _perimeterBottomGap = clamped;
+            OnPropertyChanged(nameof(PerimeterBottomGap));
+        }
     }
 
     private void RebuildRuns()
@@ -2003,6 +2143,9 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         GroupStatus = string.Empty;
         UpdateSummary();
         OnPropertyChanged(nameof(HasCustomRegions));
+        OnPropertyChanged(nameof(HasExcludedSegments));
+        OnPropertyChanged(nameof(IsSelectionExcluded));
+        OnPropertyChanged(nameof(ToggleExcludeButtonText));
         OnPropertyChanged(nameof(PerimeterTotalText));
         OnPropertyChanged(nameof(IsShapeStepDone));
         OnPropertyChanged(nameof(IsAreasStepDone));
@@ -2048,13 +2191,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             .Where(r => r is not null && r.SegmentIndex >= 0 && r.SegmentIndex < count)
             .Select(r => r.SegmentIndex)
             .ToHashSet();
+        var excludedSet = device.Model.ExcludedSegments
+            .Where(i => i >= 0 && i < count)
+            .ToHashSet();
 
         int[] unplaced = count == 1
-            ? (resolvedZones.Any(z => z is not null) ? [] : [0])
-            : [.. Enumerable.Range(0, count).Where(i => i >= resolvedZones.Length || resolvedZones[i] is null)];
+            ? (resolvedZones.Any(z => z is not null) || excludedSet.Contains(0) ? [] : [0])
+            : [.. Enumerable.Range(0, count).Where(i => !excludedSet.Contains(i) && (i >= resolvedZones.Length || resolvedZones[i] is null))];
         UnplacedSegments = unplaced;
         var unmapped = SegmentGroups.Ranges(unplaced);
-        var overlapping = SegmentGroups.Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1 && !customSet.Contains(i)));
+        var overlapping = SegmentGroups.Ranges(Enumerable.Range(0, count).Where(i => covered[i] > 1 && !customSet.Contains(i) && !excludedSet.Contains(i)));
         var beyond = device.Model.Runs.Any(r => r.Start + r.Count > device.Model.SegmentCount);
         var problems = new List<string>();
         if (unmapped.Length > 0)
@@ -2072,18 +2218,37 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             problems.Add($"Some runs go past segment {count}; raise the segment count on the Lights page if the light has more.");
         }
 
+        var excludedRanges = excludedSet.Count > 0 ? SegmentGroups.Ranges(excludedSet.OrderBy(i => i)) : string.Empty;
         HasMappingWarning = problems.Count > 0;
-        MappingSummary = problems.Count > 0
-            ? string.Join(" ", problems)
-            : count == 1 ? "The light's colour is the average of its area." : $"All {count} segments are placed.";
+        if (problems.Count > 0)
+        {
+            MappingSummary = excludedRanges.Length > 0
+                ? $"{string.Join(" ", problems)} {(excludedSet.Count == 1 ? $"Segment {excludedRanges} is" : $"Segments {excludedRanges} are")} turned off."
+                : string.Join(" ", problems);
+        }
+        else if (excludedSet.Count > 0)
+        {
+            MappingSummary = count == 1
+                ? "This light is turned off."
+                : excludedSet.Count == count
+                    ? $"All {count} segments are turned off."
+                    : $"{count - excludedSet.Count} of {count} segments are placed; {(excludedSet.Count == 1 ? $"segment {excludedRanges} is" : $"segments {excludedRanges} are")} turned off.";
+        }
+        else
+        {
+            MappingSummary = count == 1 ? "The light's colour is the average of its area." : $"All {count} segments are placed.";
+        }
     }
 
-    private void SetPerimeter(ref decimal? field, decimal? value)
+    private bool SetPerimeter(ref decimal? field, decimal? value)
     {
         if (SetProperty(ref field, Math.Clamp(value ?? 0, 0, 255)))
         {
             OnPropertyChanged(nameof(PerimeterTotal));
             OnPropertyChanged(nameof(PerimeterTotalText));
+            return true;
         }
+
+        return false;
     }
 }

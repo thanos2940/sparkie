@@ -211,4 +211,80 @@ public sealed class RoomPlacementTests
         var lastCenterY = rotated[^1].Area.Y + (rotated[^1].Area.H * 0.5);
         Assert.True(Math.Abs(lastCenterY - firstCenterY) > 0.25, "90-degree rotated strip should span vertically.");
     }
+
+    [Fact]
+    public void RoomTransform_FlipX_and_FlipY_mirror_MapLocalPoint_ProjectSegmentRegions_Config_and_LayoutHistory()
+    {
+        var strip = new DeviceConfig
+        {
+            Id = "flip-strip",
+            Name = "Flip Strip",
+            SegmentCount = 4,
+            CanvasX = 0.5,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+
+        var layout = DeviceGeometryBuilder.Build(strip);
+        var unflippedRegions = RoomPlacement.ProjectSegmentRegions(strip, 16.0 / 9.0);
+        var unflippedPt = RoomPlacement.MapLocalPoint(layout, new RoomTransform(0.5, 0.5, 1.0, 0.0), 0.1, 0.2);
+
+        // Flip horizontally: segment order mirrors left <-> right.
+        var flipH = new RoomTransform(0.5, 0.5, 1.0, 0.0, FlipX: true, FlipY: false);
+        var flippedHPt = RoomPlacement.MapLocalPoint(layout, flipH, 0.1, 0.2);
+        Assert.Equal(1.0 - unflippedPt.X, flippedHPt.X, precision: 5);
+        Assert.Equal(unflippedPt.Y, flippedHPt.Y, precision: 5);
+
+        flipH.ApplyTo(strip);
+        Assert.True(strip.CanvasFlipX);
+        Assert.Null(strip.CanvasFlipY);
+        var flippedHRegions = RoomPlacement.ProjectSegmentRegions(strip, 16.0 / 9.0);
+        Assert.Equal(unflippedRegions[0].Area.X, flippedHRegions[^1].Area.X, precision: 4);
+        Assert.Equal(unflippedRegions[^1].Area.X, flippedHRegions[0].Area.X, precision: 4);
+
+        // Flip vertically on a vertical bar: segment order mirrors top <-> bottom.
+        var bar = new DeviceConfig
+        {
+            Id = "flip-bar",
+            Name = "Flip Bar",
+            SegmentCount = 4,
+            Calibration = new SegmentCalibration { Orientation = DeviceOrientation.Vertical },
+            CanvasX = 0.5,
+            CanvasY = 0.5,
+            CanvasScale = 1.0,
+            CanvasRotationDeg = 0.0,
+        };
+        var barUnflipped = RoomPlacement.ProjectSegmentRegions(bar, 16.0 / 9.0);
+        new RoomTransform(0.5, 0.5, 1.0, 0.0, FlipX: false, FlipY: true).ApplyTo(bar);
+        var barFlippedV = RoomPlacement.ProjectSegmentRegions(bar, 16.0 / 9.0);
+        Assert.Equal(barUnflipped[0].Area.Y, barFlippedV[^1].Area.Y, precision: 4);
+        Assert.Equal(barUnflipped[^1].Area.Y, barFlippedV[0].Area.Y, precision: 4);
+
+        // Clone, JSON round-trip, and LayoutHistory preserve flip flags.
+        var clone = strip.Clone();
+        Assert.True(clone.CanvasFlipX);
+        Assert.Null(clone.CanvasFlipY);
+
+        var cfg = new AppConfig { Devices = [strip] };
+        ConfigStore.Normalize(cfg);
+        var reloaded = ConfigStore.Deserialize(ConfigStore.Serialize(cfg));
+        ConfigStore.Normalize(reloaded);
+        var reloadedStrip = Assert.Single(reloaded.Devices);
+        Assert.True(reloadedStrip.CanvasFlipX);
+        Assert.Null(reloadedStrip.CanvasFlipY);
+
+        var history = new LayoutHistory();
+        history.Reset(strip);
+        new RoomTransform(0.5, 0.5, 1.0, 0.0, FlipX: true, FlipY: true).ApplyTo(strip);
+        Assert.True(history.Observe(strip));
+        Assert.True(strip.CanvasFlipY);
+
+        Assert.True(history.Undo(strip));
+        Assert.True(strip.CanvasFlipX);
+        Assert.Null(strip.CanvasFlipY);
+
+        Assert.True(history.Redo(strip));
+        Assert.True(strip.CanvasFlipY);
+    }
 }
