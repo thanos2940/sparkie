@@ -3,7 +3,7 @@ using Sparkie.Core.Color;
 
 namespace Sparkie.Core.Lighting;
 
-public sealed record LightingSwatch(string Name, Rgb Color, string? Subtitle = null);
+public sealed record LightingSwatch(string Name, Rgb Color, string? Subtitle = null, int? Kelvin = null);
 
 public sealed record LightingScene(
     string Id,
@@ -135,7 +135,7 @@ public static class LightingScenes
     private static LightingSwatch KelvinSwatch(string name, int kelvin)
     {
         var gains = ColorTemperature.ToRgbGains(kelvin);
-        return new LightingSwatch(name, Rgb.FromUnit(gains.X, gains.Y, gains.Z), $"{kelvin}K");
+        return new LightingSwatch(name, Rgb.FromUnit(gains.X, gains.Y, gains.Z), $"{kelvin}K", kelvin);
     }
 
     private static Vector3[] ToLab(Rgb[] palette)

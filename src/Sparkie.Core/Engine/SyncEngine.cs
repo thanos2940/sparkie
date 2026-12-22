@@ -1193,6 +1193,8 @@ public sealed class SyncEngine : IAsyncDisposable
         private Rgb[] _visualOutput = [];
         private Rgb[] _hardwareOutput = [];
         private Rgb[] _submitted = [];
+        private int _submittedKelvin;
+        private int _submittedBrightnessPercent;
         private int _repeats;
         private volatile PublishedColors _published = PublishedColors.Empty;
         private ScreenFrame? _lastFrame;
@@ -1202,6 +1204,7 @@ public sealed class SyncEngine : IAsyncDisposable
         private SlotConfig? _lastSlotConfig;
         private LightingMode? _lastLightingMode;
         private Rgb _lastSolidColor;
+        private int? _lastSolidKelvin;
         private double _lastLightingBrightness;
         private bool _wasTest;
         private double _sceneTime;
@@ -1293,6 +1296,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
             return _lastLightingMode == LightingMode.SolidColor &&
                 lighting.SolidColor == _lastSolidColor &&
+                lighting.SolidKelvin == _lastSolidKelvin &&
                 brightness == _lastLightingBrightness &&
                 ReferenceEquals(config, _lastSlotConfig) &&
                 _processor.IsSettled &&
@@ -1316,16 +1320,24 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastFrameSequence = -1;
 
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            var solidKelvin = lighting.Mode == LightingMode.SolidColor && lighting.SolidKelvin is int k
+                ? Math.Clamp(k, LightingSettings.MinKelvin, LightingSettings.MaxKelvin)
+                : 0;
+            var solidBrightnessPercent = solidKelvin > 0
+                ? Math.Clamp((int)Math.Round(brightness * Math.Clamp(device.Brightness, 0.0, 1.0) * 100.0), 1, 100)
+                : 0;
+
             if (!_wasTest &&
                 lighting.Mode == LightingMode.SolidColor &&
                 _lastLightingMode == LightingMode.SolidColor &&
                 lighting.SolidColor == _lastSolidColor &&
+                lighting.SolidKelvin == _lastSolidKelvin &&
                 brightness == _lastLightingBrightness &&
                 ReferenceEquals(config, _lastSlotConfig) &&
                 _processor.IsSettled)
             {
                 var cachedHardware = config.IsIdentityMapping || config.VisualToHardware.Length != channels ? _visualOutput : _hardwareOutput;
-                Submit(_visualOutput, cachedHardware, config.IsIdentityMapping);
+                Submit(_visualOutput, cachedHardware, config.IsIdentityMapping, solidKelvin, solidBrightnessPercent);
                 return _repeats >= UnchangedRepeats;
             }
 
@@ -1344,6 +1356,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _processor.ProcessUniformLinear(linear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels));
                 _lastLightingMode = LightingMode.SolidColor;
                 _lastSolidColor = lighting.SolidColor;
+                _lastSolidKelvin = lighting.SolidKelvin;
                 _lastLightingBrightness = brightness;
                 _lastSlotConfig = config;
             }
@@ -1366,7 +1379,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var groupLeaders = lighting.SpatialScenes && channels > 1 ? config.Leaders.AsSpan() : default;
                 _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
             }
-            MapAndSubmit(config, channels);
+            MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
             return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;
         }
 
@@ -1525,6 +1538,7 @@ public sealed class SyncEngine : IAsyncDisposable
         private void ClearLightingCache()
         {
             _lastLightingMode = null;
+            _lastSolidKelvin = null;
         }
 
         private void EnsureChannelBuffers(int channels)
@@ -1585,10 +1599,10 @@ public sealed class SyncEngine : IAsyncDisposable
             device.LanMode == LanStreamMode.Razer &&
             channels >= 16;
 
-        private void MapAndSubmit(SlotConfig config, int channels)
+        private void MapAndSubmit(SlotConfig config, int channels, int kelvin = 0, int brightnessPercent = 0)
         {
             var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
-            Submit(_visualOutput, hardware, config.IsIdentityMapping);
+            Submit(_visualOutput, hardware, config.IsIdentityMapping, kelvin, brightnessPercent);
         }
 
         private static Rgb[] MapToHardware(SlotConfig config, Rgb[] visual, Rgb[] hardware, int channels)
@@ -1607,9 +1621,11 @@ public sealed class SyncEngine : IAsyncDisposable
             return hardware;
         }
 
-        private void Submit(Rgb[] visual, Rgb[] hardware, bool isIdentity)
+        private void Submit(Rgb[] visual, Rgb[] hardware, bool isIdentity, int kelvin = 0, int brightnessPercent = 0)
         {
-            var hardwareSame = hardware.AsSpan().SequenceEqual(_submitted);
+            var hardwareSame = hardware.AsSpan().SequenceEqual(_submitted) &&
+                kelvin == _submittedKelvin &&
+                brightnessPercent == _submittedBrightnessPercent;
             var published = _published;
             var visualSame = isIdentity
                 ? ReferenceEquals(published.Hardware, published.Visual) && hardwareSame
@@ -1620,6 +1636,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 if (!hardwareSame)
                 {
                     _submitted = (Rgb[])hardware.Clone();
+                    _submittedKelvin = kelvin;
+                    _submittedBrightnessPercent = brightnessPercent;
                 }
 
                 // A new immutable array each time, so snapshots taken on other threads never see a mutated buffer.
@@ -1641,7 +1659,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _repeats = 0;
             }
 
-            Output.Submit(hardware);
+            Output.Submit(hardware, kelvin, brightnessPercent);
         }
 
         public DeviceSnapshot Snapshot()

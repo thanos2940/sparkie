@@ -11,9 +11,9 @@ namespace Sparkie.App.ViewModels;
 
 public sealed partial class LightingSwatchItemViewModel : ObservableObject
 {
-    private readonly Action<Rgb> _select;
+    private readonly Action<LightingSwatch> _select;
 
-    public LightingSwatchItemViewModel(LightingSwatch model, Action<Rgb> select)
+    public LightingSwatchItemViewModel(LightingSwatch model, Action<LightingSwatch> select)
     {
         Model = model;
         _select = select;
@@ -30,10 +30,12 @@ public sealed partial class LightingSwatchItemViewModel : ObservableObject
 
     public Rgb Rgb => Model.Color;
 
+    public int? Kelvin => Model.Kelvin;
+
     public IBrush Brush { get; }
 
     [RelayCommand]
-    private void Select() => _select(Model.Color);
+    private void Select() => _select(Model);
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; }
@@ -88,8 +90,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private LightingMode _activeAmbientTab = LightingMode.SolidColor;
     private double _hue;
     private double _saturation = 100;
+    private double _kelvin = 4500;
     private string _hexColor = string.Empty;
     private Color? _lastHueColor;
+    private Color? _lastKelvinColor;
     private bool _updatingColor;
 
     public AmbientPageViewModel(MainViewModel main)
@@ -99,6 +103,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         PreviewBrush = Brushes.Transparent;
         HueBrush = Brushes.Red;
         SaturationTrackBrush = Brushes.Transparent;
+        KelvinThumbBrush = Brushes.White;
         RefreshTargets();
 
         if (TargetLighting.Mode == LightingMode.Scene)
@@ -110,7 +115,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         ColorSwatches = [.. LightingScenes.ColorSwatches.Select(s => new LightingSwatchItemViewModel(s, SelectSwatch))];
         Scenes = [.. LightingScenes.All.Select(s => new LightingSceneItemViewModel(s, SelectScene))];
 
-        SyncFromSolidColor(TargetLighting.SolidColor);
+        SyncFromSolidColor(TargetLighting.SolidColor, TargetLighting.SolidKelvin);
+        UpdateKelvinThumbBrush((int)Math.Round(_kelvin));
         RefreshSelections();
     }
 
@@ -199,7 +205,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var prefix = _selectedTarget.Device is { } device ? $"{device.Title}: " : string.Empty;
             return target.Mode switch
             {
-                LightingMode.SolidColor => $"{prefix}Showing solid colour {target.SolidColor.ToHex()} at {BrightnessPercent:0}%",
+                LightingMode.SolidColor => target.SolidKelvin is int kelvin
+                    ? $"{prefix}Showing white {kelvin}K at {BrightnessPercent:0}%"
+                    : $"{prefix}Showing solid colour {target.SolidColor.ToHex()} at {BrightnessPercent:0}%",
                 LightingMode.Scene => $"{prefix}Playing {LightingScenes.Find(target.SceneId).Name} at {BrightnessPercent:0}%",
                 _ => _main.IsMixedMode && IsTargetingAllLights
                     ? _main.SyncHeadline
@@ -399,6 +407,34 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
+    public double Kelvin
+    {
+        get => _kelvin;
+        set
+        {
+            if (!double.IsFinite(value) || _updatingColor)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp((int)Math.Round(value), LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+            if ((int)Math.Round(_kelvin) != clamped || TargetLighting.SolidKelvin != clamped)
+            {
+                _kelvin = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(KelvinText));
+                UpdateKelvinThumbBrush(clamped);
+                var gains = ColorTemperature.ToRgbGains(clamped);
+                var color = Rgb.FromUnit(gains.X, gains.Y, gains.Z);
+                SetSolidColor(color, solidKelvin: clamped);
+            }
+        }
+    }
+
+    public string KelvinText => $"{_kelvin:0}K";
+
+    public bool IsWhiteTemperatureActive => TargetLighting.SolidKelvin.HasValue;
+
     public string HexColor
     {
         get => _hexColor;
@@ -436,6 +472,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     [ObservableProperty]
     public partial IBrush SaturationTrackBrush { get; private set; }
+
+    [ObservableProperty]
+    public partial IBrush KelvinThumbBrush { get; private set; }
 
     public void CommitOrRevertHexColor()
     {
@@ -546,14 +585,18 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         NotifyState();
     }
 
-    public void SelectSwatch(Rgb color)
+    public void SelectSwatch(LightingSwatch swatch) => SelectSwatch(swatch.Color, swatch.Kelvin);
+
+    public void SelectSwatch(Rgb color) => SelectSwatch(color, kelvin: null);
+
+    private void SelectSwatch(Rgb color, int? kelvin)
     {
         _activeAmbientTab = LightingMode.SolidColor;
         var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
         var editable = GetOrCreateEditableLighting();
         var modeChanged = cleared || editable.Mode != LightingMode.SolidColor;
         editable.Mode = LightingMode.SolidColor;
-        SetSolidColor(color, activate: false);
+        SetSolidColor(color, activate: false, solidKelvin: kelvin);
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
@@ -637,6 +680,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
+        OnPropertyChanged(nameof(IsWhiteTemperatureActive));
         OnPropertyChanged(nameof(SpatialScenes));
         OnPropertyChanged(nameof(SpatialModeText));
         OnPropertyChanged(nameof(SceneDirectionDegrees));
@@ -654,7 +698,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             _activeAmbientTab = target.Mode;
         }
 
-        SyncFromSolidColor(target.SolidColor);
+        SyncFromSolidColor(target.SolidColor, target.SolidKelvin);
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(SceneSpeedPercent));
         OnPropertyChanged(nameof(SceneSpeedText));
@@ -721,12 +765,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         SetSolidColor(color, updateHsb: false);
     }
 
-    private void SetSolidColor(Rgb color, bool updateHsb = true, bool activate = true)
+    private void SetSolidColor(Rgb color, bool updateHsb = true, bool activate = true, int? solidKelvin = null)
     {
         var editable = GetOrCreateEditableLighting();
         editable.SolidColor = color;
-        SyncFromSolidColor(color, updateHsb);
+        editable.SolidKelvin = solidKelvin;
+        SyncFromSolidColor(color, solidKelvin, updateHsb);
         RefreshSwatchSelections();
+        OnPropertyChanged(nameof(IsWhiteTemperatureActive));
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(SelectedTargetHasOverride));
         OnPropertyChanged(nameof(HasAnyOverrides));
@@ -749,7 +795,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
-    private void SyncFromSolidColor(Rgb color, bool updateHsb = true)
+    private void SyncFromSolidColor(Rgb color, int? solidKelvin = null, bool updateHsb = true)
     {
         _updatingColor = true;
         try
@@ -764,6 +810,19 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 UpdateHueBrushes();
             }
 
+            if (solidKelvin is int k)
+            {
+                var clampedKelvin = Math.Clamp(k, LightingSettings.MinKelvin, LightingSettings.MaxKelvin);
+                if ((int)Math.Round(_kelvin) != clampedKelvin)
+                {
+                    _kelvin = clampedKelvin;
+                    OnPropertyChanged(nameof(Kelvin));
+                    OnPropertyChanged(nameof(KelvinText));
+                }
+
+                UpdateKelvinThumbBrush(clampedKelvin);
+            }
+
             _hexColor = color.ToHex();
             OnPropertyChanged(nameof(HexColor));
             IsHexColorInvalid = false;
@@ -773,6 +832,20 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             _updatingColor = false;
         }
+    }
+
+    private void UpdateKelvinThumbBrush(int kelvin)
+    {
+        var gains = ColorTemperature.ToRgbGains(kelvin);
+        var rgb = Rgb.FromUnit(gains.X, gains.Y, gains.Z);
+        var color = Color.FromRgb(rgb.R, rgb.G, rgb.B);
+        if (_lastKelvinColor == color)
+        {
+            return;
+        }
+
+        _lastKelvinColor = color;
+        KelvinThumbBrush = new ImmutableSolidColorBrush(color);
     }
 
     private void UpdateHueBrushes()
@@ -807,14 +880,17 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void RefreshSwatchSelections()
     {
         var solid = TargetLighting.SolidColor;
+        var kelvin = TargetLighting.SolidKelvin;
         foreach (var item in WhiteSwatches)
         {
-            item.IsSelected = item.Rgb == solid;
+            item.IsSelected = kelvin is int activeKelvin
+                ? item.Model.Kelvin == activeKelvin
+                : item.Rgb == solid;
         }
 
         foreach (var item in ColorSwatches)
         {
-            item.IsSelected = item.Rgb == solid;
+            item.IsSelected = kelvin is null && item.Rgb == solid;
         }
     }
 

@@ -36,7 +36,7 @@ public interface ILightOutput : IAsyncDisposable
     /// stay the same are not submitted again and again: outputs refresh the light themselves (keep-alives) and must
     /// start a new connection with the last colours submitted.
     /// </summary>
-    void Submit(ReadOnlySpan<Rgb> colors);
+    void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0);
 
     /// <summary>
     /// Applies settings that take effect without reconnecting (rates, gradient, start options). Settings that
@@ -115,6 +115,8 @@ public abstract class LightOutputBase : ILightOutput
     private readonly LogThrottle _throttle = new(TimeSpan.FromSeconds(30));
     private readonly AsyncLocal<long> _ambientGeneration = new();
     private Rgb[] _pending = [];
+    private int _pendingKelvin;
+    private int _pendingBrightnessPercent;
     private bool _hasPending;
     private bool _frameSignalDisposed;
     private LifecycleState _lifecycleState = LifecycleState.Idle;
@@ -195,7 +197,7 @@ public abstract class LightOutputBase : ILightOutput
         }
     }
 
-    public void Submit(ReadOnlySpan<Rgb> colors)
+    public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
     {
         lock (_frameGate)
         {
@@ -210,6 +212,8 @@ public abstract class LightOutputBase : ILightOutput
             }
 
             colors.CopyTo(_pending);
+            _pendingKelvin = kelvin;
+            _pendingBrightnessPercent = brightnessPercent;
             _hasPending = true;
 
             if (_frameSignal.CurrentCount == 0)
@@ -329,12 +333,17 @@ public abstract class LightOutputBase : ILightOutput
     }
 
     /// <summary>Copies the newest frame into <paramref name="buffer"/> (resized as needed). False if nothing new.</summary>
-    protected bool TryTakeFrame(ref Rgb[] buffer)
+    protected bool TryTakeFrame(ref Rgb[] buffer) => TryTakeFrame(ref buffer, out _, out _);
+
+    /// <summary>Copies the newest frame and optional white-temperature metadata into <paramref name="buffer"/> (resized as needed). False if nothing new.</summary>
+    protected bool TryTakeFrame(ref Rgb[] buffer, out int kelvin, out int brightnessPercent)
     {
         lock (_frameGate)
         {
             if (!_hasPending)
             {
+                kelvin = 0;
+                brightnessPercent = 0;
                 return false;
             }
 
@@ -344,6 +353,8 @@ public abstract class LightOutputBase : ILightOutput
             }
 
             _pending.CopyTo(buffer, 0);
+            kelvin = _pendingKelvin;
+            brightnessPercent = _pendingBrightnessPercent;
             _hasPending = false;
             if (!_disposed && !_frameSignalDisposed)
             {
@@ -706,7 +717,7 @@ public sealed class UnavailableOutput(DeviceConfig device, string reason) : ILig
     {
     }
 
-    public void Submit(ReadOnlySpan<Rgb> colors)
+    public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
     {
     }
 
