@@ -258,8 +258,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// <summary>Shows the centered onboarding card only when no lights exist and inline discovery is closed.</summary>
     public bool ShowEmptyState => HasNoDevices && !ShowDiscovery;
 
-    /// <summary>Shows the right-pane "Select a light" prompt only when lights exist but none is selected.</summary>
-    public bool ShowSelectPrompt => HasDevices && !HasSelection;
+    /// <summary>Shows the right-pane "Select a light" prompt only when visible lights exist but none is selected.</summary>
+    public bool ShowSelectPrompt => HasDevices && !HasSelection && !ShowNoMatches;
 
     public bool ShowGoveeNamesButton => HasDevices || ShowDiscovery;
 
@@ -763,6 +763,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         IsConfirmingRemove = false;
         var index = Devices.IndexOf(device);
+        var visibleIndex = GetVisibleFilteredDevices().IndexOf(device);
         var snapshot = device.Model.Clone();
         var title = device.Title;
 
@@ -772,7 +773,10 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        SelectedDevice = Devices.Count == 0 ? null : Devices[Math.Clamp(index, 0, Devices.Count - 1)];
+        var visibleAfter = GetVisibleFilteredDevices();
+        SelectedDevice = visibleAfter.Count == 0
+            ? null
+            : visibleAfter[Math.Clamp(visibleIndex >= 0 ? visibleIndex : 0, 0, visibleAfter.Count - 1)];
         RefreshAdded();
 
         _removedDevice = snapshot;
@@ -794,7 +798,15 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var index = _removedDeviceIndex;
         ClearRemovedDeviceUndo();
         var restored = _main.RestoreDevice(device.Clone(), index);
-        SelectedDevice = restored;
+        if (MatchesSearch(restored))
+        {
+            SelectedDevice = restored;
+        }
+        else
+        {
+            RefreshProjection();
+        }
+
         RefreshAdded();
     }
 
@@ -1042,7 +1054,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             SelectedDevice = matched[0];
         }
-        else if (Devices.Count == 0)
+        else
         {
             SelectedDevice = null;
         }
@@ -1051,7 +1063,66 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasFilteredDevices));
         OnPropertyChanged(nameof(ShowFlatList));
         OnPropertyChanged(nameof(ShowNoMatches));
+        OnPropertyChanged(nameof(ShowSelectPrompt));
         NotifyReorderState();
+    }
+
+    internal enum GroupedNavigationStep
+    {
+        Previous,
+        Next,
+        First,
+        Last,
+    }
+
+    internal DeviceViewModel? MoveGroupedSelection(GroupedNavigationStep step, DeviceViewModel? anchor = null)
+    {
+        if (!ShowRoomGroups)
+        {
+            return null;
+        }
+
+        var ordered = GetVisibleFilteredDevices();
+        if (ordered.Count == 0)
+        {
+            return null;
+        }
+
+        var current = anchor ?? SelectedDevice;
+        var currentIndex = current is not null ? ordered.IndexOf(current) : -1;
+        var targetIndex = step switch
+        {
+            GroupedNavigationStep.Previous => currentIndex > 0 ? currentIndex - 1 : 0,
+            GroupedNavigationStep.Next => currentIndex < 0 ? 0 : Math.Min(currentIndex + 1, ordered.Count - 1),
+            GroupedNavigationStep.First => 0,
+            GroupedNavigationStep.Last => ordered.Count - 1,
+            _ => -1,
+        };
+
+        if (targetIndex < 0)
+        {
+            return null;
+        }
+
+        var target = ordered[targetIndex];
+        SelectedDevice = target;
+        return target;
+    }
+
+    private List<DeviceViewModel> GetVisibleFilteredDevices()
+    {
+        if (ShowRoomGroups)
+        {
+            var ordered = new List<DeviceViewModel>();
+            foreach (var group in FilteredRoomGroups)
+            {
+                ordered.AddRange(group.Devices);
+            }
+
+            return ordered;
+        }
+
+        return [.. FilteredDevices];
     }
 
     private bool MatchesSearch(DeviceViewModel device)
@@ -1065,6 +1136,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return device.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Room.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.ModelName.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Sku.Contains(query, StringComparison.OrdinalIgnoreCase)
             || device.Address.Contains(query, StringComparison.OrdinalIgnoreCase);
     }

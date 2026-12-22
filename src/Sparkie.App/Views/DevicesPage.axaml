@@ -268,7 +268,10 @@
           </ListBox.ItemTemplate>
         </ListBox>
 
-        <ScrollViewer IsVisible="{Binding ShowRoomGroups}" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="RoomGroupsScroller"
+                      IsVisible="{Binding ShowRoomGroups}"
+                      HorizontalScrollBarVisibility="Disabled"
+                      KeyDown="OnRoomGroupsKeyDown">
           <ItemsControl ItemsSource="{Binding FilteredRoomGroups}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DeviceRoomGroupViewModel">
@@ -846,6 +849,12 @@
           <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding ShowSelectPrompt}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
             <TextBlock Classes="h2" Text="Select a light" HorizontalAlignment="Center" />
             <TextBlock Classes="muted" TextAlignment="Center" Text="Pick a light on the left to change its settings, or use Find lights to add one." />
+          </StackPanel>
+
+          <StackPanel Margin="28,26" Spacing="8" IsVisible="{Binding ShowNoMatches}" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+            <TextBlock Classes="h2" Text="No matching lights" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" TextAlignment="Center" Text="No lights match your current filter. Clear the filter on the left to view all lights." />
+            <Button HorizontalAlignment="Center" Margin="0,4,0,0" Content="Clear filter" Command="{Binding ClearSearchCommand}" />
           </StackPanel>
         </Grid>
       </ScrollViewer>
