@@ -1770,7 +1770,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public event Action? SaveStateChanged;
 
     /// <summary>Call after any settings edit: applies it to the running sync shortly and saves.</summary>
-    public void ConfigChanged()
+    public void ConfigChanged(bool rebuildLayers = true)
     {
         if (_disposed)
         {
@@ -1787,11 +1787,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             SubmitCalibrationColor(calDev, refColor);
         }
 
-        RebuildLayers();
+        if (rebuildLayers)
+        {
+            RebuildLayers();
+        }
     }
 
     /// <summary>True while an auto-save from <see cref="ConfigChanged"/> is pending.</summary>
     internal bool HasPendingSave => _saveTimer.IsEnabled;
+
+    /// <summary>True while a debounced refresh of the active device test is pending.</summary>
+    internal bool HasPendingTestUpdate => _testUpdateTimer.IsEnabled;
 
     public void FlushSave()
     {
@@ -1994,7 +2000,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     };
 
     /// <summary>A light's settings or layout changed.</summary>
-    public void NotifyDeviceChanged(DeviceViewModel device) => OnDeviceChanged(device);
+    public void NotifyDeviceChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All) => OnDeviceChanged(device, scope);
 
     /// <summary>
     /// Keeps the names read from the Govee Home app, and gives them to lights whose names nobody chose (Bluetooth names
@@ -2062,7 +2068,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     Host.Log.Info(Source, $"{device.Title} moved from {model.Address} to {address}; address updated.");
                     model.Address = address;
                     device.Refresh();
-                    OnDeviceChanged(device);
+                    OnDeviceChanged(device, DeviceChangeScope.All);
                 }
             }
             else if (string.IsNullOrWhiteSpace(model.LanDeviceId) && model.Address.Trim() == address &&
@@ -2348,15 +2354,37 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    private void OnDeviceChanged(DeviceViewModel device)
+    private void OnDeviceChanged(DeviceViewModel device, DeviceChangeScope scope)
     {
-        _zones.Remove(device.Id);
-        SyncRoomGroups();
-        ConfigChanged();
-        LayoutPage.OnDeviceModelChanged(device);
-        LightsPage.OnDeviceModelChanged(device);
-        AmbientPage.OnDeviceModelChanged(device);
-        RefreshLightingStatus();
+        var geometryChanged = (scope & DeviceChangeScope.GeometryLayout) != 0;
+        var identityChanged = (scope & DeviceChangeScope.IdentityRoom) != 0;
+        var lightingChanged = (scope & DeviceChangeScope.LightingState) != 0;
+
+        if (geometryChanged)
+        {
+            _zones.Remove(device.Id);
+        }
+
+        if (identityChanged)
+        {
+            SyncRoomGroups();
+        }
+
+        ConfigChanged(rebuildLayers: geometryChanged);
+
+        if (geometryChanged)
+        {
+            LayoutPage.OnDeviceModelChanged(device);
+        }
+
+        LightsPage.OnDeviceModelChanged(device, scope);
+        AmbientPage.OnDeviceModelChanged(device, scope);
+
+        if (lightingChanged)
+        {
+            RefreshLightingStatus();
+        }
+
         if (TestingDevice == device && !IsSyncing && !IsStaticFrameOwned(device))
         {
             _testUpdateTimer.Stop();

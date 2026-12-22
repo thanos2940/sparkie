@@ -934,14 +934,25 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         await _main.LayoutPage.StartSegmentCalibrationCommand.ExecuteAsync(null);
     }
 
-    internal void OnDeviceModelChanged(DeviceViewModel device)
+    internal void OnDeviceModelChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All)
     {
-        device.InvalidateGeometry();
-        RebuildConfiguredDeviceIndex();
-        RefreshAdded();
-        RefreshProjection();
-        OnPropertyChanged(nameof(LightsCountSummary));
-        if (device == SelectedDevice)
+        var geometryChanged = (scope & DeviceChangeScope.GeometryLayout) != 0;
+        var identityChanged = (scope & DeviceChangeScope.IdentityRoom) != 0;
+
+        if (geometryChanged)
+        {
+            device.InvalidateGeometry();
+        }
+
+        if (identityChanged)
+        {
+            RebuildConfiguredDeviceIndex();
+            RefreshAdded();
+            RefreshProjection();
+            OnPropertyChanged(nameof(LightsCountSummary));
+        }
+
+        if (geometryChanged && device == SelectedDevice)
         {
             RefreshSelectedGeometry();
             OnPropertyChanged(nameof(CanFindSegments));
