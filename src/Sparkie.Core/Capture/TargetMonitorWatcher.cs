@@ -4,16 +4,12 @@ namespace Sparkie.Core.Capture;
 /// Periodically re-resolves the configured target display so a capture session bound to a fallback or
 /// previous primary display detects when the target display reconnects or the primary display changes.
 /// </summary>
-public sealed class TargetMonitorWatcher
+public sealed class TargetMonitorWatcher : IDisposable
 {
     public static readonly TimeSpan DefaultCheckInterval = TimeSpan.FromSeconds(1);
 
-    private readonly string? _configuredMonitorId;
     private readonly string _activeDeviceName;
-    private readonly Func<string?, string> _resolveDeviceName;
-    private readonly TimeProvider _timeProvider;
-    private readonly TimeSpan _checkInterval;
-    private long _lastCheckTimestamp;
+    private readonly AsyncDisplayRefresher<string?> _refresher;
 
     public TargetMonitorWatcher(
         string? configuredMonitorId,
@@ -23,39 +19,34 @@ public sealed class TargetMonitorWatcher
         TimeSpan? checkInterval = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(activeDeviceName);
-        _configuredMonitorId = configuredMonitorId;
+        ArgumentNullException.ThrowIfNull(resolveDeviceName);
+        var interval = checkInterval ?? DefaultCheckInterval;
+        ArgumentOutOfRangeException.ThrowIfLessThan(interval, TimeSpan.Zero);
+
         _activeDeviceName = activeDeviceName;
-        _resolveDeviceName = resolveDeviceName ?? throw new ArgumentNullException(nameof(resolveDeviceName));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _checkInterval = checkInterval ?? DefaultCheckInterval;
-        ArgumentOutOfRangeException.ThrowIfLessThan(_checkInterval, TimeSpan.Zero);
-        _lastCheckTimestamp = _timeProvider.GetTimestamp();
+        _refresher = new AsyncDisplayRefresher<string?>(
+            initialValue: activeDeviceName,
+            interval: interval,
+            query: () =>
+            {
+                var resolved = resolveDeviceName(configuredMonitorId);
+                return string.IsNullOrEmpty(resolved) ? null : resolved;
+            },
+            triggerInitialRefresh: false,
+            timeProvider: timeProvider);
     }
 
+    internal bool IsRefreshing => _refresher.IsRefreshing;
+
     /// <summary>
-    /// Checks at most once per interval whether the configured target display now resolves to a different
-    /// device than the active capture, throwing <see cref="IOException"/> to trigger capture recreation.
+    /// Checks the latest cached target display device name without blocking, scheduling a background
+    /// re-resolution at most once per interval, and throws <see cref="IOException"/> to trigger capture
+    /// recreation when the target display resolves to a different device than the active capture.
     /// Transient <see cref="InvalidOperationException"/> misses (no displays briefly enumerated) are ignored.
     /// </summary>
     public void ThrowIfTargetChanged()
     {
-        if (_timeProvider.GetElapsedTime(_lastCheckTimestamp) < _checkInterval)
-        {
-            return;
-        }
-
-        _lastCheckTimestamp = _timeProvider.GetTimestamp();
-
-        string resolvedDeviceName;
-        try
-        {
-            resolvedDeviceName = _resolveDeviceName(_configuredMonitorId);
-        }
-        catch (InvalidOperationException)
-        {
-            return;
-        }
-
+        var resolvedDeviceName = _refresher.GetValue();
         if (string.IsNullOrEmpty(resolvedDeviceName))
         {
             return;
@@ -67,4 +58,6 @@ public sealed class TargetMonitorWatcher
                 $"Target display changed from {_activeDeviceName} to {resolvedDeviceName}; recreating Desktop Duplication.");
         }
     }
+
+    public void Dispose() => _refresher.Dispose();
 }

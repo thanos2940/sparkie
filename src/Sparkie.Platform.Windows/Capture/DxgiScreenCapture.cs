@@ -381,6 +381,7 @@ internal sealed class DxgiScreenCapture : IScreenCapture
 
     private void DisposeResources()
     {
+        _targetMonitorWatcher?.Dispose();
         _sdrWhiteRefresher?.Dispose();
         DisposeStagingTextures();
         _stagingRing.Reset();
