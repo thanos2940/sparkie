@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Logging;
@@ -8,7 +10,8 @@ namespace Sparkie.Platform.Windows;
 /// Precise timers while syncing. Raises the timer resolution to 1 ms (so a 25 ms wait isn't rounded up to
 /// 31 ms) and opts the process out of two Windows 11 power-throttling behaviours that otherwise apply to a
 /// minimised or covered app: ignoring its timer resolution, and EcoQoS (efficiency cores, lower clocks).
-/// OpenRGB fixed uneven effects on Windows 11 the same way. Both are undone when sync stops.
+/// OpenRGB fixed uneven effects on Windows 11 the same way. Also raises the process priority one step, so a game that
+/// uses every core doesn't make colours wait for their turn. All of it is undone when sync stops.
 /// </summary>
 public sealed partial class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
 {
@@ -23,6 +26,7 @@ public sealed partial class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
     private int _periods;
     private bool _resolutionRaised;
     private bool _throttlingChanged;
+    private bool _priorityRaised;
 
     public IDisposable Begin()
     {
@@ -64,11 +68,20 @@ public sealed partial class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
             log.Debug(Source, $"Couldn't opt out of power throttling (error {Marshal.GetLastPInvokeError()}).");
         }
 
-        log.Debug(Source, $"Precise timing on (1 ms timer: {_resolutionRaised}, power throttling off: {_throttlingChanged}).");
+        _priorityRaised = ChangePriority(ProcessPriorityClass.Normal, ProcessPriorityClass.AboveNormal);
+        log.Debug(
+            Source,
+            $"Precise timing on (1 ms timer: {_resolutionRaised}, power throttling off: {_throttlingChanged}, higher priority: {_priorityRaised}).");
     }
 
     private void Restore()
     {
+        if (_priorityRaised)
+        {
+            ChangePriority(ProcessPriorityClass.AboveNormal, ProcessPriorityClass.Normal);
+            _priorityRaised = false;
+        }
+
         if (_throttlingChanged)
         {
             // A zero control mask hands both behaviours back to Windows.
@@ -85,6 +98,27 @@ public sealed partial class WindowsPrecisionTiming(ILog log) : IPrecisionTiming
             }
 
             _resolutionRaised = false;
+        }
+    }
+
+    /// <summary>Changes the process priority. Leaves it alone if it isn't <paramref name="from"/>: someone chose another one, in Task Manager for example.</summary>
+    private bool ChangePriority(ProcessPriorityClass from, ProcessPriorityClass to)
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            if (process.PriorityClass != from)
+            {
+                return false;
+            }
+
+            process.PriorityClass = to;
+            return true;
+        }
+        catch (Win32Exception ex)
+        {
+            log.Debug(Source, $"Couldn't change the process priority ({ex.Message}).");
+            return false;
         }
     }
 
