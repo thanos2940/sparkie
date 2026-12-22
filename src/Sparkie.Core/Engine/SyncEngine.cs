@@ -1424,9 +1424,13 @@ public sealed class SyncEngine : IAsyncDisposable
                 else
                 {
                     scene.RenderLinear(dst, _sceneTime);
+                    if (config.Leaders is { } leaders && channels > 1)
+                    {
+                        AverageGroupedLinear(dst, leaders);
+                    }
                 }
 
-                var groupLeaders = lighting.SpatialScenes && channels > 1 ? config.Leaders.AsSpan() : default;
+                var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
                 _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
             }
             MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
@@ -1531,38 +1535,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
                     if (config.Leaders is { } leaders && channels > 1)
                     {
-                        // Grouped segments act as one: each takes the average light of all of its group's areas together.
-                        var limit = Math.Min(leaders.Length, channels);
-                        Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
-                        for (var i = 0; i < limit; i++)
-                        {
-                            var leader = leaders[i];
-                            if ((uint)leader < (uint)limit)
-                            {
-                                counts[leader]++;
-                                if (leader != i)
-                                {
-                                    _visualRawLinear[leader] += _visualRawLinear[i];
-                                }
-                            }
-                        }
-
-                        for (var i = 0; i < limit; i++)
-                        {
-                            if (leaders[i] == i && counts[i] > 1)
-                            {
-                                _visualRawLinear[i] /= counts[i];
-                            }
-                        }
-
-                        for (var i = 0; i < limit; i++)
-                        {
-                            var leader = leaders[i];
-                            if (leader != i && (uint)leader < (uint)limit)
-                            {
-                                _visualRawLinear[i] = _visualRawLinear[leader];
-                            }
-                        }
+                        AverageGroupedLinear(_visualRawLinear.AsSpan(0, channels), leaders);
                     }
                 }
                 var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
@@ -1576,6 +1549,47 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastSlotConfig = config;
 
             MapAndSubmit(config, channels);
+        }
+
+        private static void AverageGroupedLinear(Span<Vector3> linear, ReadOnlySpan<int> leaders)
+        {
+            var limit = Math.Min(leaders.Length, linear.Length);
+            if (limit <= 1)
+            {
+                return;
+            }
+
+            // Grouped segments act as one: each takes the average light of all of its group's areas together.
+            Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
+            for (var i = 0; i < limit; i++)
+            {
+                var leader = leaders[i];
+                if ((uint)leader < (uint)limit)
+                {
+                    counts[leader]++;
+                    if (leader != i)
+                    {
+                        linear[leader] += linear[i];
+                    }
+                }
+            }
+
+            for (var i = 0; i < limit; i++)
+            {
+                if (leaders[i] == i && counts[i] > 1)
+                {
+                    linear[i] /= counts[i];
+                }
+            }
+
+            for (var i = 0; i < limit; i++)
+            {
+                var leader = leaders[i];
+                if (leader != i && (uint)leader < (uint)limit)
+                {
+                    linear[i] = linear[leader];
+                }
+            }
         }
 
         private void ClearLightingCache()
