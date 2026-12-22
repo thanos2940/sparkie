@@ -1568,6 +1568,265 @@ public class LightingTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task SyncEngine_PerDeviceScene_UnifiesContiguousAndNonContiguousGroups_AndConsolidatesBleSchedulerPackets()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6199");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count > 0)
+            {
+                Volatile.Write(ref latestSnapshot, snap.Devices[0]);
+            }
+        };
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 1.0,
+                SpatialScenes = false,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "grouped-strip",
+                    Name = "Grouped Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 16,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 16, Edge = EdgePreset.FullScreen }],
+                    Groups =
+                    [
+                        new SegmentGroup { Start = 0, Count = 4 },
+                        new SegmentGroup { Members = [5, 8, 11, 14] },
+                    ],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        // Wait for a rendered 16-segment frame (which also exercises LAN Razer spatial dithering).
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot? groupedSnap = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshot);
+            if (candidate is { VisualColors.Count: 16, Colors.Count: 16 } &&
+                candidate.VisualColors[4].DistanceTo(candidate.VisualColors[15]) > 10)
+            {
+                groupedSnap = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(groupedSnap);
+        Assert.Equal(0, capture.CreateCount);
+
+        var visual = groupedSnap!.VisualColors;
+        var hardware = groupedSnap.Colors;
+
+        // Contiguous group (0, 1, 2, 3) shares one exact colour in both visual and hardware outputs.
+        for (var i = 1; i < 4; i++)
+        {
+            Assert.Equal(visual[0], visual[i]);
+            Assert.Equal(hardware[0], hardware[i]);
+        }
+
+        // Non-contiguous group (5, 8, 11, 14) shares one exact colour in both visual and hardware outputs.
+        int[] nonContiguous = [5, 8, 11, 14];
+        foreach (var idx in nonContiguous)
+        {
+            Assert.Equal(visual[5], visual[idx]);
+            Assert.Equal(hardware[5], hardware[idx]);
+        }
+
+        // SegmentScheduler consolidates each group into a single bitmask packet (at most 10 unique packets for 16 segments).
+        var scheduler = new SegmentScheduler(16)
+        {
+            ChangeThreshold = 0,
+            GroupTolerance = 0,
+        };
+        Span<SegmentUpdate> updates = stackalloc SegmentUpdate[16];
+        var targets = hardware.ToArray();
+        var plannedCount = scheduler.Plan(targets, 16, 1.0, updates);
+        Assert.InRange(plannedCount, 1, 10);
+
+        const uint contiguousMask = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3);
+        const uint nonContiguousMask = (1u << 5) | (1u << 8) | (1u << 11) | (1u << 14);
+        var foundContiguous = false;
+        var foundNonContiguous = false;
+        for (var i = 0; i < plannedCount; i++)
+        {
+            if ((updates[i].Mask & contiguousMask) == contiguousMask)
+            {
+                foundContiguous = true;
+            }
+
+            if ((updates[i].Mask & nonContiguousMask) == nonContiguousMask)
+            {
+                foundNonContiguous = true;
+            }
+        }
+
+        Assert.True(foundContiguous, "Expected SegmentScheduler to consolidate contiguous group segments into one packet.");
+        Assert.True(foundNonContiguous, "Expected SegmentScheduler to consolidate non-contiguous group segments into one packet.");
+
+        // Removing groups live restores distinct per-segment colours across the previously grouped segments.
+        config.Devices[0].Groups.Clear();
+        engine.UpdateConfig(config);
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var ungroupedSeparated = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshot);
+            if (candidate is { VisualColors.Count: 16 } &&
+                candidate.VisualColors[0].DistanceTo(candidate.VisualColors[3]) > 10 &&
+                candidate.VisualColors[5].DistanceTo(candidate.VisualColors[14]) > 10)
+            {
+                ungroupedSeparated = true;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.True(ungroupedSeparated, "Expected clearing groups live to split previously grouped segments.");
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_PerDeviceScene_PreservesUngroupedSingleSegmentAndOutOfRangeGroupLights()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6056");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = new CountingCaptureProvider(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        DeviceSnapshot[]? latestSnapshots = null;
+        engine.SnapshotReady += snap =>
+        {
+            if (snap.Devices.Count == 3)
+            {
+                Volatile.Write(ref latestSnapshots, [.. snap.Devices]);
+            }
+        };
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                Brightness = 1.0,
+                SceneSpeed = 1.0,
+                SpatialScenes = false,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "ungrouped-strip",
+                    Name = "Ungrouped Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.FullScreen }],
+                },
+                new DeviceConfig
+                {
+                    Id = "single-bulb",
+                    Name = "Single Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                    RazerStartDelayMs = 0,
+                    Groups = [new SegmentGroup { Start = 0, Count = 2 }],
+                },
+                new DeviceConfig
+                {
+                    Id = "oob-group-strip",
+                    Name = "Out of Range Group Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.3",
+                    SegmentCount = 4,
+                    RazerStartDelayMs = 0,
+                    Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.FullScreen }],
+                    Groups = [new SegmentGroup { Start = 10, Count = 3 }],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        DeviceSnapshot[]? result = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = Volatile.Read(ref latestSnapshots);
+            if (candidate is [{ VisualColors.Count: 6 }, { VisualColors.Count: 1 }, { VisualColors.Count: 4 }] &&
+                candidate[0].VisualColors[0].DistanceTo(candidate[0].VisualColors[5]) > 10 &&
+                candidate[1].VisualColors[0] != Rgb.Black &&
+                candidate[2].VisualColors[0].DistanceTo(candidate[2].VisualColors[3]) > 10)
+            {
+                result = candidate;
+                break;
+            }
+
+            await Task.Delay(20, ct);
+        }
+
+        Assert.NotNull(result);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
     private static void AssertValidLinear(Vector3 v, string sceneId)
     {
         Assert.True(float.IsFinite(v.X) && v.X is >= 0f and <= 1f, $"{sceneId} R out of range: {v.X}");
