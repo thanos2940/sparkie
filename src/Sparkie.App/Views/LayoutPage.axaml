@@ -120,19 +120,28 @@
                         IsEnabled="{Binding CanSyncZonesFromPosition}"
                         Command="{Binding SyncZonesFromPositionCommand}"
                         ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
-                <Button Margin="0,0,6,4" Padding="9,4" Content="Reset position"
+                <Button Margin="0,0,0,4" Padding="9,4" Content="Reset position"
                         IsEnabled="{Binding HasRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
                         ToolTip.Tip="Return this light to automatic edge placement" />
-                <Button Margin="0,0,6,4" Padding="9,4" Content="Undo"
-                        IsEnabled="{Binding CanUndo}"
-                        Command="{Binding UndoCommand}"
-                        ToolTip.Tip="Undo the last change (Ctrl+Z)" />
-                <Button Margin="0,0,0,4" Padding="9,4" Content="Redo"
-                        IsEnabled="{Binding CanRedo}"
-                        Command="{Binding RedoCommand}"
-                        ToolTip.Tip="Make the undone change again (Ctrl+Y)" />
               </WrapPanel>
+              <Border Classes="notice" IsVisible="{Binding NeedsSyncZonesConfirm}">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock TextWrapping="Wrap" VerticalAlignment="Center" Text="{Binding SyncZonesConfirmText}" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0" VerticalAlignment="Center">
+                    <Button Classes="accent" Padding="10,4" Content="Replace zones" Command="{Binding ConfirmSyncZonesCommand}" />
+                    <Button Padding="9,4" Content="Cancel" Command="{Binding CancelSyncZonesCommand}" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+              <Border Classes="notice" IsVisible="{Binding HasSyncZonesStatus}">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock TextWrapping="Wrap" VerticalAlignment="Center" Text="{Binding SyncZonesStatus}" />
+                  <Button Grid.Column="1" Classes="link" Margin="12,0,0,0" VerticalAlignment="Center"
+                          Content="Undo" IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}"
+                          ToolTip.Tip="Undo the last change (Ctrl+Z)" />
+                </Grid>
+              </Border>
             </StackPanel>
 
             <c:ScreenPreview x:Name="PreviewControl"
@@ -147,6 +156,7 @@
                              SelectGroupsTogether="True"
                              ShowSelectionBounds="{Binding AllowStageRegionSelection}"
                              IsRoomPlacementMode="{Binding IsRoomPlacementMode}"
+                             LiveRoomTransform="{Binding LiveRoomTransform, Mode=TwoWay}"
                              HighlightSegment="{Binding WalkVisualIndex}"
                              Frame="{Binding StageFrame}"
                              ContentArea="{Binding Main.Preview.Content}"
@@ -379,6 +389,14 @@
                 <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding SelectionSummary}" />
               </StackPanel>
 
+              <Border Classes="notice" IsVisible="{Binding IsRoomPlacementMode}">
+                <StackPanel Spacing="6">
+                  <TextBlock TextWrapping="Wrap" Text="{Binding ScreenDrawHint}" />
+                  <Button Classes="link" HorizontalAlignment="Left" Content="Exit room placement"
+                          Command="{Binding ExitRoomPlacementCommand}" />
+                </StackPanel>
+              </Border>
+
               <c:SegmentPickerBar ShowUnplacedButton="True" />
 
               <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="6"
@@ -530,8 +548,9 @@
                 </StackPanel>
               </Expander>
 
-              <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding ScreenDrawHint}" />
-              <TextBlock Classes="caption" TextWrapping="Wrap"
+              <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding ScreenDrawHint}"
+                         IsVisible="{Binding !IsRoomPlacementMode}" />
+              <TextBlock Classes="caption" TextWrapping="Wrap" IsVisible="{Binding !IsRoomPlacementMode}"
                          Text="On the screen: click a segment to select it, drag the round grip to move its area or a corner square to resize it, and double-click for its exact position. Click another light around the screen to switch to it." />
             </StackPanel>
           </Border>

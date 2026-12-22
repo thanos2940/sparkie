@@ -434,6 +434,7 @@ public sealed partial class ScreenPreview
             }
         }
 
+        SetCurrentValue(LiveRoomTransformProperty, new RoomTransformEdit(_roomEditLayerId, _roomEditCurrent));
         InvalidateVisual();
         e.Handled = true;
     }
@@ -449,6 +450,7 @@ public sealed partial class ScreenPreview
         _mode = DragMode.None;
         _roomEditLayerId = null;
         _roomDragged = false;
+        SetCurrentValue(LiveRoomTransformProperty, null);
 
         if (ReferenceEquals(e.Pointer.Captured, this))
         {

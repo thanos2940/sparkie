@@ -114,6 +114,12 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     public static readonly StyledProperty<ICommand?> RoomTransformCommittedCommandProperty =
         AvaloniaProperty.Register<ScreenPreview, ICommand?>(nameof(RoomTransformCommittedCommand));
 
+    /// <summary>Live 2D room-space transform while the user is dragging, scaling, or rotating a light; null at rest.</summary>
+    public static readonly StyledProperty<RoomTransformEdit?> LiveRoomTransformProperty =
+        AvaloniaProperty.Register<ScreenPreview, RoomTransformEdit?>(
+            nameof(LiveRoomTransform),
+            defaultBindingMode: BindingMode.TwoWay);
+
     /// <summary>Room left around the monitor for the glow.</summary>
     private const double GlowMargin = 40;
 
@@ -459,6 +465,12 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         set => SetValue(RoomTransformCommittedCommandProperty, value);
     }
 
+    public RoomTransformEdit? LiveRoomTransform
+    {
+        get => GetValue(LiveRoomTransformProperty);
+        set => SetValue(LiveRoomTransformProperty, value);
+    }
+
     /// <summary>Room left around the monitor: generous room margin when placing/showing room-transformed lights, glow/lights margin otherwise, else just the bezel.</summary>
     private double OuterMargin =>
         ShowLightsAround && (IsRoomPlacementMode || _hasRoomTransforms)
@@ -738,6 +750,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _mode = DragMode.None;
         _roomEditLayerId = null;
         _roomDragged = false;
+        SetCurrentValue(LiveRoomTransformProperty, null);
         InvalidateVisual();
     }
 
@@ -1155,6 +1168,17 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                     InvalidateMeasure();
                 }
             }
+        }
+        else if (change.Property == IsRoomPlacementModeProperty && !change.GetNewValue<bool>())
+        {
+            if (_mode is DragMode.RoomMove or DragMode.RoomScale or DragMode.RoomRotate)
+            {
+                _mode = DragMode.None;
+            }
+
+            _roomEditLayerId = null;
+            _roomDragged = false;
+            SetCurrentValue(LiveRoomTransformProperty, null);
         }
     }
 
