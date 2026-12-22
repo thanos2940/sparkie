@@ -491,6 +491,214 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(burstSw.Elapsed >= TimeSpan.FromMilliseconds(90), $"expected paced intervals after idle pause, took {burstSw.Elapsed.TotalMilliseconds:0} ms");
     }
 
+    [Fact]
+    public async Task PtRealOutput_StaticSceneWith24Segments_DrainsAllBatchesWithoutKeepAliveDelay()
+    {
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 24,
+            LanMode = LanStreamMode.PtRealSegments,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 30,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance);
+        output.Start();
+
+        var colors = Enumerable.Range(0, 24)
+            .Select(i => new Rgb((byte)(i * 10), (byte)((23 - i) * 10), (byte)((i % 6) * 40)))
+            .ToArray();
+
+        var sw = Stopwatch.StartNew();
+        output.Submit(colors);
+
+        Assert.True(
+            SpinWait.SpinUntil(() => ApplyPtRealFrames(_light.PtRealFrames, 24).SequenceEqual(colors), 5000),
+            $"expected 24-segment static scene to converge quickly; got {_light.PtRealFrames.Count} packets in {_light.Commands.Count(c => c == "ptReal")} datagrams");
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"expected convergence well under 10 s keep-alive, took {sw.Elapsed.TotalMilliseconds:0} ms");
+        Assert.True(_light.Commands.Count(c => c == "ptReal") >= 2, "expected at least two paced ptReal datagrams (<= 16 packets each)");
+        Assert.All(_light.PtRealFrames, f => Assert.True(CoreTestHelpers.IsValidFrame(f)));
+    }
+
+    [Fact]
+    public async Task RazerOutput_MidSessionRelocation_SendsStartupCommandsBeforeArmingAndRepaintsStaticScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 2,
+            LanMode = LanStreamMode.Razer,
+            TurnOnWhenSyncStarts = true,
+            RazerStartDelayMs = 150,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(250),
+            GapRearmPeriod = TimeSpan.FromMilliseconds(200),
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000));
+
+        // Submit once before relocation so the scene is static during and after the IP change.
+        Rgb[] colors = [new(200, 10, 20), new(10, 20, 200)];
+        output.Submit(colors);
+        await Task.Delay(150, ct);
+
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.RazerFrames.Any(f => f.SequenceEqual(colors)), 10_000),
+            $"expected static scene repaint after Razer relocation; enables={_light.RazerEnables}, frames={_light.RazerFrames.Count}, addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var commands = _light.Commands.ToArray();
+        var turnIndex = Array.IndexOf(commands, "turn");
+        var brightnessIndex = Array.IndexOf(commands, "brightness");
+        var firstRazerIndex = Array.IndexOf(commands, "razer");
+        Assert.True(turnIndex >= 0, "expected turn command on relocation");
+        Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
+        Assert.True(firstRazerIndex > turnIndex && firstRazerIndex > brightnessIndex,
+            $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before razer ({firstRazerIndex})");
+        Assert.Equal(3, _light.RazerEnables);
+    }
+
+    [Fact]
+    public async Task ColorWcOutput_MidSessionRelocation_SendsStartupCommandsAndRepaintsStaticScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = true,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000));
+
+        Rgb[] colors = [new(120, 60, 30)];
+        output.Submit(colors);
+        await Task.Delay(150, ct);
+
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            await PumpUntil(output, colors, () => _light.Commands.Contains("colorwc"), TimeSpan.FromSeconds(5)),
+            $"expected immediate ColorWc repaint after relocation; commands=[{string.Join(",", _light.Commands)}], addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var commands = _light.Commands.ToArray();
+        var turnIndex = Array.IndexOf(commands, "turn");
+        var brightnessIndex = Array.IndexOf(commands, "brightness");
+        var colorWcIndex = Array.IndexOf(commands, "colorwc");
+        Assert.True(turnIndex >= 0, "expected turn command on relocation");
+        Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
+        Assert.True(colorWcIndex > turnIndex && colorWcIndex > brightnessIndex,
+            $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before colorwc ({colorWcIndex})");
+    }
+
+    [Fact]
+    public async Task PtRealOutput_MidSessionRelocation_SendsStartupCommandsResetsSchedulerAndRepaintsStaticScene()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 4,
+            LanMode = LanStreamMode.PtRealSegments,
+            TurnOnWhenSyncStarts = true,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMilliseconds(100),
+            RelocatePeriod = TimeSpan.FromMilliseconds(100),
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 10_000));
+
+        Rgb[] colors = [new(255, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)];
+        output.Submit(colors);
+        await Task.Delay(150, ct);
+
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        Assert.True(
+            await PumpUntil(output, colors, () => ApplyPtRealFrames(_light.PtRealFrames, 4).SequenceEqual(colors), TimeSpan.FromSeconds(5)),
+            $"expected immediate PtRealSegments repaint after relocation; packets={_light.PtRealFrames.Count}, commands=[{string.Join(",", _light.Commands)}], addr={output.CurrentAddress}");
+
+        Assert.Equal(IPAddress.Loopback, output.CurrentAddress);
+        var commands = _light.Commands.ToArray();
+        var turnIndex = Array.IndexOf(commands, "turn");
+        var brightnessIndex = Array.IndexOf(commands, "brightness");
+        var ptRealIndex = Array.IndexOf(commands, "ptReal");
+        Assert.True(turnIndex >= 0, "expected turn command on relocation");
+        Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
+        Assert.True(ptRealIndex > turnIndex && ptRealIndex > brightnessIndex,
+            $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before ptReal ({ptRealIndex})");
+    }
+
+    [Fact]
+    public void SegmentScheduler_HasDirtySegments_IgnoresRefreshInterval()
+    {
+        var scheduler = new SegmentScheduler(4) { RefreshSeconds = 1.0 };
+        var updates = new SegmentUpdate[4];
+        Rgb[] targets = [new(255, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)];
+
+        Assert.True(scheduler.HasDirtySegments(targets));
+
+        // Partial plan (budget 1) leaves remaining segments dirty.
+        Assert.Equal(1, scheduler.Plan(targets, 1, 0.0, updates));
+        Assert.True(scheduler.HasDirtySegments(targets));
+
+        // Drain the rest: no dirty segments remain, even within ChangeThreshold or after RefreshSeconds.
+        scheduler.Plan(targets, 4, 0.0, updates);
+        Assert.False(scheduler.HasDirtySegments(targets));
+        Assert.False(scheduler.HasDirtySegments([new(253, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)]));
+
+        // Even when RefreshSeconds has elapsed and Plan would emit a refresh packet, HasDirtySegments stays false.
+        Assert.Equal(1, scheduler.Plan(targets, 1, 5.0, updates));
+        Assert.False(scheduler.HasDirtySegments(targets));
+
+        // Changing a segment beyond ChangeThreshold or calling Reset makes it dirty again.
+        Assert.True(scheduler.HasDirtySegments([new(240, 0, 0), new(0, 255, 0), new(0, 0, 255), new(255, 255, 0)]));
+        scheduler.Reset();
+        Assert.True(scheduler.HasDirtySegments(targets));
+    }
+
+    private static Rgb[] ApplyPtRealFrames(IEnumerable<byte[]> frames, int segmentCount)
+    {
+        var shown = new Rgb[segmentCount];
+        foreach (var frame in frames)
+        {
+            var mask = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(12, 4));
+            var color = new Rgb(frame[4], frame[5], frame[6]);
+            for (var i = 0; i < segmentCount; i++)
+            {
+                if ((mask & (1u << i)) != 0)
+                {
+                    shown[i] = color;
+                }
+            }
+        }
+
+        return shown;
+    }
+
     public void Dispose()
     {
         _client.Dispose();

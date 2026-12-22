@@ -126,6 +126,8 @@ public sealed class LanLightOutput : LightOutputBase
         bool? statusSupported = null;
         var unansweredPolls = 0;
         var pendingRearm = false;
+        var pendingRepaint = false;
+        var pendingPtRealDrain = false;
         Task<bool?>? statusPoll = null;
         Task<LanDeviceStatus?>? alivePoll = null;
         Task<IPAddress?>? relocation = null;
@@ -167,7 +169,11 @@ public sealed class LanLightOutput : LightOutputBase
             while (!ct.IsCancellationRequested)
             {
                 TimeSpan waitTimeout;
-                if (frame.Length == 0 || lastSendTime == TimeSpan.Zero)
+                if (pendingPtRealDrain && frame.Length > 0)
+                {
+                    waitTimeout = TimeSpan.Zero;
+                }
+                else if (frame.Length == 0 || lastSendTime == TimeSpan.Zero)
                 {
                     waitTimeout = keepAlive;
                 }
@@ -250,12 +256,24 @@ public sealed class LanLightOutput : LightOutputBase
                             ip = found;
                             statusPoll = null;
                             alivePoll = null;
+                            statusSupported = null;
+                            unansweredPolls = 0;
+                            lastSent = Array.Empty<Rgb>();
+                            lastSendTime = TimeSpan.Zero;
+                            pendingPtRealDrain = false;
+                            pendingRepaint = true;
+                            scheduler?.Reset();
+
+                            await StartAsync(ip, ct).ConfigureAwait(false);
                             if (mode == LanStreamMode.Razer)
                             {
                                 await ArmRazerAsync(ip, ct).ConfigureAwait(false);
                                 lastArm = Clock.Elapsed;
                                 pendingRearm = false;
                             }
+
+                            now = Clock.Elapsed;
+                            lastReply = now;
                         }
                     }
                 }
@@ -290,7 +308,7 @@ public sealed class LanLightOutput : LightOutputBase
                     }
                 }
 
-                if (!fresh && !pendingRearm && now - lastSendTime < keepAlive)
+                if (!fresh && !pendingRearm && !pendingRepaint && !pendingPtRealDrain && now - lastSendTime < keepAlive)
                 {
                     continue;
                 }
@@ -351,6 +369,7 @@ public sealed class LanLightOutput : LightOutputBase
 
                     if (frame.Length < segments)
                     {
+                        pendingPtRealDrain = false;
                         continue;
                     }
 
@@ -358,6 +377,8 @@ public sealed class LanLightOutput : LightOutputBase
                     var count = scheduler.Plan(frame.AsSpan(0, segments), budget, now.TotalSeconds, updates);
                     if (count == 0)
                     {
+                        pendingPtRealDrain = false;
+                        pendingRepaint = false;
                         lastSendTime = now;
                         continue;
                     }
@@ -373,8 +394,10 @@ public sealed class LanLightOutput : LightOutputBase
 
                     await _lan.SendAsync(ip, GoveeLan.PtRealPacked(packed), ct).ConfigureAwait(false);
                     CountPackets(count);
+                    pendingPtRealDrain = count == budget && scheduler.HasDirtySegments(frame.AsSpan(0, segments));
                 }
 
+                pendingRepaint = false;
                 lastSendTime = Clock.Elapsed;
                 nextFrameSlot = nextFrameSlot == TimeSpan.Zero || sendStart - nextFrameSlot >= minInterval
                     ? sendStart + minInterval

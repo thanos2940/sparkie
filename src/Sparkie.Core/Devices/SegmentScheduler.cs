@@ -74,6 +74,29 @@ public sealed class SegmentScheduler
     public void Reset() => Array.Clear(_known);
 
     /// <summary>
+    /// Whether any segment is still unknown or farther from its target than <see cref="ChangeThreshold"/>,
+    /// ignoring periodic <see cref="RefreshSeconds"/> refreshes.
+    /// </summary>
+    public bool HasDirtySegments(ReadOnlySpan<Rgb> targets)
+    {
+        if (targets.Length != SegmentCount)
+        {
+            throw new ArgumentException($"Expected {SegmentCount} targets.", nameof(targets));
+        }
+
+        var changeThreshold = ChangeThreshold;
+        for (var i = 0; i < SegmentCount; i++)
+        {
+            if (!_known[i] || Distance(targets[i], _shown[i]) > changeThreshold)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Plans at most <paramref name="budget"/> packets towards <paramref name="targets"/>, assuming they are sent
     /// right away and in order. Returns how many entries of <paramref name="output"/> were filled.
     /// </summary>
