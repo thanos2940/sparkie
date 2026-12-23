@@ -202,26 +202,32 @@ public sealed class BleLightOutput : LightOutputBase
 
             void OnStreamingNotification(byte[] data)
             {
-                replies.Any = true;
-                if (replies.Readback is { } readback && DecodeSegmentReadback(data, session) is { } plain)
+                try
                 {
-                    readback.TrySetResult(plain);
-                    return;
-                }
+                    replies.Any = true;
+                    if (replies.Readback is { } readback && DecodeSegmentReadback(data, session) is { } plain)
+                    {
+                        readback.TrySetResult(plain);
+                        return;
+                    }
 
-                if (ReadKind(data, session) is not { } kind)
+                    if (ReadKind(data, session) is not { } kind)
+                    {
+                        return;
+                    }
+
+                    if (kind != (GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive))
+                    {
+                        stats.OtherReply(kind);
+                        return;
+                    }
+
+                    flow.Answered(Now());
+                    timer.Wake();
+                }
+                catch (ObjectDisposedException)
                 {
-                    return;
                 }
-
-                if (kind != (GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive))
-                {
-                    stats.OtherReply(kind);
-                    return;
-                }
-
-                flow.Answered(Now());
-                timer.Wake();
             }
 
             async Task Write(ReadOnlyMemory<byte> frame, bool takesSlot = true)
