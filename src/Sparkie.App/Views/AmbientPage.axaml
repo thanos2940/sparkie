@@ -136,6 +136,18 @@
         </Grid>
       </Border>
 
+      <!-- Inline override-clear undo banner -->
+      <Border Name="OverrideUndoBar" Classes="banner info" IsVisible="{Binding HasOverrideUndo}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding OverrideUndoBannerText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="UndoOverrideClearButton" Classes="accent" Content="Undo" VerticalAlignment="Center"
+                  Command="{Binding UndoOverrideClearCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+          <Button Grid.Column="3" Name="DismissOverrideUndoButton" Content="Dismiss" VerticalAlignment="Center"
+                  Command="{Binding DismissOverrideUndoCommand}" />
+        </Grid>
+      </Border>
+
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
         <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="640" Margin="0,0,16,8">
@@ -208,7 +220,7 @@
                              Grid.Column="1"
                              Classes="caption"
                              VerticalAlignment="Center"
-                             IsVisible="{Binding HasIndividualTarget}"
+                             IsVisible="{Binding HasEffectiveBrightnessText}"
                              Text="{Binding EffectiveBrightnessText}" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
@@ -315,7 +327,7 @@
                                Grid.Column="1"
                                Classes="caption"
                                VerticalAlignment="Center"
-                               IsVisible="{Binding HasIndividualTarget}"
+                               IsVisible="{Binding HasEffectiveBrightnessText}"
                                Text="{Binding EffectiveBrightnessCompactText}"
                                ToolTip.Tip="{Binding EffectiveBrightnessText}" />
                     <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />

@@ -1897,6 +1897,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         Host.Lan.ListenStateChanged -= _lanListenStateChanged;
         Host.ConfigSaveResult -= _configSaveResult;
+        AmbientPage.Dispose();
         LayoutPage.Dispose();
         LightsPage.Dispose();
         LogPage.Dispose();

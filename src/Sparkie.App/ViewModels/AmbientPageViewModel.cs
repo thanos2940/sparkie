@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
@@ -88,12 +89,21 @@ public sealed class AmbientTargetOption(DeviceViewModel? device, string label, s
 }
 
 /// <summary>Generic lighting page: solid colour, white temperature, brightness, and animated scenes.</summary>
-public sealed partial class AmbientPageViewModel : ObservableObject
+public sealed partial class AmbientPageViewModel : ObservableObject, IDisposable
 {
+    internal static readonly TimeSpan OverrideUndoWindow = TimeSpan.FromSeconds(10);
+
+    private sealed record OverrideUndoSnapshot(
+        LightingSettings GlobalLighting,
+        Dictionary<string, LightingSettings?> DeviceOverrides,
+        int ClearedCount);
+
     private readonly MainViewModel _main;
     private readonly AmbientTargetOption _allLightsTarget = new(null, "All lights");
+    private readonly DispatcherTimer _overrideUndoTimer;
     private AmbientTargetOption _selectedTarget;
     private LightingMode _activeAmbientTab = LightingMode.SolidColor;
+    private OverrideUndoSnapshot? _overrideUndoSnapshot;
     private double _hue;
     private double _saturation = 100;
     private double _kelvin = 4500;
@@ -101,11 +111,15 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private Color? _lastHueColor;
     private Color? _lastKelvinColor;
     private bool _updatingColor;
+    private bool _disposed;
 
     public AmbientPageViewModel(MainViewModel main)
     {
         _main = main;
         _selectedTarget = _allLightsTarget;
+        OverrideUndoBannerText = string.Empty;
+        _overrideUndoTimer = new DispatcherTimer { Interval = OverrideUndoWindow };
+        _overrideUndoTimer.Tick += OnOverrideUndoTimerTick;
         PreviewBrush = Brushes.Transparent;
         HueBrush = Brushes.Red;
         SaturationTrackBrush = Brushes.Transparent;
@@ -174,6 +188,26 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public string AmbientAllConfirmationText => _main.FormatOverrideClearMessage("Switching all lights to ambient");
 
+    /// <summary>True while recently cleared per-light overrides can be restored from the inline undo banner.</summary>
+    public bool HasOverrideUndo => _overrideUndoSnapshot is not null;
+
+    [ObservableProperty]
+    public partial string OverrideUndoBannerText { get; private set; }
+
+    internal void SetOverrideUndoTimeoutForTesting(TimeSpan timeout) => _overrideUndoTimer.Interval = timeout;
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _overrideUndoTimer.Stop();
+        _overrideUndoTimer.Tick -= OnOverrideUndoTimerTick;
+    }
+
     public ObservableCollection<LightingSwatchItemViewModel> WhiteSwatches { get; }
 
     public ObservableCollection<LightingSwatchItemViewModel> ColorSwatches { get; }
@@ -191,14 +225,19 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.IsRoom)
             {
-                var roomDevices = GetSelectedRoomDevices();
-                return (roomDevices.FirstOrDefault(d => d.HasLightingOverride) ?? roomDevices.FirstOrDefault())?.EffectiveLighting
+                var activeDevices = GetActiveSelectedRoomDevices();
+                var fallbackDevices = activeDevices.Count > 0 ? activeDevices : GetSelectedRoomDevices();
+                return (fallbackDevices.FirstOrDefault(d => d.HasLightingOverride) ?? fallbackDevices.FirstOrDefault())?.EffectiveLighting
                     ?? _main.Host.Config.Lighting;
             }
 
             return _main.Host.Config.Lighting;
         }
     }
+
+    private bool IsDeviceInSelectedRoom(DeviceViewModel device) =>
+        _selectedTarget.RoomKey is { } roomKey
+        && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase);
 
     private List<DeviceViewModel> GetSelectedRoomDevices()
     {
@@ -212,16 +251,61 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             .ToList();
     }
 
+    private List<DeviceViewModel> GetActiveSelectedRoomDevices()
+    {
+        if (_selectedTarget.RoomKey is not { } roomKey)
+        {
+            return [];
+        }
+
+        var active = new List<DeviceViewModel>();
+        foreach (var device in _main.Devices)
+        {
+            if (device.Enabled
+                && !string.IsNullOrWhiteSpace(device.Address)
+                && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+            {
+                active.Add(device);
+            }
+        }
+
+        return active;
+    }
+
+    private EffectiveLightingSummary GetSelectedRoomSummary()
+    {
+        int sync = 0, solid = 0, scene = 0;
+        foreach (var device in GetActiveSelectedRoomDevices())
+        {
+            switch (device.EffectiveLightingMode)
+            {
+                case LightingMode.SolidColor:
+                    solid++;
+                    break;
+                case LightingMode.Scene:
+                    scene++;
+                    break;
+                default:
+                    sync++;
+                    break;
+            }
+        }
+
+        return new EffectiveLightingSummary(sync, solid, scene);
+    }
+
     private (List<LightingSettings> Lightings, List<DeviceViewModel> Devices) GetOrCreateEditableTargets()
     {
         if (_selectedTarget.Device is { } device)
         {
+            ClearOverrideUndo();
             device.Model.LightingOverride ??= _main.Host.Config.Lighting.Clone();
             return ([device.Model.LightingOverride], [device]);
         }
 
         if (_selectedTarget.IsRoom)
         {
+            ClearOverrideUndo();
             var roomDevices = GetSelectedRoomDevices();
             var lightings = new List<LightingSettings>(roomDevices.Count);
             foreach (var roomDevice in roomDevices)
@@ -255,8 +339,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.IsRoom)
             {
-                var roomDevices = GetSelectedRoomDevices();
-                return _main.IsSyncing && roomDevices.Count > 0 && roomDevices.All(d => d.IsAmbientEffective);
+                var summary = GetSelectedRoomSummary();
+                return _main.IsSyncing && summary.AmbientCount > 0;
             }
 
             return _main.IsAmbientActive;
@@ -276,8 +360,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.IsRoom)
             {
-                return !_main.IsSyncing ? "Ambient off"
-                    : IsAmbientActive ? "Ambient on"
+                var summary = GetSelectedRoomSummary();
+                if (!_main.IsSyncing || summary.TotalCount == 0)
+                {
+                    return "Ambient off";
+                }
+
+                return summary.AmbientCount > 0 && summary.ScreenSyncCount > 0 ? "Mixed on"
+                    : summary.AmbientCount > 0 ? "Ambient on"
                     : "Switch to ambient";
             }
 
@@ -301,8 +391,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.RoomName is { } roomName)
             {
+                var summary = GetSelectedRoomSummary();
+                if (summary.TotalCount == 0)
+                {
+                    return $"No enabled lights in {roomName}.";
+                }
+
                 return !_main.IsSyncing ? $"Turn ambient lighting on for {roomName}."
-                    : IsAmbientActive ? $"Switch {roomName} from ambient lighting back to live screen sync."
+                    : summary.AmbientCount > 0 ? $"Switch {roomName} from ambient lighting back to live screen sync."
                     : $"Switch {roomName} to ambient lighting.";
             }
 
@@ -317,6 +413,45 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         get
         {
+            if (_selectedTarget.RoomName is { } roomName)
+            {
+                var summary = GetSelectedRoomSummary();
+                if (summary.TotalCount == 0)
+                {
+                    return $"{roomName}: No enabled lights";
+                }
+
+                if (!_main.IsSyncing)
+                {
+                    return "Off — turn on to set a colour or scene";
+                }
+
+                if (summary.AmbientCount > 0 && summary.ScreenSyncCount > 0)
+                {
+                    return $"{roomName}: {summary.AmbientCount} ambient, {summary.ScreenSyncCount} screen sync";
+                }
+
+                if (summary.SolidColorCount > 0 && summary.SceneCount > 0)
+                {
+                    return $"{roomName}: {summary.SolidColorCount} solid, {summary.SceneCount} scene";
+                }
+
+                if (summary.ScreenSyncCount > 0)
+                {
+                    return $"{roomName}: Screen sync is running — pick a colour or scene to switch";
+                }
+
+                var roomTarget = TargetLighting;
+                return roomTarget.Mode switch
+                {
+                    LightingMode.SolidColor => roomTarget.SolidKelvin is int roomKelvin
+                        ? $"{roomName}: Showing white {roomKelvin}K at {BrightnessPercent:0}%"
+                        : $"{roomName}: Showing solid colour {roomTarget.SolidColor.ToHex()} at {BrightnessPercent:0}%",
+                    LightingMode.Scene => $"{roomName}: Playing {LightingScenes.Find(roomTarget.SceneId).Name} at {BrightnessPercent:0}%",
+                    _ => $"{roomName}: Screen sync is running — pick a colour or scene to switch",
+                };
+            }
+
             if (!_main.IsSyncing)
             {
                 return "Off — turn on to set a colour or scene";
@@ -325,9 +460,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var target = TargetLighting;
             var prefix = _selectedTarget.Device is { } device
                 ? $"{device.Title}: "
-                : _selectedTarget.RoomName is { } roomName
-                    ? $"{roomName}: "
-                    : string.Empty;
+                : string.Empty;
             return target.Mode switch
             {
                 LightingMode.SolidColor => target.SolidKelvin is int kelvin
@@ -411,13 +544,72 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         ? Math.Round(TargetLighting.Brightness * device.Model.Brightness * 100, MidpointRounding.AwayFromZero)
         : BrightnessPercent;
 
-    public string EffectiveBrightnessText => _selectedTarget.Device is { } device
-        ? $"Effective: {EffectiveBrightnessPercent:0}% ({BrightnessPercent:0}% × {device.BrightnessPercent:0}% cap)"
-        : string.Empty;
+    public string EffectiveBrightnessText
+    {
+        get
+        {
+            if (_selectedTarget.Device is { } device)
+            {
+                return $"Effective: {EffectiveBrightnessPercent:0}% ({BrightnessPercent:0}% × {device.BrightnessPercent:0}% cap)";
+            }
 
-    public string EffectiveBrightnessCompactText => _selectedTarget.Device is not null
-        ? $"Effective: {EffectiveBrightnessPercent:0}%"
-        : string.Empty;
+            if (_selectedTarget.IsRoom)
+            {
+                return FormatRoomEffectiveBrightness();
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public string EffectiveBrightnessCompactText
+    {
+        get
+        {
+            if (_selectedTarget.Device is not null)
+            {
+                return $"Effective: {EffectiveBrightnessPercent:0}%";
+            }
+
+            if (_selectedTarget.IsRoom)
+            {
+                return FormatRoomEffectiveBrightness();
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public bool HasEffectiveBrightnessText => !string.IsNullOrEmpty(EffectiveBrightnessText);
+
+    private string FormatRoomEffectiveBrightness()
+    {
+        var activeDevices = GetActiveSelectedRoomDevices();
+        if (activeDevices.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var minEffective = double.PositiveInfinity;
+        var maxEffective = double.NegativeInfinity;
+        foreach (var device in activeDevices)
+        {
+            var effective = Math.Round(device.EffectiveLighting.Brightness * device.Model.Brightness * 100, MidpointRounding.AwayFromZero);
+            if (effective < minEffective)
+            {
+                minEffective = effective;
+            }
+
+            if (effective > maxEffective)
+            {
+                maxEffective = effective;
+            }
+        }
+
+        return Math.Abs(minEffective - maxEffective) < 0.5
+            ? $"Effective: {minEffective:0}%"
+            : $"Effective: {minEffective:0}%-{maxEffective:0}%";
+    }
 
     public double SceneSpeedPercent
     {
@@ -696,6 +888,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         if (cleared)
         {
+            ClearOverrideUndo();
             _main.ConfigChanged();
             if (_main.IsSyncing)
             {
@@ -710,9 +903,101 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     [RelayCommand]
     private void ClearAllOverrides()
     {
+        var snapshot = _main.HasAnyLightingOverrides ? CaptureOverrideUndoSnapshot() : null;
         if (_main.ClearAllLightingOverrides())
         {
+            if (snapshot is not null)
+            {
+                var count = snapshot.ClearedCount;
+                ShowOverrideUndo(snapshot, $"Cleared {count} custom {(count == 1 ? "override" : "overrides")}.");
+            }
+
             SyncControlsFromTarget();
+        }
+    }
+
+    [RelayCommand]
+    private void UndoOverrideClear()
+    {
+        if (_overrideUndoSnapshot is not { } snapshot)
+        {
+            return;
+        }
+
+        ClearOverrideUndo();
+        _main.Host.Config.Lighting = snapshot.GlobalLighting.Clone();
+        foreach (var device in _main.Devices)
+        {
+            if (snapshot.DeviceOverrides.TryGetValue(device.Id, out var savedOverride) && savedOverride is not null)
+            {
+                device.SetLightingOverride(savedOverride.Clone(), notify: false);
+            }
+            else
+            {
+                device.ClearLightingOverride(notify: false);
+            }
+        }
+
+        _main.ConfigChanged();
+        if (_main.IsSyncing)
+        {
+            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+        }
+
+        _main.RefreshLightingStatus();
+        if (_main.IsSyncing)
+        {
+            _main.NotifySyncStateChanged();
+        }
+
+        SyncControlsFromTarget();
+    }
+
+    [RelayCommand]
+    private void DismissOverrideUndo() => ClearOverrideUndo();
+
+    private void OnOverrideUndoTimerTick(object? sender, EventArgs e) => ClearOverrideUndo();
+
+    private OverrideUndoSnapshot CaptureOverrideUndoSnapshot()
+    {
+        var overrides = new Dictionary<string, LightingSettings?>(_main.Devices.Count, StringComparer.Ordinal);
+        var count = 0;
+        foreach (var device in _main.Devices)
+        {
+            var cloned = device.Model.LightingOverride?.Clone();
+            overrides[device.Id] = cloned;
+            if (cloned is not null)
+            {
+                count++;
+            }
+        }
+
+        return new OverrideUndoSnapshot(_main.Host.Config.Lighting.Clone(), overrides, count);
+    }
+
+    private void ShowOverrideUndo(OverrideUndoSnapshot snapshot, string message)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _overrideUndoSnapshot = snapshot;
+        OverrideUndoBannerText = message;
+        OnPropertyChanged(nameof(HasOverrideUndo));
+        _overrideUndoTimer.Stop();
+        _overrideUndoTimer.Start();
+    }
+
+    private void ClearOverrideUndo()
+    {
+        _overrideUndoTimer.Stop();
+        var hadUndo = _overrideUndoSnapshot is not null;
+        _overrideUndoSnapshot = null;
+        OverrideUndoBannerText = string.Empty;
+        if (hadUndo)
+        {
+            OnPropertyChanged(nameof(HasOverrideUndo));
         }
     }
 
@@ -742,6 +1027,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private async Task ConfirmAmbientAllCoreAsync()
     {
+        ClearOverrideUndo();
         await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true);
         NotifyState();
     }
@@ -784,15 +1070,17 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         if (_selectedTarget.IsRoom)
         {
-            var roomDevices = GetSelectedRoomDevices();
-            if (roomDevices.Count == 0)
+            var activeDevices = GetActiveSelectedRoomDevices();
+            if (activeDevices.Count == 0)
             {
                 return;
             }
 
-            if (_main.IsSyncing && roomDevices.All(d => d.IsAmbientEffective))
+            var summary = GetSelectedRoomSummary();
+            if (_main.IsSyncing && summary.AmbientCount > 0)
             {
-                foreach (var roomDevice in roomDevices)
+                ClearOverrideUndo();
+                foreach (var roomDevice in activeDevices)
                 {
                     if (_main.Host.Config.Lighting.Mode == LightingMode.ScreenSync)
                     {
@@ -835,13 +1123,16 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         NotifyState();
     }
 
-    public void SelectSwatch(LightingSwatch swatch) => SelectSwatch(swatch.Color, swatch.Kelvin);
+    public void SelectSwatch(LightingSwatch swatch) => SelectSwatch(swatch.Color, swatch.Kelvin, swatch.Name);
 
-    public void SelectSwatch(Rgb color) => SelectSwatch(color, kelvin: null);
+    public void SelectSwatch(Rgb color) => SelectSwatch(color, kelvin: null, presetLabel: color.ToHex());
 
-    private void SelectSwatch(Rgb color, int? kelvin)
+    private void SelectSwatch(Rgb color, int? kelvin, string? presetLabel)
     {
         _activeAmbientTab = LightingMode.SolidColor;
+        var snapshot = IsTargetingAllLights && _main.HasAnyLightingOverrides
+            ? CaptureOverrideUndoSnapshot()
+            : null;
         var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
         var (lightings, affectedDevices) = GetOrCreateEditableTargets();
         var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.SolidColor);
@@ -851,6 +1142,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
 
         SetSolidColor(color, activate: false, solidKelvin: kelvin);
+        if (cleared && snapshot is not null)
+        {
+            var label = string.IsNullOrWhiteSpace(presetLabel) ? color.ToHex() : presetLabel;
+            var count = snapshot.ClearedCount;
+            ShowOverrideUndo(snapshot, $"Applied {label} to all lights and cleared {count} custom {(count == 1 ? "override" : "overrides")}.");
+        }
+
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         NotifyOverridePropertiesChanged();
@@ -861,14 +1159,24 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public void SelectScene(string sceneId)
     {
         _activeAmbientTab = LightingMode.Scene;
+        var snapshot = IsTargetingAllLights && _main.HasAnyLightingOverrides
+            ? CaptureOverrideUndoSnapshot()
+            : null;
         var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
         var (lightings, affectedDevices) = GetOrCreateEditableTargets();
         var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.Scene);
-        var resolvedSceneId = LightingScenes.Find(sceneId).Id;
+        var scene = LightingScenes.Find(sceneId);
+        var resolvedSceneId = scene.Id;
         foreach (var editable in lightings)
         {
             editable.Mode = LightingMode.Scene;
             editable.SceneId = resolvedSceneId;
+        }
+
+        if (cleared && snapshot is not null)
+        {
+            var count = snapshot.ClearedCount;
+            ShowOverrideUndo(snapshot, $"Applied {scene.Name} to all lights and cleared {count} custom {(count == 1 ? "override" : "overrides")}.");
         }
 
         OnPropertyChanged(nameof(ActiveSceneId));
@@ -933,17 +1241,22 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             {
                 RefreshTargets();
             }
+
+            if (IsDeviceInSelectedRoom(device) && (scope & DeviceChangeScope.LightingState) == 0)
+            {
+                NotifyState();
+            }
         }
 
-        if (ReferenceEquals(_selectedTarget.Device, device))
+        if (ReferenceEquals(_selectedTarget.Device, device) || IsDeviceInSelectedRoom(device))
         {
             NotifyEffectiveBrightnessChanged();
         }
 
         if ((scope & DeviceChangeScope.LightingState) != 0)
         {
-            var matchesSelected = ReferenceEquals(_selectedTarget.Device, device)
-                || (_selectedTarget.RoomKey is { } roomKey && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase));
+            ClearOverrideUndo();
+            var matchesSelected = ReferenceEquals(_selectedTarget.Device, device) || IsDeviceInSelectedRoom(device);
             if (matchesSelected)
             {
                 SyncControlsFromTarget();
@@ -989,6 +1302,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(EffectiveBrightnessPercent));
         OnPropertyChanged(nameof(EffectiveBrightnessText));
         OnPropertyChanged(nameof(EffectiveBrightnessCompactText));
+        OnPropertyChanged(nameof(HasEffectiveBrightnessText));
     }
 
     private void NotifyOverridePropertiesChanged()

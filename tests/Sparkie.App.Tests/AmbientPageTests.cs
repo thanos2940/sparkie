@@ -1956,4 +1956,280 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Ambient_room_state_ignores_disabled_and_unaddressed_lights_and_unifies_mixed_headline_power_and_effective_range()
+    {
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.ScreenSync,
+                Brightness = 0.80,
+            },
+            Devices =
+            [
+                new DeviceConfig { Id = "lr-1", Name = "Floor Lamp", Room = "Living Room", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.30", Brightness = 0.60, SegmentCount = 12, Enabled = true },
+                new DeviceConfig { Id = "lr-2", Name = "TV Backlight", Room = "Living Room", Sku = "H6199", Transport = TransportKind.Lan, Address = "192.168.1.31", Brightness = 0.90, SegmentCount = 15, Enabled = true },
+                new DeviceConfig { Id = "lr-3", Name = "Shelf Strip", Room = "Living Room", Sku = "H617C", Transport = TransportKind.Lan, Address = "192.168.1.32", Brightness = 0.80, SegmentCount = 15, Enabled = false },
+                new DeviceConfig { Id = "lr-4", Name = "Unaddressed Lamp", Room = "Living Room", Sku = "H6008", Transport = TransportKind.Lan, Address = "", Brightness = 0.50, SegmentCount = 1, Enabled = true },
+                new DeviceConfig { Id = "off-1", Name = "Off Lamp", Room = "Spare", Sku = "H6008", Transport = TransportKind.Lan, Address = "192.168.1.40", Brightness = 0.70, SegmentCount = 1, Enabled = false },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+
+        var vm = ui.Main.AmbientPage;
+        var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientPowerButton");
+        var solidEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SolidEffectiveBrightnessText");
+        var sceneEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SceneEffectiveBrightnessText");
+
+        var floorLamp = ui.Main.Devices[0];
+        var tvBacklight = ui.Main.Devices[1];
+        var shelfStrip = ui.Main.Devices[2];
+
+        // 1. All lights hides effective-brightness column completely.
+        Assert.False(vm.HasEffectiveBrightnessText);
+        Assert.False(solidEffective.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        // 2. Room with two active ambient lights + one disabled light + one unaddressed light -> Ambient on + active headline + effective range.
+        var livingRoomTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Living Room");
+        vm.SelectedTarget = livingRoomTarget;
+        UiHarness.Pump();
+
+        // Both active lights are currently on ScreenSync -> Switch to ambient + range 48%-72% (80% x 60% = 48%, 80% x 90% = 72%).
+        Assert.False(vm.IsAmbientActive);
+        Assert.Equal("Switch to ambient", vm.AmbientPowerText);
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Equal("Living Room: Screen sync is running — pick a colour or scene to switch", vm.AmbientHeadline);
+        Assert.True(vm.HasEffectiveBrightnessText);
+        Assert.True(solidEffective.IsVisible);
+        Assert.Equal("Effective: 48%-72%", solidEffective.Text);
+
+        // Scenes & effects tab also displays the room effective-brightness range without an empty gap.
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+        Assert.True(sceneEffective.IsVisible);
+        Assert.Equal("Effective: 48%-72%", sceneEffective.Text);
+        ui.Screenshot("ambient-room-scenes-range");
+
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+
+        // Switch both active lights to SolidColor (disabled light stays off/screen-sync) -> Ambient on + solid headline.
+        floorLamp.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        tvBacklight.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+
+        Assert.True(vm.IsAmbientActive);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Contains("on", power.Classes);
+        Assert.StartsWith("Living Room: Showing ", vm.AmbientHeadline, StringComparison.Ordinal);
+
+        // 3. Enable shelfStrip (on ScreenSync) -> 2 ambient, 1 screen sync -> Mixed on + explicit mixed headline.
+        shelfStrip.Enabled = true;
+        UiHarness.Pump();
+
+        Assert.True(vm.IsAmbientActive);
+        Assert.Equal("Mixed on", vm.AmbientPowerText);
+        Assert.Contains("on", power.Classes);
+        Assert.Equal("Living Room: 2 ambient, 1 screen sync", vm.AmbientHeadline);
+        Assert.Equal("Effective: 48%-72%", solidEffective.Text);
+        ui.Screenshot("ambient-room-mixed-and-range");
+
+        // Clicking Mixed on toggles active room lights back to ScreenSync.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(vm.IsAmbientActive);
+        Assert.Equal("Switch to ambient", vm.AmbientPowerText);
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Equal("Living Room: Screen sync is running — pick a colour or scene to switch", vm.AmbientHeadline);
+
+        // 4. Matching caps collapse the range to a single effective percentage.
+        floorLamp.BrightnessPercent = 75;
+        tvBacklight.BrightnessPercent = 75;
+        shelfStrip.BrightnessPercent = 75;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 60%", solidEffective.Text);
+
+        // 5. Selecting a room with no enabled lights shows no-enabled-lights headline, Ambient off, and hides effective brightness.
+        var spareTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Spare");
+        vm.SelectedTarget = spareTarget;
+        UiHarness.Pump();
+
+        Assert.False(vm.IsAmbientActive);
+        Assert.Equal("Ambient off", vm.AmbientPowerText);
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Equal("Spare: No enabled lights", vm.AmbientHeadline);
+        Assert.False(vm.HasEffectiveBrightnessText);
+        Assert.Equal(string.Empty, vm.EffectiveBrightnessText);
+        Assert.False(solidEffective.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_global_swatch_scene_and_reset_all_show_reversible_override_undo_banner()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+
+        var vm = ui.Main.AmbientPage;
+        var undoBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "OverrideUndoBar");
+        var undoButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "UndoOverrideClearButton");
+        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DismissOverrideUndoButton");
+        var confirmBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "AmbientAllConfirmationBar");
+
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        Assert.False(vm.HasOverrideUndo);
+        Assert.False(undoBar.IsVisible);
+
+        // Create two custom overrides with distinct settings while global mode is ScreenSync at 85%.
+        var originalGlobalColor = ui.Host.Config.Lighting.SolidColor;
+        var originalGlobalBrightness = ui.Host.Config.Lighting.Brightness;
+        bars.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(0x11, 0x22, 0x33),
+            Brightness = 0.50,
+        });
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "ocean",
+            Brightness = 0.65,
+            SceneSpeed = 1.5,
+        });
+        UiHarness.Pump();
+        Assert.Equal(2, ui.Main.LightingOverrideCount);
+        Assert.True(ui.Main.IsMixedActive);
+
+        // 1. Clicking a white swatch while targeting All lights applies immediately and opens the inline undo banner.
+        var warmWhite = vm.WhiteSwatches[1]; // Warm White 2700K
+        warmWhite.SelectCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(warmWhite.Rgb, ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(warmWhite.Kelvin, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.True(vm.HasOverrideUndo);
+        Assert.True(undoBar.IsVisible);
+        Assert.True(undoButton.IsVisible);
+        Assert.True(dismissButton.IsVisible);
+        Assert.Contains("Warm White", vm.OverrideUndoBannerText, StringComparison.Ordinal);
+        Assert.Contains("2 custom overrides", vm.OverrideUndoBannerText, StringComparison.Ordinal);
+        ui.Screenshot("ambient-override-undo-banner");
+
+        // Clicking Undo restores exact prior global lighting and both per-device overrides, pushes to engine, and closes banner.
+        var updatesBeforeUndo = ui.Host.Engine.ConfigUpdateCount;
+        vm.UndoOverrideClearCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(vm.HasOverrideUndo);
+        Assert.False(undoBar.IsVisible);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(originalGlobalColor, ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(originalGlobalBrightness, ui.Host.Config.Lighting.Brightness, 3);
+        Assert.Equal(2, ui.Main.LightingOverrideCount);
+        Assert.Equal(LightingMode.SolidColor, bars.Model.LightingOverride?.Mode);
+        Assert.Equal(new Rgb(0x11, 0x22, 0x33), bars.Model.LightingOverride?.SolidColor);
+        Assert.Equal(0.50, bars.Model.LightingOverride!.Brightness, 3);
+        Assert.Null(tv.Model.LightingOverride);
+        Assert.Equal(LightingMode.Scene, desk.Model.LightingOverride?.Mode);
+        Assert.Equal("ocean", desk.Model.LightingOverride?.SceneId);
+        Assert.Equal(0.65, desk.Model.LightingOverride!.Brightness, 3);
+        Assert.Equal(1.5, desk.Model.LightingOverride.SceneSpeed, 3);
+        Assert.True(ui.Host.Engine.ConfigUpdateCount > updatesBeforeUndo);
+        Assert.True(ui.Main.IsMixedActive);
+
+        // 2. Clicking a colour swatch opens undo banner and Undo restores overrides.
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(vm.HasOverrideUndo);
+        Assert.Contains("2 custom overrides", vm.OverrideUndoBannerText, StringComparison.Ordinal);
+
+        vm.UndoOverrideClearCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(2, ui.Main.LightingOverrideCount);
+        Assert.False(vm.HasOverrideUndo);
+
+        // 3. Clicking a scene opens undo banner and Undo restores overrides.
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.HasOverrideUndo);
+        Assert.Contains("Aurora", vm.OverrideUndoBannerText, StringComparison.Ordinal);
+        Assert.Contains("2 custom overrides", vm.OverrideUndoBannerText, StringComparison.Ordinal);
+
+        vm.UndoOverrideClearCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(2, ui.Main.LightingOverrideCount);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.False(vm.HasOverrideUndo);
+
+        // 4. Ambient all confirmation bar flow is preserved when overrides exist.
+        await vm.RequestAmbientAllCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(confirmBar.IsVisible);
+        Assert.Equal(2, ui.Main.LightingOverrideCount);
+        vm.CancelAmbientAllCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(confirmBar.IsVisible);
+
+        // 5. Reset all opens undo banner; Dismiss closes it without restoring.
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(vm.HasOverrideUndo);
+        Assert.Contains("2 custom overrides", vm.OverrideUndoBannerText, StringComparison.Ordinal);
+
+        vm.DismissOverrideUndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(vm.HasOverrideUndo);
+        Assert.False(undoBar.IsVisible);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+
+        // 6. Manual override edit clears an active undo banner automatically.
+        bars.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+        vm.ColorSwatches[0].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(vm.HasOverrideUndo);
+
+        tv.SetLightingModeCommand.Execute(LightingMode.Scene);
+        UiHarness.Pump();
+        Assert.False(vm.HasOverrideUndo);
+        Assert.False(undoBar.IsVisible);
+
+        // 7. Undo banner expires automatically after timeout.
+        vm.SetOverrideUndoTimeoutForTesting(TimeSpan.FromMilliseconds(200));
+        vm.ColorSwatches[1].SelectCommand.Execute(null);
+        Assert.True(vm.HasOverrideUndo);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !vm.HasOverrideUndo, Timeout));
+        UiHarness.Pump();
+        Assert.False(undoBar.IsVisible);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }
