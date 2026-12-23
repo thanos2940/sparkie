@@ -479,7 +479,7 @@ public sealed class AmbientPageTests
             .Where(r => r.Classes.Contains("segment"))
             .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
             .ToList();
-        Assert.Equal(2, modeCaptions.Count);
+        Assert.Equal(3, modeCaptions.Count);
 
         var sceneButtons = ui.Window.GetVisualDescendants()
             .OfType<Button>()
@@ -1354,7 +1354,7 @@ public sealed class AmbientPageTests
         var ambientSliders = ui.Window.GetVisualDescendants().OfType<Slider>()
             .Where(s => AutomationProperties.GetName(s) == "Ambient brightness")
             .ToList();
-        Assert.Equal(2, ambientSliders.Count);
+        Assert.Equal(3, ambientSliders.Count);
 
         // Targeting a single light (85% Ambient brightness x 80% Light cap = 68% effective) displays the readout.
         vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
@@ -2101,6 +2101,109 @@ public sealed class AmbientPageTests
         Assert.Empty(deviceProps["desk-left"]);
         Assert.Empty(deviceProps["desk-right"]);
         Assert.True(ui.Main.HasPendingSave);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_gradient_tab_edits_stops_presets_spatial_and_single_light_override()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        Assert.Equal(6, vm.GradientPresets.Count);
+
+        // Switch to Gradient tab and select Sunset Glow preset (3 stops).
+        vm.IsGradientMode = true;
+        UiHarness.Pump();
+        Assert.True(vm.IsGradientMode);
+        Assert.False(vm.IsSolidMode);
+        Assert.False(vm.IsSceneMode);
+
+        vm.GradientPresets[0].SelectCommand.Execute(null); // Sunset Glow
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(3, vm.GradientStops.Count);
+        Assert.Equal(1, vm.SelectedGradientStopIndex);
+        Assert.Equal("#E0448A", vm.HexColor);
+        Assert.Equal("Showing 3-stop gradient at 85%", vm.AmbientHeadline);
+        Assert.True(vm.GradientPresets[0].IsSelected);
+
+        // Spatial sync toggle & Flow direction slider.
+        vm.GradientAngleDegrees = 45;
+        UiHarness.Pump();
+        Assert.Equal(45, ui.Host.Config.Lighting.GradientAngleDegrees);
+        Assert.Equal("45°", vm.GradientAngleText);
+        ui.Screenshot("ambient-gradient");
+
+        var angleSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GradientAngleSlider");
+        Assert.True(angleSlider.IsEnabled);
+        vm.GradientSpatial = false;
+        UiHarness.Pump();
+        Assert.False(ui.Host.Config.Lighting.GradientSpatial);
+        Assert.Equal("Per device", vm.GradientSpatialModeText);
+        Assert.False(angleSlider.IsEnabled);
+
+        // Edit selected stop via Hex input.
+        vm.HexColor = "#33CCFF";
+        UiHarness.Pump();
+        Assert.Equal(new Rgb(0x33, 0xCC, 0xFF), ui.Host.Config.Lighting.GradientStops[1].Color);
+
+        // Move stop past another stop and verify sorted index tracking.
+        var movedIdx = vm.MoveGradientStop(0, 0.80);
+        UiHarness.Pump();
+        Assert.Equal(1, movedIdx);
+        Assert.Equal(1, vm.SelectedGradientStopIndex);
+
+        // Add stops up to 8 max, verifying CanAddGradientStop disables at 8.
+        while (vm.CanAddGradientStop)
+        {
+            vm.AddGradientStopCommand.Execute(null);
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(LightingSettings.MaxGradientStops, vm.GradientStops.Count);
+        Assert.False(vm.CanAddGradientStop);
+        var addBtn = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AddGradientStopButton");
+        Assert.False(addBtn.IsEnabled);
+
+        // Remove stops down to 2 min, verifying CanRemoveGradientStop disables at 2.
+        while (vm.CanRemoveGradientStop)
+        {
+            vm.RemoveSelectedGradientStopCommand.Execute(null);
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(LightingSettings.MinGradientStops, vm.GradientStops.Count);
+        Assert.False(vm.CanRemoveGradientStop);
+        var removeBtn = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "RemoveGradientStopButton");
+        Assert.False(removeBtn.IsEnabled);
+
+        // Single-light override: switch global back to Solid, then override one light with Gradient and Reset.
+        vm.ColorSwatches[0].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+
+        var stripDevice = ui.Main.Devices[0];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, stripDevice));
+        UiHarness.Pump();
+        vm.GradientPresets[1].SelectCommand.Execute(null); // Aurora Mist on single device
+        UiHarness.Pump();
+
+        Assert.True(stripDevice.HasLightingOverride);
+        Assert.Equal(LightingMode.Gradient, stripDevice.EffectiveLightingMode);
+        Assert.Equal("Gradient", stripDevice.LightingModeBadge);
+        Assert.False(ui.Main.Devices[1].HasLightingOverride);
+        Assert.Contains("3-stop gradient", vm.AmbientHeadline, StringComparison.Ordinal);
+
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(stripDevice.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, stripDevice.EffectiveLightingMode);
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);

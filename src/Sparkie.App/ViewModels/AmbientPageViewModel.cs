@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
 using Sparkie.Core.Lighting;
+using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
 namespace Sparkie.App.ViewModels;
 
@@ -70,6 +71,51 @@ public sealed partial class LightingSceneItemViewModel : ObservableObject
     public partial bool IsSelected { get; set; }
 }
 
+public sealed partial class GradientPresetItemViewModel : ObservableObject
+{
+    private readonly Action<LightingGradientPreset> _select;
+
+    public GradientPresetItemViewModel(LightingGradientPreset model, Action<LightingGradientPreset> select)
+    {
+        Model = model;
+        _select = select;
+        PreviewBrush = BuildPreviewBrush(model.Stops);
+    }
+
+    public LightingGradientPreset Model { get; }
+
+    public string Id => Model.Id;
+
+    public string Name => Model.Name;
+
+    public IBrush PreviewBrush { get; }
+
+    [RelayCommand]
+    private void Select() => _select(Model);
+
+    [ObservableProperty]
+    public partial bool IsSelected { get; set; }
+
+    private static LinearGradientBrush BuildPreviewBrush(CoreGradientStop[] stops)
+    {
+        var avaloniaStops = new GradientStops();
+        const int samples = 12;
+        for (var i = 0; i <= samples; i++)
+        {
+            var t = (double)i / samples;
+            var rgb = LightingGradients.SampleSrgb(stops, t);
+            avaloniaStops.Add(new Avalonia.Media.GradientStop(Color.FromRgb(rgb.R, rgb.G, rgb.B), t));
+        }
+
+        return new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
+            GradientStops = avaloniaStops,
+        };
+    }
+}
+
 public sealed class AmbientTargetOption(DeviceViewModel? device, string label, string? roomKey = null, string? roomName = null)
 {
     public DeviceViewModel? Device { get; } = device;
@@ -101,6 +147,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private Color? _lastHueColor;
     private Color? _lastKelvinColor;
     private bool _updatingColor;
+    private int _selectedGradientStopIndex;
 
     public AmbientPageViewModel(MainViewModel main)
     {
@@ -112,16 +159,17 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         KelvinThumbBrush = Brushes.White;
         RefreshTargets();
 
-        if (TargetLighting.Mode == LightingMode.Scene)
+        if (TargetLighting.Mode is LightingMode.Gradient or LightingMode.Scene)
         {
-            _activeAmbientTab = LightingMode.Scene;
+            _activeAmbientTab = TargetLighting.Mode;
         }
 
         WhiteSwatches = [.. LightingScenes.WhiteSwatches.Select(s => new LightingSwatchItemViewModel(s, SelectSwatch))];
         ColorSwatches = [.. LightingScenes.ColorSwatches.Select(s => new LightingSwatchItemViewModel(s, SelectSwatch))];
+        GradientPresets = [.. LightingGradients.Presets.Select(p => new GradientPresetItemViewModel(p, SelectGradientPreset))];
         Scenes = [.. LightingScenes.All.Select(s => new LightingSceneItemViewModel(s, SelectScene))];
 
-        SyncFromSolidColor(TargetLighting.SolidColor, TargetLighting.SolidKelvin);
+        SyncColorControlsForActiveTab();
         UpdateKelvinThumbBrush((int)Math.Round(_kelvin));
         RefreshSelections();
     }
@@ -177,6 +225,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public ObservableCollection<LightingSwatchItemViewModel> WhiteSwatches { get; }
 
     public ObservableCollection<LightingSwatchItemViewModel> ColorSwatches { get; }
+
+    public ObservableCollection<GradientPresetItemViewModel> GradientPresets { get; }
 
     public ObservableCollection<LightingSceneItemViewModel> Scenes { get; }
 
@@ -347,6 +397,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 LightingMode.SolidColor => target.SolidKelvin is int kelvin
                     ? $"{prefix}Showing white {kelvin}K at {BrightnessPercent:0}%"
                     : $"{prefix}Showing solid colour {target.SolidColor.ToHex()} at {BrightnessPercent:0}%",
+                LightingMode.Gradient => $"{prefix}Showing {LightingSettings.NormalizeGradientStops(target.GradientStops).Count}-stop gradient at {BrightnessPercent:0}%",
                 LightingMode.Scene => $"{prefix}Playing {LightingScenes.Find(target.SceneId).Name} at {BrightnessPercent:0}%",
                 _ => _main.IsMixedMode && IsTargetingAllLights
                     ? _main.SyncHeadline
@@ -367,6 +418,18 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
+    public bool IsGradientMode
+    {
+        get => _activeAmbientTab == LightingMode.Gradient;
+        set
+        {
+            if (value)
+            {
+                SetTab(LightingMode.Gradient);
+            }
+        }
+    }
+
     public bool IsSceneMode
     {
         get => _activeAmbientTab == LightingMode.Scene;
@@ -376,6 +439,122 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             {
                 SetTab(LightingMode.Scene);
             }
+        }
+    }
+
+    public IReadOnlyList<CoreGradientStop> GradientStops =>
+        LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+
+    public int SelectedGradientStopIndex
+    {
+        get
+        {
+            var count = GradientStops.Count;
+            return count == 0 ? 0 : Math.Clamp(_selectedGradientStopIndex, 0, count - 1);
+        }
+        set
+        {
+            var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+            var clamped = stops.Count == 0 ? 0 : Math.Clamp(value, 0, stops.Count - 1);
+            if (_selectedGradientStopIndex != clamped)
+            {
+                _selectedGradientStopIndex = clamped;
+                OnPropertyChanged();
+                if (_activeAmbientTab == LightingMode.Gradient)
+                {
+                    SyncFromSolidColor(stops[clamped].Color);
+                }
+            }
+        }
+    }
+
+    public bool CanAddGradientStop => GradientStops.Count < LightingSettings.MaxGradientStops;
+
+    public bool CanRemoveGradientStop => GradientStops.Count > LightingSettings.MinGradientStops;
+
+    public bool GradientSpatial
+    {
+        get => TargetLighting.GradientSpatial;
+        set
+        {
+            if (TargetLighting.GradientSpatial != value)
+            {
+                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+                foreach (var editable in lightings)
+                {
+                    editable.GradientSpatial = value;
+                }
+
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(GradientSpatialModeText));
+                NotifyOverridePropertiesChanged();
+                NotifyAffectedDevices(affectedDevices);
+                _main.ConfigChanged();
+                if (_main.IsSyncing)
+                {
+                    _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                }
+            }
+        }
+    }
+
+    public string GradientSpatialModeText => TargetLighting.GradientSpatial ? "Room sync" : "Per device";
+
+    public double GradientAngleDegrees
+    {
+        get => Math.Round(TargetLighting.GradientAngleDegrees);
+        set
+        {
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
+            var normalized = Math.Round(value) % 360.0;
+            if (normalized < 0.0)
+            {
+                normalized += 360.0;
+            }
+
+            if (normalized >= 360.0)
+            {
+                normalized = 0.0;
+            }
+
+            if (Math.Abs(TargetLighting.GradientAngleDegrees - normalized) > 1e-6)
+            {
+                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+                foreach (var editable in lightings)
+                {
+                    editable.GradientAngleDegrees = normalized;
+                }
+
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(GradientAngleText));
+                NotifyOverridePropertiesChanged();
+                NotifyAffectedDevices(affectedDevices);
+                _main.ConfigChanged();
+                if (_main.IsSyncing)
+                {
+                    _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                }
+            }
+        }
+    }
+
+    public string GradientAngleText
+    {
+        get
+        {
+            var deg = Math.Round(TargetLighting.GradientAngleDegrees) % 360;
+            return deg switch
+            {
+                0 => "0° →",
+                90 => "90° ↓",
+                180 => "180° ←",
+                270 => "270° ↑",
+                _ => $"{deg:0}°",
+            };
         }
     }
 
@@ -667,7 +846,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 if (Rgb.TryParseHex(next, out var parsed))
                 {
                     IsHexColorInvalid = false;
-                    SetSolidColor(parsed);
+                    if (_activeAmbientTab == LightingMode.Gradient)
+                    {
+                        SetSelectedGradientStopColor(parsed);
+                    }
+                    else
+                    {
+                        SetSolidColor(parsed);
+                    }
                 }
                 else
                 {
@@ -723,7 +909,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         _updatingColor = true;
         try
         {
-            _hexColor = TargetLighting.SolidColor.ToHex();
+            var fallback = _activeAmbientTab == LightingMode.Gradient
+                ? GetSelectedGradientStopColor()
+                : TargetLighting.SolidColor;
+            _hexColor = fallback.ToHex();
             OnPropertyChanged(nameof(HexColor));
             IsHexColorInvalid = false;
         }
@@ -914,6 +1103,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         SetSolidColor(color, activate: false, solidKelvin: kelvin);
         OnPropertyChanged(nameof(IsSolidMode));
+        OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         NotifyOverridePropertiesChanged();
         NotifyAffectedDevices(affectedDevices);
@@ -935,11 +1125,215 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         OnPropertyChanged(nameof(ActiveSceneId));
         OnPropertyChanged(nameof(IsSolidMode));
+        OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         NotifyOverridePropertiesChanged();
         NotifyAffectedDevices(affectedDevices);
         RefreshSelections();
         _ = EnsureAmbientRunningAsync(modeChanged);
+    }
+
+    public void SelectGradientPreset(LightingGradientPreset preset)
+    {
+        _activeAmbientTab = LightingMode.Gradient;
+        var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
+        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+        var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.Gradient);
+        var normalized = LightingSettings.NormalizeGradientStops([.. preset.Stops]);
+        foreach (var editable in lightings)
+        {
+            editable.Mode = LightingMode.Gradient;
+            editable.GradientStops = [.. normalized];
+        }
+
+        _selectedGradientStopIndex = Math.Clamp(normalized.Count / 2, 0, normalized.Count - 1);
+        SyncFromSolidColor(normalized[_selectedGradientStopIndex].Color);
+        NotifyGradientPropertiesChanged();
+        OnPropertyChanged(nameof(IsSolidMode));
+        OnPropertyChanged(nameof(IsGradientMode));
+        OnPropertyChanged(nameof(IsSceneMode));
+        OnPropertyChanged(nameof(AmbientHeadline));
+        NotifyOverridePropertiesChanged();
+        NotifyAffectedDevices(affectedDevices);
+        RefreshSelections();
+        _ = EnsureAmbientRunningAsync(modeChanged);
+    }
+
+    public void SelectGradientStop(int index) => SelectedGradientStopIndex = index;
+
+    [RelayCommand(CanExecute = nameof(CanAddGradientStop))]
+    private void AddGradientStop()
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        if (stops.Count >= LightingSettings.MaxGradientStops)
+        {
+            return;
+        }
+
+        // Insert in the widest gap between existing stops (or leading/trailing edge if wider).
+        var bestPos = 0.5;
+        var bestGap = -1.0;
+
+        if (stops[0].Position > bestGap)
+        {
+            bestGap = stops[0].Position;
+            bestPos = stops[0].Position * 0.5;
+        }
+
+        for (var i = 0; i < stops.Count - 1; i++)
+        {
+            var gap = stops[i + 1].Position - stops[i].Position;
+            if (gap > bestGap)
+            {
+                bestGap = gap;
+                bestPos = (stops[i].Position + stops[i + 1].Position) * 0.5;
+            }
+        }
+
+        var trailingGap = 1.0 - stops[^1].Position;
+        if (trailingGap > bestGap)
+        {
+            bestPos = stops[^1].Position + (trailingGap * 0.5);
+        }
+
+        InsertGradientStopAt(bestPos);
+    }
+
+    public void InsertGradientStopAt(double position)
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        if (stops.Count >= LightingSettings.MaxGradientStops)
+        {
+            return;
+        }
+
+        var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : 0.5;
+        var sampledColor = LightingGradients.SampleSrgb(stops.ToArray(), clampedPos);
+        var inserted = new CoreGradientStop(clampedPos, sampledColor);
+
+        // Find sorted insertion index.
+        var insertIndex = 0;
+        while (insertIndex < stops.Count && stops[insertIndex].Position <= clampedPos)
+        {
+            insertIndex++;
+        }
+
+        stops.Insert(insertIndex, inserted);
+        _selectedGradientStopIndex = insertIndex;
+        ApplyGradientStops(stops, updateHsb: true);
+    }
+
+    public int MoveGradientStop(int index, double position)
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        if (stops.Count == 0)
+        {
+            return 0;
+        }
+
+        var clampedIdx = Math.Clamp(index, 0, stops.Count - 1);
+        var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : stops[clampedIdx].Position;
+        var moved = stops[clampedIdx] with { Position = clampedPos };
+        stops.RemoveAt(clampedIdx);
+
+        var newIndex = 0;
+        while (newIndex < stops.Count && stops[newIndex].Position < clampedPos)
+        {
+            newIndex++;
+        }
+
+        stops.Insert(newIndex, moved);
+        _selectedGradientStopIndex = newIndex;
+        ApplyGradientStops(stops, updateHsb: false);
+        return newIndex;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRemoveGradientStop))]
+    private void RemoveSelectedGradientStop()
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        if (stops.Count <= LightingSettings.MinGradientStops)
+        {
+            return;
+        }
+
+        var removeIdx = Math.Clamp(_selectedGradientStopIndex, 0, stops.Count - 1);
+        stops.RemoveAt(removeIdx);
+        _selectedGradientStopIndex = Math.Clamp(removeIdx, 0, stops.Count - 1);
+        ApplyGradientStops(stops, updateHsb: true);
+    }
+
+    private void SetSelectedGradientStopColor(Rgb color, bool updateHsb = true)
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        var idx = Math.Clamp(_selectedGradientStopIndex, 0, stops.Count - 1);
+        stops[idx] = stops[idx] with { Color = color };
+        _selectedGradientStopIndex = idx;
+        ApplyGradientStops(stops, updateHsb);
+    }
+
+    private void ApplyGradientStops(List<CoreGradientStop> stops, bool updateHsb)
+    {
+        var normalized = LightingSettings.NormalizeGradientStops(stops);
+        var selectedIdx = Math.Clamp(_selectedGradientStopIndex, 0, normalized.Count - 1);
+        _selectedGradientStopIndex = selectedIdx;
+
+        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
+        foreach (var editable in lightings)
+        {
+            editable.GradientStops = [.. normalized];
+        }
+
+        SyncFromSolidColor(normalized[selectedIdx].Color, solidKelvin: null, updateHsb);
+        NotifyGradientPropertiesChanged();
+        RefreshGradientPresetSelections();
+        OnPropertyChanged(nameof(AmbientHeadline));
+        NotifyOverridePropertiesChanged();
+        NotifyAffectedDevices(affectedDevices);
+
+        var shouldActivate = IsTargetingAllLights
+            ? (!IsAmbientActive || TargetLighting.Mode != LightingMode.Gradient)
+            : (!_main.IsSyncing || lightings.Any(l => l.Mode != LightingMode.Gradient));
+        if (shouldActivate)
+        {
+            _activeAmbientTab = LightingMode.Gradient;
+            var modeChanged = lightings.Any(l => l.Mode != LightingMode.Gradient);
+            foreach (var editable in lightings)
+            {
+                editable.Mode = LightingMode.Gradient;
+            }
+
+            NotifyAffectedDevices(affectedDevices);
+            OnPropertyChanged(nameof(IsSolidMode));
+            OnPropertyChanged(nameof(IsGradientMode));
+            OnPropertyChanged(nameof(IsSceneMode));
+            _ = EnsureAmbientRunningAsync(modeChanged);
+        }
+        else
+        {
+            _main.ConfigChanged();
+            if (_main.IsSyncing)
+            {
+                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+            }
+        }
+    }
+
+    private Rgb GetSelectedGradientStopColor()
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        var idx = Math.Clamp(_selectedGradientStopIndex, 0, stops.Count - 1);
+        return stops[idx].Color;
+    }
+
+    private void NotifyGradientPropertiesChanged()
+    {
+        OnPropertyChanged(nameof(GradientStops));
+        OnPropertyChanged(nameof(SelectedGradientStopIndex));
+        OnPropertyChanged(nameof(CanAddGradientStop));
+        OnPropertyChanged(nameof(CanRemoveGradientStop));
+        AddGradientStopCommand.NotifyCanExecuteChanged();
+        RemoveSelectedGradientStopCommand.NotifyCanExecuteChanged();
     }
 
     public void RefreshTargets()
@@ -1032,7 +1426,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void NotifyState()
     {
-        if (TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Scene)
+        if (TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene)
         {
             _activeAmbientTab = TargetLighting.Mode;
         }
@@ -1047,6 +1441,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(AmbientPowerToolTip));
         OnPropertyChanged(nameof(AmbientHeadline));
         OnPropertyChanged(nameof(IsSolidMode));
+        OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsWhiteTemperatureActive));
         OnPropertyChanged(nameof(SpatialScenes));
@@ -1054,6 +1449,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SceneDirectionDegrees));
         OnPropertyChanged(nameof(SceneDirectionText));
         OnPropertyChanged(nameof(ActiveSceneId));
+        OnPropertyChanged(nameof(GradientSpatial));
+        OnPropertyChanged(nameof(GradientSpatialModeText));
+        OnPropertyChanged(nameof(GradientAngleDegrees));
+        OnPropertyChanged(nameof(GradientAngleText));
+        NotifyGradientPropertiesChanged();
         NotifyOverridePropertiesChanged();
         NotifyEffectiveBrightnessChanged();
         RefreshSelections();
@@ -1095,16 +1495,31 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void SyncControlsFromTarget()
     {
         var target = TargetLighting;
-        if (target.Mode is LightingMode.SolidColor or LightingMode.Scene)
+        if (target.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene)
         {
             _activeAmbientTab = target.Mode;
         }
 
-        SyncFromSolidColor(target.SolidColor, target.SolidKelvin);
+        SyncColorControlsForActiveTab();
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(SceneSpeedPercent));
         OnPropertyChanged(nameof(SceneSpeedText));
         NotifyState();
+    }
+
+    private void SyncColorControlsForActiveTab()
+    {
+        var target = TargetLighting;
+        if (_activeAmbientTab == LightingMode.Gradient)
+        {
+            var stops = LightingSettings.NormalizeGradientStops(target.GradientStops);
+            _selectedGradientStopIndex = Math.Clamp(_selectedGradientStopIndex, 0, stops.Count - 1);
+            SyncFromSolidColor(stops[_selectedGradientStopIndex].Color);
+        }
+        else
+        {
+            SyncFromSolidColor(target.SolidColor, target.SolidKelvin);
+        }
     }
 
     private async Task EnsureAmbientRunningAsync(bool notifySyncStateChanged = false)
@@ -1134,11 +1549,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         _activeAmbientTab = mode;
         OnPropertyChanged(nameof(IsSolidMode));
+        OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
+        SyncColorControlsForActiveTab();
 
         if (IsTargetingAllLights)
         {
-            if (_main.IsAmbientOnlyActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Scene))
+            if (_main.IsAmbientOnlyActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene))
             {
                 _ = _main.SetLightingModeAsync(mode, startIfStopped: false);
                 return;
@@ -1148,7 +1565,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             return;
         }
 
-        if (IsAmbientActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Scene))
+        if (IsAmbientActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene))
         {
             var (lightings, affectedDevices) = GetOrCreateEditableTargets();
             var modeChanged = lightings.Any(l => l.Mode != mode);
@@ -1174,7 +1591,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void ApplyHsb()
     {
         var color = Rgb.FromHsv(_hue / 360.0, _saturation / 100.0, 1.0);
-        SetSolidColor(color, updateHsb: false);
+        if (_activeAmbientTab == LightingMode.Gradient)
+        {
+            SetSelectedGradientStopColor(color, updateHsb: false);
+        }
+        else
+        {
+            SetSolidColor(color, updateHsb: false);
+        }
     }
 
     private void SetSolidColor(Rgb color, bool updateHsb = true, bool activate = true, int? solidKelvin = null)
@@ -1206,6 +1630,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             NotifyAffectedDevices(affectedDevices);
             OnPropertyChanged(nameof(IsSolidMode));
+            OnPropertyChanged(nameof(IsGradientMode));
             OnPropertyChanged(nameof(IsSceneMode));
             _ = EnsureAmbientRunningAsync(modeChanged);
         }
@@ -1285,8 +1710,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
             GradientStops =
             [
-                new GradientStop(Color.FromRgb(0xF1, 0xF5, 0xF9), 0.0),
-                new GradientStop(hueColor, 1.0),
+                new Avalonia.Media.GradientStop(Color.FromRgb(0xF1, 0xF5, 0xF9), 0.0),
+                new Avalonia.Media.GradientStop(hueColor, 1.0),
             ],
         };
     }
@@ -1294,7 +1719,31 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private void RefreshSelections()
     {
         RefreshSwatchSelections();
+        RefreshGradientPresetSelections();
         RefreshSceneSelections();
+    }
+
+    private void RefreshGradientPresetSelections()
+    {
+        var stops = LightingSettings.NormalizeGradientStops(TargetLighting.GradientStops);
+        foreach (var preset in GradientPresets)
+        {
+            var presetStops = preset.Model.Stops;
+            var matches = stops.Count == presetStops.Length;
+            if (matches)
+            {
+                for (var i = 0; i < stops.Count; i++)
+                {
+                    if (stops[i].Color != presetStops[i].Color || Math.Abs(stops[i].Position - presetStops[i].Position) > 1e-3)
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+            }
+
+            preset.IsSelected = matches;
+        }
     }
 
     private void RefreshSwatchSelections()

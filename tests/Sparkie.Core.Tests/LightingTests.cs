@@ -3440,4 +3440,216 @@ public class LightingTests
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
+
+    [Fact]
+    public void GradientSettings_Clone_Matches_And_LegacyDeserialization_Work()
+    {
+        var original = new LightingSettings
+        {
+            Mode = LightingMode.Gradient,
+            Brightness = 0.80,
+            GradientSpatial = true,
+            GradientAngleDegrees = 45,
+            GradientStops =
+            [
+                new GradientStop(0.0, new Rgb(255, 100, 50)),
+                new GradientStop(0.5, new Rgb(200, 60, 140)),
+                new GradientStop(1.0, new Rgb(40, 50, 160)),
+            ],
+        };
+
+        var cloned = original.Clone();
+        Assert.True(original.MatchesForActiveMode(cloned));
+
+        // Mutating cloned stop list must not affect original.
+        cloned.GradientStops[1] = new GradientStop(0.5, new Rgb(0, 255, 0));
+        Assert.False(original.MatchesForActiveMode(cloned));
+        Assert.Equal(new Rgb(200, 60, 140), original.GradientStops[1].Color);
+
+        // When GradientSpatial is false, angle differences do not break MatchesForActiveMode.
+        var perDeviceA = original.Clone();
+        perDeviceA.GradientSpatial = false;
+        perDeviceA.GradientAngleDegrees = 0;
+        var perDeviceB = perDeviceA.Clone();
+        perDeviceB.GradientAngleDegrees = 180;
+        Assert.True(perDeviceA.MatchesForActiveMode(perDeviceB));
+
+        // Legacy JSON without gradient fields deserializes and normalizes to default 2-stop gradient.
+        const string legacyJson = """{"schemaVersion":1,"lighting":{"mode":"SolidColor","brightness":0.75}}""";
+        var loaded = ConfigStore.Deserialize(legacyJson);
+        ConfigStore.Normalize(loaded);
+        Assert.Equal(2, loaded.Lighting.GradientStops.Count);
+        Assert.Equal(0.0, loaded.Lighting.GradientStops[0].Position);
+        Assert.Equal(1.0, loaded.Lighting.GradientStops[1].Position);
+
+        // Normalization clamps 1 stop -> 2 stops, >8 stops -> 8 stops, and sorts positions into 0..1.
+        var single = LightingSettings.NormalizeGradientStops([new GradientStop(0.3, new Rgb(10, 20, 30))]);
+        Assert.Equal(2, single.Count);
+        Assert.Equal(new Rgb(10, 20, 30), single[0].Color);
+        Assert.Equal(new Rgb(10, 20, 30), single[1].Color);
+
+        var unsortedMany = new List<GradientStop>();
+        for (var i = 0; i < 10; i++)
+        {
+            unsortedMany.Add(new GradientStop(1.2 - (i * 0.2), new Rgb((byte)(i * 20), 50, 100)));
+        }
+
+        var normalized = LightingSettings.NormalizeGradientStops(unsortedMany);
+        Assert.Equal(LightingSettings.MaxGradientStops, normalized.Count);
+        for (var i = 0; i < normalized.Count; i++)
+        {
+            Assert.InRange(normalized[i].Position, 0.0, 1.0);
+            if (i > 0)
+            {
+                Assert.True(normalized[i].Position >= normalized[i - 1].Position);
+            }
+        }
+    }
+
+    [Fact]
+    public void LightingGradients_RenderLinear_And_RenderSpatial_Work()
+    {
+        GradientStop[] stops =
+        [
+            new(0.0, new Rgb(255, 0, 0)),
+            new(1.0, new Rgb(0, 0, 255)),
+        ];
+
+        // 1-segment bulb gets the OKLab midpoint colour.
+        Span<Vector3> single = stackalloc Vector3[1];
+        LightingGradients.RenderLinear(single, stops);
+        Assert.True(single[0].X > 0.05f && single[0].Z > 0.05f, $"Expected blended midpoint, got {single[0]}");
+
+        // 5-segment strip spans red -> blue smoothly.
+        Span<Vector3> strip = stackalloc Vector3[5];
+        LightingGradients.RenderLinear(strip, stops);
+        Assert.True(strip[0].X > 0.9f && strip[0].Z < 0.05f);
+        Assert.True(strip[4].Z > 0.9f && strip[4].X < 0.05f);
+        Assert.True(strip[2].X > 0.05f && strip[2].Z > 0.05f);
+
+        // Spatial projection at 0° (left->right) vs 180° (right->left) flips endpoints.
+        ReadOnlySpan<Vector2> coords = [new Vector2(0f, 0.5f), new Vector2(1f, 0.5f)];
+        Span<Vector3> spatial0 = stackalloc Vector3[2];
+        Span<Vector3> spatial180 = stackalloc Vector3[2];
+        LightingGradients.RenderSpatial(spatial0, coords, stops, 0f);
+        LightingGradients.RenderSpatial(spatial180, coords, stops, MathF.PI);
+
+        Assert.True(spatial0[0].X > spatial0[0].Z);
+        Assert.True(spatial0[1].Z > spatial0[1].X);
+        Assert.True(spatial180[0].Z > spatial180[0].X);
+        Assert.True(spatial180[1].X > spatial180[1].Z);
+    }
+
+    [Fact]
+    public async Task SyncEngine_StaticGradient_RendersPerSegment_RespectsGroupsAndExclusions_AndCachesOnceSettled()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6199");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = CountingCapture(new Rgb(40, 220, 80));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var config = new AppConfig
+        {
+            Capture = new CaptureSettings { TargetFps = 60 },
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Gradient,
+                Brightness = 1.0,
+                GradientSpatial = false,
+                GradientStops =
+                [
+                    new GradientStop(0.0, new Rgb(255, 0, 0)),
+                    new GradientStop(1.0, new Rgb(0, 0, 255)),
+                ],
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "dev-grad",
+                    Name = "Gradient Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    Sku = "H6199",
+                    SegmentCount = 4,
+                    Groups = [new SegmentGroup { Members = [0, 1] }],
+                    ExcludedSegments = [2],
+                    Enabled = true,
+                    RazerStartDelayMs = 0,
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        Rgb[]? settledFrame = null;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            var latest = device.RazerFrames.LastOrDefault();
+            if (latest is { Length: 4 } &&
+                latest[0] == latest[1] &&
+                latest[0].R > 120 &&
+                latest[2] == Rgb.Black &&
+                latest[3].B > 180 &&
+                latest[3].R < 40)
+            {
+                settledFrame = latest;
+                break;
+            }
+
+            await Task.Delay(25, ct);
+        }
+
+        Assert.NotNull(settledFrame);
+        Assert.Equal(settledFrame[0], settledFrame[1]); // Grouped segments averaged cleanly
+        Assert.Equal(Rgb.Black, settledFrame[2]); // Excluded segment stays off
+        Assert.True(settledFrame[0].R > settledFrame[3].R && settledFrame[3].B > settledFrame[0].B);
+
+        // Once smoothing settles on a static gradient, ProcessLighting reuses the cached frame without incrementing processLinearCount.
+        await Task.Delay(450, ct);
+        var countAfterSettle = engine.LightingProcessLinearCount;
+        await Task.Delay(300, ct);
+        Assert.Equal(countAfterSettle, engine.LightingProcessLinearCount);
+
+        // Updating a gradient stop wakes the engine and transmits the new colours.
+        var framesBeforeUpdate = device.RazerFrames.Count;
+        config.Lighting.GradientStops =
+        [
+            new GradientStop(0.0, new Rgb(0, 255, 0)),
+            new GradientStop(1.0, new Rgb(0, 255, 0)),
+        ];
+        engine.UpdateConfig(config);
+
+        Rgb[]? updatedFrame = null;
+        var updateDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < updateDeadline)
+        {
+            updatedFrame = device.RazerFrames.Skip(framesBeforeUpdate).LastOrDefault(
+                f => f.Length == 4 && f[0].G > 180 && f[3].G > 180 && f[2] == Rgb.Black);
+            if (updatedFrame is not null)
+            {
+                break;
+            }
+
+            await Task.Delay(25, ct);
+        }
+
+        Assert.NotNull(updatedFrame);
+        Assert.True(engine.LightingProcessLinearCount > countAfterSettle);
+        await engine.StopAsync();
+    }
 }
