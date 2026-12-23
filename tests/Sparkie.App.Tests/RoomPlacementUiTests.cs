@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
@@ -18,6 +20,9 @@ namespace Sparkie.App.Tests;
 public sealed class RoomPlacementUiTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+    private readonly ITestOutputHelper _output;
+
+    public RoomPlacementUiTests(ITestOutputHelper output) => _output = output;
 
     [AvaloniaFact]
     public async Task Legacy_config_renders_in_LayerLanes_and_SyncPage_glow_works_with_ShowLightsAround_false()
@@ -1052,6 +1057,372 @@ public sealed class RoomPlacementUiTests
         Assert.Equal(2.0, strip.Model.CanvasScale!.Value, precision: 3);
         Assert.True(strip.Model.CanvasFlipX);
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public void RoomPlacement_color_only_renders_allocate_zero_bytes_in_normal_and_edit_modes()
+    {
+        var (layersA, layersB) = BuildSixLightFleetColorFrames(placedAll: true);
+        var preview = new ScreenPreview
+        {
+            Width = 640,
+            Height = 460,
+            ShowLightsAround = true,
+            ShowZones = false,
+            ShowGlow = false,
+            Layers = layersA,
+            HighlightId = layersA[0].Id,
+        };
+
+        var window = new Window
+        {
+            Width = 640,
+            Height = 460,
+            Content = preview,
+        };
+
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+            Assert.True(preview.TryGetScreenRect(out var screen, out _));
+
+            using var rtb = new RenderTargetBitmap(new PixelSize(640, 460));
+            using var dc = rtb.CreateDrawingContext();
+
+            // 1. Normal mode (IsRoomPlacementMode = false): warm up cache, brush cache, tiered PGO, and list capacities.
+            preview.IsRoomPlacementMode = false;
+            for (var i = 0; i < 200; i++)
+            {
+                preview.RenderRoomPlacedLightsForTesting(dc, screen, (i & 1) == 0 ? layersA : layersB, includeOverlays: false);
+            }
+
+            var geoCountNormal = preview.RoomGeometryRecomputeCountForTesting;
+            var tagCountNormal = preview.RoomTagRecomputeCountForTesting;
+            var defaultCountNormal = preview.RoomDefaultTransformRecomputeCountForTesting;
+
+            const int normalFrames = 200;
+            var startNormal = Stopwatch.GetTimestamp();
+            var allocBeforeNormal = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < normalFrames; i++)
+            {
+                preview.RenderRoomPlacedLightsForTesting(dc, screen, (i & 1) == 0 ? layersA : layersB, includeOverlays: false);
+            }
+
+            var allocNormal = GC.GetAllocatedBytesForCurrentThread() - allocBeforeNormal;
+            var elapsedNormal = Stopwatch.GetElapsedTime(startNormal);
+            Assert.Equal(0L, allocNormal / normalFrames);
+            Assert.Equal(geoCountNormal, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.Equal(tagCountNormal, preview.RoomTagRecomputeCountForTesting);
+            Assert.Equal(defaultCountNormal, preview.RoomDefaultTransformRecomputeCountForTesting);
+
+            // 2. Edit mode (IsRoomPlacementMode = true) including an unplaced light (RoomTransform == null).
+            // Measure DrawRoomPlacedLights (housings, segments, cached transforms, cached tag rects) without Skia's
+            // per-call dashed-pen/text-draw allocations inside DrawRoomPlacedOverlays.
+            var (editLayersA, editLayersB) = BuildSixLightFleetColorFrames(placedAll: false);
+            preview.IsRoomPlacementMode = true;
+            for (var i = 0; i < 200; i++)
+            {
+                preview.RenderRoomPlacedLightsForTesting(dc, screen, (i & 1) == 0 ? editLayersA : editLayersB, includeOverlays: false);
+            }
+
+            var geoCountEdit = preview.RoomGeometryRecomputeCountForTesting;
+            var tagCountEdit = preview.RoomTagRecomputeCountForTesting;
+            var defaultCountEdit = preview.RoomDefaultTransformRecomputeCountForTesting;
+
+            const int editFrames = 200;
+            var startEdit = Stopwatch.GetTimestamp();
+            var allocBeforeEdit = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < editFrames; i++)
+            {
+                preview.RenderRoomPlacedLightsForTesting(dc, screen, (i & 1) == 0 ? editLayersA : editLayersB, includeOverlays: false);
+            }
+
+            var allocEdit = GC.GetAllocatedBytesForCurrentThread() - allocBeforeEdit;
+            var elapsedEdit = Stopwatch.GetElapsedTime(startEdit);
+            Assert.Equal(0L, allocEdit / editFrames);
+            Assert.Equal(geoCountEdit, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.Equal(tagCountEdit, preview.RoomTagRecomputeCountForTesting);
+            Assert.Equal(defaultCountEdit, preview.RoomDefaultTransformRecomputeCountForTesting);
+
+            // Also verify DrawRoomPlacedOverlays renders cleanly in edit mode without invalidating any caches.
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, editLayersA, includeOverlays: true);
+            Assert.Equal(geoCountEdit, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.Equal(tagCountEdit, preview.RoomTagRecomputeCountForTesting);
+            Assert.Equal(defaultCountEdit, preview.RoomDefaultTransformRecomputeCountForTesting);
+
+            var normalUs = elapsedNormal.TotalMicroseconds / normalFrames;
+            var editUs = elapsedEdit.TotalMicroseconds / editFrames;
+            _output.WriteLine($"6-light (184 seg) steady-state: normal={normalUs:F2} us/frame ({allocNormal} B / {normalFrames} frames), edit={editUs:F2} us/frame ({allocEdit} B / {editFrames} frames)");
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    [AvaloniaFact]
+    public void RoomPlacement_geometry_cache_invalidates_on_transform_layout_viewport_highlight_name_mode_removal_and_detach()
+    {
+        var (layers, _) = BuildSixLightFleetColorFrames(placedAll: false);
+        var threeLayers = layers.Take(3).ToList();
+        var preview = new ScreenPreview
+        {
+            Width = 640,
+            Height = 460,
+            ShowLightsAround = true,
+            ShowZones = false,
+            ShowGlow = false,
+            IsRoomPlacementMode = true,
+            Layers = threeLayers,
+            HighlightId = threeLayers[0].Id,
+        };
+
+        var window = new Window
+        {
+            Width = 640,
+            Height = 460,
+            Content = preview,
+        };
+
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+            Assert.True(preview.TryGetScreenRect(out var screen, out _));
+            Assert.Equal(3, preview.RoomGeometryCacheCountForTesting);
+
+            using var rtb = new RenderTargetBitmap(new PixelSize(820, 520));
+            using var dc = rtb.CreateDrawingContext();
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, threeLayers, includeOverlays: true);
+
+            var geoRecomputes = preview.RoomGeometryRecomputeCountForTesting;
+            var tagRecomputes = preview.RoomTagRecomputeCountForTesting;
+            var defaultTransformRecomputes = preview.RoomDefaultTransformRecomputeCountForTesting;
+
+            // 1. Highlight change: recomputes tag rect for affected lights while preserving cached segment geometry.
+            preview.HighlightId = threeLayers[1].Id;
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, threeLayers, includeOverlays: true);
+            Assert.Equal(geoRecomputes, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.Equal(tagRecomputes + 2, preview.RoomTagRecomputeCountForTesting);
+            Assert.Equal(defaultTransformRecomputes, preview.RoomDefaultTransformRecomputeCountForTesting);
+            tagRecomputes = preview.RoomTagRecomputeCountForTesting;
+
+            // 2. Name change: recomputes tag rect only, keeping cached segment geometry intact.
+            var tagBeforeRename = preview.GetRoomDeviceTagBounds(threeLayers[0].Id)!.Value;
+            var renamedLayers = new List<PreviewLayer>(threeLayers)
+            {
+                [0] = threeLayers[0] with { Name = "Living Room Monitor Perimeter Strip" },
+            };
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, renamedLayers, includeOverlays: true);
+            Assert.Equal(geoRecomputes, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.Equal(tagRecomputes + 1, preview.RoomTagRecomputeCountForTesting);
+            var tagAfterRename = preview.GetRoomDeviceTagBounds(threeLayers[0].Id)!.Value;
+            Assert.True(tagAfterRename.Width > tagBeforeRename.Width, "Renaming light to a longer title should widen its cached tag rect.");
+            tagRecomputes = preview.RoomTagRecomputeCountForTesting;
+
+            // 3. Transform change: invalidates geometry for the moved light only and updates bounds.
+            var boundsBeforeMove = preview.GetRoomDeviceBounds(renamedLayers[0].Id)!.Value;
+            var movedLayers = new List<PreviewLayer>(renamedLayers)
+            {
+                [0] = renamedLayers[0] with { RoomTransform = new RoomTransform(0.75, 0.65, 1.15, 15.0) },
+            };
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, movedLayers, includeOverlays: true);
+            Assert.Equal(geoRecomputes + 1, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.NotEqual(boundsBeforeMove, preview.GetRoomDeviceBounds(movedLayers[0].Id)!.Value);
+            geoRecomputes = preview.RoomGeometryRecomputeCountForTesting;
+
+            // 4. DevicePhysicalLayout reference replacement: invalidates geometry for that light only.
+            var replacedLayout = new DevicePhysicalLayout(
+                movedLayers[1].PhysicalLayout!.Shape,
+                movedLayers[1].PhysicalLayout!.AspectRatio,
+                movedLayers[1].PhysicalLayout!.Nodes,
+                movedLayers[1].PhysicalLayout!.PartHeaders);
+            var layoutChangedLayers = new List<PreviewLayer>(movedLayers)
+            {
+                [1] = movedLayers[1] with { PhysicalLayout = replacedLayout },
+            };
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, layoutChangedLayers, includeOverlays: true);
+            Assert.Equal(geoRecomputes + 1, preview.RoomGeometryRecomputeCountForTesting);
+            geoRecomputes = preview.RoomGeometryRecomputeCountForTesting;
+
+            // 4b. Zones change on an unplaced light (index 2 has RoomTransform == null): invalidates cached default transform.
+            var zonesChangedLayers = new List<PreviewLayer>(layoutChangedLayers)
+            {
+                [2] = layoutChangedLayers[2] with { Zones = [new RectN(0.0, 0.25, 0.15, 0.50)] },
+            };
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, zonesChangedLayers, includeOverlays: true);
+            Assert.Equal(defaultTransformRecomputes + 1, preview.RoomDefaultTransformRecomputeCountForTesting);
+            Assert.Equal(geoRecomputes + 1, preview.RoomGeometryRecomputeCountForTesting);
+            geoRecomputes = preview.RoomGeometryRecomputeCountForTesting;
+            layoutChangedLayers = zonesChangedLayers;
+
+            // 5. Mode toggle (edit -> normal -> edit): invalidates geometry & tags immediately.
+            preview.IsRoomPlacementMode = false;
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, layoutChangedLayers, includeOverlays: false);
+            Assert.True(preview.RoomGeometryRecomputeCountForTesting > geoRecomputes);
+            Assert.Null(preview.GetRoomDeviceTagBounds(layoutChangedLayers[0].Id));
+            // Unplaced light (index 2 has RoomTransform == null) is pruned when leaving edit mode.
+            Assert.Equal(2, preview.RoomGeometryCacheCountForTesting);
+
+            preview.IsRoomPlacementMode = true;
+            geoRecomputes = preview.RoomGeometryRecomputeCountForTesting;
+            preview.RenderRoomPlacedLightsForTesting(dc, screen, layoutChangedLayers, includeOverlays: true);
+            Assert.Equal(geoRecomputes + 3, preview.RoomGeometryRecomputeCountForTesting);
+            Assert.Equal(3, preview.RoomGeometryCacheCountForTesting);
+            Assert.NotNull(preview.GetRoomDeviceTagBounds(layoutChangedLayers[0].Id));
+            geoRecomputes = preview.RoomGeometryRecomputeCountForTesting;
+
+            // 6. Viewport resize: invalidates geometry for all lights.
+            var boundsBeforeResize = preview.GetRoomDeviceBounds(layoutChangedLayers[0].Id)!.Value;
+            window.Width = 820;
+            window.Height = 520;
+            preview.Width = 820;
+            preview.Height = 520;
+            preview.Layers = layoutChangedLayers;
+            UiHarness.Pump();
+            Assert.True(preview.TryGetScreenRect(out var resizedScreen, out _));
+            Assert.True(preview.RoomGeometryRecomputeCountForTesting >= geoRecomputes + 3);
+            Assert.NotEqual(boundsBeforeResize, preview.GetRoomDeviceBounds(layoutChangedLayers[0].Id)!.Value);
+
+            // 7. Removing a light from Layers prunes its cache entry.
+            var reducedLayers = layoutChangedLayers.Take(2).ToList();
+            preview.RenderRoomPlacedLightsForTesting(dc, resizedScreen, reducedLayers, includeOverlays: true);
+            Assert.Equal(2, preview.RoomGeometryCacheCountForTesting);
+
+            // 8. Detaching from visual tree clears the cache, and re-attaching cleanly repopulates it.
+            window.Content = null;
+            UiHarness.Pump();
+            Assert.Equal(0, preview.RoomGeometryCacheCountForTesting);
+
+            window.Content = preview;
+            preview.Layers = reducedLayers;
+            preview.InvalidateVisual();
+            UiHarness.Pump();
+            Assert.Equal(2, preview.RoomGeometryCacheCountForTesting);
+            Assert.NotNull(preview.GetRoomDeviceBounds(reducedLayers[0].Id));
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    private static (IReadOnlyList<PreviewLayer> FrameA, IReadOnlyList<PreviewLayer> FrameB) BuildSixLightFleetColorFrames(bool placedAll)
+    {
+        var devices = new[]
+        {
+            new DeviceConfig
+            {
+                Id = "tv-strip",
+                Name = "TV Backlight",
+                Sku = "H6199",
+                SegmentCount = 60,
+                Runs = LayoutBuilder.Perimeter(12, 18, 12, 18, StartCorner.BottomLeft, clockwise: true),
+            },
+            new DeviceConfig
+            {
+                Id = "dual-bars",
+                Name = "Flow Pro Bars",
+                Sku = "H6056",
+                SegmentCount = 30,
+                Runs =
+                [
+                    new SegmentRun { Start = 0, Count = 15, Edge = EdgePreset.Left },
+                    new SegmentRun { Start = 15, Count = 15, Edge = EdgePreset.Right },
+                ],
+            },
+            new DeviceConfig
+            {
+                Id = "desk-lamp",
+                Name = "Desk Lamp",
+                Sku = "H6008",
+                SegmentCount = 1,
+                Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+            },
+            new DeviceConfig
+            {
+                Id = "floor-lamp",
+                Name = "Floor Lamp",
+                Sku = "H6076",
+                SegmentCount = 24,
+                Runs = [new SegmentRun { Start = 0, Count = 24, Edge = EdgePreset.Right }],
+            },
+            new DeviceConfig
+            {
+                Id = "desk-strip",
+                Name = "Desk Edge Strip",
+                Sku = "H619A",
+                SegmentCount = 45,
+                Runs = [new SegmentRun { Start = 0, Count = 45, Edge = EdgePreset.Bottom }],
+            },
+            new DeviceConfig
+            {
+                Id = "custom-panels",
+                Name = "Wall Hex Panels",
+                Sku = "H6061",
+                SegmentCount = 24,
+                Runs = [new SegmentRun { Start = 0, Count = 24, Edge = EdgePreset.Top }],
+                CustomLayout = new CustomSegmentLayout
+                {
+                    AspectRatio = 1.6,
+                    Nodes = Enumerable.Range(0, 24)
+                        .Select(i => new CustomSegmentNode
+                        {
+                            Bounds = new RectN(0.04 + ((i % 6) * 0.15), 0.08 + ((i / 6) * 0.22), 0.12, 0.16),
+                        })
+                        .ToList(),
+                },
+            },
+        };
+
+        var transforms = new RoomTransform?[]
+        {
+            new RoomTransform(0.50, 0.50, 1.00, 0.0),
+            new RoomTransform(0.50, 0.50, 0.95, 0.0),
+            placedAll ? new RoomTransform(1.18, 0.85, 0.90, 12.0) : null,
+            new RoomTransform(-0.18, 0.60, 1.05, -8.0),
+            new RoomTransform(0.50, 1.18, 1.00, 0.0),
+            new RoomTransform(0.50, -0.18, 0.95, 5.0),
+        };
+
+        var paletteA = new[]
+        {
+            new Rgb(255, 64, 32),
+            new Rgb(32, 220, 96),
+            new Rgb(48, 128, 255),
+            new Rgb(240, 200, 32),
+        };
+        var paletteB = new[]
+        {
+            new Rgb(48, 128, 255),
+            new Rgb(240, 200, 32),
+            new Rgb(255, 64, 32),
+            new Rgb(32, 220, 96),
+        };
+
+        var frameA = new List<PreviewLayer>(devices.Length);
+        var frameB = new List<PreviewLayer>(devices.Length);
+        for (var i = 0; i < devices.Length; i++)
+        {
+            var device = devices[i];
+            var zones = LayoutBuilder.ResolveVisualZones(device);
+            var layout = DeviceGeometryBuilder.Build(device);
+            var colorsA = new Rgb[device.SegmentCount];
+            var colorsB = new Rgb[device.SegmentCount];
+            for (var s = 0; s < device.SegmentCount; s++)
+            {
+                colorsA[s] = paletteA[(s + i) % paletteA.Length];
+                colorsB[s] = paletteB[(s + i) % paletteB.Length];
+            }
+
+            frameA.Add(new PreviewLayer(device.Id, device.Name, zones, colorsA, Enabled: true, RoomTransform: transforms[i], PhysicalLayout: layout));
+            frameB.Add(new PreviewLayer(device.Id, device.Name, zones, colorsB, Enabled: true, RoomTransform: transforms[i], PhysicalLayout: layout));
+        }
+
+        return (frameA, frameB);
     }
 
     private static AppConfig MultiLightDeskConfig()

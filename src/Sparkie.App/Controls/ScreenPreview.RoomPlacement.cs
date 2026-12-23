@@ -34,6 +34,13 @@ public sealed partial class ScreenPreview
 
     private readonly List<RoomHit> _roomHits = [];
     private readonly Dictionary<int, Rect> _roomPartHousings = [];
+    private readonly Dictionary<string, RoomGeometryCacheEntry> _roomGeometryCache = [];
+    private readonly List<string> _staleRoomCacheKeys = [];
+    private readonly Point[] _clampCornersScratch = new Point[4];
+    private long _roomCacheGeneration;
+    private int _roomGeometryRecomputeCount;
+    private int _roomTagRecomputeCount;
+    private int _roomDefaultTransformRecomputeCount;
 
     private string? _roomEditLayerId;
     private DevicePhysicalLayout? _roomEditLayout;
@@ -43,6 +50,61 @@ public sealed partial class ScreenPreview
     private double _roomScaleStartDist;
     private double _roomRotateStartAngle;
     private bool _roomDragged;
+
+    private readonly record struct RoomPartHousing(Rect Rect, double Radius);
+
+    private sealed class RoomGeometryCacheEntry
+    {
+        public long LastSeenGeneration;
+
+        // Geometry cache key and reusable buffers.
+        public bool HasGeometry;
+        public DevicePhysicalLayout? Layout;
+        public RoomTransform Transform;
+        public Rect Screen;
+        public Rect Viewport;
+        public bool IsEditMode;
+        public bool IsHollow;
+        public readonly Point[] CornersBuffer = new Point[4];
+        public RoomSegmentHit[] Segments = [];
+        public RoomGeometry Geometry;
+        public List<RoomPartHousing>? PartHousings;
+
+        // Tag cache key and value (separate so highlight/name changes keep cached segment geometry).
+        public bool HasTagRect;
+        public string? TagName;
+        public bool TagIsHighlighted;
+        public bool TagIsEditMode;
+        public Rect TagRect;
+
+        // Default transform cache for unplaced lights (layer.RoomTransform == null).
+        public bool HasDefaultTransform;
+        public DevicePhysicalLayout? DefaultTransformLayout;
+        public IReadOnlyList<RectN?>? DefaultTransformZones;
+        public int DefaultTransformLayerIndex;
+        public Rect DefaultTransformScreen;
+        public Rect DefaultTransformViewport;
+        public RoomTransform DefaultTransform;
+    }
+
+    internal int RoomGeometryCacheCountForTesting => _roomGeometryCache.Count;
+
+    internal int RoomGeometryRecomputeCountForTesting => _roomGeometryRecomputeCount;
+
+    internal int RoomTagRecomputeCountForTesting => _roomTagRecomputeCount;
+
+    internal int RoomDefaultTransformRecomputeCountForTesting => _roomDefaultTransformRecomputeCount;
+
+    internal void RenderRoomPlacedLightsForTesting(DrawingContext context, Rect screen, IReadOnlyList<PreviewLayer> layers, bool includeOverlays)
+    {
+        _blockHits.Clear();
+        _roomHits.Clear();
+        DrawRoomPlacedLights(context, screen, layers);
+        if (includeOverlays)
+        {
+            DrawRoomPlacedOverlays(context);
+        }
+    }
 
     private readonly record struct RoomGeometry(
         Point CenterPx,
@@ -158,7 +220,41 @@ public sealed partial class ScreenPreview
     private bool IsLayerRoomPlaced(PreviewLayer layer) =>
         layer.PhysicalLayout is not null && (layer.RoomTransform.HasValue || IsRoomPlacementMode);
 
-    private RoomTransform ResolveRoomTransform(PreviewLayer layer, int layerIndex, Rect screen)
+    private static bool IsLayerRoomPlaced(PreviewLayer layer, bool isEditMode) =>
+        layer.PhysicalLayout is not null && (layer.RoomTransform.HasValue || isEditMode);
+
+    private void ClearRoomGeometryCache()
+    {
+        _roomGeometryCache.Clear();
+        _roomPartHousings.Clear();
+        _staleRoomCacheKeys.Clear();
+    }
+
+    private void PruneRoomGeometryCache()
+    {
+        _staleRoomCacheKeys.Clear();
+        foreach (var pair in _roomGeometryCache)
+        {
+            if (pair.Value.LastSeenGeneration != _roomCacheGeneration)
+            {
+                _staleRoomCacheKeys.Add(pair.Key);
+            }
+        }
+
+        for (var i = 0; i < _staleRoomCacheKeys.Count; i++)
+        {
+            _roomGeometryCache.Remove(_staleRoomCacheKeys[i]);
+        }
+
+        _staleRoomCacheKeys.Clear();
+    }
+
+    private RoomTransform ResolveRoomTransform(
+        PreviewLayer layer,
+        int layerIndex,
+        Rect screen,
+        Rect viewport,
+        RoomGeometryCacheEntry entry)
     {
         if (_roomEditLayerId == layer.Id && _mode is DragMode.RoomMove or DragMode.RoomScale or DragMode.RoomRotate)
         {
@@ -170,9 +266,30 @@ public sealed partial class ScreenPreview
             return saved.Clamped();
         }
 
+        var layout = layer.PhysicalLayout!;
+        if (entry.HasDefaultTransform
+            && ReferenceEquals(entry.DefaultTransformLayout, layout)
+            && ReferenceEquals(entry.DefaultTransformZones, layer.Zones)
+            && entry.DefaultTransformLayerIndex == layerIndex
+            && entry.DefaultTransformScreen == screen
+            && entry.DefaultTransformViewport == viewport)
+        {
+            return entry.DefaultTransform;
+        }
+
         var screenAspect = screen.Height > 1 ? screen.Width / screen.Height : RoomPlacement.DefaultScreenAspect;
-        var defaultTransform = RoomPlacement.DefaultTransform(layer.PhysicalLayout!, layer.Zones, layerIndex, screenAspect);
-        return ClampTransformCenterToViewport(layer.PhysicalLayout!, defaultTransform, screen, new Rect(Bounds.Size));
+        var defaultTransform = RoomPlacement.DefaultTransform(layout, layer.Zones, layerIndex, screenAspect);
+        var clamped = ClampTransformCenterToViewport(layout, defaultTransform, screen, viewport, _clampCornersScratch);
+
+        entry.DefaultTransformLayout = layout;
+        entry.DefaultTransformZones = layer.Zones;
+        entry.DefaultTransformLayerIndex = layerIndex;
+        entry.DefaultTransformScreen = screen;
+        entry.DefaultTransformViewport = viewport;
+        entry.DefaultTransform = clamped;
+        entry.HasDefaultTransform = true;
+        _roomDefaultTransformRecomputeCount++;
+        return clamped;
     }
 
     private static bool IsHollowRoomShape(DeviceShapeKind shape) =>
@@ -180,13 +297,19 @@ public sealed partial class ScreenPreview
 
     private void DrawRoomPlacedLights(DrawingContext context, Rect screen, IReadOnlyList<PreviewLayer> layers)
     {
-        using var clip = context.PushClip(new Rect(Bounds.Size));
+        var viewport = new Rect(Bounds.Size);
+        using var clip = context.PushClip(viewport);
         var highlight = HighlightId;
+        var isEditMode = IsRoomPlacementMode;
+        var highlightSegment = HighlightSegment;
         var highlightedIndex = -1;
+        var seenCount = 0;
+        _roomCacheGeneration++;
+
         for (var li = 0; li < layers.Count; li++)
         {
             var layer = layers[li];
-            if (!IsLayerRoomPlaced(layer))
+            if (!IsLayerRoomPlaced(layer, isEditMode))
             {
                 continue;
             }
@@ -197,18 +320,43 @@ public sealed partial class ScreenPreview
                 continue;
             }
 
-            var baseOpacity = highlight is null ? 1.0 : (IsRoomPlacementMode ? 0.78 : 0.3);
+            var baseOpacity = highlight is null ? 1.0 : (isEditMode ? 0.78 : 0.3);
             var opacity = baseOpacity * (layer.Enabled ? 1.0 : 0.45);
             using (context.PushOpacity(opacity))
             {
-                DrawRoomPlacedLight(context, layer, li, screen, isHighlighted: false, layerOpacity: opacity);
+                DrawRoomPlacedLight(
+                    context,
+                    layer,
+                    li,
+                    screen,
+                    viewport,
+                    isEditMode,
+                    isHighlighted: false,
+                    layerOpacity: opacity,
+                    highlightSegment,
+                    ref seenCount);
             }
         }
 
         if (highlightedIndex >= 0)
         {
             var highlightedLayer = layers[highlightedIndex];
-            DrawRoomPlacedLight(context, highlightedLayer, highlightedIndex, screen, isHighlighted: true, layerOpacity: 1.0);
+            DrawRoomPlacedLight(
+                context,
+                highlightedLayer,
+                highlightedIndex,
+                screen,
+                viewport,
+                isEditMode,
+                isHighlighted: true,
+                layerOpacity: 1.0,
+                highlightSegment,
+                ref seenCount);
+        }
+
+        if (_roomGeometryCache.Count > seenCount)
+        {
+            PruneRoomGeometryCache();
         }
     }
 
@@ -256,34 +404,91 @@ public sealed partial class ScreenPreview
         PreviewLayer layer,
         int layerIndex,
         Rect screen,
+        Rect viewport,
+        bool isEditMode,
         bool isHighlighted,
-        double layerOpacity)
+        double layerOpacity,
+        int? highlightSegment,
+        ref int seenCount)
     {
         var layout = layer.PhysicalLayout!;
-        var transform = ResolveRoomTransform(layer, layerIndex, screen);
-        var viewport = new Rect(Bounds.Size);
-        var geo = ComputeRoomGeometry(layout, transform, screen, viewport);
-        var localRect = geo.LocalRect;
-        var matrix = geo.Matrix;
-
-        var segments = new RoomSegmentHit[layout.Nodes.Count];
-        for (var i = 0; i < segments.Length; i++)
+        if (!_roomGeometryCache.TryGetValue(layer.Id, out var entry))
         {
-            var node = layout.Nodes[i];
-            var segRect = SegmentLocalRect(node, transform, localRect);
-            segments[i] = new RoomSegmentHit(node.VisualIndex, segRect, TransformRect(segRect, matrix));
+            entry = new RoomGeometryCacheEntry();
+            _roomGeometryCache[layer.Id] = entry;
         }
 
-        var isHollow = IsHollowRoomShape(layout.Shape);
+        if (entry.LastSeenGeneration != _roomCacheGeneration)
+        {
+            entry.LastSeenGeneration = _roomCacheGeneration;
+            seenCount++;
+        }
+
+        var transform = ResolveRoomTransform(layer, layerIndex, screen, viewport, entry);
+        var geometryHit = entry.HasGeometry
+            && ReferenceEquals(entry.Layout, layout)
+            && entry.Transform == transform
+            && entry.Screen == screen
+            && entry.Viewport == viewport
+            && entry.IsEditMode == isEditMode;
+
+        if (!geometryHit)
+        {
+            var computedGeo = ComputeRoomGeometry(layout, transform, screen, viewport, entry.CornersBuffer);
+            var nodeCount = layout.Nodes.Count;
+            var cachedSegments = entry.Segments;
+            if (cachedSegments.Length != nodeCount)
+            {
+                cachedSegments = new RoomSegmentHit[nodeCount];
+                entry.Segments = cachedSegments;
+            }
+
+            var localRect = computedGeo.LocalRect;
+            var computedMatrix = computedGeo.Matrix;
+            for (var i = 0; i < nodeCount; i++)
+            {
+                var node = layout.Nodes[i];
+                var segRect = SegmentLocalRect(node, transform, localRect);
+                cachedSegments[i] = new RoomSegmentHit(node.VisualIndex, segRect, TransformRect(segRect, computedMatrix));
+            }
+
+            computedGeo = PullHandlesInsideInPlace(computedGeo, transform.RotationDeg, viewport);
+            var computedIsHollow = IsHollowRoomShape(layout.Shape);
+            if (isEditMode && computedIsHollow && layout.Shape != DeviceShapeKind.Custom)
+            {
+                entry.PartHousings ??= [];
+                BuildRoomPartHousings(layout, cachedSegments, entry.PartHousings);
+            }
+            else
+            {
+                entry.PartHousings?.Clear();
+            }
+
+            entry.Layout = layout;
+            entry.Transform = transform;
+            entry.Screen = screen;
+            entry.Viewport = viewport;
+            entry.IsEditMode = isEditMode;
+            entry.IsHollow = computedIsHollow;
+            entry.Geometry = computedGeo;
+            entry.HasGeometry = true;
+            entry.HasTagRect = false;
+            _roomGeometryRecomputeCount++;
+        }
+
+        var geo = entry.Geometry;
+        var segments = entry.Segments;
+        var isHollow = entry.IsHollow;
+        var matrix = geo.Matrix;
         var colors = layer.Colors;
         var count = Math.Max(1, layout.Nodes.Count);
-        var walk = isHighlighted && HighlightSegment is int w && (uint)w < (uint)count ? HighlightSegment : null;
+        var walk = isHighlighted && highlightSegment is int w && (uint)w < (uint)count ? highlightSegment : null;
 
-        if (IsRoomPlacementMode)
+        if (isEditMode)
         {
             using (context.PushTransform(matrix))
             {
-                DrawRoomLightHousing(context, layout, localRect, segments, isHollow);
+                DrawRoomLightHousing(context, layout, geo.LocalRect, segments, isHollow, entry.PartHousings);
                 DrawRoomSegments(context, layout, segments, colors, count, walk);
             }
         }
@@ -297,8 +502,9 @@ public sealed partial class ScreenPreview
             }
 
             // Only register non-overlapping perimeter segments for single-click light switching outside the monitor bounds.
-            foreach (var segment in segments)
+            for (var i = 0; i < segments.Length; i++)
             {
+                var segment = segments[i];
                 if (!segment.TransformedBounds.Intersects(screen) && segment.TransformedBounds.Intersects(viewport))
                 {
                     _blockHits.Add((layer.Id, segment.VisualIndex, segment.TransformedBounds));
@@ -306,12 +512,30 @@ public sealed partial class ScreenPreview
             }
         }
 
-        geo = PullHandlesInside(geo, transform.RotationDeg, viewport);
-        var tagBounds = geo.AxisAlignedBounds;
-        if (isHighlighted && geo.RotateHandlePx.Y > tagBounds.Bottom)
+        if (!entry.HasTagRect
+            || !string.Equals(entry.TagName, layer.Name, StringComparison.Ordinal)
+            || entry.TagIsHighlighted != isHighlighted
+            || entry.TagIsEditMode != isEditMode)
         {
-            var bottom = geo.RotateHandlePx.Y + RoomRotateHandleRadius + 2;
-            tagBounds = new Rect(tagBounds.X, tagBounds.Y, tagBounds.Width, bottom - tagBounds.Y);
+            Rect tagRect = default;
+            if (isEditMode)
+            {
+                var tagBounds = geo.AxisAlignedBounds;
+                if (isHighlighted && geo.RotateHandlePx.Y > tagBounds.Bottom)
+                {
+                    var bottom = geo.RotateHandlePx.Y + RoomRotateHandleRadius + 2;
+                    tagBounds = new Rect(tagBounds.X, tagBounds.Y, tagBounds.Width, bottom - tagBounds.Y);
+                }
+
+                tagRect = ComputeRoomDeviceTagRect(layer.Name, tagBounds, viewport);
+            }
+
+            entry.TagRect = tagRect;
+            entry.TagName = layer.Name;
+            entry.TagIsHighlighted = isHighlighted;
+            entry.TagIsEditMode = isEditMode;
+            entry.HasTagRect = true;
+            _roomTagRecomputeCount++;
         }
 
         _roomHits.Add(new RoomHit(
@@ -322,16 +546,46 @@ public sealed partial class ScreenPreview
             isHollow,
             transform,
             geo,
-            IsRoomPlacementMode ? ComputeRoomDeviceTagRect(layer.Name, tagBounds) : default,
+            entry.TagRect,
             segments));
     }
 
-    private void DrawRoomLightHousing(
+    private void BuildRoomPartHousings(
+        DevicePhysicalLayout layout,
+        RoomSegmentHit[] segments,
+        List<RoomPartHousing> destination)
+    {
+        destination.Clear();
+        _roomPartHousings.Clear();
+        for (var i = 0; i < layout.Nodes.Count; i++)
+        {
+            var node = layout.Nodes[i];
+            var segRect = segments[i].LocalRect;
+            if (node.PartIndex is int partIndex)
+            {
+                _roomPartHousings[partIndex] = _roomPartHousings.TryGetValue(partIndex, out var existing)
+                    ? existing.Union(segRect)
+                    : segRect;
+            }
+            else
+            {
+                destination.Add(new RoomPartHousing(segRect.Inflate(2.5), 3.5));
+            }
+        }
+
+        foreach (var partRect in _roomPartHousings.Values)
+        {
+            destination.Add(new RoomPartHousing(partRect.Inflate(3), 4.0));
+        }
+    }
+
+    private static void DrawRoomLightHousing(
         DrawingContext context,
         DevicePhysicalLayout layout,
         Rect localRect,
         RoomSegmentHit[] segments,
-        bool isHollow)
+        bool isHollow,
+        List<RoomPartHousing>? partHousings)
     {
         if (!isHollow)
         {
@@ -360,27 +614,16 @@ public sealed partial class ScreenPreview
             return;
         }
 
-        // Hollow multi-part shapes (TvPerimeter, DualLightBars): draw tight per-part housings so the interior stays open.
-        _roomPartHousings.Clear();
-        for (var i = 0; i < layout.Nodes.Count; i++)
+        // Hollow multi-part shapes (TvPerimeter, DualLightBars): draw cached per-part housings so the interior stays open.
+        if (partHousings is null)
         {
-            var node = layout.Nodes[i];
-            var segRect = segments[i].LocalRect;
-            if (node.PartIndex is int partIndex)
-            {
-                _roomPartHousings[partIndex] = _roomPartHousings.TryGetValue(partIndex, out var existing)
-                    ? existing.Union(segRect)
-                    : segRect;
-            }
-            else
-            {
-                context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, segRect.Inflate(2.5), 3.5, 3.5);
-            }
+            return;
         }
 
-        foreach (var partRect in _roomPartHousings.Values)
+        for (var i = 0; i < partHousings.Count; i++)
         {
-            context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, partRect.Inflate(3), 4, 4);
+            var housing = partHousings[i];
+            context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, housing.Rect, housing.Radius, housing.Radius);
         }
     }
 
@@ -443,7 +686,8 @@ public sealed partial class ScreenPreview
         DevicePhysicalLayout layout,
         RoomTransform transform,
         Rect screen,
-        Rect viewport)
+        Rect viewport,
+        Point[] cornersBuffer)
     {
         var screenAspect = screen.Height > 1 ? screen.Width / screen.Height : RoomPlacement.DefaultScreenAspect;
         var (baseW, baseH) = RoomPlacement.BaseFootprint(layout, screenAspect);
@@ -461,34 +705,31 @@ public sealed partial class ScreenPreview
             * Matrix.CreateRotation(rad)
             * Matrix.CreateTranslation(centerPx.X, centerPx.Y);
 
-        var corners = new Point[]
-        {
-            matrix.Transform(frameRect.TopLeft),
-            matrix.Transform(frameRect.TopRight),
-            matrix.Transform(frameRect.BottomRight),
-            matrix.Transform(frameRect.BottomLeft),
-        };
+        cornersBuffer[0] = matrix.Transform(frameRect.TopLeft);
+        cornersBuffer[1] = matrix.Transform(frameRect.TopRight);
+        cornersBuffer[2] = matrix.Transform(frameRect.BottomRight);
+        cornersBuffer[3] = matrix.Transform(frameRect.BottomLeft);
         var topMid = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top));
         var topRotate = matrix.Transform(new Point(frameRect.Center.X, frameRect.Top - RoomRotateStem));
         var bottomMid = matrix.Transform(new Point(frameRect.Center.X, frameRect.Bottom));
         var bottomRotate = matrix.Transform(new Point(frameRect.Center.X, frameRect.Bottom + RoomRotateStem));
         var (stemAnchor, rotateHandle) = ResolveRotateHandle(topMid, topRotate, bottomMid, bottomRotate, viewport);
 
-        var aabb = BoundsOf(corners);
-        return new RoomGeometry(centerPx, localRect, frameRect, matrix, corners, stemAnchor, rotateHandle, aabb);
+        var aabb = BoundsOf(cornersBuffer);
+        return new RoomGeometry(centerPx, localRect, frameRect, matrix, cornersBuffer, stemAnchor, rotateHandle, aabb);
     }
 
     /// <summary>
     /// Keeps the handles of a light that reaches past the edge of the view (saved there, or scaled up by typing) reachable.
-    /// Lights whose handles already fit are returned unchanged.
+    /// Mutates <see cref="RoomGeometry.CornersPx"/> in place to avoid per-frame allocations.
     /// </summary>
-    private static RoomGeometry PullHandlesInside(RoomGeometry geo, double rotationDeg, Rect viewport)
+    private static RoomGeometry PullHandlesInsideInPlace(RoomGeometry geo, double rotationDeg, Rect viewport)
     {
         var inset = GetRoomHandleViewport(viewport.Size);
-        var corners = new Point[geo.CornersPx.Length];
+        var corners = geo.CornersPx;
         for (var c = 0; c < corners.Length; c++)
         {
-            corners[c] = ClampCornerHandle(geo.CenterPx, geo.CornersPx[c], inset);
+            corners[c] = ClampCornerHandle(geo.CenterPx, corners[c], inset);
         }
 
         var (anchor, handle) = (geo.RotateStemAnchorPx, geo.RotateHandlePx);
@@ -505,7 +746,7 @@ public sealed partial class ScreenPreview
                 inset);
         }
 
-        return geo with { CornersPx = corners, RotateStemAnchorPx = anchor, RotateHandlePx = handle };
+        return geo with { RotateStemAnchorPx = anchor, RotateHandlePx = handle };
     }
 
     private static (Point Anchor, Point Handle) ResolveRotateHandle(
@@ -544,7 +785,7 @@ public sealed partial class ScreenPreview
         return ox + oy;
     }
 
-    private Rect ComputeRoomDeviceTagRect(string name, Rect aabb)
+    private Rect ComputeRoomDeviceTagRect(string name, Rect aabb, Rect viewport)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -556,9 +797,9 @@ public sealed partial class ScreenPreview
         const double padY = 2.0;
         var tagW = text.Width + (padX * 2);
         var tagH = text.Height + (padY * 2);
-        var x = Math.Clamp(aabb.Center.X - (tagW * 0.5), 4, Math.Max(4, Bounds.Width - tagW - 4));
+        var x = Math.Clamp(aabb.Center.X - (tagW * 0.5), 4, Math.Max(4, viewport.Width - tagW - 4));
         var y = aabb.Bottom + 4;
-        if (y + tagH > Bounds.Height - 2)
+        if (y + tagH > viewport.Height - 2)
         {
             y = Math.Max(2, aabb.Top - tagH - 4);
         }
@@ -682,7 +923,7 @@ public sealed partial class ScreenPreview
                 var ny = screen.Height > 0 ? (newCenterY - screen.Y) / screen.Height : _roomEditStart.Y;
                 var candidate = new RoomTransform(nx, ny, _roomEditStart.Scale, _roomEditStart.RotationDeg, _roomEditStart.FlipX, _roomEditStart.FlipY).Clamped();
                 _roomEditCurrent = layout is not null
-                    ? ClampTransformCenterToViewport(layout, candidate, screen, viewport)
+                    ? ClampTransformCenterToViewport(layout, candidate, screen, viewport, _clampCornersScratch)
                     : candidate;
                 break;
             }
@@ -730,7 +971,8 @@ public sealed partial class ScreenPreview
         DevicePhysicalLayout layout,
         RoomTransform transform,
         Rect screen,
-        Rect viewport)
+        Rect viewport,
+        Point[] cornersBuffer)
     {
         var t = transform.Clamped();
         if (viewport.Width <= 0 || viewport.Height <= 0 || screen.Width <= 0 || screen.Height <= 0)
@@ -738,7 +980,7 @@ public sealed partial class ScreenPreview
             return t;
         }
 
-        var geo = ComputeRoomGeometry(layout, t, screen, viewport);
+        var geo = ComputeRoomGeometry(layout, t, screen, viewport, cornersBuffer);
         var cornerPad = RoomCornerHandlePad + RoomHandleEdgePad;
         var leftExt = geo.CenterPx.X - geo.AxisAlignedBounds.Left;
         var rightExt = geo.AxisAlignedBounds.Right - geo.CenterPx.X;
@@ -752,7 +994,7 @@ public sealed partial class ScreenPreview
         var cy = Math.Clamp(geo.CenterPx.Y, minY, maxY);
 
         t = new RoomTransform((cx - screen.X) / screen.Width, (cy - screen.Y) / screen.Height, t.Scale, t.RotationDeg, t.FlipX, t.FlipY).Clamped();
-        geo = ComputeRoomGeometry(layout, t, screen, viewport);
+        geo = ComputeRoomGeometry(layout, t, screen, viewport, cornersBuffer);
 
         // Also ensure the active (possibly flipped) rotation handle stays strictly inside the viewport.
         var rotatePad = RoomRotateHandlePad + RoomHandleEdgePad;
