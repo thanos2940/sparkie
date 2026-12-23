@@ -779,4 +779,190 @@ public class ConfigTests
         Assert.Equal(TransportKind.Ble, device.Transport);
         Assert.Equal(BleStreamMode.SingleColorAlt, device.BleMode);
     }
+
+    [Fact]
+    public void ResolveDirectory_CommandLinePrecedesPortableAndDefault_AndSupportsEqualsForm()
+    {
+        var root = Directory.CreateTempSubdirectory("sparkie-resolve-cli").FullName;
+        try
+        {
+            var defaultDir = Path.Combine(root, "default");
+            var exeDir = Path.Combine(root, "exe");
+            var cliDir = Path.Combine(root, "custom-cli");
+            var cliDir2 = Path.Combine(root, "custom-cli-eq");
+            Directory.CreateDirectory(exeDir);
+            File.WriteAllText(Path.Combine(exeDir, ConfigStore.PortableMarkerFileName), string.Empty);
+            File.WriteAllText(Path.Combine(exeDir, ConfigStore.ConfigFileName), "{}");
+            var exePath = Path.Combine(exeDir, "Sparkie.exe");
+
+            var spaced = ConfigStore.ResolveDirectory(["--minimized", "--config-dir", cliDir], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.CommandLine, spaced.Source);
+            Assert.Equal(cliDir, spaced.Directory);
+            Assert.Equal(Path.Combine(cliDir, "config.json"), spaced.ConfigPath);
+            Assert.Equal(Path.Combine(cliDir, "sparkie.log"), spaced.LogPath);
+            Assert.False(spaced.IsPortable);
+            Assert.True(spaced.IsCustom);
+            Assert.Null(spaced.Warning);
+
+            var equalsForm = ConfigStore.ResolveDirectory([$"--config-dir={cliDir2}"], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.CommandLine, equalsForm.Source);
+            Assert.Equal(cliDir2, equalsForm.Directory);
+            Assert.Null(equalsForm.Warning);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void ResolveDirectory_RejectsMissingOrRelativeConfigDir_WithWarningAndDefaultFallback()
+    {
+        var root = Directory.CreateTempSubdirectory("sparkie-resolve-invalid-cli").FullName;
+        try
+        {
+            var defaultDir = Path.Combine(root, "default");
+            var exePath = Path.Combine(root, "exe", "Sparkie.exe");
+
+            var missing = ConfigStore.ResolveDirectory(["--config-dir"], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.Default, missing.Source);
+            Assert.Equal(defaultDir, missing.Directory);
+            Assert.NotNull(missing.Warning);
+
+            var flagNext = ConfigStore.ResolveDirectory(["--config-dir", "--minimized"], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.Default, flagNext.Source);
+            Assert.Equal(defaultDir, flagNext.Directory);
+            Assert.NotNull(flagNext.Warning);
+
+            var relative = ConfigStore.ResolveDirectory(["--config-dir", "relative/settings"], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.Default, relative.Source);
+            Assert.Equal(defaultDir, relative.Directory);
+            Assert.NotNull(relative.Warning);
+            Assert.Contains("full path", relative.Warning, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void ResolveDirectory_DetectsPortableMarkerAndSiblingConfig_AndFallsBackWhenReadOnly()
+    {
+        var root = Directory.CreateTempSubdirectory("sparkie-resolve-portable").FullName;
+        try
+        {
+            var defaultDir = Path.Combine(root, "default");
+            var exeDir = Path.Combine(root, "exe");
+            Directory.CreateDirectory(exeDir);
+            var exePath = Path.Combine(exeDir, "Sparkie.exe");
+
+            // Neither marker nor sibling config -> default.
+            var baseline = ConfigStore.ResolveDirectory([], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.Default, baseline.Source);
+            Assert.Equal(defaultDir, baseline.Directory);
+            Assert.False(baseline.IsPortable);
+            Assert.Null(baseline.Warning);
+
+            // Sibling config.json -> portable mode.
+            var siblingConfig = Path.Combine(exeDir, ConfigStore.ConfigFileName);
+            File.WriteAllText(siblingConfig, """{"schemaVersion":1}""");
+            var fromSibling = ConfigStore.ResolveDirectory([], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.SiblingConfig, fromSibling.Source);
+            Assert.Equal(exeDir, fromSibling.Directory);
+            Assert.True(fromSibling.IsPortable);
+            Assert.Null(fromSibling.Warning);
+
+            // sparkie.portable marker takes precedence over sibling config.json.
+            var marker = Path.Combine(exeDir, ConfigStore.PortableMarkerFileName);
+            File.WriteAllText(marker, string.Empty);
+            var fromMarker = ConfigStore.ResolveDirectory([], exePath, defaultDir);
+            Assert.Equal(ConfigDirectorySource.PortableMarker, fromMarker.Source);
+            Assert.Equal(exeDir, fromMarker.Directory);
+            Assert.True(fromMarker.IsPortable);
+            Assert.Null(fromMarker.Warning);
+
+            // Read-only portable directory falls back to default with a warning.
+            var readOnlyFallback = ConfigStore.ResolveDirectory(
+                [],
+                exePath,
+                defaultDir,
+                canWriteDirectory: _ => false);
+            Assert.Equal(ConfigDirectorySource.Default, readOnlyFallback.Source);
+            Assert.Equal(defaultDir, readOnlyFallback.Directory);
+            Assert.False(readOnlyFallback.IsPortable);
+            Assert.NotNull(readOnlyFallback.Warning);
+            Assert.Contains("not writable", readOnlyFallback.Warning, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void TryLoadForImport_ValidatesAndNormalizes_AndRejectsInvalidWithoutMutatingDisk()
+    {
+        var dir = Directory.CreateTempSubdirectory("sparkie-import-validate").FullName;
+        try
+        {
+            // Missing file.
+            Assert.False(ConfigStore.TryLoadForImport(Path.Combine(dir, "missing.json"), out var missingCfg, out var missingErr));
+            Assert.Null(missingCfg);
+            Assert.NotNull(missingErr);
+
+            // Empty file.
+            var emptyPath = Path.Combine(dir, "empty.json");
+            File.WriteAllText(emptyPath, "   \r\n ");
+            Assert.False(ConfigStore.TryLoadForImport(emptyPath, out _, out var emptyErr));
+            Assert.NotNull(emptyErr);
+            Assert.False(File.Exists(emptyPath + ".broken"));
+
+            // Corrupt JSON.
+            var corruptPath = Path.Combine(dir, "corrupt.json");
+            const string corruptJson = "{ not valid json";
+            File.WriteAllText(corruptPath, corruptJson);
+            Assert.False(ConfigStore.TryLoadForImport(corruptPath, out _, out var corruptErr));
+            Assert.NotNull(corruptErr);
+            Assert.False(File.Exists(corruptPath + ".broken"));
+            Assert.Equal(corruptJson, File.ReadAllText(corruptPath));
+
+            // Non-object JSON.
+            var arrayPath = Path.Combine(dir, "array.json");
+            File.WriteAllText(arrayPath, "[1, 2, 3]");
+            Assert.False(ConfigStore.TryLoadForImport(arrayPath, out _, out var arrayErr));
+            Assert.NotNull(arrayErr);
+
+            // Unrecognized JSON object.
+            var unrelatedPath = Path.Combine(dir, "unrelated.json");
+            File.WriteAllText(unrelatedPath, """{"hello":"world"}""");
+            Assert.False(ConfigStore.TryLoadForImport(unrelatedPath, out _, out var unrelatedErr));
+            Assert.NotNull(unrelatedErr);
+
+            // Valid Sparkie config with out-of-range values gets normalized.
+            var validPath = Path.Combine(dir, "valid.json");
+            File.WriteAllText(validPath, """
+                {
+                  "schemaVersion": 1,
+                  "capture": { "targetFps": 999 },
+                  "color": { "saturation": 9.5 },
+                  "devices": [
+                    { "id": "d1", "name": "Imported Light", "room": "  Desk  ", "segmentCount": 12 }
+                  ]
+                }
+                """);
+            Assert.True(ConfigStore.TryLoadForImport(validPath, out var validCfg, out var validErr));
+            Assert.Null(validErr);
+            Assert.NotNull(validCfg);
+            Assert.Equal(120, validCfg.Capture.TargetFps);
+            Assert.Equal(4.0, validCfg.Color.Saturation);
+            var device = Assert.Single(validCfg.Devices);
+            Assert.Equal("Imported Light", device.Name);
+            Assert.Equal("Desk", device.Room);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

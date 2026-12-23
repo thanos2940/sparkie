@@ -46,6 +46,24 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public bool HasFolderError => !string.IsNullOrWhiteSpace(FolderError);
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConfigTransferStatus))]
+    public partial string? ConfigTransferStatus { get; private set; }
+
+    public bool HasConfigTransferStatus => !string.IsNullOrWhiteSpace(ConfigTransferStatus);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConfigTransferError))]
+    public partial string? ConfigTransferError { get; private set; }
+
+    public bool HasConfigTransferError => !string.IsNullOrWhiteSpace(ConfigTransferError);
+
+    /// <summary>Injectable file-picker delegate for Export settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
+    internal Func<Task<string?>>? PickExportPathAsync { get; set; }
+
+    /// <summary>Injectable file-picker delegate for Import settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
+    internal Func<Task<string?>>? PickImportPathAsync { get; set; }
+
     public MainViewModel Main => _main;
 
     public IReadOnlyList<Choice<CaptureBackendKind>> Backends { get; }
@@ -503,6 +521,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public string ConfigPath => _main.Host.ConfigPath;
 
+    public bool IsPortableConfig => _main.Host.IsPortableConfig;
+
+    public bool IsCustomConfigDirectory => _main.Host.ConfigSource != ConfigDirectorySource.Default;
+
+    public string ConfigModeBadgeText => _main.Host.ConfigSource switch
+    {
+        ConfigDirectorySource.PortableMarker or ConfigDirectorySource.SiblingConfig => "Portable mode",
+        ConfigDirectorySource.CommandLine => "Custom folder",
+        _ => string.Empty,
+    };
+
+    public string ConfigModeCaption => _main.Host.ConfigSource switch
+    {
+        ConfigDirectorySource.PortableMarker => "Portable mode is active (sparkie.portable found next to Sparkie).",
+        ConfigDirectorySource.SiblingConfig => "Portable mode is active (config.json found next to Sparkie).",
+        ConfigDirectorySource.CommandLine => "Using custom settings folder from --config-dir.",
+        _ => string.Empty,
+    };
+
+    public bool HasConfigModeCaption => !string.IsNullOrWhiteSpace(ConfigModeCaption);
+
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public string Version => typeof(SettingsPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "dev";
 
@@ -683,6 +722,105 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     [RelayCommand]
     private void DismissFolderError() => FolderError = null;
+
+    [RelayCommand]
+    private async Task ExportSettingsAsync()
+    {
+        if (PickExportPathAsync is null)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = "File picker is unavailable.";
+            return;
+        }
+
+        string? destinationPath;
+        try
+        {
+            destinationPath = await PickExportPathAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = $"Couldn't open save dialog: {ex.Message}";
+            _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            return;
+        }
+
+        if (_main.HasPendingSave)
+        {
+            _main.FlushSave();
+        }
+
+        var snapshot = _main.Host.Config.Clone();
+        if (_main.Host.ExportConfig(destinationPath, snapshot, out var error))
+        {
+            ConfigTransferError = null;
+            ConfigTransferStatus = $"Settings exported to {destinationPath}.";
+        }
+        else
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ImportSettingsAsync()
+    {
+        if (PickImportPathAsync is null)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = "File picker is unavailable.";
+            return;
+        }
+
+        string? sourcePath;
+        try
+        {
+            sourcePath = await PickImportPathAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = $"Couldn't open file dialog: {ex.Message}";
+            _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return;
+        }
+
+        if (!_main.Host.ImportConfig(sourcePath, out var backupPath, out var error))
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            return;
+        }
+
+        await _main.ReloadFromHostConfigAsync();
+        ConfigTransferError = null;
+        ConfigTransferStatus = backupPath is not null
+            ? $"Settings imported from {sourcePath}. Previous settings backed up to {backupPath}."
+            : $"Settings imported from {sourcePath}.";
+    }
+
+    public void ReloadFromConfig()
+    {
+        _colorResetSnapshot = null;
+        _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
+        _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
+        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        RefreshMonitors();
+        RefreshWindows();
+        OnPropertyChanged(string.Empty);
+    }
 
     protected override void OnModelChanged()
     {

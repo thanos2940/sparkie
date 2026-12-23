@@ -118,6 +118,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         SelectedDevice = main.Devices.FirstOrDefault();
     }
 
+    public void ReloadFromConfig()
+    {
+        SelectedDevice = Devices.FirstOrDefault();
+        ForgetRemovedHistories();
+        OnPropertyChanged(nameof(HasDevices));
+        OnPropertyChanged(nameof(HasNoDevices));
+        OnPropertyChanged(nameof(CanSyncAllLights));
+    }
+
     private void OnSaveStateChanged() => OnPropertyChanged(nameof(FooterSaveStatus));
 
     public MainViewModel Main => _main;

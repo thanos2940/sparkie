@@ -924,6 +924,19 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
+    public void ReloadFromConfig()
+    {
+        _selectedTarget = _allLightsTarget;
+        IsAmbientAllConfirmationOpen = false;
+        RefreshTargets();
+        OnPropertyChanged(nameof(SelectedTarget));
+        OnPropertyChanged(nameof(IsTargetingAllLights));
+        OnPropertyChanged(nameof(HasIndividualTarget));
+        NotifyOverridePropertiesChanged();
+        SyncControlsFromTarget();
+        RefreshSelections();
+    }
+
     public void OnDeviceModelChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All)
     {
         if ((scope & DeviceChangeScope.IdentityRoom) != 0)
