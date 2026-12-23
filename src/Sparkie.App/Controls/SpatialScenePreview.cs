@@ -1126,6 +1126,11 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         {
             _linearBuffer = new Vector3[count];
         }
+
+        if (_rgbBuffer.Length < count)
+        {
+            _rgbBuffer = new Rgb[count];
+        }
     }
 
     private void EnsureEvalBuffers(int count)
@@ -1225,11 +1230,6 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         for (var y = 0; y < height; y++)
         {
             Marshal.Copy(source, y * rowBytes, destination + (y * destinationRowBytes), rowBytes);
-        }
-
-        if (_rgbBuffer.Length < count)
-        {
-            _rgbBuffer = new Rgb[count];
         }
     }
 

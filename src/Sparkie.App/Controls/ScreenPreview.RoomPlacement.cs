@@ -520,8 +520,6 @@ public sealed partial class ScreenPreview
             }
         }
 
-        geo = PullHandlesInside(geo, transform.RotationDeg, viewport);
-
         if (!entry.HasTagRect
             || !string.Equals(entry.TagName, layer.Name, StringComparison.Ordinal)
             || entry.TagIsHighlighted != isHighlighted
