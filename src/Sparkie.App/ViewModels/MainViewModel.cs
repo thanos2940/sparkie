@@ -310,6 +310,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             // Segment counts or runs may have been changed on the Lights page.
             LayoutPage.Refresh();
         }
+        else if (newValue == AppPage.Settings)
+        {
+            SettingsPage.RefreshMonitors();
+            SettingsPage.RefreshWindows();
+        }
+        else if (newValue == AppPage.Sync && SettingsPage.IsWindowTarget)
+        {
+            SettingsPage.RefreshWindows();
+        }
 
         UpdatePreviewDemand();
         UpdateLogPageActive();
