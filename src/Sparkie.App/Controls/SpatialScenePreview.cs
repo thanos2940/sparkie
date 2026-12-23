@@ -99,10 +99,12 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     private readonly byte[] _backdropPixels = new byte[BackdropWidth * BackdropHeight * 4];
 
     private readonly List<Rect> _placedTags = [];
+    private readonly List<PhysicalCoordCacheEntry> _physicalCoordCache = [];
 
     private WriteableBitmap? _backdropBitmap;
     private Vector2[] _coordBuffer = [];
     private Vector3[] _linearBuffer = [];
+    private int _physicalCoordCacheBuildCount;
     private double _sceneTime;
     private long _lastTickTimestamp;
     private bool _isAttached;
@@ -194,6 +196,10 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
     internal Point ArrowTipForTesting => _arrowTip;
 
+    internal int PhysicalCoordCacheBuildCountForTesting => _physicalCoordCacheBuildCount;
+
+    internal int PhysicalCoordCacheCountForTesting => _physicalCoordCache.Count;
+
     public bool HitTest(Point point) => IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -223,6 +229,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         _timer.Stop();
         _backdropBitmap?.Dispose();
         _backdropBitmap = null;
+        _physicalCoordCache.Clear();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -475,10 +482,19 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             var layers = Layers;
             if (layers is { Count: > 0 })
             {
+                if (_physicalCoordCache.Count > layers.Count)
+                {
+                    _physicalCoordCache.RemoveRange(layers.Count, _physicalCoordCache.Count - layers.Count);
+                }
+
                 for (var i = 0; i < layers.Count; i++)
                 {
                     DrawLayer(context, layers[i], i, monitor, scene, angleRadians, brightness);
                 }
+            }
+            else
+            {
+                _physicalCoordCache.Clear();
             }
 
             // 6. Interactive 0–360° directional flow arrow overlay (or Per-device indicator).
@@ -500,29 +516,11 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             AlphaFormat.Premul);
 
         // Subtle atmospheric wave glow behind the monitor & lights.
-        var alphaScale = 0.30f * (0.45f + (0.55f * brightness));
-        for (var i = 0; i < _backdropLinear.Length; i++)
-        {
-            var c = _backdropLinear[i];
-            var r = Srgb.FromLinear(c.X * brightness);
-            var g = Srgb.FromLinear(c.Y * brightness);
-            var b = Srgb.FromLinear(c.Z * brightness);
-            var a = (byte)Math.Clamp((int)MathF.Round(alphaScale * 255f), 0, 255);
-            var premul = a / 255f;
-            var offset = i * 4;
-            _backdropPixels[offset] = (byte)(b * premul);
-            _backdropPixels[offset + 1] = (byte)(g * premul);
-            _backdropPixels[offset + 2] = (byte)(r * premul);
-            _backdropPixels[offset + 3] = a;
-        }
+        EncodeBackdropPixels(_backdropLinear, _backdropPixels, brightness);
 
         using (var locked = _backdropBitmap.Lock())
         {
-            const int rowBytes = BackdropWidth * 4;
-            for (var y = 0; y < BackdropHeight; y++)
-            {
-                Marshal.Copy(_backdropPixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
-            }
+            CopyBackdropPixels(_backdropPixels, locked.Address, BackdropWidth, BackdropHeight, locked.RowBytes);
         }
 
         context.DrawImage(_backdropBitmap, new Rect(0, 0, BackdropWidth, BackdropHeight), bounds);
@@ -589,6 +587,11 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             return;
         }
 
+        if (layerIndex < _physicalCoordCache.Count)
+        {
+            _physicalCoordCache[layerIndex] = default;
+        }
+
         DrawZoneFallbackLayer(context, layer, monitor, scene, angleRadians, brightness);
     }
 
@@ -624,32 +627,13 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
         var nodeCount = layout.Nodes.Count;
         var segmentCount = Math.Max(nodeCount, layer.Zones.Count);
-        EnsureEvalBuffers(segmentCount);
+        EnsureLinearBuffer(segmentCount);
 
         var linearSpan = _linearBuffer.AsSpan(0, segmentCount);
         if (SpatialScenes)
         {
-            var coordSpan = _coordBuffer.AsSpan(0, segmentCount);
-            for (var i = 0; i < segmentCount; i++)
-            {
-                coordSpan[i] = new Vector2((float)transform.X, (float)transform.Y);
-            }
-
-            for (var i = 0; i < nodeCount; i++)
-            {
-                var node = layout.Nodes[i];
-                if ((uint)node.VisualIndex >= (uint)segmentCount)
-                {
-                    continue;
-                }
-
-                var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
-                var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
-                var (nx, ny) = RoomPlacement.MapLocalPoint(layout, transform, localCx, localCy, screenAspect);
-                coordSpan[node.VisualIndex] = new Vector2((float)nx, (float)ny);
-            }
-
-            scene.RenderSpatial(linearSpan, coordSpan, _sceneTime, angleRadians);
+            var coords = GetOrBuildPhysicalCoords(layerIndex, layout, transform, segmentCount, screenAspect);
+            scene.RenderSpatial(linearSpan, coords, _sceneTime, angleRadians);
         }
         else
         {
@@ -908,6 +892,14 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         context.DrawText(text, new Point(pillRect2.X + 7, pillRect2.Y + 3));
     }
 
+    private void EnsureLinearBuffer(int count)
+    {
+        if (_linearBuffer.Length < count)
+        {
+            _linearBuffer = new Vector3[count];
+        }
+    }
+
     private void EnsureEvalBuffers(int count)
     {
         if (_coordBuffer.Length < count)
@@ -915,9 +907,96 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             _coordBuffer = new Vector2[count];
         }
 
-        if (_linearBuffer.Length < count)
+        EnsureLinearBuffer(count);
+    }
+
+    internal Vector2[] GetOrBuildPhysicalCoords(
+        int layerIndex,
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        int segmentCount,
+        double screenAspect)
+    {
+        var clamped = transform.Clamped();
+        while (_physicalCoordCache.Count <= layerIndex)
         {
-            _linearBuffer = new Vector3[count];
+            _physicalCoordCache.Add(default);
+        }
+
+        var entry = _physicalCoordCache[layerIndex];
+        if (entry.Coords is not null
+            && Equals(entry.Layout, layout)
+            && entry.Transform == clamped
+            && entry.SegmentCount == segmentCount
+            && entry.ScreenAspect.Equals(screenAspect))
+        {
+            return entry.Coords;
+        }
+
+        var coords = entry.Coords is { Length: var len } && len == segmentCount
+            ? entry.Coords
+            : new Vector2[segmentCount];
+
+        var fallback = new Vector2((float)clamped.X, (float)clamped.Y);
+        coords.AsSpan().Fill(fallback);
+
+        var nodes = layout.Nodes;
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            var node = nodes[i];
+            if ((uint)node.VisualIndex >= (uint)segmentCount)
+            {
+                continue;
+            }
+
+            var localCx = node.Bounds.X + (node.Bounds.W * 0.5);
+            var localCy = node.Bounds.Y + (node.Bounds.H * 0.5);
+            var (nx, ny) = RoomPlacement.MapLocalPoint(layout, clamped, localCx, localCy, screenAspect);
+            coords[node.VisualIndex] = new Vector2((float)nx, (float)ny);
+        }
+
+        _physicalCoordCache[layerIndex] = new PhysicalCoordCacheEntry(layout, clamped, segmentCount, screenAspect, coords);
+        _physicalCoordCacheBuildCount++;
+        return coords;
+    }
+
+    internal static void EncodeBackdropPixels(ReadOnlySpan<Vector3> linear, Span<byte> bgraPixels, float brightness)
+    {
+        var count = linear.Length;
+        if (bgraPixels.Length < count * 4)
+        {
+            throw new ArgumentException("Destination buffer is too small for BGRA pixel output.", nameof(bgraPixels));
+        }
+
+        var alphaScale = 0.30f * (0.45f + (0.55f * brightness));
+        var a = (byte)Math.Clamp((int)MathF.Round(alphaScale * 255f), 0, 255);
+        var premul = a / 255f;
+        for (var i = 0; i < count; i++)
+        {
+            var c = linear[i];
+            var r = Srgb.FromLinearFast(c.X * brightness);
+            var g = Srgb.FromLinearFast(c.Y * brightness);
+            var b = Srgb.FromLinearFast(c.Z * brightness);
+            var offset = i * 4;
+            bgraPixels[offset] = (byte)(b * premul);
+            bgraPixels[offset + 1] = (byte)(g * premul);
+            bgraPixels[offset + 2] = (byte)(r * premul);
+            bgraPixels[offset + 3] = a;
+        }
+    }
+
+    internal static void CopyBackdropPixels(byte[] source, nint destination, int width, int height, int destinationRowBytes)
+    {
+        var rowBytes = width * 4;
+        if (destinationRowBytes == rowBytes)
+        {
+            Marshal.Copy(source, 0, destination, rowBytes * height);
+            return;
+        }
+
+        for (var y = 0; y < height; y++)
+        {
+            Marshal.Copy(source, y * rowBytes, destination + (y * destinationRowBytes), rowBytes);
         }
     }
 
@@ -937,10 +1016,17 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         return coords;
     }
 
-    private static Rgb ToRgb(Vector3 linear, float brightness) => new(
-        Srgb.FromLinear(linear.X * brightness),
-        Srgb.FromLinear(linear.Y * brightness),
-        Srgb.FromLinear(linear.Z * brightness));
+    internal static Rgb ToRgb(Vector3 linear, float brightness) => new(
+        Srgb.FromLinearFast(linear.X * brightness),
+        Srgb.FromLinearFast(linear.Y * brightness),
+        Srgb.FromLinearFast(linear.Z * brightness));
+
+    private readonly record struct PhysicalCoordCacheEntry(
+        DevicePhysicalLayout? Layout,
+        RoomTransform Transform,
+        int SegmentCount,
+        double ScreenAspect,
+        Vector2[]? Coords);
 
     private static string FormatDirectionLabel(double deg) => deg switch
     {
