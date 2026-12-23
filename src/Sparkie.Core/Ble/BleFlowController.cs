@@ -69,7 +69,7 @@ internal sealed record BleFlowTimes
 /// </summary>
 internal sealed class BleFlowController
 {
-    private const double MinRate = 4;
+    private const double MinRate = 3;
 
     /// <summary>Messages since the last check that make a light busy, and enough of them to check again.</summary>
     private const int BusyMessages = 10;
@@ -156,20 +156,23 @@ internal sealed class BleFlowController
     /// <param name="intervalMs">The connection interval Windows reports, if known.</param>
     /// <param name="neverAnswers"><see cref="NeverAnswers"/> of the light's previous connection.</param>
     /// <param name="trace">Gets a line for the debug log whenever something notable happens.</param>
+    /// <param name="initialRate">Optional remembered safe rate from a prior session at the same connection interval.</param>
     public BleFlowController(
         TimeSpan now,
         double setting,
         double? intervalMs,
         BleFlowTimes? times = null,
         bool neverAnswers = false,
-        Action<string>? trace = null)
+        Action<string>? trace = null,
+        double? initialRate = null)
     {
         _times = times ?? new BleFlowTimes();
         _reliability = neverAnswers ? Reliability.NoAnswer : Reliability.Unknown;
         _trace = trace;
         _setting = Math.Clamp(setting, 1, 200);
         _reportedInterval = intervalMs is > 0 ? intervalMs.Value : 0;
-        _rate = _proven = Math.Min(_setting, IntervalCap);
+        var cap = Math.Min(_setting, IntervalCap);
+        _rate = _proven = initialRate is > 0 ? Math.Clamp(initialRate.Value, LowestRate, cap) : cap;
         _lastCheckAt = now.TotalMilliseconds;
         _lastTested = _lastAnswer = new Mark(_lastCheckAt, 0);
     }
@@ -287,7 +290,7 @@ internal sealed class BleFlowController
     private bool IsBusy => _reliability != Reliability.Poor && _messages - _lastCheckMessages >= BusyMessages;
 
     /// <summary>A careful rate for the connection interval, used until the light's answers show what the link carries.</summary>
-    private double IntervalCap => _reportedInterval > 0 ? Math.Max(5, 1000 / Math.Max(_reportedInterval * 0.75, 10)) : double.PositiveInfinity;
+    private double IntervalCap => _reportedInterval > 0 ? Math.Max(5, 1000 / Math.Max(_reportedInterval, 10)) : double.PositiveInfinity;
 
     private double LowestRate => Math.Min(MinRate, _setting);
 

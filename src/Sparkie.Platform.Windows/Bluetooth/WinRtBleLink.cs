@@ -72,6 +72,7 @@ internal sealed class WinRtBleLink : IBleLink
     private bool _prepared;
     private bool _reachedWithCachedServices;
     private volatile bool _connected;
+    private volatile bool _intentionalClose;
     private int _disconnectRaised;
     private int _disposed;
 
@@ -201,6 +202,8 @@ internal sealed class WinRtBleLink : IBleLink
             _log.Debug(Source, $"{Address}: connect timed out using cached GATT services; will refresh over the air on next retry.");
         }
     }
+
+    public void MarkIntentionalClose() => _intentionalClose = true;
 
     private async Task ConnectCoreAsync(ulong address, CancellationToken ct)
     {
@@ -725,10 +728,11 @@ internal sealed class WinRtBleLink : IBleLink
     {
         ReleasePreferredParameters();
         var counted = false;
+        var intentional = _intentionalClose;
         Rebalance(now =>
         {
             ActiveLinks.Remove(this);
-            counted = SpeedPolicy.Closed(this, now);
+            counted = SpeedPolicy.Closed(this, now, intentional);
         });
         if (counted)
         {

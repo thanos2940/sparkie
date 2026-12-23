@@ -13,7 +13,7 @@ internal sealed class BleTopSpeed
     private const double SpeedUpPerMinute = 1.1;
 
     /// <summary>Messages per second that drops never take away.</summary>
-    private const double Lowest = 10;
+    private const double Lowest = 3;
 
     private TimeSpan? _lastDrop;
     private double _limit = double.PositiveInfinity;
