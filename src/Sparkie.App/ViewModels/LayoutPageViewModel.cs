@@ -1394,7 +1394,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void NotifyCustomRegionsChanged(DeviceViewModel device)
     {
-        if (!HasCustomRegions)
+        if (!_pendingSyncZonesBulk && !HasCustomRegions)
+        {
+            NeedsSyncZonesConfirm = false;
+        }
+        else if (_pendingSyncZonesBulk && !Devices.Any(d => d.Model.HasRoomTransform && d.Model.SegmentRegions.Count > 0))
         {
             NeedsSyncZonesConfirm = false;
         }

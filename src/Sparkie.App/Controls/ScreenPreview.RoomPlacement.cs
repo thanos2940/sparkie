@@ -22,6 +22,7 @@ public sealed partial class ScreenPreview
     private const double RoomCornerHandlePad = (HandleSize * 0.5) + 1.0;
     private const double RoomRotateHandlePad = RoomRotateHandleRadius + 1.0;
     private const double RoomHandleEdgePad = 2.0;
+    private const double RoomTagCollisionGap = 3.0;
 
     private static readonly IBrush RoomBackdropBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x13, 0x16, 0x1E), 0.78);
     private static readonly IPen RoomBackdropPen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.20), 1);
@@ -368,35 +369,42 @@ public sealed partial class ScreenPreview
         }
 
         using var clip = context.PushClip(new Rect(Bounds.Size));
+        RoomHit? highlightedHit = null;
         foreach (var hit in _roomHits)
         {
-            if (!hit.IsHighlighted)
+            if (hit.IsHighlighted)
             {
-                using (context.PushOpacity(hit.LayerOpacity))
-                {
-                    DrawRoomDeviceTag(context, hit.Name, hit.TagRect, isHighlighted: false);
-                }
-
+                highlightedHit = hit;
                 continue;
             }
 
-            var geo = hit.Geometry;
-            using (context.PushTransform(geo.Matrix))
+            using (context.PushOpacity(hit.LayerOpacity))
             {
-                context.DrawRectangle(RoomSelectedFramePen, geo.FrameRect, 4);
+                DrawRoomDeviceTag(context, hit.Name, hit.TagRect, isHighlighted: false);
             }
-
-            context.DrawLine(RoomRotateStemPen, geo.RotateStemAnchorPx, geo.RotateHandlePx);
-            context.DrawEllipse(RoomRotateHandleBrush, RoomRotateHandlePen, geo.RotateHandlePx, RoomRotateHandleRadius, RoomRotateHandleRadius);
-
-            foreach (var p in geo.CornersPx)
-            {
-                var h = new Rect(p.X - (HandleSize * 0.5), p.Y - (HandleSize * 0.5), HandleSize, HandleSize);
-                context.DrawRectangle(HandleBrush, HandlePen, h, 1.5, 1.5);
-            }
-
-            DrawRoomDeviceTag(context, hit.Name, hit.TagRect, isHighlighted: true);
         }
+
+        if (highlightedHit is not { } selected)
+        {
+            return;
+        }
+
+        var geo = selected.Geometry;
+        using (context.PushTransform(geo.Matrix))
+        {
+            context.DrawRectangle(RoomSelectedFramePen, geo.FrameRect, 4);
+        }
+
+        context.DrawLine(RoomRotateStemPen, geo.RotateStemAnchorPx, geo.RotateHandlePx);
+        context.DrawEllipse(RoomRotateHandleBrush, RoomRotateHandlePen, geo.RotateHandlePx, RoomRotateHandleRadius, RoomRotateHandleRadius);
+
+        foreach (var p in geo.CornersPx)
+        {
+            var h = new Rect(p.X - (HandleSize * 0.5), p.Y - (HandleSize * 0.5), HandleSize, HandleSize);
+            context.DrawRectangle(HandleBrush, HandlePen, h, 1.5, 1.5);
+        }
+
+        DrawRoomDeviceTag(context, selected.Name, selected.TagRect, isHighlighted: true);
     }
 
     private void DrawRoomPlacedLight(
@@ -512,19 +520,30 @@ public sealed partial class ScreenPreview
             }
         }
 
+        geo = PullHandlesInside(geo, transform.RotationDeg, viewport);
+
         if (!entry.HasTagRect
             || !string.Equals(entry.TagName, layer.Name, StringComparison.Ordinal)
             || entry.TagIsHighlighted != isHighlighted
-            || entry.TagIsEditMode != isEditMode)
+            || entry.TagIsEditMode != isEditMode
+            || (isEditMode && CollidesWithPlacedTag(entry.TagRect, _roomHits)))
         {
             Rect tagRect = default;
             if (isEditMode)
             {
                 var tagBounds = geo.AxisAlignedBounds;
-                if (isHighlighted && geo.RotateHandlePx.Y > tagBounds.Bottom)
+                if (isHighlighted)
                 {
-                    var bottom = geo.RotateHandlePx.Y + RoomRotateHandleRadius + 2;
-                    tagBounds = new Rect(tagBounds.X, tagBounds.Y, tagBounds.Width, bottom - tagBounds.Y);
+                    if (geo.RotateHandlePx.Y > tagBounds.Bottom)
+                    {
+                        var bottom = geo.RotateHandlePx.Y + RoomRotateHandleRadius + 2;
+                        tagBounds = new Rect(tagBounds.X, tagBounds.Y, tagBounds.Width, bottom - tagBounds.Y);
+                    }
+                    else if (geo.RotateHandlePx.Y < tagBounds.Top)
+                    {
+                        var top = geo.RotateHandlePx.Y - RoomRotateHandleRadius - 2;
+                        tagBounds = new Rect(tagBounds.X, top, tagBounds.Width, tagBounds.Bottom - top);
+                    }
                 }
 
                 tagRect = ComputeRoomDeviceTagRect(layer.Name, tagBounds, viewport);
@@ -795,16 +814,149 @@ public sealed partial class ScreenPreview
         var text = _text.Get(name, 10.5, RoomTagTextBrush);
         const double padX = 6.0;
         const double padY = 2.0;
+        const double marginX = 4.0;
+        const double marginY = 2.0;
+        const double slotGap = 4.0;
+
         var tagW = text.Width + (padX * 2);
         var tagH = text.Height + (padY * 2);
-        var x = Math.Clamp(aabb.Center.X - (tagW * 0.5), 4, Math.Max(4, viewport.Width - tagW - 4));
-        var y = aabb.Bottom + 4;
-        if (y + tagH > viewport.Height - 2)
+        var minX = marginX;
+        var maxX = Math.Max(minX, viewport.Width - tagW - marginX);
+        var minY = marginY;
+        var maxY = Math.Max(minY, viewport.Height - tagH - marginY);
+
+        var centerX = Math.Clamp(aabb.Center.X - (tagW * 0.5), minX, maxX);
+        var centerY = Math.Clamp(aabb.Center.Y - (tagH * 0.5), minY, maxY);
+
+        var belowY = aabb.Bottom + slotGap;
+        var aboveY = aabb.Top - tagH - slotGap;
+        var leftX = aabb.Left - tagW - slotGap;
+        var rightX = aabb.Right + slotGap;
+
+        var hasNaturalBelow = belowY <= maxY;
+        var hasNaturalAbove = aboveY >= minY;
+        var hasNaturalLeft = leftX >= minX;
+        var hasNaturalRight = rightX <= maxX;
+
+        var bestRect = default(Rect);
+        var bestOverlap = double.PositiveInfinity;
+
+        bool TrySlot(double x, double y)
         {
-            y = Math.Max(2, aabb.Top - tagH - 4);
+            var candidate = new Rect(Math.Clamp(x, minX, maxX), Math.Clamp(y, minY, maxY), tagW, tagH);
+            if (!CollidesWithPlacedTag(candidate, _roomHits))
+            {
+                bestRect = candidate;
+                bestOverlap = 0;
+                return true;
+            }
+
+            var overlap = PlacedTagOverlapArea(candidate, _roomHits);
+            if (overlap < bestOverlap)
+            {
+                bestOverlap = overlap;
+                bestRect = candidate;
+            }
+
+            return false;
         }
 
-        return new Rect(x, y, tagW, tagH);
+        // 1. Natural in-bounds slots around the light in priority order: below, above, left, right.
+        if (hasNaturalBelow && TrySlot(centerX, belowY))
+        {
+            return bestRect;
+        }
+
+        if (hasNaturalAbove && TrySlot(centerX, aboveY))
+        {
+            return bestRect;
+        }
+
+        if (hasNaturalLeft && TrySlot(leftX, centerY))
+        {
+            return bestRect;
+        }
+
+        if (hasNaturalRight && TrySlot(rightX, centerY))
+        {
+            return bestRect;
+        }
+
+        // 2. Clamped above/below fallbacks for oversized lights whose bounds extend past the viewport.
+        var clampedAboveY = Math.Clamp(aboveY, minY, maxY);
+        var clampedBelowY = Math.Clamp(belowY, minY, maxY);
+        if (TrySlot(centerX, clampedAboveY))
+        {
+            return bestRect;
+        }
+
+        if (TrySlot(centerX, clampedBelowY))
+        {
+            return bestRect;
+        }
+
+        // 3. Deterministic vertical nudges from the preferred slot, clamped to control bounds.
+        var preferredY = hasNaturalBelow ? belowY : clampedAboveY;
+        var step = tagH + RoomTagCollisionGap;
+        var maxSteps = Math.Max(1, (int)Math.Ceiling(Bounds.Height / Math.Max(1.0, step)));
+        for (var k = 1; k <= maxSteps; k++)
+        {
+            var offset = k * step;
+            var upY = preferredY - offset;
+            if (upY >= minY - step && TrySlot(centerX, upY))
+            {
+                return bestRect;
+            }
+
+            var downY = preferredY + offset;
+            if (downY <= maxY + step && TrySlot(centerX, downY))
+            {
+                return bestRect;
+            }
+        }
+
+        return bestRect;
+    }
+
+    private static bool CollidesWithPlacedTag(Rect candidate, List<RoomHit> placedHits)
+    {
+        var padded = candidate.Inflate(RoomTagCollisionGap * 0.5);
+        for (var i = 0; i < placedHits.Count; i++)
+        {
+            var existing = placedHits[i].TagRect;
+            if (existing.Width <= 0 || existing.Height <= 0)
+            {
+                continue;
+            }
+
+            if (padded.Intersects(existing.Inflate(RoomTagCollisionGap * 0.5)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static double PlacedTagOverlapArea(Rect candidate, List<RoomHit> placedHits)
+    {
+        var total = 0.0;
+        for (var i = 0; i < placedHits.Count; i++)
+        {
+            var existing = placedHits[i].TagRect;
+            if (existing.Width <= 0 || existing.Height <= 0)
+            {
+                continue;
+            }
+
+            var intersection = candidate.Intersect(existing);
+            if (intersection.Width > 0 && intersection.Height > 0)
+            {
+                total += intersection.Width * intersection.Height;
+            }
+        }
+
+        return total;
     }
 
     private void DrawRoomDeviceTag(DrawingContext context, string name, Rect tagRect, bool isHighlighted)

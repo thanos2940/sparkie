@@ -526,6 +526,18 @@ public sealed class RoomPlacementUiTests
         layout.SyncAllLightsCommand.Execute(null);
         UiHarness.Pump();
 
+        // Bulk replace prompts inline when any placed light has custom SegmentRegions and leaves lights untouched until confirmed.
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.Contains("1 custom screen area", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.Contains("1 light", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.Empty(strip.Model.SegmentRegions);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.Equal(originalManualArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        layout.ConfirmSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(layout.NeedsSyncZonesConfirm);
         Assert.Equal("Updated the zones of 3 lights from their room positions.", layout.SyncZonesStatus);
         Assert.Equal(15, strip.Model.SegmentRegions.Count);
         Assert.Equal(12, bars.Model.SegmentRegions.Count);
@@ -1423,6 +1435,191 @@ public sealed class RoomPlacementUiTests
         }
 
         return (frameA, frameB);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_resolves_tag_collisions_preserves_tag_click_select_and_avoids_drag_jitter()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+        var lamp = ui.Main.Devices[2];
+
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        var viewport = new Rect(preview.Bounds.Size);
+        AssertNonOverlappingTagsInsideBounds(preview, viewport, strip.Id, bars.Id, lamp.Id);
+
+        // Also verify zero tag overlap when Monitor Strip is scaled to 200% (max scale).
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, RoomTransform.MaxScale, 0.0)));
+        UiHarness.Pump();
+        AssertNonOverlappingTagsInsideBounds(preview, viewport, strip.Id, bars.Id, lamp.Id);
+
+        // Return strip to 100% and verify clicking an unselected light's collision-resolved tag selects it.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        UiHarness.Pump();
+
+        var lampTagBefore = preview.GetRoomDeviceTagBounds(lamp.Id)!.Value;
+        var barsTagBefore = preview.GetRoomDeviceTagBounds(bars.Id)!.Value;
+        Assert.False(lampTagBefore.Intersects(barsTagBefore));
+
+        // Dragging the selected light (strip) must not cause unselected lights' tags to jitter.
+        var stripEdge = preview.GetRoomSegmentBounds(strip.Id, 4)!.Value.Center;
+        DragAcross(ui.Window, preview, stripEdge, new Point(stripEdge.X + 20, stripEdge.Y - 12));
+        Assert.Equal(barsTagBefore, preview.GetRoomDeviceTagBounds(bars.Id)!.Value);
+        Assert.Equal(lampTagBefore, preview.GetRoomDeviceTagBounds(lamp.Id)!.Value);
+
+        // Clicking the resolved Desk Lamp tag selects Desk Lamp.
+        Click(ui.Window, preview, lampTagBefore.Center);
+        Assert.Same(lamp, layout.SelectedDevice);
+        AssertNonOverlappingTagsInsideBounds(preview, viewport, strip.Id, bars.Id, lamp.Id);
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RoomPlacement_renames_match_zone_buttons_and_confirms_bulk_replace_with_non_clipping_banners()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+        var lamp = ui.Main.Devices[2];
+
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        // 1. Toolbar uses zone-projection terminology ("Match all zones" and "Match zones") with matching tooltips.
+        var visibleButtons = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible)
+            .ToList();
+        var matchAllButton = Assert.Single(visibleButtons, b => string.Equals(b.Content as string, "Match all zones", StringComparison.Ordinal));
+        var matchZonesButton = Assert.Single(visibleButtons, b => string.Equals(b.Content as string, "Match zones", StringComparison.Ordinal));
+        Assert.DoesNotContain(visibleButtons, b => string.Equals(b.Content as string, "Sync all lights", StringComparison.Ordinal));
+        Assert.DoesNotContain(visibleButtons, b => string.Equals(b.Content as string, "Sync this light", StringComparison.Ordinal));
+        Assert.Contains("zone", ToolTip.GetTip(matchAllButton) as string ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("zone", ToolTip.GetTip(matchZonesButton) as string ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Place all three lights with NO custom regions: Match all zones applies immediately without confirmation.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(bars.Id, new RoomTransform(0.5, 0.5, 1.0, 0.0)));
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(0.5, 1.15, 0.85, 0.0)));
+        UiHarness.Pump();
+
+        layout.SyncAllLightsCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(layout.HasSyncZonesStatus);
+
+        // Status banner keeps the bottom Monitor Strip tag fully visible inside the stage card ScrollViewer at 1280x840.
+        AssertTagVisibleInsideStageScrollViewer(ui.Window, preview, strip.Id);
+
+        // 3. Add custom SegmentRegions to two lights (strip: 11, lamp: 1 -> 12 across 2 lights) and click Match all zones.
+        var customStripArea = new RectN(0.05, 0.05, 0.2, 0.2);
+        var customLampArea = new RectN(0.10, 0.10, 0.2, 0.2);
+        strip.Model.SegmentRegions = Enumerable.Range(0, 11)
+            .Select(i => new SegmentRegionMapping { SegmentIndex = i, Area = customStripArea })
+            .ToList();
+        bars.Model.SegmentRegions = [];
+        lamp.Model.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = customLampArea }];
+        ui.Main.NotifyDeviceChanged(strip);
+        ui.Main.NotifyDeviceChanged(bars);
+        ui.Main.NotifyDeviceChanged(lamp);
+        UiHarness.Pump();
+
+        layout.SyncAllLightsCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.Equal("Replace 12 custom screen areas across 2 lights with projected zones?", layout.SyncZonesConfirmText);
+        Assert.Equal(11, strip.Model.SegmentRegions.Count);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.Equal(customLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        // Confirmation banner keeps all tags non-overlapping and the bottom Monitor Strip tag fully visible at 1280x840.
+        AssertNonOverlappingTagsInsideBounds(preview, new Rect(preview.Bounds.Size), strip.Id, bars.Id, lamp.Id);
+        AssertTagVisibleInsideStageScrollViewer(ui.Window, preview, strip.Id);
+        ui.Screenshot("layout-room-placement-bulk-confirm");
+
+        // Cancel clears confirmation and leaves all custom SegmentRegions intact.
+        layout.CancelSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.Equal(11, strip.Model.SegmentRegions.Count);
+        Assert.Equal(customStripArea, strip.Model.SegmentRegions[0].Area);
+        Assert.Equal(customLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+
+        // Re-trigger and confirm Replace zones -> updates all 3 lights in one grouped undo step.
+        layout.SyncAllLightsCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+
+        layout.ConfirmSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(layout.HasSyncZonesStatus);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+        Assert.Equal(12, bars.Model.SegmentRegions.Count);
+        Assert.NotEqual(customLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+        AssertTagVisibleInsideStageScrollViewer(ui.Window, preview, strip.Id);
+
+        // Single Undo restores all three lights to their pre-bulk state.
+        layout.UndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(11, strip.Model.SegmentRegions.Count);
+        Assert.Empty(bars.Model.SegmentRegions);
+        Assert.Equal(customLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static void AssertNonOverlappingTagsInsideBounds(ScreenPreview preview, Rect viewport, params string[] layerIds)
+    {
+        var tags = new List<(string Id, Rect Rect)>(layerIds.Length);
+        foreach (var id in layerIds)
+        {
+            var tag = preview.GetRoomDeviceTagBounds(id);
+            Assert.NotNull(tag);
+            Assert.True(
+                viewport.Contains(tag.Value.TopLeft) && viewport.Contains(tag.Value.BottomRight),
+                $"Tag for '{id}' ({tag.Value}) clipped outside preview viewport ({viewport}).");
+            tags.Add((id, tag.Value));
+        }
+
+        for (var i = 0; i < tags.Count; i++)
+        {
+            for (var j = i + 1; j < tags.Count; j++)
+            {
+                Assert.False(
+                    tags[i].Rect.Intersects(tags[j].Rect),
+                    $"Tags for '{tags[i].Id}' ({tags[i].Rect}) and '{tags[j].Id}' ({tags[j].Rect}) intersect.");
+            }
+        }
+    }
+
+    private static void AssertTagVisibleInsideStageScrollViewer(Window window, ScreenPreview preview, string layerId)
+    {
+        var tag = preview.GetRoomDeviceTagBounds(layerId);
+        Assert.NotNull(tag);
+
+        var scrollViewer = preview.GetVisualAncestors().OfType<ScrollViewer>().First();
+        var topLeft = preview.TranslatePoint(tag.Value.TopLeft, scrollViewer);
+        var bottomRight = preview.TranslatePoint(tag.Value.BottomRight, scrollViewer);
+        Assert.NotNull(topLeft);
+        Assert.NotNull(bottomRight);
+
+        var visibleRect = new Rect(scrollViewer.Bounds.Size);
+        Assert.True(
+            topLeft.Value.Y >= visibleRect.Top && bottomRight.Value.Y <= visibleRect.Bottom,
+            $"Tag for '{layerId}' ({topLeft.Value.Y:F1}..{bottomRight.Value.Y:F1}) clipped outside stage viewport ({visibleRect.Top:F1}..{visibleRect.Bottom:F1}) in window {window.Bounds.Size}.");
     }
 
     private static AppConfig MultiLightDeskConfig()
