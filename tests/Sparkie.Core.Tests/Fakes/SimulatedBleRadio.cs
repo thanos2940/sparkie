@@ -211,13 +211,9 @@ public sealed record LightReport(
     double ColorError,
     int LongestQueue,
     double ChecksPerSecond,
-<<<<<<< HEAD
     int Drops = 0,
     int SilentColorWrites = 0,
     int LateSilentColorWrites = 0)
-=======
-    int Drops = 0)
->>>>>>> origin/stitch/fix-ble-safe-rates-and-policy-floors-jm1-10606788-a5b7-44c9-9612-f646ad3c8fd9
 {
     public override string ToString() =>
         $"{Link.Segments,2} seg {MessagesPerSecond,5:0.0}/s delay {Delay50,3:0}/{Delay95,4:0}/{WorstDelay,5:0} settled {WorstDelaySettled,5:0} " +
