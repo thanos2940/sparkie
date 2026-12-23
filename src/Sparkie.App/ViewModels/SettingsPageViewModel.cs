@@ -1,6 +1,8 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Runtime.CompilerServices;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Services;
@@ -12,13 +14,24 @@ using Sparkie.Core.Logging;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>Capture, colour and startup settings.</summary>
-public sealed partial class SettingsPageViewModel : ViewModelBase
+public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 {
     private readonly MainViewModel _main;
     private readonly Func<string, ShellLaunchResult>? _openFolder;
+    private readonly object _windowRefreshLock = new();
+    private CancellationTokenSource? _windowRefreshCts;
+    private int _windowRefreshGeneration;
+    private bool _windowRefreshInFlight;
+    private bool _windowRefreshPending;
+    private bool _autoSelectFirstWindowOnRefresh;
+    private bool _syncingWindows;
+    private bool _disposed;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
+    private readonly IReadOnlyList<Choice<CaptureBackendKind>> _allSupportedBackends;
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
+    private CaptureBackendKind _savedDisplayBackend;
+    private bool _isUpdatingTargetKind;
     private ColorSettings? _colorResetSnapshot;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
@@ -28,10 +41,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         StartupProblem = main.Host.Platform.Startup?.StartupProblem;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
-        Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
+        _allSupportedBackends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
+        _savedDisplayBackend = Capture.Backend;
+        Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
-        RefreshWindowsInternal(autoSelectIfUnset: false);
+        SeedWindows();
+        if (Capture.TargetKind == CaptureTargetKind.Window)
+        {
+            RequestWindowRefresh(autoSelectFirstIfUnset: false);
+        }
     }
 
     [ObservableProperty]
@@ -46,9 +65,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public bool HasFolderError => !string.IsNullOrWhiteSpace(FolderError);
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConfigTransferStatus))]
+    public partial string? ConfigTransferStatus { get; private set; }
+
+    public bool HasConfigTransferStatus => !string.IsNullOrWhiteSpace(ConfigTransferStatus);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConfigTransferError))]
+    public partial string? ConfigTransferError { get; private set; }
+
+    public bool HasConfigTransferError => !string.IsNullOrWhiteSpace(ConfigTransferError);
+
+    /// <summary>Injectable file-picker delegate for Export settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
+    internal Func<Task<string?>>? PickExportPathAsync { get; set; }
+
+    /// <summary>Injectable file-picker delegate for Import settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
+    internal Func<Task<string?>>? PickImportPathAsync { get; set; }
+
     public MainViewModel Main => _main;
 
-    public IReadOnlyList<Choice<CaptureBackendKind>> Backends { get; }
+    public ObservableCollection<Choice<CaptureBackendKind>> Backends { get; }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<int>> SampleWidths => Choices.SampleWidths;
@@ -71,27 +108,50 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                 return;
             }
 
-            Capture.TargetKind = value;
-            if (value == CaptureTargetKind.Window)
+            _isUpdatingTargetKind = true;
+            try
             {
-                RefreshWindowsInternal(autoSelectIfUnset: false);
-                if (Capture.WindowHandle == 0 &&
-                    string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
-                    Windows.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
+                Capture.TargetKind = value;
+
+                if (value == CaptureTargetKind.Window)
                 {
-                    Capture.WindowHandle = firstWindow.Handle;
-                    Capture.WindowProcessName = firstWindow.ProcessName;
-                    Capture.WindowTitle = firstWindow.Title;
+                    _savedDisplayBackend = Capture.Backend;
+                    if (!IsWindowSupportedBackend(Capture.Backend) &&
+                        _allSupportedBackends.Any(b => b.Value == CaptureBackendKind.WindowsGraphicsCapture))
+                    {
+                        Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+                        OnPropertyChanged(nameof(Backend));
+                    }
+
+                    SyncBackendsCollection(BuildBackendsForTarget(value));
+                    RequestWindowRefresh(autoSelectFirstIfUnset: true);
                 }
+                else
+                {
+                    CancelPendingWindowRefresh();
+                    SyncBackendsCollection(BuildBackendsForTarget(value));
+                    Capture.Backend = _savedDisplayBackend;
+                    OnPropertyChanged(nameof(Backend));
+                }
+
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsDisplayTarget));
+                OnPropertyChanged(nameof(IsWindowTarget));
+                OnPropertyChanged(nameof(Backend));
+                OnPropertyChanged(nameof(IsTestPattern));
+                OnPropertyChanged(nameof(CanExitTestPattern));
+                OnPropertyChanged(nameof(IsCaptureSourceEnabled));
+                OnPropertyChanged(nameof(CanSelectWindow));
+                OnPropertyChanged(nameof(ShowWindowEmptyState));
+                OnPropertyChanged(nameof(CaptureMethodCaption));
+                OnPropertyChanged(nameof(HasCaptureMethodCaption));
+                OnPropertyChanged(nameof(Window));
+            }
+            finally
+            {
+                _isUpdatingTargetKind = false;
             }
 
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(IsDisplayTarget));
-            OnPropertyChanged(nameof(IsWindowTarget));
-            OnPropertyChanged(nameof(IsBackendForcedToWgc));
-            OnPropertyChanged(nameof(CanSelectCaptureBackend));
-            OnPropertyChanged(nameof(ShowEmptyWindowGuidance));
-            OnPropertyChanged(nameof(Window));
             OnModelChanged();
         }
     }
@@ -126,9 +186,19 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public bool HasWindows { get; private set; }
 
+    public bool ShowWindowEmptyState => IsWindowTarget && !HasWindows;
+
+    public string CaptureMethodCaption => IsTestPattern
+        ? "Using test pattern"
+        : IsWindowTarget
+            ? "Using Windows Graphics Capture"
+            : string.Empty;
+
+    public bool HasCaptureMethodCaption => !string.IsNullOrEmpty(CaptureMethodCaption);
+
     public Choice<WindowDescriptor?> Window
     {
-        get => FindSelectedWindowChoice();
+        get => _syncingWindows ? null! : FindSelectedWindowChoice();
         set
         {
             var selected = value?.Value;
@@ -157,7 +227,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         get => Choices.Find(Backends, Capture.Backend);
         set
         {
-            var next = value?.Value ?? Capture.Backend;
+            if (value is null || _isUpdatingTargetKind)
+            {
+                return;
+            }
+
+            var next = value.Value;
             if (!IsTestPatternBackend(next))
             {
                 _lastLiveBackend = next;
@@ -165,6 +240,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             else if (!IsTestPatternBackend(Capture.Backend))
             {
                 _lastLiveBackend = Capture.Backend;
+            }
+
+            if (TargetKind == CaptureTargetKind.Display)
+            {
+                _savedDisplayBackend = next;
             }
 
             Set(
@@ -176,8 +256,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                     nameof(CanExitTestPattern),
                     nameof(IsCaptureSourceEnabled),
                     nameof(CanSelectWindow),
-                    nameof(IsBackendForcedToWgc),
-                    nameof(CanSelectCaptureBackend),
+                    nameof(CaptureMethodCaption),
+                    nameof(HasCaptureMethodCaption),
                 ]);
         }
     }
@@ -190,12 +270,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public bool CanSelectWindow => !IsTestPattern && HasWindows;
 
-    public bool IsBackendForcedToWgc => IsWindowTarget && !IsTestPattern;
-
-    public bool CanSelectCaptureBackend => !IsBackendForcedToWgc;
-
-    public bool ShowEmptyWindowGuidance => IsWindowTarget && !HasWindows;
-
     public bool CanUndoColorReset => _colorResetSnapshot is not null;
 
     private Choice<CaptureBackendKind>? FirstLiveBackend =>
@@ -204,6 +278,39 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     private static bool IsTestPatternBackend(CaptureBackendKind kind) =>
         kind is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
+
+    private static bool IsWindowSupportedBackend(CaptureBackendKind kind) =>
+        kind is CaptureBackendKind.WindowsGraphicsCapture or CaptureBackendKind.TestRainbow or CaptureBackendKind.TestEdges;
+
+    private IReadOnlyList<Choice<CaptureBackendKind>> BuildBackendsForTarget(CaptureTargetKind targetKind)
+    {
+        if (targetKind != CaptureTargetKind.Window)
+        {
+            return _allSupportedBackends;
+        }
+
+        var windowBackends = _allSupportedBackends.Where(b => IsWindowSupportedBackend(b.Value)).ToList();
+        return windowBackends.Count > 0 ? windowBackends : _allSupportedBackends;
+    }
+
+    private void SyncBackendsCollection(IReadOnlyList<Choice<CaptureBackendKind>> desired)
+    {
+        for (var i = Backends.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(Backends[i]))
+            {
+                Backends.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (i >= Backends.Count || !Equals(Backends[i], desired[i]))
+            {
+                Backends.Insert(i, desired[i]);
+            }
+        }
+    }
 
     public double TargetFps
     {
@@ -527,6 +634,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public string ConfigPath => _main.Host.ConfigPath;
 
+    public bool IsPortableConfig => _main.Host.IsPortableConfig;
+
+    public bool IsCustomConfigDirectory => _main.Host.ConfigSource != ConfigDirectorySource.Default;
+
+    public string ConfigModeBadgeText => _main.Host.ConfigSource switch
+    {
+        ConfigDirectorySource.PortableMarker or ConfigDirectorySource.SiblingConfig => "Portable mode",
+        ConfigDirectorySource.CommandLine => "Custom folder",
+        _ => string.Empty,
+    };
+
+    public string ConfigModeCaption => _main.Host.ConfigSource switch
+    {
+        ConfigDirectorySource.PortableMarker => "Portable mode is active (sparkie.portable found next to Sparkie).",
+        ConfigDirectorySource.SiblingConfig => "Portable mode is active (config.json found next to Sparkie).",
+        ConfigDirectorySource.CommandLine => "Using custom settings folder from --config-dir.",
+        _ => string.Empty,
+    };
+
+    public bool HasConfigModeCaption => !string.IsNullOrWhiteSpace(ConfigModeCaption);
+
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public string Version => typeof(SettingsPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "dev";
 
@@ -575,6 +703,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             ? _lastLiveBackend
             : FirstLiveBackend?.Value ?? CaptureBackendKind.Auto;
         _lastLiveBackend = target;
+        if (TargetKind == CaptureTargetKind.Display)
+        {
+            _savedDisplayBackend = target;
+        }
+
         Set(
             Capture.Backend,
             target,
@@ -584,14 +717,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                 nameof(CanExitTestPattern),
                 nameof(IsCaptureSourceEnabled),
                 nameof(CanSelectWindow),
-                nameof(IsBackendForcedToWgc),
-                nameof(CanSelectCaptureBackend),
+                nameof(CaptureMethodCaption),
+                nameof(HasCaptureMethodCaption),
             ],
             nameof(Backend));
     }
 
     [RelayCommand]
     private void SwitchToDisplay() => TargetKind = CaptureTargetKind.Display;
+
+    [RelayCommand]
+    private void RefreshActiveTarget()
+    {
+        if (IsWindowTarget)
+        {
+            RefreshWindows();
+        }
+        else
+        {
+            RefreshMonitors();
+        }
+    }
 
     private void SetColor<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
     {
@@ -616,7 +762,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void RefreshMonitors()
+    public void RefreshMonitors()
     {
         var monitors = new List<Choice<string?>> { new(null, "Main display") };
         try
@@ -635,21 +781,217 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void RefreshWindows() => RefreshWindowsInternal(autoSelectIfUnset: true);
+    public void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: true);
 
-    private void RefreshWindowsInternal(bool autoSelectIfUnset)
+    internal void RefreshWindowsIfIdle()
     {
-        var choices = new List<Choice<WindowDescriptor?>>();
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || _windowRefreshInFlight)
+            {
+                return;
+            }
+        }
+
+        RequestWindowRefresh(autoSelectFirstIfUnset: false);
+    }
+
+    public void Dispose()
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _windowRefreshGeneration++;
+            _windowRefreshPending = false;
+            _autoSelectFirstWindowOnRefresh = false;
+            _windowRefreshCts?.Cancel();
+            _windowRefreshCts?.Dispose();
+            _windowRefreshCts = null;
+        }
+    }
+
+    private void SeedWindows() => ApplyWindowChoices([]);
+
+    private void RequestWindowRefresh(bool autoSelectFirstIfUnset)
+    {
+        int generation;
+        CancellationToken token;
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _autoSelectFirstWindowOnRefresh |= autoSelectFirstIfUnset;
+            if (_windowRefreshInFlight)
+            {
+                _windowRefreshPending = true;
+                return;
+            }
+
+            _windowRefreshInFlight = true;
+            _windowRefreshPending = false;
+            generation = ++_windowRefreshGeneration;
+            _windowRefreshCts?.Cancel();
+            _windowRefreshCts?.Dispose();
+            _windowRefreshCts = new CancellationTokenSource();
+            token = _windowRefreshCts.Token;
+        }
+
+        _ = RefreshWindowsAsync(generation, token);
+    }
+
+    private void CancelPendingWindowRefresh()
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _windowRefreshGeneration++;
+            _windowRefreshPending = false;
+            _autoSelectFirstWindowOnRefresh = false;
+            _windowRefreshCts?.Cancel();
+            _windowRefreshCts?.Dispose();
+            _windowRefreshCts = null;
+        }
+    }
+
+    private async Task RefreshWindowsAsync(int generation, CancellationToken token)
+    {
         try
         {
-            foreach (var window in _main.Host.Platform.Capture.GetWindows())
+            while (true)
             {
-                choices.Add(new Choice<WindowDescriptor?>(window, window.Label));
+                var discovered = await Task.Run(FetchWindowsSafe, CancellationToken.None).ConfigureAwait(false);
+
+                var shouldPost = false;
+                var capturedGeneration = generation;
+                lock (_windowRefreshLock)
+                {
+                    if (_disposed)
+                    {
+                        _windowRefreshInFlight = false;
+                        return;
+                    }
+
+                    if (_windowRefreshPending)
+                    {
+                        _windowRefreshPending = false;
+                        generation = ++_windowRefreshGeneration;
+                        _windowRefreshCts?.Cancel();
+                        _windowRefreshCts?.Dispose();
+                        _windowRefreshCts = new CancellationTokenSource();
+                        token = _windowRefreshCts.Token;
+                        continue;
+                    }
+
+                    if (!token.IsCancellationRequested && generation == _windowRefreshGeneration)
+                    {
+                        shouldPost = true;
+                    }
+
+                    _windowRefreshInFlight = false;
+                }
+
+                if (shouldPost)
+                {
+                    Dispatcher.UIThread.Post(() => ApplyRefreshedWindows(discovered, capturedGeneration));
+                }
+
+                return;
             }
+        }
+        catch
+        {
+            lock (_windowRefreshLock)
+            {
+                _windowRefreshInFlight = false;
+            }
+
+            throw;
+        }
+    }
+
+    private IReadOnlyList<WindowDescriptor> FetchWindowsSafe()
+    {
+        try
+        {
+            return _main.Host.Platform.Capture.GetWindows();
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             _main.Host.Log.Warn("Capture", "Couldn't list windows", ex);
+            return [];
+        }
+    }
+
+    private void ApplyRefreshedWindows(IReadOnlyList<WindowDescriptor> discovered, int generation)
+    {
+        bool autoSelectFirst;
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || generation != _windowRefreshGeneration)
+            {
+                return;
+            }
+
+            autoSelectFirst = _autoSelectFirstWindowOnRefresh;
+            _autoSelectFirstWindowOnRefresh = false;
+        }
+
+        ApplyWindowChoices(discovered);
+
+        var modelChanged = false;
+        if (autoSelectFirst &&
+            Capture.TargetKind == CaptureTargetKind.Window &&
+            Capture.WindowHandle == 0 &&
+            string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
+            Windows.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
+        {
+            Capture.WindowHandle = firstWindow.Handle;
+            Capture.WindowProcessName = firstWindow.ProcessName;
+            Capture.WindowTitle = firstWindow.Title;
+            modelChanged = true;
+        }
+
+        // Replacing ItemsSource causes Avalonia's ComboBox to clear SelectedItem to null;
+        // notify null first so the TwoWay binding always pushes the resolved choice back.
+        _syncingWindows = true;
+        try
+        {
+            OnPropertyChanged(nameof(Windows));
+            OnPropertyChanged(nameof(HasWindows));
+            OnPropertyChanged(nameof(CanSelectWindow));
+            OnPropertyChanged(nameof(ShowWindowEmptyState));
+            OnPropertyChanged(nameof(Window));
+        }
+        finally
+        {
+            _syncingWindows = false;
+        }
+
+        OnPropertyChanged(nameof(Window));
+        if (modelChanged)
+        {
+            OnModelChanged();
+        }
+    }
+
+    private void ApplyWindowChoices(IReadOnlyList<WindowDescriptor> discovered)
+    {
+        var choices = new List<Choice<WindowDescriptor?>>(discovered.Count + 1);
+        foreach (var window in discovered)
+        {
+            choices.Add(new Choice<WindowDescriptor?>(window, window.Label));
         }
 
         if ((Capture.WindowHandle != 0 || !string.IsNullOrWhiteSpace(Capture.WindowTitle)) &&
@@ -671,29 +1013,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             choices.Add(new Choice<WindowDescriptor?>(null, "No capturable windows found"));
         }
 
-        var autoSelected = false;
-        if (autoSelectIfUnset &&
-            TargetKind == CaptureTargetKind.Window &&
-            Capture.WindowHandle == 0 &&
-            string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
-            choices.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
-        {
-            Capture.WindowHandle = firstWindow.Handle;
-            Capture.WindowProcessName = firstWindow.ProcessName;
-            Capture.WindowTitle = firstWindow.Title;
-            autoSelected = true;
-        }
-
         Windows = choices;
         OnPropertyChanged(nameof(Windows));
         OnPropertyChanged(nameof(HasWindows));
         OnPropertyChanged(nameof(CanSelectWindow));
-        OnPropertyChanged(nameof(ShowEmptyWindowGuidance));
+        OnPropertyChanged(nameof(ShowWindowEmptyState));
         OnPropertyChanged(nameof(Window));
-        if (autoSelected)
-        {
-            OnModelChanged();
-        }
     }
 
     private Choice<WindowDescriptor?> FindSelectedWindowChoice()
@@ -743,6 +1068,105 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     [RelayCommand]
     private void DismissFolderError() => FolderError = null;
+
+    [RelayCommand]
+    private async Task ExportSettingsAsync()
+    {
+        if (PickExportPathAsync is null)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = "File picker is unavailable.";
+            return;
+        }
+
+        string? destinationPath;
+        try
+        {
+            destinationPath = await PickExportPathAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = $"Couldn't open save dialog: {ex.Message}";
+            _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            return;
+        }
+
+        if (_main.HasPendingSave)
+        {
+            _main.FlushSave();
+        }
+
+        var snapshot = _main.Host.Config.Clone();
+        if (_main.Host.ExportConfig(destinationPath, snapshot, out var error))
+        {
+            ConfigTransferError = null;
+            ConfigTransferStatus = $"Settings exported to {destinationPath}.";
+        }
+        else
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ImportSettingsAsync()
+    {
+        if (PickImportPathAsync is null)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = "File picker is unavailable.";
+            return;
+        }
+
+        string? sourcePath;
+        try
+        {
+            sourcePath = await PickImportPathAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = $"Couldn't open file dialog: {ex.Message}";
+            _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return;
+        }
+
+        if (!_main.Host.ImportConfig(sourcePath, out var backupPath, out var error))
+        {
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            return;
+        }
+
+        await _main.ReloadFromHostConfigAsync();
+        ConfigTransferError = null;
+        ConfigTransferStatus = backupPath is not null
+            ? $"Settings imported from {sourcePath}. Previous settings backed up to {backupPath}."
+            : $"Settings imported from {sourcePath}.";
+    }
+
+    public void ReloadFromConfig()
+    {
+        _colorResetSnapshot = null;
+        _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
+        _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
+        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        RefreshMonitors();
+        RefreshWindows();
+        OnPropertyChanged(string.Empty);
+    }
 
     protected override void OnModelChanged()
     {

@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
+using Sparkie.Core.Color;
 using Sparkie.Core.Logging;
 using Xunit;
 
@@ -32,7 +33,8 @@ public sealed class AccessibilityAndShortcutsTests
         var focusRingBrush = Assert.IsType<SolidColorBrush>(resource);
         Assert.True(app.TryFindResource("FocusRingShadow", out var shadowResource));
         var focusRingShadow = Assert.IsType<BoxShadows>(shadowResource);
-        var outerFocusRingShadow = BoxShadows.Parse("0 0 0 2 #0E1015, 0 0 0 4 #FFFFC278");
+        Assert.True(app.TryFindResource("OuterFocusRingShadow", out var outerShadowResource));
+        var outerFocusRingShadow = Assert.IsType<BoxShadows>(outerShadowResource);
 
         // SyncPage: RadioButton.segment (checked and unchecked), Button.power, ToggleButton.chip, ToggleButton.lightCard, Button.cardIcon, Button.link
         ui.ShowPage(AppPage.Sync);
@@ -63,6 +65,13 @@ public sealed class AccessibilityAndShortcutsTests
         var linkButton = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("link"));
         AssertFocusVisibleOnTemplatedControl(linkButton, focusRingBrush, expectBorderBrush: false);
 
+        ui.Main.SettingsPage.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
+        UiHarness.Pump();
+        var syncAccentButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Classes.Contains("accent") && b.IsEffectivelyVisible);
+        AssertFocusVisibleOnTemplatedControl(syncAccentButton, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
+        ui.Screenshot("a11y-focus-sync-accent-button");
+
         // MainWindow: ListBox.nav ListBoxItem
         var navList = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("nav"));
         var navItem = navList.GetVisualDescendants().OfType<ListBoxItem>().First();
@@ -80,8 +89,33 @@ public sealed class AccessibilityAndShortcutsTests
 
         ui.Main.LightsPage.SelectedDetailTab = 0;
         UiHarness.Pump();
+        var findLightsButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Classes.Contains("accent") && b.IsEffectivelyVisible);
+        AssertFocusVisibleOnTemplatedControl(findLightsButton, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
+
         var swatchButton = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("swatch"));
+        Assert.DoesNotContain("selected", swatchButton.Classes);
         AssertFocusVisibleOnTemplatedControl(swatchButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+
+        var rainbowTestButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Classes.Contains("testOption") && string.Equals(b.Content as string, "Rainbow", StringComparison.Ordinal));
+        Assert.DoesNotContain("selected", rainbowTestButton.Classes);
+        AssertFocusVisibleOnTemplatedControl(rainbowTestButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
+
+        await ui.Main.LightsPage.TestCommand.ExecuteAsync("Red");
+        UiHarness.Pump();
+        Assert.Contains("selected", swatchButton.Classes);
+        AssertFocusVisibleOnTemplatedControl(swatchButton, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
+        ui.Screenshot("a11y-focus-devices-selected-swatch");
+
+        await ui.Main.LightsPage.TestCommand.ExecuteAsync("Rainbow");
+        UiHarness.Pump();
+        Assert.Contains("selected", rainbowTestButton.Classes);
+        AssertFocusVisibleOnTemplatedControl(rainbowTestButton, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
+        ui.Screenshot("a11y-focus-devices-selected-test-option");
+
+        await ui.Main.LightsPage.TestCommand.ExecuteAsync("Off");
+        UiHarness.Pump();
 
         ui.Main.LightsPage.SelectedDetailTab = 1;
         UiHarness.Pump();
@@ -102,6 +136,10 @@ public sealed class AccessibilityAndShortcutsTests
         UiHarness.Pump();
         var regionPreset = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("regionPreset"));
         AssertFocusVisibleOnTemplatedControl(regionPreset, focusRingBrush, expectBorderBrush: true);
+
+        var saveLayoutButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Classes.Contains("accent") && b.IsEffectivelyVisible);
+        AssertFocusVisibleOnTemplatedControl(saveLayoutButton, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
 
         // SettingsPage: plain Button
         ui.ShowPage(AppPage.Settings);
@@ -316,11 +354,40 @@ public sealed class AccessibilityAndShortcutsTests
         UiHarness.Pump();
         Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
 
-        // Ctrl+Shift+D toggles SyncPage.ShowDetails
+        // Ctrl+Shift+D toggles SyncPage.ShowDetails on AppPage.Sync, including when focus is on the navigation rail
         Assert.False(ui.Main.SyncPage.ShowDetails);
+        navItems[0].Focus();
+        UiHarness.Pump();
         ui.Window.KeyPress(Key.D, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.D, null);
         UiHarness.Pump();
         Assert.True(ui.Main.SyncPage.ShowDetails);
+        ui.Window.KeyPress(Key.D, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.D, null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.SyncPage.ShowDetails);
+
+        // Ctrl+Shift+D does nothing on non-Sync pages (leaving ShowDetails unchanged whether false or true)
+        foreach (var nonSyncPage in new[] { AppPage.Ambient, AppPage.Lights, AppPage.Layout, AppPage.Settings, AppPage.Log })
+        {
+            ui.ShowPage(nonSyncPage);
+            ui.Window.KeyPress(Key.D, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.D, null);
+            UiHarness.Pump();
+            Assert.False(ui.Main.SyncPage.ShowDetails);
+        }
+
+        ui.ShowPage(AppPage.Sync);
+        ui.Window.KeyPress(Key.D, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.D, null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SyncPage.ShowDetails);
+
+        foreach (var nonSyncPage in new[] { AppPage.Ambient, AppPage.Lights, AppPage.Layout, AppPage.Settings, AppPage.Log })
+        {
+            ui.ShowPage(nonSyncPage);
+            ui.Window.KeyPress(Key.D, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.D, null);
+            UiHarness.Pump();
+            Assert.True(ui.Main.SyncPage.ShowDetails);
+        }
+
+        ui.ShowPage(AppPage.Sync);
         ui.Window.KeyPress(Key.D, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.D, null);
         UiHarness.Pump();
         Assert.False(ui.Main.SyncPage.ShowDetails);

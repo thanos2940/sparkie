@@ -12,8 +12,8 @@ internal sealed class BleTopSpeed
     private const double SlowDown = 0.7;
     private const double SpeedUpPerMinute = 1.1;
 
-    /// <summary>Messages per second that drops never take away.</summary>
-    private const double Lowest = 10;
+    /// <summary>Messages per second that drops never take away (verified on H6008 FW 1.00.59: stable at ~3.5/s, drops above ~5/s).</summary>
+    private const double Lowest = 3;
 
     private TimeSpan? _lastDrop;
     private double _limit = double.PositiveInfinity;

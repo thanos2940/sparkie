@@ -433,7 +433,7 @@ public sealed class TrayFlyoutTests
     }
 
     [AvaloniaFact]
-    public async Task Selecting_scenes_in_tray_while_idle_syncs_ambient_tab_and_starts_scene_on_brightness_drag()
+    public async Task Selecting_scenes_in_tray_while_idle_syncs_ambient_tab_and_keeps_lights_off_on_brightness_drag()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         var (window, view, vm) = ShowFlyout(ui);
@@ -456,9 +456,20 @@ public sealed class TrayFlyoutTests
             Assert.True(ui.Main.AmbientPage.IsSceneMode);
             Assert.False(ui.Main.AmbientPage.IsSolidMode);
 
-            // Dragging tray brightness slider starts LightingMode.Scene (not SolidColor) at the chosen brightness.
+            // Dragging tray brightness slider persists Lighting.Brightness and keeps lights off until power is toggled.
             var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             slider.Value = 64;
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.Equal(0.64, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(64, ui.Main.AmbientPage.BrightnessPercent);
+            Assert.True(vm.IsSceneMode);
+            Assert.True(ui.Main.AmbientPage.IsSceneMode);
+
+            // Turning power on starts LightingMode.Scene at the saved brightness.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
             Assert.True(
                 await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Main.IsAmbientActive, Timeout),
                 $"Headline: {ui.Main.TrayHeadline}");
@@ -466,8 +477,6 @@ public sealed class TrayFlyoutTests
 
             Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
             Assert.Equal(0.64, ui.Host.Config.Lighting.Brightness, 3);
-            Assert.True(vm.IsSceneMode);
-            Assert.True(ui.Main.AmbientPage.IsSceneMode);
             Assert.False(ui.Host.Engine.PreviewFrames);
 
             await ui.Main.StopSyncAsync();
@@ -1246,7 +1255,7 @@ public sealed class TrayFlyoutTests
         {
             var globalSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
             var deviceSliders = view.GetVisualDescendants().OfType<Slider>()
-                .Where(s => s.Name != "GlobalBrightnessSlider")
+                .Where(s => s.Classes.Contains("inlineBrightness"))
                 .ToList();
             Assert.Equal(ui.Main.Devices.Count, deviceSliders.Count);
 
@@ -1797,6 +1806,356 @@ public sealed class TrayFlyoutTests
         Assert.DoesNotContain(nameof(TrayFlyoutViewModel.QuickScenes), changedProperties);
         Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), changedProperties);
         Assert.Equal(80, vm.BrightnessPercent);
+    }
+
+    [AvaloniaFact]
+    public async Task Mixed_mode_with_screen_sync_and_ambient_shows_dual_brightness_sliders_with_independent_targets()
+    {
+        var config = UiTests.DemoConfig();
+        config.Color.Brightness = 0.85;
+        config.Lighting.Brightness = 0.60;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+            UiHarness.Pump();
+
+            var primarySlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            var ambientSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "AmbientBrightnessSlider");
+
+            // Uniform Live sync: single "Brightness" slider, ambient slider hidden.
+            Assert.False(vm.ShowDualBrightnessSliders);
+            Assert.Equal("Brightness", vm.BrightnessLabel);
+            Assert.Equal("Brightness", AutomationProperties.GetName(primarySlider));
+            Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
+            Assert.True(primarySlider.IsEffectivelyVisible);
+            Assert.False(ambientSlider.IsEffectivelyVisible);
+
+            // Start sync, then override Desk Lamp to Solid colour -> mixed mode shows both sliders.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+            ui.Main.Devices[2].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.60,
+            });
+            UiHarness.Pump();
+
+            Assert.True(vm.IsMixedMode);
+            Assert.True(vm.ShowDualBrightnessSliders);
+            Assert.Equal("Live sync brightness", vm.BrightnessLabel);
+            Assert.True(primarySlider.IsEffectivelyVisible);
+            Assert.True(ambientSlider.IsEffectivelyVisible);
+
+            Assert.Equal("Live sync brightness", AutomationProperties.GetName(primarySlider));
+            Assert.Equal("Ambient brightness", AutomationProperties.GetName(ambientSlider));
+            Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
+            Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(ambientSlider));
+            Assert.Equal(85, primarySlider.Value);
+            Assert.Equal(60, ambientSlider.Value);
+
+            var visibleTexts = UiHarness.VisibleTexts(view).ToList();
+            Assert.Contains("Live sync brightness", visibleTexts);
+            Assert.Contains("Ambient brightness", visibleTexts);
+            Assert.Contains("85%", visibleTexts);
+            Assert.Contains("60%", visibleTexts);
+
+            UiHarness.Screenshot(window, "tray-flyout-mixed-dual-brightness");
+
+            // Dragging Live sync brightness updates ColorSettings.Brightness only.
+            primarySlider.Value = 72;
+            UiHarness.Pump();
+            Assert.Equal(0.72, ui.Host.Config.Color.Brightness, 3);
+            Assert.Equal(0.60, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(72, vm.BrightnessPercent);
+            Assert.Equal(60, vm.AmbientBrightnessPercent);
+
+            // Dragging Ambient brightness updates LightingSettings.Brightness, notifies AmbientPage, and leaves ColorSettings.Brightness unchanged.
+            var ambientNotified = new List<string?>();
+            ui.Main.AmbientPage.PropertyChanged += (_, e) => ambientNotified.Add(e.PropertyName);
+            ambientSlider.Value = 35;
+            UiHarness.Pump();
+
+            Assert.Equal(0.35, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.72, ui.Host.Config.Color.Brightness, 3);
+            Assert.Equal(35, ui.Main.AmbientPage.BrightnessPercent);
+            Assert.Contains(nameof(AmbientPageViewModel.BrightnessPercent), ambientNotified);
+            Assert.Equal(35, vm.AmbientBrightnessPercent);
+            Assert.Equal(72, vm.BrightnessPercent);
+
+            // External AmbientPage brightness update propagates to the tray's Ambient brightness slider in mixed mode.
+            ui.Main.AmbientPage.BrightnessPercent = 50;
+            UiHarness.Pump();
+            Assert.Equal(50, vm.AmbientBrightnessPercent);
+            Assert.Equal(50, ambientSlider.Value);
+            Assert.Equal(72, primarySlider.Value);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Mixed_mode_with_solid_and_scenes_only_shows_single_ambient_brightness_slider()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.SolidColor;
+        config.Color.Brightness = 0.88;
+        config.Lighting.Brightness = 0.65;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            // Override one light to Scene while the other two remain on Solid -> mixed mode with zero screen sync lights.
+            ui.Main.Devices[2].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "aurora",
+                Brightness = 0.65,
+            });
+            UiHarness.Pump();
+
+            var primarySlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            var ambientSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "AmbientBrightnessSlider");
+
+            Assert.True(vm.IsMixedMode);
+            Assert.False(vm.ShowDualBrightnessSliders);
+            Assert.Equal("Ambient brightness", vm.BrightnessLabel);
+            Assert.Equal("Ambient brightness", AutomationProperties.GetName(primarySlider));
+            Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(primarySlider));
+            Assert.True(primarySlider.IsEffectivelyVisible);
+            Assert.False(ambientSlider.IsEffectivelyVisible);
+            Assert.Contains("Ambient brightness", UiHarness.VisibleTexts(view));
+            Assert.DoesNotContain("Live sync brightness", UiHarness.VisibleTexts(view));
+
+            primarySlider.Value = 44;
+            UiHarness.Pump();
+            Assert.Equal(0.44, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.88, ui.Host.Config.Color.Brightness, 3);
+            Assert.False(ui.Main.IsSyncing);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Brightness_edits_while_stopped_persist_without_starting_lights_across_all_modes()
+    {
+        var config = UiTests.DemoConfig();
+        config.Color.Brightness = 0.80;
+        config.Lighting.Brightness = 0.80;
+
+        await using var ui = UiHarness.Create(config);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            var primarySlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            var ambientSlider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "AmbientBrightnessSlider");
+
+            // 1. Live sync (stopped)
+            Assert.False(ui.Main.IsSyncing);
+            primarySlider.Value = 52;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(0.52, ui.Host.Config.Color.Brightness, 3);
+
+            // 2. Solid (stopped)
+            vm.IsSolidColorMode = true;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            primarySlider.Value = 30;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(0.30, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(30, ui.Main.AmbientPage.BrightnessPercent);
+
+            // 3. Scenes (stopped)
+            vm.IsSceneMode = true;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            primarySlider.Value = 45;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(0.45, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(45, ui.Main.AmbientPage.BrightnessPercent);
+
+            // 4. Mixed mode (stopped) — both sliders keep lights off and persist.
+            vm.IsScreenSyncMode = true;
+            UiHarness.Pump();
+            ui.Main.Devices[2].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.45,
+            });
+            UiHarness.Pump();
+            Assert.True(vm.ShowDualBrightnessSliders);
+            Assert.False(ui.Main.IsSyncing);
+
+            primarySlider.Value = 68;
+            ambientSlider.Value = 25;
+            UiHarness.Pump();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(0.68, ui.Host.Config.Color.Brightness, 3);
+            Assert.Equal(0.25, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(25, ui.Main.AmbientPage.BrightnessPercent);
+
+            ui.Main.FlushSave();
+            var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(0.68, saved.Color.Brightness, 3);
+            Assert.Equal(0.25, saved.Lighting.Brightness, 3);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Solid_mode_more_colour_controls_link_hides_flyout_and_opens_ambient_solid_tab()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        foreach (var device in config.Devices)
+        {
+            device.LightingOverride = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.70,
+            };
+        }
+
+        await using var ui = UiHarness.Create(config);
+        ui.Main.CurrentPage = AppPage.Sync;
+        ui.Main.AmbientPage.IsSceneMode = true;
+        ui.Main.IsWindowVisible = false;
+
+        var events = new List<string>();
+        var vm = new TrayFlyoutViewModel(ui.Main, () => events.Add("open"), () => events.Add("quit"));
+        vm.CloseRequested += () => events.Add("close");
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+        try
+        {
+            flyout.Show();
+            UiHarness.Pump();
+
+            Assert.True(vm.IsSolidColorMode);
+            Assert.True(ui.Main.AmbientPage.IsSceneMode);
+            Assert.False(ui.Main.AmbientPage.IsSolidMode);
+
+            var solidLink = flyout.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => b.Classes.Contains("link") && b.IsEffectivelyVisible && UiHarness.VisibleTexts(b).Contains("More colour controls"));
+            Assert.Same(vm.OpenAmbientCommand, solidLink.Command);
+            Assert.Equal(LightingMode.SolidColor, solidLink.CommandParameter);
+
+            UiHarness.Screenshot(flyout, "tray-flyout-solid-link");
+
+            solidLink.Command!.Execute(solidLink.CommandParameter);
+            UiHarness.Pump();
+
+            Assert.Equal(["close", "open"], events);
+            Assert.False(flyout.IsVisible);
+            Assert.False(ui.Main.IsTrayFlyoutVisible);
+            Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+            Assert.True(ui.Main.AmbientPage.IsSolidMode);
+            Assert.False(ui.Main.AmbientPage.IsSceneMode);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Power_off_all_lights_stops_sync_and_sends_hardware_power_off_while_toggle_power_only_stops_sync()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            var powerOffButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Name == "PowerOffAllLightsButton");
+            Assert.Same(vm.PowerOffAllLightsCommand, powerOffButton.Command);
+            Assert.Contains("Power off all lights", UiHarness.VisibleTexts(view));
+
+            // Start sync, then stop via TogglePowerCommand -> must NOT send hardware power-off.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Main.IsSyncing, Timeout));
+            Assert.DoesNotContain(false, ui.Light.TurnValues);
+            Assert.DoesNotContain(ui.Bluetooth.Frames, f => f.SequenceEqual(Sparkie.Core.Protocol.GoveeBle.Power(false)));
+
+            // Start sync again, then invoke PowerOffAllLightsCommand -> stops sync AND sends LAN + BLE hardware power-off.
+            var framesBefore = ui.Light.RazerFrames.Count;
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Light.RazerFrames.Count > framesBefore, Timeout));
+
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.False(ui.Main.IsSyncing);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Bluetooth.Frames.Any(f => f.SequenceEqual(Sparkie.Core.Protocol.GoveeBle.Power(false))),
+                Timeout));
+            // Enabled flags stay intact so starting sync again can power lights back on.
+            Assert.True(ui.Main.Devices[0].Enabled);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_per_light_power_off_disables_light_during_sync_and_sends_hardware_power_off()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, _) = ShowFlyout(ui);
+        try
+        {
+            var lanDevice = ui.Main.Devices[0];
+            var powerOffIcon = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("powerOffIcon") && ReferenceEquals(b.DataContext, lanDevice));
+            Assert.Same(lanDevice.PowerOffCommand, powerOffIcon.Command);
+
+            await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+            await lanDevice.PowerOffCommand.ExecuteAsync(null);
+            Assert.False(lanDevice.Enabled);
+            Assert.True(ui.Main.IsSyncing);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 }
 

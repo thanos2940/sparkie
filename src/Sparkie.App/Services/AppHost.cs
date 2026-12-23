@@ -12,7 +12,11 @@ public sealed class AppHostOptions
 {
     public string ConfigPath { get; init; } = ConfigStore.DefaultPath;
 
-    public string? LogPath { get; init; } = Path.Combine(ConfigStore.DefaultDirectory, "sparkie.log");
+    public string? LogPath { get; init; } = Path.Combine(ConfigStore.DefaultDirectory, ConfigStore.LogFileName);
+
+    public ConfigDirectorySource ConfigSource { get; init; } = ConfigDirectorySource.Default;
+
+    public string? ConfigResolutionWarning { get; init; }
 
     public GoveeLanOptions? LanOptions { get; init; }
 
@@ -27,6 +31,18 @@ public sealed class AppHostOptions
 
     /// <summary>Where downloaded updates are kept and which exe they replace (tests use a temporary folder).</summary>
     public AppUpdater? Updater { get; init; }
+
+    public static AppHostOptions FromResolution(ConfigDirectoryResolution resolution)
+    {
+        ArgumentNullException.ThrowIfNull(resolution);
+        return new AppHostOptions
+        {
+            ConfigPath = resolution.ConfigPath,
+            LogPath = resolution.LogPath,
+            ConfigSource = resolution.Source,
+            ConfigResolutionWarning = resolution.Warning,
+        };
+    }
 }
 
 /// <summary>Creates and owns the long-lived services: log, config, LAN client, sync engine and test runner.</summary>
@@ -40,10 +56,19 @@ public sealed class AppHost : IAsyncDisposable
     {
         ConfigPath = options.ConfigPath;
         LogPath = options.LogPath;
+        ConfigSource = options.ConfigSource;
         Log = new MemoryLog(2000, options.LogPath);
         Config = ConfigStore.Load(ConfigPath, out var problem);
+        if (!string.IsNullOrWhiteSpace(options.ConfigResolutionWarning))
+        {
+            Log.Warn("Config", options.ConfigResolutionWarning);
+            problem = string.IsNullOrWhiteSpace(problem)
+                ? options.ConfigResolutionWarning
+                : $"{options.ConfigResolutionWarning} {problem}";
+        }
+
         ConfigProblem = problem;
-        if (problem is not null)
+        if (problem is not null && !string.Equals(problem, options.ConfigResolutionWarning, StringComparison.Ordinal))
         {
             Log.Warn("Config", problem);
         }
@@ -88,7 +113,11 @@ public sealed class AppHost : IAsyncDisposable
 
     public string? LogPath { get; }
 
-    public AppConfig Config { get; }
+    public ConfigDirectorySource ConfigSource { get; }
+
+    public bool IsPortableConfig => ConfigSource is ConfigDirectorySource.PortableMarker or ConfigDirectorySource.SiblingConfig;
+
+    public AppConfig Config { get; private set; }
 
     public string? ConfigProblem { get; }
 
@@ -160,6 +189,77 @@ public sealed class AppHost : IAsyncDisposable
 
         ConfigSaveResult?.Invoke(error);
         return succeeded;
+    }
+
+    /// <summary>Exports a validated settings snapshot atomically to <paramref name="destinationPath"/>.</summary>
+    public bool ExportConfig(string destinationPath, AppConfig? snapshot, out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            error = "No export file path was selected.";
+            return false;
+        }
+
+        lock (_saveGate)
+        {
+            try
+            {
+                ConfigStore.Save(snapshot ?? Config.Clone(), destinationPath);
+                error = null;
+                Log.Info("Config", $"Exported settings to {destinationPath}");
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Log.Error("Config", $"Couldn't export settings to {destinationPath}", ex);
+                error = $"Couldn't export settings to {destinationPath}: {ex.Message}";
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Validates <paramref name="sourcePath"/>, backs up the active config to <c>config.json.bak</c>, writes the
+    /// imported settings atomically, replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// </summary>
+    public bool ImportConfig(string sourcePath, out string? backupPath, out string? error)
+    {
+        backupPath = null;
+        if (!ConfigStore.TryLoadForImport(sourcePath, out var imported, out error))
+        {
+            return false;
+        }
+
+        lock (_saveGate)
+        {
+            try
+            {
+                if (File.Exists(ConfigPath))
+                {
+                    var bak = ConfigPath + ".bak";
+                    File.Copy(ConfigPath, bak, overwrite: true);
+                    backupPath = bak;
+                }
+
+                ConfigStore.Save(imported, ConfigPath);
+                Config = imported;
+                ApplyLanScanTargets();
+                LastConfigSaveError = null;
+                error = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Log.Error("Config", $"Couldn't import settings from {sourcePath}", ex);
+                error = $"Couldn't import settings: {ex.Message}";
+                return false;
+            }
+        }
+
+        Log.Info("Config", backupPath is not null
+            ? $"Imported settings from {sourcePath} (previous settings backed up to {backupPath})"
+            : $"Imported settings from {sourcePath}");
+        ConfigSaveResult?.Invoke(null);
+        return true;
     }
 
     public async ValueTask DisposeAsync()

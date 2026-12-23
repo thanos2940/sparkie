@@ -94,6 +94,7 @@
       <StreamGeometry x:Key="IconPower">M11,2 L13,2 L13,12 L11,12 Z M17.79,6.11 A9,9 0 1 1 6.21,6.11 L7.5,7.64 A7,7 0 1 0 16.5,7.64 Z</StreamGeometry>
       <StreamGeometry x:Key="IconInfo">F0 M12,2 A10,10 0 1 1 12,22 A10,10 0 1 1 12,2 Z M12,3.8 A8.2,8.2 0 1 0 12,20.2 A8.2,8.2 0 1 0 12,3.8 Z M11,10.5 L13,10.5 L13,17 L11,17 Z M12,6.5 A1.25,1.25 0 1 1 12,9 A1.25,1.25 0 1 1 12,6.5 Z</StreamGeometry>
       <StreamGeometry x:Key="IconArrowRight">M4,11 L16.2,11 L11.6,6.4 L13,5 L20,12 L13,19 L11.6,17.6 L16.2,13 L4,13 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconRefresh">M17.65,6.35 C16.2,4.9 14.21,4 12,4 C7.58,4 4.01,7.58 4.01,12 C4.01,16.42 7.58,20 12,20 C15.73,20 18.84,17.45 19.73,14 L17.65,14 C16.83,16.33 14.61,18 12,18 C8.69,18 6,15.31 6,12 C6,8.69 8.69,6 12,6 C13.66,6 15.14,6.69 16.22,7.78 L13,11 L20,11 L20,4 L17.65,6.35 Z</StreamGeometry>
       <StreamGeometry x:Key="IconCheck">M9,16.2 L4.8,12 L3.4,13.4 L9,19 L21,7 L19.6,5.6 Z</StreamGeometry>
       <StreamGeometry x:Key="IconIdentify">F0 M12,4 A8,8 0 1 1 12,20 A8,8 0 1 1 12,4 Z M12,5.6 A6.4,6.4 0 1 0 12,18.4 A6.4,6.4 0 1 0 12,5.6 Z M12,9.5 A2.5,2.5 0 1 1 12,14.5 A2.5,2.5 0 1 1 12,9.5 Z M11.2,0.5 L12.8,0.5 L12.8,3.2 L11.2,3.2 Z M11.2,20.8 L12.8,20.8 L12.8,23.5 L11.2,23.5 Z M0.5,11.2 L3.2,11.2 L3.2,12.8 L0.5,12.8 Z M20.8,11.2 L23.5,11.2 L23.5,12.8 L20.8,12.8 Z</StreamGeometry>
       <StreamGeometry x:Key="IconGear">F0 M10.3,2 L13.7,2 L14.2,4.6 C14.9,4.85 15.55,5.2 16.1,5.65 L18.6,4.75 L20.3,7.7 L18.3,9.45 C18.4,9.95 18.45,10.45 18.45,11 C18.45,11.5 18.4,12.05 18.3,12.55 L20.3,14.3 L18.6,17.25 L16.1,16.35 C15.55,16.8 14.9,17.15 14.2,17.4 L13.7,20 L10.3,20 L9.8,17.4 C9.1,17.15 8.45,16.8 7.9,16.35 L5.4,17.25 L3.7,14.3 L5.7,12.55 C5.6,12.05 5.55,11.5 5.55,11 C5.55,10.45 5.6,9.95 5.7,9.45 L3.7,7.7 L5.4,4.75 L7.9,5.65 C8.45,5.2 9.1,4.85 9.8,4.6 Z M12,7.8 A3.2,3.2 0 1 0 12,14.2 A3.2,3.2 0 1 0 12,7.8 Z</StreamGeometry>
@@ -125,6 +126,10 @@
     <Style Selector="Button:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.accent:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
     </Style>
 
     <!-- Scene cards on the Ambient page: constant 1px border across all states to avoid layout shift, warm selected fill + inset glow. -->
@@ -261,12 +266,62 @@
       <Setter Property="Padding" Value="12,8" />
     </Style>
 
-    <!-- A bare on/off switch with no label: drop the empty content column Fluent keeps on the right so it lines up with the edge. -->
+    <!-- A bare on/off switch with no label: use a label-free template instead of a negative margin so the switch never bleeds past its container edge. -->
     <Style Selector="ToggleSwitch.bare">
       <Setter Property="OnContent" Value="" />
       <Setter Property="OffContent" Value="" />
       <Setter Property="MinWidth" Value="0" />
-      <Setter Property="Margin" Value="0,0,-12,0" />
+      <Setter Property="Template">
+        <ControlTemplate TargetType="ToggleSwitch">
+          <Grid Background="{TemplateBinding Background}"
+                RowDefinitions="6,Auto,6"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Center">
+            <Grid x:Name="SwitchAreaGrid"
+                  Grid.RowSpan="3"
+                  Background="{DynamicResource ToggleSwitchContainerBackground}"
+                  Margin="0,5"
+                  TemplatedControl.IsTemplateFocusTarget="True" />
+
+            <Border x:Name="OuterBorder"
+                    Grid.Row="1"
+                    Height="20"
+                    Width="40"
+                    CornerRadius="10"
+                    Background="{DynamicResource ToggleSwitchFillOff}"
+                    BorderBrush="{DynamicResource ToggleSwitchStrokeOff}"
+                    BorderThickness="{DynamicResource ToggleSwitchOuterBorderStrokeThickness}" />
+
+            <Border x:Name="SwitchKnobBounds"
+                    Grid.Row="1"
+                    Height="20"
+                    Width="40"
+                    CornerRadius="10"
+                    Background="{DynamicResource ToggleSwitchFillOn}"
+                    BorderBrush="{DynamicResource ToggleSwitchStrokeOn}"
+                    BorderThickness="{DynamicResource ToggleSwitchOnStrokeThickness}" />
+
+            <Canvas x:Name="PART_SwitchKnob"
+                    Grid.Row="1"
+                    HorizontalAlignment="Left"
+                    Width="20"
+                    Height="20">
+              <Grid x:Name="PART_MovingKnobs"
+                    Width="20"
+                    Height="20">
+                <Ellipse x:Name="SwitchKnobOn"
+                         Fill="{DynamicResource ToggleSwitchKnobFillOn}"
+                         Width="10"
+                         Height="10" />
+                <Ellipse x:Name="SwitchKnobOff"
+                         Fill="{DynamicResource ToggleSwitchKnobFillOff}"
+                         Width="10"
+                         Height="10" />
+              </Grid>
+            </Canvas>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
     </Style>
     <!-- Partial room switch: some lights in the room are on; amber tint and knob distinguish it from both off and all-on. -->
     <Style Selector="ToggleSwitch.bare.partial /template/ Border#OuterBorder">
@@ -381,16 +436,33 @@
     <Style Selector="Border.banner.error Border.bannerAccent">
       <Setter Property="Background" Value="{StaticResource BannerErrorAccentBrush}" />
     </Style>
-    <Style Selector="Border.bannerQueueBadge">
-      <Setter Property="Background" Value="#26FFFFFF" />
-      <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Padding" Value="8,2" />
+    <Style Selector="Button.bannerQueueBadge">
+      <Setter Property="Background" Value="#20FFFFFF" />
+      <Setter Property="BorderBrush" Value="#36FFFFFF" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="28" />
       <Setter Property="VerticalAlignment" Value="Center" />
-    </Style>
-    <Style Selector="Border.bannerQueueBadge > TextBlock">
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.bannerQueueBadge:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2EFFFFFF" />
+      <Setter Property="BorderBrush" Value="#4DFFFFFF" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.bannerQueueBadge:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3BFFFFFF" />
+      <Setter Property="BorderBrush" Value="#66FFFFFF" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.bannerQueueBadge:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="Border.callout">
       <Setter Property="Background" Value="{StaticResource CalloutBrush}" />
@@ -408,6 +480,39 @@
       <Setter Property="MinWidth" Value="360" />
       <Setter Property="MaxWidth" Value="360" />
       <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="FlyoutPresenter.queuedNotices">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="380" />
+      <Setter Property="MaxWidth" Value="400" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent">
+      <Setter Property="Width" Value="3" />
+      <Setter Property="CornerRadius" Value="2" />
+      <Setter Property="Background" Value="{StaticResource BannerInfoAccentBrush}" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.info">
+      <Setter Property="Background" Value="{StaticResource BannerInfoAccentBrush}" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.success">
+      <Setter Property="Background" Value="{StaticResource BannerSuccessAccentBrush}" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.warning">
+      <Setter Property="Background" Value="{StaticResource BannerWarningAccentBrush}" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.error">
+      <Setter Property="Background" Value="{StaticResource BannerErrorAccentBrush}" />
+    </Style>
+    <Style Selector="Button.queuedAction">
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="12" />
     </Style>
     <Style Selector="Border.badge">
       <Setter Property="Background" Value="#232733" />
@@ -431,6 +536,17 @@
     </Style>
     <Style Selector="Border.badge.ble > TextBlock">
       <Setter Property="Foreground" Value="{StaticResource BleTextBrush}" />
+    </Style>
+    <Style Selector="Border.badge.mixed">
+      <Setter Property="Background" Value="#26FFA94D" />
+      <Setter Property="BorderBrush" Value="#4DFFA94D" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="8,2" />
+    </Style>
+    <Style Selector="Border.badge.mixed > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="FontWeight" Value="Medium" />
     </Style>
 
     <Style Selector="Border.chip">
@@ -931,6 +1047,73 @@
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
 
+    <!-- Full-width secondary hardware power-off button in the tray flyout (below the primary sync toggle). -->
+    <Style Selector="Button.powerOffSecondary">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.powerOffSecondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252A34" />
+      <Setter Property="BorderBrush" Value="#4A505E" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.powerOffSecondary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1C2029" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.powerOffSecondary:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Compact hardware power-off icon button used in room headers, light cards, and tray light rows. -->
+    <Style Selector="Button.powerOffIcon">
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.powerOffIcon.compact">
+      <Setter Property="Width" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="Button.powerOffIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2B2125" />
+      <Setter Property="BorderBrush" Value="#80F87171" />
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+    <Style Selector="Button.powerOffIcon:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3A2328" />
+      <Setter Property="BorderBrush" Value="#F87171" />
+      <Setter Property="Foreground" Value="#FCA5A5" />
+    </Style>
+    <Style Selector="Button.powerOffIcon:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+
     <!-- Layout page stepper: three step buttons; the current one gets the warm fill and an amber number. -->
     <Style Selector="Button.step">
       <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
@@ -1078,6 +1261,10 @@
       <Setter Property="BorderThickness" Value="2" />
       <Setter Property="BoxShadow" Value="0 0 0 2 #0E1015, 0 0 0 4 #FFFFC278" />
     </Style>
+    <Style Selector="Button.swatch.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
+    </Style>
     <Style Selector="Button.testOption.selected">
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
@@ -1092,6 +1279,10 @@
       <Setter Property="Background" Value="#33291A" />
       <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Button.testOption.selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
     </Style>
     <!-- Compact scene preset pills and colour swatches inside the tray flyout. -->
     <Style Selector="Button.trayPill">

@@ -178,7 +178,7 @@ public sealed class UiTests
         // Without names, lights of one model are told apart by the end of their address, as in their Bluetooth names.
         Assert.Equal(["RGBIC LED Strip (10m)", "Smart LED Bulb (4613)", "Smart LED Bulb (9C21)"], page.Discovered.Select(d => d.Title).Order());
 
-        // A wrong key is explained, and the key is cleared immediately so it is never retained.
+        // A wrong key is explained, and the key stays in the open flyout so the user can edit and retry.
         ui.Cloud.Respond = _ => (HttpStatusCode.Unauthorized, "");
         Assert.False(page.ShowNameImport);
         page.ShowNameImport = true;
@@ -186,7 +186,7 @@ public sealed class UiTests
         page.ApiKey = "wrong-key";
         await page.GetNamesCommand.ExecuteAsync(null);
         Assert.Contains("didn't accept that API key", page.NamesStatus);
-        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.Equal("wrong-key", page.ApiKey);
         Assert.True(page.ShowNameImport);
         ui.ShowPage(AppPage.Lights);
         ui.Screenshot("discovery-key");

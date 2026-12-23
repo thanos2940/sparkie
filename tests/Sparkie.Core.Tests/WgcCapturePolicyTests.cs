@@ -211,6 +211,245 @@ public sealed class WgcCapturePolicyTests
         Assert.StartsWith("GDI", capture.Description, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(DxgiCapturePolicy.HResultDxgiUnsupported)]
+    [InlineData(DxgiCapturePolicy.HResultDxgiNotCurrentlyAvailable)]
+    public void CaptureSelectionPolicy_AutoMode_TransientDxgiFailure_SelectsWgcBeforeGdiAndDeduplicatesLog(int hresult)
+    {
+        var settings = new CaptureSettings
+        {
+            Backend = CaptureBackendKind.Auto,
+            TargetKind = CaptureTargetKind.Display,
+            MonitorId = @"\\.\DISPLAY1",
+        };
+        var log = new RecordingLog();
+        var fallbackLog = new CaptureFallbackLogState();
+        var callOrder = new List<string>();
+        var gdiCalls = 0;
+
+        static bool IsTransient(Exception ex) =>
+            DxgiCapturePolicy.IsTransientException(ex, static e => e is FakeDxgiException f ? f.HResultCode : null);
+
+        using var first = CaptureSelectionPolicy.Create(
+            settings,
+            createDxgi: () => throw new FakeDxgiException(hresult),
+            createWgcDisplay: () =>
+            {
+                callOrder.Add("wgc");
+                return new StubCapture("Windows Graphics Capture · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+            },
+            createWgcWindow: () => throw new InvalidOperationException("Unexpected window capture"),
+            createGdi: () =>
+            {
+                callOrder.Add("gdi");
+                gdiCalls++;
+                return new StubCapture("GDI · Display 1");
+            },
+            isTransientDxgiError: IsTransient,
+            fallbackLog: fallbackLog,
+            log: log);
+
+        using var second = CaptureSelectionPolicy.Create(
+            settings,
+            createDxgi: () => throw new FakeDxgiException(hresult),
+            createWgcDisplay: () =>
+            {
+                callOrder.Add("wgc");
+                return new StubCapture("Windows Graphics Capture · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+            },
+            createWgcWindow: () => throw new InvalidOperationException("Unexpected window capture"),
+            createGdi: () =>
+            {
+                callOrder.Add("gdi");
+                gdiCalls++;
+                return new StubCapture("GDI · Display 1");
+            },
+            isTransientDxgiError: IsTransient,
+            fallbackLog: fallbackLog,
+            log: log);
+
+        Assert.IsType<AutoUpgradeCapture>(first);
+        Assert.IsType<AutoUpgradeCapture>(second);
+        Assert.Equal(["wgc", "wgc"], callOrder);
+        Assert.Equal(0, gdiCalls);
+        Assert.StartsWith("Windows Graphics Capture", first.Description, StringComparison.Ordinal);
+        Assert.Contains("HDR", first.Description, StringComparison.Ordinal);
+
+        var infoLogs = log.Entries.Where(e => e.Level == LogLevel.Info && e.Source == "Capture").ToArray();
+        Assert.Single(infoLogs);
+        Assert.Contains("Windows Graphics Capture", infoLogs[0].Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("GDI", infoLogs[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CaptureSelectionPolicy_AutoMode_NonTransientDxgiFailure_SelectsWgcBeforeGdiAndAvoidsDuplicateRetryLogs()
+    {
+        var settings = new CaptureSettings
+        {
+            Backend = CaptureBackendKind.Auto,
+            TargetKind = CaptureTargetKind.Display,
+            MonitorId = @"\\.\DISPLAY1",
+        };
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var fallbackLog = new CaptureFallbackLogState();
+        var wgcCalls = 0;
+        var gdiCalls = 0;
+
+        static bool IsTransient(Exception ex) =>
+            DxgiCapturePolicy.IsTransientException(ex, static e => e is FakeDxgiException f ? f.HResultCode : null);
+
+        using var capture = CaptureSelectionPolicy.Create(
+            settings,
+            createDxgi: () => throw new FakeDxgiException(unchecked((int)0x80004005)),
+            createWgcDisplay: () =>
+            {
+                wgcCalls++;
+                return new FrameStubCapture("Windows Graphics Capture · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+            },
+            createWgcWindow: () => throw new InvalidOperationException("Unexpected window capture"),
+            createGdi: () =>
+            {
+                gdiCalls++;
+                return new FrameStubCapture("GDI · Display 1");
+            },
+            isTransientDxgiError: IsTransient,
+            fallbackLog: fallbackLog,
+            log: log,
+            timeProvider: time);
+
+        Assert.IsType<AutoUpgradeCapture>(capture);
+        Assert.Equal(1, wgcCalls);
+        Assert.Equal(0, gdiCalls);
+        Assert.StartsWith("Windows Graphics Capture", capture.Description, StringComparison.Ordinal);
+
+        // Trigger a non-transient retry after 1 s: initialNonTransientFailure=true prevents duplicate non-transient logs.
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.NotNull(capture.CaptureFrame(16));
+
+        var infoLogs = log.Entries.Where(e => e.Level == LogLevel.Info && e.Source == "Capture").ToArray();
+        Assert.Single(infoLogs);
+        Assert.Contains("Windows Graphics Capture", infoLogs[0].Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("GDI", infoLogs[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CaptureSelectionPolicy_AutoMode_DxgiAndWgcBothFail_FallsBackToGdiAndLogsTransitionOnce()
+    {
+        var settings = new CaptureSettings
+        {
+            Backend = CaptureBackendKind.Auto,
+            TargetKind = CaptureTargetKind.Display,
+            MonitorId = @"\\.\DISPLAY1",
+        };
+        var log = new RecordingLog();
+        var fallbackLog = new CaptureFallbackLogState();
+        var callOrder = new List<string>();
+
+        static bool IsTransient(Exception ex) =>
+            DxgiCapturePolicy.IsTransientException(ex, static e => e is FakeDxgiException f ? f.HResultCode : null);
+
+        using var first = CaptureSelectionPolicy.Create(
+            settings,
+            createDxgi: () => throw new FakeDxgiException(DxgiCapturePolicy.HResultDxgiUnsupported),
+            createWgcDisplay: () =>
+            {
+                callOrder.Add("wgc");
+                throw new InvalidOperationException("WGC unavailable in restricted session.");
+            },
+            createWgcWindow: () => throw new InvalidOperationException("Unexpected window capture"),
+            createGdi: () =>
+            {
+                callOrder.Add("gdi");
+                return new StubCapture("GDI · Display 1 · 1920×1080 → 160×90");
+            },
+            isTransientDxgiError: IsTransient,
+            fallbackLog: fallbackLog,
+            log: log);
+
+        using var second = CaptureSelectionPolicy.Create(
+            settings,
+            createDxgi: () => throw new FakeDxgiException(DxgiCapturePolicy.HResultDxgiUnsupported),
+            createWgcDisplay: () =>
+            {
+                callOrder.Add("wgc");
+                throw new InvalidOperationException("WGC unavailable in restricted session.");
+            },
+            createWgcWindow: () => throw new InvalidOperationException("Unexpected window capture"),
+            createGdi: () =>
+            {
+                callOrder.Add("gdi");
+                return new StubCapture("GDI · Display 1 · 1920×1080 → 160×90");
+            },
+            isTransientDxgiError: IsTransient,
+            fallbackLog: fallbackLog,
+            log: log);
+
+        Assert.IsType<AutoUpgradeCapture>(first);
+        Assert.Equal(["wgc", "gdi", "wgc", "gdi"], callOrder);
+        Assert.StartsWith("GDI", first.Description, StringComparison.Ordinal);
+
+        var infoLogs = log.Entries.Where(e => e.Level == LogLevel.Info && e.Source == "Capture").ToArray();
+        Assert.Single(infoLogs);
+        Assert.Contains("0x887A0004", infoLogs[0].Message, StringComparison.Ordinal);
+        Assert.Contains("WGC unavailable in restricted session.", infoLogs[0].Message, StringComparison.Ordinal);
+        Assert.Contains("GDI", infoLogs[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CaptureSelectionPolicy_AutoMode_DxgiRecoversFromWgcFallback_DisposesWgcAndResetsLogState()
+    {
+        var settings = new CaptureSettings
+        {
+            Backend = CaptureBackendKind.Auto,
+            TargetKind = CaptureTargetKind.Display,
+            MonitorId = @"\\.\DISPLAY1",
+        };
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var fallbackLog = new CaptureFallbackLogState();
+        var wgcCapture = new FrameStubCapture("Windows Graphics Capture · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+        var dxgiCapture = new FrameStubCapture("Desktop Duplication · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+        var dxgiAttempts = 0;
+
+        static bool IsTransient(Exception ex) =>
+            DxgiCapturePolicy.IsTransientException(ex, static e => e is FakeDxgiException f ? f.HResultCode : null);
+
+        using var capture = CaptureSelectionPolicy.Create(
+            settings,
+            createDxgi: () =>
+            {
+                dxgiAttempts++;
+                if (dxgiAttempts == 1)
+                {
+                    throw new FakeDxgiException(DxgiCapturePolicy.HResultDxgiNotCurrentlyAvailable);
+                }
+
+                return dxgiCapture;
+            },
+            createWgcDisplay: () => wgcCapture,
+            createWgcWindow: () => throw new InvalidOperationException("Unexpected window capture"),
+            createGdi: () => throw new InvalidOperationException("GDI should not be used when WGC succeeds."),
+            isTransientDxgiError: IsTransient,
+            fallbackLog: fallbackLog,
+            log: log,
+            timeProvider: time);
+
+        Assert.StartsWith("Windows Graphics Capture", capture.Description, StringComparison.Ordinal);
+        Assert.NotNull(capture.CaptureFrame(16));
+        Assert.False(wgcCapture.Disposed);
+
+        // After 1 s backoff, AutoUpgradeCapture retries DXGI, disposes WGC, and switches to DXGI.
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.NotNull(capture.CaptureFrame(16));
+        Assert.Equal(2, dxgiAttempts);
+        Assert.True(wgcCapture.Disposed);
+        Assert.False(dxgiCapture.Disposed);
+        Assert.Equal(dxgiCapture.Description, capture.Description);
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Info && e.Message.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+        Assert.True(fallbackLog.ShouldLog(settings.MonitorId, "Desktop Duplication temporarily unavailable (DXGI error 0x887A0022); using Windows Graphics Capture until it recovers."));
+    }
+
     [Fact]
     public void CaptureSelectionPolicy_AutoMode_WindowTarget_SelectsWgcDirectly()
     {
@@ -372,6 +611,36 @@ public sealed class WgcCapturePolicyTests
         public void Dispose()
         {
         }
+    }
+
+    private sealed class FrameStubCapture(string description) : IScreenCapture
+    {
+        private readonly byte[] _pixels = new byte[4 * 4 * 4];
+        private long _sequence;
+
+        public string Description => description;
+
+        public bool Disposed { get; private set; }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs) => new(4, 4, _pixels, ++_sequence);
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class FakeDxgiException(int hresult) : Exception($"DXGI error 0x{hresult:X8}")
+    {
+        public int HResultCode => hresult;
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks;
+
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
     }
 
     private sealed class PausableWindowCapture : IScreenCapture

@@ -73,6 +73,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         SelectedDeviceVisualToHardware = [];
         RoomSuggestions = [];
         RemovedDeviceBannerText = string.Empty;
+        FilterClearedNoticeText = string.Empty;
         DiscoveryStatus = string.Empty;
         NamesStatus = string.Empty;
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
@@ -184,6 +185,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _searchQuery, value ?? string.Empty))
             {
                 _pinnedEditedDevice = null;
+                FilterClearedNoticeText = string.Empty;
                 OnPropertyChanged(nameof(HasSearchQuery));
                 RefreshProjection();
             }
@@ -191,6 +193,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
+
+    /// <summary>True while a notice explains that the search filter was cleared to show a newly added light.</summary>
+    public bool HasFilterClearedNotice => !string.IsNullOrEmpty(FilterClearedNoticeText);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFilterClearedNotice))]
+    public partial string FilterClearedNoticeText { get; private set; }
+
+    [RelayCommand]
+    private void DismissFilterClearedNotice() => FilterClearedNoticeText = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowFlatList))]
@@ -495,7 +507,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     public string ApiKey
     {
         get => _apiKey;
-        set => SetProperty(ref _apiKey, value ?? string.Empty);
+        set
+        {
+            if (SetProperty(ref _apiKey, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(CanFetchNames));
+                GetNamesCommand.NotifyCanExecuteChanged();
+            }
+        }
     }
 
     [ObservableProperty]
@@ -514,7 +533,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanFetchNames))]
+    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand))]
     public partial bool IsFetchingNames { get; private set; }
+
+    public bool CanFetchNames => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNamesStatus), nameof(HasNamesError), nameof(HasNamesBanner))]
@@ -631,17 +654,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         NamesStatus = string.Empty;
     }
 
-    /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is then forgotten.</summary>
-    [RelayCommand]
+    /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is cleared on success or when closed.</summary>
+    [RelayCommand(CanExecute = nameof(CanFetchNames))]
     private async Task GetNamesAsync()
     {
-        if (IsFetchingNames)
+        if (!CanFetchNames)
         {
             return;
         }
 
         var apiKey = ApiKey;
-        ApiKey = string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
@@ -650,6 +672,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
             var result = _main.ApplyGoveeNames(names);
             RebuildDiscovered(preferReset: true);
+            ApiKey = string.Empty;
             IsNamesError = false;
             NamesStatus = Describe(names.Count, result);
             ShowNameImport = false;
@@ -687,9 +710,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             Name = found.Title,
             Sku = found.Sku ?? string.Empty,
             Transport = found.Transport,
-            Address = found.Address,
             LanDeviceId = found.DeviceId,
         };
+        device.SetTransportAddress(found.Transport, found.Address);
         ModelCatalog.ApplyDefaults(device);
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
         var added = _main.AddDevice(device);
@@ -698,6 +721,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             added.SignalDbm = found.Rssi;
         }
 
+        EnsureAddedDeviceVisible(added);
         SelectedDevice = added;
         found.IsAdded = true;
     }
@@ -707,10 +731,24 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         var device = new DeviceConfig { Name = $"Light {Devices.Count + 1}" };
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
-        SelectedDevice = _main.AddDevice(device);
+        var added = _main.AddDevice(device);
+        EnsureAddedDeviceVisible(added);
+        SelectedDevice = added;
 
         // The address is what a manually added light needs first, and it lives on the Connection tab.
         SelectedDetailTab = ConnectionTab;
+    }
+
+    private void EnsureAddedDeviceVisible(DeviceViewModel added)
+    {
+        if (!HasSearchQuery || MatchesSearch(added))
+        {
+            return;
+        }
+
+        var previousQuery = _searchQuery.Trim();
+        SearchQuery = string.Empty;
+        FilterClearedNoticeText = $"Cleared filter \"{previousQuery}\" to show {added.Title}.";
     }
 
     /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
@@ -998,6 +1036,20 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     internal void RefreshRoomGroupStates() => RoomGroupSync.RefreshStates(FilteredRoomGroups);
 
+    public void ReloadFromConfig()
+    {
+        ClearRemovedDeviceUndo();
+        _pinnedEditedDevice = null;
+        RebuildConfiguredDeviceIndex();
+        RefreshAdded();
+        RefreshProjection();
+        SelectedDevice = Devices.FirstOrDefault();
+        RefreshSelectedGeometry();
+        OnPropertyChanged(nameof(NamesSummary));
+        OnPropertyChanged(nameof(ShowGoveeNamesButton));
+        OnPropertyChanged(nameof(LightsCountSummary));
+    }
+
     internal void RefreshProjection()
     {
         var previousSelection = _selectedDevice;
@@ -1019,12 +1071,15 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     FilteredDevices.Clear();
                 }
 
+                var totalRoomCounts = isFiltered ? RoomGroupSync.CountByRoom(Devices) : null;
                 RoomGroupSync.Sync(
                     FilteredRoomGroups,
                     matched,
                     (group, enabled) => _main.SetDevicesEnabled(group.Devices, enabled),
                     (group, brightness) => _main.SetDevicesBrightness(group.Devices, brightness),
-                    isFiltered);
+                    isFiltered,
+                    totalRoomCounts,
+                    group => _main.PowerOffDevicesAsync(group.Devices));
                 ShowRoomGroups = FilteredRoomGroups.Count > 0;
             }
             else

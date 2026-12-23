@@ -33,10 +33,11 @@ public sealed class BleTopSpeedTests
     }
 
     [Theory]
-    [InlineData(40, 10)]
-    [InlineData(12, 10)]
-    [InlineData(6, 6)]
-    public void The_lowest_speed_is_10_or_the_setting(double setting, double lowest)
+    [InlineData(40, 3)]
+    [InlineData(12, 3)]
+    [InlineData(6, 3)]
+    [InlineData(2, 2)]
+    public void The_lowest_speed_is_3_or_the_setting(double setting, double lowest)
     {
         for (var minute = 0.0; minute < 5; minute += 0.5)
         {

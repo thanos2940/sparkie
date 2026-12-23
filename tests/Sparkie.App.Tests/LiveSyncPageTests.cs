@@ -198,9 +198,8 @@ public sealed class LiveSyncPageTests
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Sync);
         var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
-        var radios = ui.Window.GetVisualDescendants().OfType<RadioButton>()
-            .Where(r => r.Classes.Contains("segment") && r.GroupName == "SyncArea")
-            .ToList();
+        var modeToggle = Assert.Single(ui.Window.GetVisualDescendants().OfType<SyncModeToggle>());
+        var radios = modeToggle.GetVisualDescendants().OfType<RadioButton>().Where(r => r.Classes.Contains("segment")).ToList();
         Assert.Equal(2, radios.Count);
         Assert.True(radios[0].IsChecked);
 
@@ -449,6 +448,8 @@ public sealed class LiveSyncPageTests
         var firstCard = cards[0];
         var firstToggle = Assert.Single(firstCard.GetVisualDescendants().OfType<ToggleButton>(), b => b.Classes.Contains("lightCard"));
         var firstMode = Assert.Single(firstCard.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("modePill"));
+        firstMode.BringIntoView();
+        UiHarness.Pump();
         var modeCenter = WindowRect(ui.Window, firstMode).Center;
 
         ui.Window.MouseMove(modeCenter);
