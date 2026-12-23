@@ -255,45 +255,9 @@ internal sealed class D3D11MipDownscaler : IDisposable
     }
 
     /// <summary>
-    /// Synchronous readback of a single frame (useful when a single fresh WGC frame has arrived and should be
-    /// delivered immediately without waiting for another call).
+    /// Clears any in-flight staging slots so stale frames are not delivered after a capture session stops.
     /// </summary>
-    public ScreenFrame? QueueAndReadback(ID3D11Texture2D sourceTexture, bool protectedContent, out bool metadataChanged)
-    {
-        var desc = sourceTexture.Description;
-        metadataChanged = EnsurePrepared(desc.Width, desc.Height, desc.Format);
-
-        _context.CopySubresourceRegion(_mipTexture!, 0, 0, 0, 0, sourceTexture, 0);
-        _context.GenerateMips(_mipView!);
-        var staging = _staging[0]!;
-        _context.CopySubresourceRegion(staging, 0, 0, 0, 0, _mipTexture!, _mipLevel);
-
-        var mapped = _context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
-        var pixels = _buffers[_sequence & 1];
-        var hdr = _sourceFormat == Format.R16G16B16A16_Float;
-        try
-        {
-            if (hdr)
-            {
-                if (RefreshSdrWhite())
-                {
-                    metadataChanged = true;
-                }
-
-                ReadHdr(mapped, pixels);
-            }
-            else
-            {
-                ReadSdr(mapped, pixels);
-            }
-        }
-        finally
-        {
-            _context.Unmap(staging, 0);
-        }
-
-        return new ScreenFrame(_width, _height, pixels, ++_sequence);
-    }
+    public void ResetPending() => _stagingRing.Reset();
 
     public void Dispose()
     {

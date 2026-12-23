@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Logging;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -50,6 +51,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly ID3D11DeviceContext _context;
     private readonly IDirect3DDevice _winrtDevice;
     private readonly D3D11MipDownscaler _downscaler;
+    private readonly WgcFrameCoordinator<Direct3D11CaptureFrame> _coordinator;
     private readonly ManualResetEventSlim _frameSignal = new(initialState: false);
     private readonly object _sessionLock = new();
 
@@ -76,8 +78,10 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         IntPtr targetHwnd,
         string? windowProcessName,
         string? windowTitle,
-        bool hdrOutput)
+        bool hdrOutput,
+        ILog log)
     {
+        ArgumentNullException.ThrowIfNull(log);
         if (!GraphicsCaptureSession.IsSupported())
         {
             throw new NotSupportedException("Windows Graphics Capture is not supported on this system.");
@@ -87,8 +91,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         _maxWidth = Math.Clamp(maxWidth, 16, 1024);
         _targetLabel = targetLabel;
         _monitorId = monitorId;
-        _monitorDeviceName = monitorDeviceName;
-        _targetHwnd = targetHwnd;
+        Volatile.Write(ref _monitorDeviceName, monitorDeviceName);
+        Volatile.Write(ref _targetHwnd, targetHwnd);
         _windowProcessName = windowProcessName;
         _windowTitle = windowTitle;
         _hdrOutput = hdrOutput;
@@ -113,6 +117,14 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 _maxWidth,
                 ResolveSdrWhiteLevel,
                 _hdrOutput);
+            _coordinator = new WgcFrameCoordinator<Direct3D11CaptureFrame>(
+                hasFreeSlot: () => _downscaler.HasFreeSlot,
+                getAcquireTimeoutMs: _downscaler.GetAcquireTimeoutMs,
+                tryAcquireFrame: TryAcquireFrame,
+                tryQueueFrame: TryQueueFrame,
+                tryReadback: TryReadbackFrame,
+                resetPending: _downscaler.ResetPending,
+                log: log);
 
             if (!_isWindowTarget && !string.IsNullOrEmpty(monitorDeviceName))
             {
@@ -131,7 +143,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
     }
 
-    public static WgcScreenCapture CreateForMonitor(WindowsMonitor monitor, int maxWidth, string? monitorId = null)
+    public static WgcScreenCapture CreateForMonitor(WindowsMonitor monitor, int maxWidth, ILog log, string? monitorId = null)
     {
         if (monitor.Handle == IntPtr.Zero)
         {
@@ -149,7 +161,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             targetHwnd: IntPtr.Zero,
             windowProcessName: null,
             windowTitle: null,
-            hdrOutput: hdr);
+            hdrOutput: hdr,
+            log: log);
         try
         {
             var item = CreateCaptureItemForMonitor(monitor.Handle);
@@ -163,7 +176,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
     }
 
-    public static WgcScreenCapture CreateForWindow(CaptureSettings settings)
+    public static WgcScreenCapture CreateForWindow(CaptureSettings settings, ILog log)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -191,7 +204,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             targetHwnd: matched is not null ? hwnd : IntPtr.Zero,
             windowProcessName: matched?.ProcessName ?? settings.WindowProcessName,
             windowTitle: matched?.Title ?? settings.WindowTitle,
-            hdrOutput: hdr);
+            hdrOutput: hdr,
+            log: log);
 
         if (matched is null)
         {
@@ -209,7 +223,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         catch
         {
             // Window may have closed or minimized between enumeration and session creation.
-            capture._targetHwnd = IntPtr.Zero;
+            Volatile.Write(ref capture._targetHwnd, IntPtr.Zero);
             capture.Notice = WaitingForWindowNotice;
             capture._lastReattachCheck = Stopwatch.GetTimestamp();
             return capture;
@@ -226,7 +240,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
         if (_isWindowTarget)
         {
-            if (_itemClosed || _session is null || !WindowsEnumerator.IsWindowAlive(_targetHwnd))
+            var targetHwnd = Volatile.Read(ref _targetHwnd);
+            if (_itemClosed || _session is null || !WindowsEnumerator.IsWindowAlive(targetHwnd))
             {
                 if (_session is not null)
                 {
@@ -241,9 +256,11 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                     WaitBriefly(timeoutMs);
                     return null;
                 }
+
+                targetHwnd = Volatile.Read(ref _targetHwnd);
             }
 
-            if (WindowsEnumerator.IsWindowMinimized(_targetHwnd))
+            if (WindowsEnumerator.IsWindowMinimized(targetHwnd))
             {
                 Notice = MinimizedNotice;
                 WaitBriefly(timeoutMs);
@@ -259,59 +276,77 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             }
         }
 
-        Direct3D11CaptureFrame? latest = DrainToLatestFrame();
-        if (latest is null && timeoutMs > 0)
+        return _coordinator.CaptureFrame(timeoutMs);
+    }
+
+    private Direct3D11CaptureFrame? TryAcquireFrame(int acquireTimeoutMs)
+    {
+        var latest = DrainToLatestFrame();
+        if (latest is null && acquireTimeoutMs > 0)
         {
-            _frameSignal.Wait(Math.Clamp(timeoutMs, 1, 250));
+            _frameSignal.Wait(Math.Clamp(acquireTimeoutMs, 1, 250));
             _frameSignal.Reset();
             latest = DrainToLatestFrame();
         }
 
-        if (latest is null)
+        if (latest is null && _isWindowTarget && _itemClosed)
         {
-            if (_isWindowTarget && _itemClosed)
-            {
-                StopSession();
-                Notice = ClosedNotice;
-                _lastReattachCheck = Stopwatch.GetTimestamp();
-            }
-
-            return null;
+            StopSession();
+            Notice = ClosedNotice;
+            _lastReattachCheck = Stopwatch.GetTimestamp();
         }
 
-        using (latest)
+        return latest;
+    }
+
+    private bool TryQueueFrame(Direct3D11CaptureFrame latest)
+    {
+        var contentSize = latest.ContentSize;
+        if (contentSize.Width <= 0 || contentSize.Height <= 0)
         {
-            var contentSize = latest.ContentSize;
-            if (contentSize.Width <= 0 || contentSize.Height <= 0)
-            {
-                if (_isWindowTarget)
-                {
-                    Notice = MinimizedNotice;
-                }
-
-                return null;
-            }
-
-            if (contentSize.Width != _contentSize.Width || contentSize.Height != _contentSize.Height)
-            {
-                RecreateFramePool(contentSize);
-            }
-
-            using var texture = ExtractTexture2D(latest.Surface);
             if (_isWindowTarget)
             {
-                _monitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(_targetHwnd);
+                _downscaler.ResetPending();
+                Notice = MinimizedNotice;
             }
 
-            var frame = _downscaler.QueueAndReadback(texture, protectedContent: false, out var metadataChanged);
-            if (metadataChanged)
-            {
-                _description = Describe();
-            }
-
-            Notice = null;
-            return frame;
+            return false;
         }
+
+        if (contentSize.Width != _contentSize.Width || contentSize.Height != _contentSize.Height)
+        {
+            RecreateFramePool(contentSize);
+        }
+
+        using var texture = ExtractTexture2D(latest.Surface);
+        if (!_downscaler.QueueFrame(texture, protectedContent: false, out var metadataChanged))
+        {
+            throw new InvalidOperationException("Staging ring had no free slot after acquiring a frame.");
+        }
+
+        if (metadataChanged)
+        {
+            _description = Describe();
+        }
+
+        return true;
+    }
+
+    private (ScreenFrame? Frame, long QueuedAt) TryReadbackFrame(bool newest)
+    {
+        var frame = _downscaler.TryReadback(newest, out var slot, out var sdrWhiteChanged);
+        if (frame is null)
+        {
+            return (null, 0);
+        }
+
+        if (sdrWhiteChanged)
+        {
+            _description = Describe();
+        }
+
+        Notice = null;
+        return (frame, slot.QueuedAt);
     }
 
     public void Dispose()
@@ -380,6 +415,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             _item = null;
             _itemClosed = false;
         }
+
+        _coordinator?.ResetPending();
     }
 
     private void RecreateFramePool(SizeInt32 newSize)
@@ -393,6 +430,15 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
             _framePool.Recreate(_winrtDevice, _poolPixelFormat, numberOfBuffers: 2, newSize);
             _contentSize = newSize;
+        }
+
+        if (_isWindowTarget)
+        {
+            var hwnd = Volatile.Read(ref _targetHwnd);
+            if (hwnd != IntPtr.Zero && WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd) is { } deviceName)
+            {
+                Volatile.Write(ref _monitorDeviceName, deviceName);
+            }
         }
 
         _description = Describe();
@@ -441,17 +487,18 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         try
         {
             var hwnd = new IntPtr(matched.Handle);
-            _targetHwnd = hwnd;
+            Volatile.Write(ref _targetHwnd, hwnd);
             _targetLabel = matched.Label;
-            _monitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd);
-            _hdrOutput = !string.IsNullOrEmpty(_monitorDeviceName) && IsMonitorHdr(_monitorDeviceName);
+            var monitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd);
+            Volatile.Write(ref _monitorDeviceName, monitorDeviceName);
+            _hdrOutput = !string.IsNullOrEmpty(monitorDeviceName) && IsMonitorHdr(monitorDeviceName);
             var item = CreateCaptureItemForWindow(hwnd);
             StartSession(item);
         }
         catch
         {
             StopSession();
-            _targetHwnd = IntPtr.Zero;
+            Volatile.Write(ref _targetHwnd, IntPtr.Zero);
         }
     }
 
@@ -481,7 +528,25 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private float? ResolveSdrWhiteLevel()
     {
-        var deviceName = _monitorDeviceName;
+        string? deviceName;
+        if (_isWindowTarget)
+        {
+            var hwnd = Volatile.Read(ref _targetHwnd);
+            deviceName = hwnd != IntPtr.Zero ? WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd) : null;
+            if (!string.IsNullOrEmpty(deviceName))
+            {
+                Volatile.Write(ref _monitorDeviceName, deviceName);
+            }
+            else
+            {
+                deviceName = Volatile.Read(ref _monitorDeviceName);
+            }
+        }
+        else
+        {
+            deviceName = Volatile.Read(ref _monitorDeviceName);
+        }
+
         return string.IsNullOrEmpty(deviceName) ? null : DisplayConfig.TryGetSdrWhiteLevel(deviceName);
     }
 
