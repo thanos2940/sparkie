@@ -218,6 +218,43 @@ public sealed class BleFlowControlTests
         }
     }
 
+    [Fact]
+    public void A_bulb_that_drops_at_its_configured_fps_slows_down_until_it_stays_connected()
+    {
+        // Measured on real H6008 (E14F, FW 1.00.59): Balanced 60 ms interval, setting 20, MaxFps 10.
+        // Drops every ~17-24 s above ~4.5 messages/s, stays solid indefinitely at ~3.5 messages/s.
+        var h6008 = BalancedBulb with
+        {
+            MaxFps = 10,
+            OverloadRate = 4.5,
+            OverloadDropAfterMs = 15_000,
+        };
+        var report = BleSimulation.Run(new() { Links = [h6008] }, seed: 1, seconds: 100, messagesPerSecond: 20)[0];
+
+        // After repeated drops slow it down below its 4.5/s ceiling, it must stabilize instead of dropping forever.
+        Assert.InRange(report.Drops, 1, 4);
+        Assert.InRange(report.MessagesPerSecond, 2.0, 6.5);
+    }
+
+    [Fact]
+    public void A_silent_dying_link_stops_pumping_colours_while_waiting_for_disconnect()
+    {
+        // Measured on real H6008 (E14F): stops answering for 4-10 s before supervision timeout disconnects.
+        // Continuing to pump colour frames into the silent link clogged Windows' shared HCI ACL buffer and stalled sibling strips.
+        var dyingBulb = BalancedBulb with
+        {
+            MaxFps = 10,
+            SilenceWindow = (10_000, 19_600),
+            Drops = [19_600],
+        };
+        var report = BleSimulation.Run(new() { Links = [dyingBulb] }, seed: 1, seconds: 25, messagesPerSecond: 20)[0];
+
+        // Only the brief writes before consecutive timeouts confirm silence (~13) should go out across the 9.6 s
+        // blackout (29 before the fix), and 0 during the remaining ~6 s before disconnect.
+        Assert.InRange(report.SilentColorWrites, 0, 15);
+        Assert.Equal(0, report.LateSilentColorWrites);
+    }
+
     private static List<LightReport> Run(BleScenario scenario)
     {
         var lights = new List<LightReport>();

@@ -353,6 +353,82 @@ public sealed class BleFlowControllerTests
         Assert.InRange(second.PausedMs, 50, 700);
     }
 
+    [Fact]
+    public void A_quiet_light_whose_link_was_already_measured_slow_still_slows_down_on_timeouts()
+    {
+        // Measured on real H6008 (E14F): setting 20, MaxFps 10 (ColorGap 100 ms), 60 ms interval,
+        // busy measurement drops rate to ~5.4/s, then quiet timeouts occurred. SlowQuietLight used to
+        // floor at 0.35 * 20 = 7/s and got stuck at 5.4/s across 6 consecutive timeouts.
+        var sender = new Sender(setting: 20, interval: 60) { AnswerTime = 70, ColorGap = 100 };
+        sender.Run(2500);
+        sender.Carries = 6;
+        sender.Run(4000);
+        var measuredRate = sender.Rate;
+        Assert.InRange(measuredRate, 4.5, 6.5);
+
+        sender.LoseAnswers(int.MaxValue);
+        sender.Run(5000);
+
+        Assert.True(sender.Rate < measuredRate - 0.5, $"Expected rate to drop below {measuredRate:0.0}, stayed at {sender.Rate:0.0}.");
+    }
+
+    [Fact]
+    public void A_single_stall_during_measurement_does_not_replace_the_normal_answer_time()
+    {
+        // Measured on real DreamView T1 (H6199) and Flow Pro (H6054): 60 ms interval, normal ~66 ms,
+        // then a brief radio stall bunched opening & closing replies together (or gave a single 400 ms spike)
+        // and FinishMeasuring overwrote NormalAnswer to 150-419 ms.
+        var sender = new Sender(setting: 20, interval: 60) { AnswerTime = 70 };
+        sender.Run(3000);
+        Assert.InRange(sender.Flow.TakeSummary().NormalAnswer, 60, 80);
+
+        // Wait until just before the next busy check, then stall delivery for 500 ms so both opening
+        // and closing answers arrive bunched together right as measurement finishes.
+        sender.StallAnswers(700);
+        sender.Run(710);
+
+        Assert.InRange(sender.Flow.TakeSummary().NormalAnswer, 60, 100);
+    }
+
+    [Fact]
+    public void A_link_that_stays_silent_holds_colours_until_an_answer_returns()
+    {
+        var sender = new Sender(setting: 20, interval: 60) { AnswerTime = 70, ColorGap = 100 };
+        sender.Run(2500);
+        sender.LoseAnswers(int.MaxValue);
+
+        // Two consecutive timeouts (~3 s) confirm silence; colours stop going out while keep-alives continue.
+        sender.Run(4000);
+        var checksBefore = sender.Checks.Count;
+        var longestBefore = sender.LongestColorGap;
+        sender.LongestColorGap = 0;
+        sender.Run(4500);
+
+        Assert.True(sender.Checks.Count - checksBefore >= 2);
+        Assert.Equal(0, sender.LongestColorGap);
+        Assert.True(longestBefore > 0);
+
+        // Once an answer comes back, colours resume straight away.
+        sender.LoseAnswers(0);
+        sender.Run(2000);
+        Assert.True(sender.LongestColorGap > 0);
+    }
+
+    [Fact]
+    public void The_summary_counts_an_ongoing_pause_up_to_now()
+    {
+        var sender = new Sender(setting: 40, interval: 15) { AnswerTime = 30 };
+        sender.Run(2000);
+        sender.Flow.TakeSummary(TimeSpan.FromMilliseconds(sender.Now));
+
+        sender.LoseAnswers(1);
+        sender.Run(800);
+
+        var midPause = sender.Flow.TakeSummary(TimeSpan.FromMilliseconds(sender.Now));
+        Assert.Equal(1, midPause.Pauses);
+        Assert.True(midPause.PausedMs >= 300, $"Expected ongoing pause time to be counted, got {midPause.PausedMs:0} ms.");
+    }
+
     /// <summary>
     /// Sends to a simulated light the way <see cref="BleLightOutput"/> does. Messages arrive one after another at the speed
     /// the connection carries, and the light answers every check some time after it arrived. Times are in milliseconds.
@@ -366,6 +442,7 @@ public sealed class BleFlowControllerTests
         private double _lastArrival;
         private double? _lastColor;
         private int _answersToLose;
+        private double _stallUntil;
         private bool _waiting;
 
         public Sender(double setting = 40, double? interval = null, bool neverAnswers = false)
@@ -410,6 +487,8 @@ public sealed class BleFlowControllerTests
         public double[] CheckGaps() => [.. Checks.Zip(Checks.Skip(1), (a, b) => b.At - a.At)];
 
         public void LoseAnswers(int count) => _answersToLose = count;
+
+        public void StallAnswers(double ms) => _stallUntil = Now + ms;
 
         public void Run(double ms)
         {
@@ -461,7 +540,8 @@ public sealed class BleFlowControllerTests
                     }
                     else
                     {
-                        _answers.Enqueue(arrival + AnswerTime);
+                        var answerAt = Math.Max(arrival + AnswerTime, _stallUntil);
+                        _answers.Enqueue(answerAt);
                     }
 
                     break;

@@ -72,6 +72,7 @@ internal sealed class WinRtBleLink : IBleLink
     private bool _prepared;
     private bool _reachedWithCachedServices;
     private volatile bool _connected;
+    private volatile bool _linkFailed;
     private int _disconnectRaised;
     private int _disposed;
 
@@ -178,6 +179,11 @@ internal sealed class WinRtBleLink : IBleLink
         }
         catch (Exception ex) when (ex is not ArgumentException)
         {
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _linkFailed = true;
+            }
+
             // Require a passive advertisement check (outside the connect gate) before retrying, so an offline
             // or phone-held light cannot repeatedly hold the connect gate and block healthy lights.
             NeedsAdvertisementCheck[address] = 0;
@@ -265,7 +271,7 @@ internal sealed class WinRtBleLink : IBleLink
             }
             catch
             {
-                UnregisterActiveLinkAndRebalance();
+                UnregisterActiveLinkAndRebalance(lost: true);
                 throw;
             }
 
@@ -294,6 +300,7 @@ internal sealed class WinRtBleLink : IBleLink
         var result = await _version.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
         if (result.Status != GattCommunicationStatus.Success)
         {
+            _linkFailed = true;
             if (result.Status == GattCommunicationStatus.ProtocolError)
             {
                 // e.g. an invalid handle from stale cached services.
@@ -323,6 +330,7 @@ internal sealed class WinRtBleLink : IBleLink
                 var status = await characteristic.WriteValueAsync(buffer, GattWriteOption.WriteWithoutResponse).AsTask(ct).ConfigureAwait(false);
                 if (status != GattCommunicationStatus.Success)
                 {
+                    _linkFailed = true;
                     if (status == GattCommunicationStatus.ProtocolError)
                     {
                         NeedsFreshServices[_address] = 0;
@@ -336,6 +344,7 @@ internal sealed class WinRtBleLink : IBleLink
                 var result = await characteristic.WriteValueWithResultAsync(buffer, _writeOption).AsTask(ct).ConfigureAwait(false);
                 if (result.Status != GattCommunicationStatus.Success)
                 {
+                    _linkFailed = true;
                     if (result.Status == GattCommunicationStatus.ProtocolError)
                     {
                         // e.g. an invalid handle from stale cached services.
@@ -387,7 +396,7 @@ internal sealed class WinRtBleLink : IBleLink
             detachSessionStatusChanged: _session is { } sessionForEvent ? () => sessionForEvent.SessionStatusChanged -= OnSessionStatusChanged : null,
             releaseSessionConnection: _session is { } sessionForMaintain ? () => sessionForMaintain.MaintainConnection = false : null,
             disposeSession: _session is { } sessionForDispose ? sessionForDispose.Dispose : null,
-            unregisterActiveLinkAndRebalance: UnregisterActiveLinkAndRebalance,
+            unregisterActiveLinkAndRebalance: () => UnregisterActiveLinkAndRebalance(lost: Volatile.Read(ref _disconnectRaised) != 0 || _linkFailed),
             disposeService: _service is { } service ? service.Dispose : null,
             disposeDevice: _device is { } deviceForDispose ? deviceForDispose.Dispose : null);
     }
@@ -721,14 +730,14 @@ internal sealed class WinRtBleLink : IBleLink
         }
     }
 
-    private void UnregisterActiveLinkAndRebalance()
+    private void UnregisterActiveLinkAndRebalance(bool lost)
     {
         ReleasePreferredParameters();
         var counted = false;
         Rebalance(now =>
         {
             ActiveLinks.Remove(this);
-            counted = SpeedPolicy.Closed(this, now);
+            counted = SpeedPolicy.Closed(this, now, keepCounting: lost);
         });
         if (counted)
         {
