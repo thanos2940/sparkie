@@ -195,4 +195,33 @@ public sealed class RoomGroupSyncTests
         Assert.False(groups[0].IsAllEnabled);
         Assert.False(groups[1].IsAllEnabled);
     }
+
+    [Fact]
+    public async Task PowerOffRoomCommand_invokes_callback_and_exposes_tooltips()
+    {
+        var deskA = MakeDevice("desk-a", "Desk", enabled: true);
+        var deskB = MakeDevice("desk-b", "Desk", enabled: true);
+        var groups = new ObservableCollection<DeviceRoomGroupViewModel>();
+        DeviceRoomGroupViewModel? poweredOffGroup = null;
+
+        RoomGroupSync.Sync(
+            groups,
+            [deskA, deskB],
+            static (_, _) => { },
+            powerOff: group =>
+            {
+                poweredOffGroup = group;
+                return Task.CompletedTask;
+            });
+
+        var deskGroup = Assert.Single(groups);
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffAutomationName);
+
+        await deskGroup.PowerOffRoomCommand.ExecuteAsync(null);
+        Assert.Same(deskGroup, poweredOffGroup);
+        // Callback alone does not mutate Enabled unless the host disables lights during active sync.
+        Assert.True(deskA.Enabled);
+        Assert.True(deskB.Enabled);
+    }
 }

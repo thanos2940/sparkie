@@ -175,6 +175,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         return Main.StartSyncAsync();
     }
 
+    /// <summary>Stops active lighting if running and sends hardware power-off to all configured lights.</summary>
+    [RelayCommand]
+    private Task PowerOffAllLightsAsync() => Main.PowerOffAllLightsAsync();
+
     [RelayCommand]
     private void ResetAllOverrides()
     {

@@ -166,7 +166,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             var device = host.Config.Devices[i];
             device.SortOrder = i;
-            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting));
+            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d)));
         }
 
         SyncRoomGroups();
@@ -1016,7 +1016,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SyncStateChanged?.Invoke();
     }
 
-    public async Task StopSyncAsync()
+    public Task StopSyncAsync() => StopSyncCoreAsync(powerOffOutputs: false, CancellationToken.None);
+
+    private async Task StopSyncCoreAsync(bool powerOffOutputs, CancellationToken ct)
     {
         _stopPending = true;
         _applyTimer.Stop();
@@ -1040,7 +1042,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             IsBusy = true;
             try
             {
-                await Host.Engine.StopAsync();
+                if (powerOffOutputs)
+                {
+                    await Host.Engine.StopAndPowerOffAsync(ct);
+                }
+                else
+                {
+                    await Host.Engine.StopAsync();
+                }
             }
             finally
             {
@@ -1073,6 +1082,126 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         SyncStateChanged?.Invoke();
+    }
+
+    /// <summary>Stops active sync (if running) using hardware power-off teardown and powers off all configured lights.</summary>
+    [RelayCommand]
+    public async Task PowerOffAllLightsAsync(CancellationToken ct = default)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var targets = Devices.Where(d => !string.IsNullOrWhiteSpace(d.Address)).ToList();
+        var activeIds = Host.Engine.Outputs
+            .Select(o => o.Device.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (IsSyncing || Host.Engine.IsRunning)
+        {
+            await StopSyncCoreAsync(powerOffOutputs: true, ct);
+        }
+
+        var idleTargets = targets
+            .Where(d => !activeIds.Contains(d.Id))
+            .Select(d => d.Model.Clone())
+            .ToList();
+
+        if (idleTargets.Count > 0)
+        {
+            await PowerOffIdleDevicesAsync(idleTargets, ct);
+        }
+    }
+
+    /// <summary>Sends hardware power-off to a single light, disabling it from active sync first if needed.</summary>
+    public Task PowerOffLightAsync(DeviceViewModel? device, CancellationToken ct = default)
+    {
+        if (_disposed || device is null || !Devices.Contains(device))
+        {
+            return Task.CompletedTask;
+        }
+
+        return PowerOffDevicesAsync([device], ct);
+    }
+
+    /// <summary>Sends hardware power-off to every light in the given room, disabling them from active sync first if needed.</summary>
+    public Task PowerOffRoomAsync(string roomKey, CancellationToken ct = default)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        var normalizedKey = NormalizeRoomKey(roomKey);
+        var targets = Devices
+            .Where(device => string.Equals(NormalizeRoomKey(device.Room), normalizedKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return PowerOffDevicesAsync(targets, ct);
+    }
+
+    /// <summary>Sends hardware power-off to the specified lights, disabling them from active sync first if needed.</summary>
+    public async Task PowerOffDevicesAsync(IEnumerable<DeviceViewModel> devices, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(devices);
+        if (_disposed)
+        {
+            return;
+        }
+
+        var targets = devices.Where(d => Devices.Contains(d)).Distinct().ToList();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> handledByEngine = [];
+        if (IsSyncing || Host.Engine.IsRunning)
+        {
+            SetDevicesEnabled(targets, false);
+            _applyTimer.Stop();
+            var targetIds = targets.Select(d => d.Id).ToArray();
+            handledByEngine = await Host.Engine.PowerOffDevicesAsync(targetIds, Host.Config.Clone(), ct);
+        }
+
+        var idleTargets = targets
+            .Where(d => !handledByEngine.Contains(d.Id) && !string.IsNullOrWhiteSpace(d.Address))
+            .Select(d => d.Model.Clone())
+            .ToList();
+
+        if (idleTargets.Count > 0)
+        {
+            await PowerOffIdleDevicesAsync(idleTargets, ct);
+        }
+    }
+
+    private async Task PowerOffIdleDevicesAsync(List<DeviceConfig> devices, CancellationToken ct)
+    {
+        var tasks = new List<Task>(devices.Count);
+        foreach (var device in devices)
+        {
+            tasks.Add(PowerOffSingleIdleDeviceAsync(device, ct));
+        }
+
+        await Task.WhenAll(tasks);
+    }
+
+    private async Task PowerOffSingleIdleDeviceAsync(DeviceConfig device, CancellationToken ct)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            await Host.Factory.PowerOffAsync(device, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Host.Log.Warn(Source, $"Couldn't power off {device.Name}: {ex.Message}", ex);
+        }
     }
 
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
@@ -1558,7 +1687,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         device.SortOrder = Devices.Count;
         Host.Config.Devices.Add(device);
-        var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting);
+        var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d));
         Devices.Add(vm);
         SyncRoomGroups();
         LightsPage?.RefreshProjection();
@@ -1572,7 +1701,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         var configIndex = Math.Clamp(index, 0, Host.Config.Devices.Count);
         Host.Config.Devices.Insert(configIndex, device);
-        var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting);
+        var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d));
         var listIndex = Math.Clamp(index, 0, Devices.Count);
         Devices.Insert(listIndex, vm);
         SyncRoomGroups();
@@ -1757,7 +1886,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             RoomGroups,
             Devices,
             (group, enabled) => SetRoomEnabled(group.Key, enabled),
-            (group, brightness) => SetRoomBrightness(group.Key, brightness));
+            (group, brightness) => SetRoomBrightness(group.Key, brightness),
+            powerOff: group => PowerOffRoomAsync(group.Key));
         HasRoomGroups = true;
         OnPropertyChanged(nameof(ShowFlatDevices));
         return groupsChanged;

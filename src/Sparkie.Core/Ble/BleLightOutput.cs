@@ -37,7 +37,12 @@ public sealed class BleLightOutput : LightOutputBase
     private static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan PowerOffPrepareTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan PowerOffConnectTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PowerOffNegotiateTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan PowerOffWriteTimeout = TimeSpan.FromSeconds(2);
     private static readonly byte[] KeepAliveFrame = GoveeBle.KeepAlive();
+    private static readonly byte[] PowerOffFrame = GoveeBle.Power(false);
 
     /// <summary>Readback pages asked for at most: 36 slots, past the 32 segments a segment mask can address.</summary>
     private const int MaxReadbackPages = 9;
@@ -605,6 +610,34 @@ public sealed class BleLightOutput : LightOutputBase
                         {
                         }
                     }
+
+                    if (PowerOffOnStop && !lost.Task.IsCompleted)
+                    {
+                        try
+                        {
+                            using var cts = new CancellationTokenSource(PowerOffWriteTimeout);
+                            if (session is null)
+                            {
+                                await link.WriteAsync(PowerOffFrame, cts.Token).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                var sealedLength = session.SealedLength(PowerOffFrame.Length);
+                                if (sealedTxBuffer.Length < sealedLength)
+                                {
+                                    sealedTxBuffer = new byte[sealedLength];
+                                }
+
+                                session.Seal(PowerOffFrame, sealedTxBuffer);
+                                await link.WriteAsync(sealedTxBuffer.AsMemory(0, sealedLength), cts.Token).ConfigureAwait(false);
+                            }
+
+                            MarkSessionPoweredOff();
+                        }
+                        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException)
+                        {
+                        }
+                    }
                 }
             }
             catch (IOException) when (!ct.IsCancellationRequested && !replies.Any && replies.SilentKeepAlives >= SilentKeepAliveLimit)
@@ -813,10 +846,136 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
-    private async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct)
+    protected override Task PowerOffIdleAsync(CancellationToken ct) =>
+        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ConnectHistory, ct);
+
+    /// <summary>
+    /// Opens a short-lived BLE link (acquiring <paramref name="connectGate"/> for GATT connect), negotiates
+    /// encryption if required, writes <see cref="GoveeBle.Power(bool)"/>(<c>false</c>), and disposes the link.
+    /// </summary>
+    internal static async Task PowerOffDeviceAsync(
+        DeviceConfig device,
+        IBleLinkFactory links,
+        ILog log,
+        SemaphoreSlim? connectGate,
+        BleConnectHistory? connectHistory,
+        CancellationToken ct)
+    {
+        var address = device.Address.Trim();
+        if (address.Length == 0)
+        {
+            return;
+        }
+
+        await using var link = links.Create(address, device.EffectiveSegmentCount > 1);
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnDisconnected() => lost.TrySetResult();
+        link.Disconnected += OnDisconnected;
+        try
+        {
+            using (var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                prepareCts.CancelAfter(PowerOffPrepareTimeout);
+                try
+                {
+                    await link.PrepareAsync(prepareCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Looking for {device.Name} timed out while powering off.");
+                }
+            }
+
+            var holding = false;
+            if (connectGate is not null)
+            {
+                await connectGate.WaitAsync(ct).ConfigureAwait(false);
+                holding = true;
+            }
+
+            try
+            {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectCts.CancelAfter(PowerOffConnectTimeout);
+                try
+                {
+                    await link.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+                    if (connectHistory is not null)
+                    {
+                        connectHistory.LastFailed = false;
+                    }
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    link.InvalidateCachedServices();
+                    throw new TimeoutException($"Connecting to {device.Name} timed out while powering off.");
+                }
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                if (connectHistory is not null)
+                {
+                    connectHistory.LastFailed = true;
+                }
+
+                throw;
+            }
+            finally
+            {
+                if (holding)
+                {
+                    connectGate!.Release();
+                }
+            }
+
+            GoveeBleSession? session;
+            using (var negotiateCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                negotiateCts.CancelAfter(PowerOffNegotiateTimeout);
+                try
+                {
+                    (session, _) = await NegotiateSessionAsync(device, link, lost.Task, log, device.Name, null, negotiateCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Bluetooth handshake for {device.Name} timed out while powering off.");
+                }
+            }
+
+            using var ownedSession = session;
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            writeCts.CancelAfter(PowerOffWriteTimeout);
+            if (session is null)
+            {
+                await link.WriteAsync(PowerOffFrame, writeCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                var sealedBuffer = new byte[session.SealedLength(PowerOffFrame.Length)];
+                session.Seal(PowerOffFrame, sealedBuffer);
+                await link.WriteAsync(sealedBuffer, writeCts.Token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            link.Disconnected -= OnDisconnected;
+        }
+    }
+
+    private Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct) =>
+        NegotiateSessionAsync(Device, link, lost, Log, Source, status => SetState(OutputState.Connecting, status), ct);
+
+    private static async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateSessionAsync(
+        DeviceConfig device,
+        IBleLink link,
+        Task lost,
+        ILog log,
+        string source,
+        Action<string>? setConnectingStatus,
+        CancellationToken ct)
     {
         bool encrypt;
-        switch (Device.BleEncryption)
+        switch (device.BleEncryption)
         {
             case BleEncryptionMode.On:
                 encrypt = true;
@@ -852,7 +1011,7 @@ public sealed class BleLightOutput : LightOutputBase
             return (null, 0);
         }
 
-        SetState(OutputState.Connecting, "Negotiating encryption...");
+        setConnectingStatus?.Invoke("Negotiating encryption...");
         Exception? lastParseError = null;
         foreach (var tagLength in new[] { GoveeBleCrypto.DefaultTagLength, 12 })
         {
@@ -891,16 +1050,16 @@ public sealed class BleLightOutput : LightOutputBase
                 catch (Exception ex) when (ex is InvalidOperationException or FormatException or CryptographicException)
                 {
                     lastParseError = ex;
-                    Log.Debug(Source, $"Handshake reply with a {tagLength}-byte tag failed: {ex.Message}");
+                    log.Debug(source, $"Handshake reply with a {tagLength}-byte tag failed: {ex.Message}");
                     continue;
                 }
 
-                Log.Info(Source, $"Encrypted session established with {parsed.Sku} ({parsed.Mac}).");
+                log.Info(source, $"Encrypted session established with {parsed.Sku} ({parsed.Mac}).");
                 return (GoveeBleSession.FromHandshake(txIvKey, parsed), GoveeBleCrypto.CounterLength + parsed.TagLength);
             }
             catch (TimeoutException)
             {
-                Log.Debug(Source, $"No handshake reply with a {tagLength}-byte tag.");
+                log.Debug(source, $"No handshake reply with a {tagLength}-byte tag.");
             }
             finally
             {

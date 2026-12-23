@@ -11,6 +11,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     private readonly Action<DeviceRoomGroupViewModel, bool> _setEnabled;
     private readonly Action<DeviceRoomGroupViewModel, double>? _setBrightness;
+    private readonly Func<DeviceRoomGroupViewModel, Task>? _powerOff;
     private double _lastBrightnessPercent;
 
     public DeviceRoomGroupViewModel(
@@ -20,7 +21,8 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         IEnumerable<DeviceViewModel> devices,
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
-        bool isFiltered = false)
+        bool isFiltered = false,
+        Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
     {
         Key = key;
         Name = name;
@@ -28,6 +30,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         IsFiltered = isFiltered;
         _setEnabled = setEnabled;
         _setBrightness = setBrightness;
+        _powerOff = powerOff;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
         _lastBrightnessPercent = BrightnessPercent;
     }
@@ -151,8 +154,15 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         ? $"Toggle {Scope} lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns {(IsFiltered ? "matching lights" : "all")} on)"
         : $"Toggle {Scope} lights in {Name}";
 
+    public string PowerOffToolTip => $"Power off {Scope} lights in {Name}";
+
+    public string PowerOffAutomationName => $"Power off {Scope} lights in {Name}";
+
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
+
+    [RelayCommand]
+    private Task PowerOffRoomAsync() => _powerOff?.Invoke(this) ?? Task.CompletedTask;
 
     /// <summary>Re-evaluates only the room brightness, and only notifies when the shown value moved.</summary>
     internal void RefreshBrightness()

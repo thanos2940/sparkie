@@ -329,6 +329,15 @@
                               <TextBlock Text="Blink light" />
                             </StackPanel>
                           </Button>
+                          <Button Classes="testOption"
+                                  Margin="0,0,12,8" Command="{Binding Device.PowerOffCommand}"
+                                  AutomationProperties.Name="Power off"
+                                  ToolTip.Tip="{Binding Device.PowerOffToolTip}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
+                              <TextBlock Text="Power off" />
+                            </StackPanel>
+                          </Button>
                           <ToggleSwitch Margin="0,0,0,8" IsChecked="{Binding Device.Enabled}" OnContent="Used when syncing" OffContent="Not used when syncing" />
                         </WrapPanel>
                         <WrapPanel>

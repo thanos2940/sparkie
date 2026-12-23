@@ -1628,6 +1628,51 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Lights_page_power_off_button_and_room_power_off_send_hardware_power_off_without_changing_TurnOffCommand()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var lanDevice = ui.Main.Devices[0];
+        ui.Main.LightsPage.SelectedDevice = lanDevice;
+        UiHarness.Pump();
+
+        // Detail header exposes a distinct "Power off" button bound to DeviceViewModel.PowerOffCommand.
+        var powerOffButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Power off");
+        Assert.Same(lanDevice.PowerOffCommand, powerOffButton.Command);
+        Assert.Equal($"Power off {lanDevice.Title}", ToolTip.GetTip(powerOffButton));
+
+        // Start sync, then stop via MainViewModel.TurnOffCommand -> must NOT send hardware power-off.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        Assert.False(ui.Main.IsSyncing);
+        Assert.DoesNotContain(false, ui.Light.TurnValues);
+
+        // Start sync again and invoke room power-off -> disables Desk lights and sends LAN + BLE hardware power-off.
+        var framesBefore = ui.Light.RazerFrames.Count;
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Light.RazerFrames.Count > framesBefore, Timeout));
+
+        var deskGroup = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
+        await deskGroup.PowerOffRoomCommand.ExecuteAsync(null);
+        Assert.False(ui.Main.Devices[0].Enabled);
+        Assert.False(ui.Main.Devices[1].Enabled);
+        Assert.True(ui.Main.Devices[2].Enabled);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Bluetooth.Frames.Any(f => f.SequenceEqual(GoveeBle.Power(false))),
+            Timeout));
+        AssertNoBindingErrors(ui);
+    }
+
     private static void ScrollDetailToEnd(UiHarness ui)
     {
         var scroller = ui.Window.GetVisualDescendants().OfType<ScrollViewer>()

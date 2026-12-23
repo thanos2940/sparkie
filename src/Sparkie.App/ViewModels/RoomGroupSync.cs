@@ -109,7 +109,8 @@ internal static class RoomGroupSync
         IReadOnlyList<RoomGroupSpec> desired,
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
-        bool isFiltered = false)
+        bool isFiltered = false,
+        Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
     {
         if (Matches(target, desired, isFiltered))
         {
@@ -120,7 +121,7 @@ internal static class RoomGroupSync
         target.Clear();
         foreach (var spec in desired)
         {
-            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled, setBrightness, isFiltered));
+            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled, setBrightness, isFiltered, powerOff));
         }
 
         return true;
@@ -131,6 +132,7 @@ internal static class RoomGroupSync
         IEnumerable<DeviceViewModel> devices,
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
-        bool isFiltered = false)
-        => Sync(target, BuildGroups(devices), setEnabled, setBrightness, isFiltered);
+        bool isFiltered = false,
+        Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
+        => Sync(target, BuildGroups(devices), setEnabled, setBrightness, isFiltered, powerOff);
 }

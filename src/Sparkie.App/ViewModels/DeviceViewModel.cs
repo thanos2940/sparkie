@@ -17,20 +17,30 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private static readonly LightingSettings DefaultLighting = new();
     private readonly Action<DeviceViewModel, DeviceChangeScope> _changed;
     private readonly Func<LightingSettings>? _getGlobalLighting;
+    private readonly Func<DeviceViewModel, Task>? _powerOff;
     private bool _wasRunning;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
 
-    public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel> changed, Func<LightingSettings>? getGlobalLighting = null)
-        : this(model, (device, _) => changed(device), getGlobalLighting)
+    public DeviceViewModel(
+        DeviceConfig model,
+        Action<DeviceViewModel> changed,
+        Func<LightingSettings>? getGlobalLighting = null,
+        Func<DeviceViewModel, Task>? powerOff = null)
+        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff)
     {
     }
 
-    public DeviceViewModel(DeviceConfig model, Action<DeviceViewModel, DeviceChangeScope> changed, Func<LightingSettings>? getGlobalLighting = null)
+    public DeviceViewModel(
+        DeviceConfig model,
+        Action<DeviceViewModel, DeviceChangeScope> changed,
+        Func<LightingSettings>? getGlobalLighting = null,
+        Func<DeviceViewModel, Task>? powerOff = null)
     {
         Model = model;
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
+        _powerOff = powerOff;
         StatusText = "Not syncing";
         Colors = [];
         VisualColors = [];
@@ -127,6 +137,11 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public string Id => Model.Id;
 
+    public string PowerOffToolTip => $"Power off {Title}";
+
+    [RelayCommand]
+    private Task PowerOffAsync() => _powerOff?.Invoke(this) ?? Task.CompletedTask;
+
     public string Name
     {
         get => Model.Name;
@@ -135,7 +150,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
             value ?? string.Empty,
             v => Model.Name = v,
             DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom | DeviceChangeScope.GeometryLayout,
-            [nameof(Title)]);
+            [nameof(Title), nameof(PowerOffToolTip)]);
     }
 
     public bool Enabled

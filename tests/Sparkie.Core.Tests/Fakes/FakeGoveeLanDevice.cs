@@ -68,6 +68,11 @@ public sealed class FakeGoveeLanDevice : IDisposable
 
     public ConcurrentQueue<int> BrightnessValues { get; } = new();
 
+    public ConcurrentQueue<bool> TurnValues { get; } = new();
+
+    /// <summary>Ordered command events (e.g. "turn:1", "turn:0", "razer:enable", "razer:disable", "razer:frame").</summary>
+    public ConcurrentQueue<string> CommandEvents { get; } = new();
+
     /// <summary>Gradient flag of the latest razer frame.</summary>
     public bool LastGradient { get; private set; }
 
@@ -210,6 +215,15 @@ public sealed class FakeGoveeLanDevice : IDisposable
                 ColorWcTimestamps.Enqueue(Stopwatch.GetTimestamp());
                 ColorWcFrames.Enqueue((rgb, kelvin));
                 break;
+            case "turn":
+                if (data.TryGetProperty("value", out var turnVal) && turnVal.TryGetInt32(out var turnInt))
+                {
+                    var on = turnInt != 0;
+                    TurnValues.Enqueue(on);
+                    CommandEvents.Enqueue(on ? "turn:1" : "turn:0");
+                }
+
+                break;
             case "brightness":
                 if (data.TryGetProperty("value", out var bVal) && bVal.TryGetInt32(out var bInt))
                 {
@@ -234,10 +248,12 @@ public sealed class FakeGoveeLanDevice : IDisposable
             {
                 RazerEnableTimestamps.Enqueue(Stopwatch.GetTimestamp());
                 Interlocked.Increment(ref _razerEnables);
+                CommandEvents.Enqueue("razer:enable");
             }
             else
             {
                 Interlocked.Increment(ref _razerDisables);
+                CommandEvents.Enqueue("razer:disable");
             }
 
             return;
@@ -261,6 +277,7 @@ public sealed class FakeGoveeLanDevice : IDisposable
             LastGradient = pt[4] != 0;
             RazerFrameTimestamps.Enqueue(Stopwatch.GetTimestamp());
             RazerFrames.Enqueue(colors);
+            CommandEvents.Enqueue("razer:frame");
         }
     }
 }

@@ -522,7 +522,22 @@ public sealed class LanLightOutput : LightOutputBase
                 // Hands the light back to whatever it was showing before.
                 await SwitchRazerAsync(ip, on: false, CancellationToken.None).ConfigureAwait(false);
             }
+
+            if (PowerOffOnStop)
+            {
+                await _lan.SendAsync(ip, GoveeLan.Turn(false), CancellationToken.None).ConfigureAwait(false);
+                MarkSessionPoweredOff();
+            }
         }
+    }
+
+    protected override Task PowerOffIdleAsync(CancellationToken ct) =>
+        PowerOffDeviceAsync(Device, _lan, ct, _address);
+
+    internal static async Task PowerOffDeviceAsync(DeviceConfig device, GoveeLanClient lan, CancellationToken ct, IPAddress? knownAddress = null)
+    {
+        var ip = knownAddress ?? ParseAddress(device.Address);
+        await lan.SendAsync(ip, GoveeLan.Turn(false), ct).ConfigureAwait(false);
     }
 
     private static IPAddress ParseAddress(string address) =>
