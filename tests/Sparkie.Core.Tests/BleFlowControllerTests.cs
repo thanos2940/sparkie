@@ -287,6 +287,50 @@ public sealed class BleFlowControllerTests
     }
 
     [Fact]
+    public void Switching_directly_to_connecting_after_failure_drops_the_rate_at_once()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+
+        sender.Sibling = BleSibling.Connecting;
+        sender.Run(3000);
+        Assert.Equal(20, sender.Rate);
+
+        // Immediately on the next slot, before any keep-alive answer arrives, the rate drops to 4.
+        sender.Sibling = BleSibling.ConnectingAfterFailure;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(4, sender.Rate);
+
+        sender.Run(1000);
+        Assert.Equal(4, sender.Rate);
+
+        // Returning to Connecting starts ramping from 4 again rather than jumping back to 20.
+        sender.Sibling = BleSibling.Connecting;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(4, sender.Rate);
+        sender.Run(300);
+        Assert.InRange(sender.Rate, 4, 6);
+        sender.Run(3000);
+        Assert.Equal(20, sender.Rate);
+
+        sender.Sibling = BleSibling.None;
+        sender.Run(200);
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Fact]
+    public void A_setting_below_the_sibling_rate_stays_at_its_lower_rate_after_failure()
+    {
+        var sender = new Sender(setting: 2);
+        sender.Run(2000);
+        Assert.Equal(2, sender.Rate);
+
+        sender.Sibling = BleSibling.ConnectingAfterFailure;
+        sender.Run(2000);
+        Assert.Equal(2, sender.Rate);
+    }
+
+    [Fact]
     public void Lost_answers_while_another_light_connects_do_not_count_against_the_light()
     {
         var sender = new Sender();
