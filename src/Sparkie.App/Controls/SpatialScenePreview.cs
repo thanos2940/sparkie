@@ -56,6 +56,9 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     public static readonly StyledProperty<bool> IsActiveProperty =
         AvaloniaProperty.Register<SpatialScenePreview, bool>(nameof(IsActive));
 
+    public static readonly StyledProperty<IReadOnlyList<string>?> HighlightIdsProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, IReadOnlyList<string>?>(nameof(HighlightIds));
+
     private const int BackdropWidth = 48;
     private const int BackdropHeight = 28;
     private const double FrameCornerRadius = 12;
@@ -70,9 +73,14 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     private static readonly IBrush MonitorStandBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x23, 0x27, 0x33));
     private static readonly IBrush DeviceHousingBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xCC, 0x13, 0x16, 0x1E));
     private static readonly IPen DeviceHousingPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)), 1);
+    private static readonly IPen TargetOutlinePen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.75);
+    private static readonly IPen TargetGlowPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xA9, 0x4D)), 4.5);
     private static readonly IBrush TagFillBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xD6, 0x0C, 0x0E, 0x13));
     private static readonly IPen TagBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x88, 0x2E, 0x33, 0x40)), 1);
+    private static readonly IPen TagBorderHighlightPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x88, 0xFF, 0xA9, 0x4D)), 1);
     private static readonly IBrush TagTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xC9, 0xCE, 0xD8));
+    private static readonly IBrush TagTextHighlightBrush = Brushes.White;
+    private static readonly Rgb NonTargetIdleColor = new(0x28, 0x36, 0x4E);
     private static readonly IPen CompassRingPen = new ImmutablePen(
         new ImmutableSolidColorBrush(Color.FromArgb(0x70, 0xA3, 0xAA, 0xB7)),
         1,
@@ -104,6 +112,9 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     private WriteableBitmap? _backdropBitmap;
     private Vector2[] _coordBuffer = [];
     private Vector3[] _linearBuffer = [];
+    private Rgb[] _rgbBuffer = [];
+    private Rect[] _partBounds = [];
+    private bool[] _partHasBounds = [];
     private int _physicalCoordCacheBuildCount;
     private double _sceneTime;
     private long _lastTickTimestamp;
@@ -126,7 +137,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             DirectionDegreesProperty,
             SceneSpeedPercentProperty,
             BrightnessPercentProperty,
-            IsActiveProperty);
+            IsActiveProperty,
+            HighlightIdsProperty);
     }
 
     public SpatialScenePreview()
@@ -188,6 +200,12 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         set => SetValue(IsActiveProperty, value);
     }
 
+    public IReadOnlyList<string>? HighlightIds
+    {
+        get => GetValue(HighlightIdsProperty);
+        set => SetValue(HighlightIdsProperty, value);
+    }
+
     internal bool IsAnimationRunningForTesting => _timer.IsEnabled;
 
     internal Point CompassCenterForTesting => _compassCenter;
@@ -199,6 +217,12 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     internal int PhysicalCoordCacheBuildCountForTesting => _physicalCoordCacheBuildCount;
 
     internal int PhysicalCoordCacheCountForTesting => _physicalCoordCache.Count;
+
+    internal bool IsLayerTargetedForTesting(string layerId)
+    {
+        var ids = HighlightIds;
+        return ids is null || ContainsId(ids, layerId);
+    }
 
     public bool HitTest(Point point) => IsHitTestVisible && new Rect(Bounds.Size).Contains(point);
 
@@ -578,12 +602,19 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         float angleRadians,
         float brightness)
     {
-        var opacity = layer.Enabled ? 1.0 : 0.32;
+        var highlightIds = HighlightIds;
+        var hasHighlightScope = highlightIds is not null;
+        var isTargeted = !hasHighlightScope || ContainsId(highlightIds!, layer.Id);
+        var isTargetedHighlight = hasHighlightScope && isTargeted;
+
+        var opacity = isTargeted
+            ? (layer.Enabled ? 1.0 : 0.32)
+            : (layer.Enabled ? 0.34 : 0.22);
         using var _ = opacity < 0.99 ? context.PushOpacity(opacity) : default;
 
         if (layer.PhysicalLayout is { Nodes.Count: > 0 } layout)
         {
-            DrawPhysicalLayer(context, layer, layout, layerIndex, monitor, scene, angleRadians, brightness);
+            DrawPhysicalLayer(context, layer, layout, layerIndex, monitor, scene, angleRadians, brightness, isTargeted, isTargetedHighlight);
             return;
         }
 
@@ -592,7 +623,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             _physicalCoordCache[layerIndex] = default;
         }
 
-        DrawZoneFallbackLayer(context, layer, monitor, scene, angleRadians, brightness);
+        DrawZoneFallbackLayer(context, layer, layerIndex, monitor, scene, angleRadians, brightness, isTargeted, isTargetedHighlight);
     }
 
     private void DrawPhysicalLayer(
@@ -603,7 +634,9 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         Rect monitor,
         LightingScene scene,
         float angleRadians,
-        float brightness)
+        float brightness,
+        bool isTargeted,
+        bool isTargetedHighlight)
     {
         var screenAspect = monitor.Height > 1 ? monitor.Width / monitor.Height : RoomPlacement.DefaultScreenAspect;
         var hasCustomTransform = layer.RoomTransform.HasValue;
@@ -629,16 +662,14 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         var segmentCount = Math.Max(nodeCount, layer.Zones.Count);
         EnsureLinearBuffer(segmentCount);
 
-        var linearSpan = _linearBuffer.AsSpan(0, segmentCount);
-        if (SpatialScenes)
+        var rgbSpan = _rgbBuffer.AsSpan(0, segmentCount);
+        if (isTargeted)
         {
-            var coords = GetOrBuildPhysicalCoords(layerIndex, layout, transform, segmentCount, screenAspect);
-            scene.RenderSpatial(linearSpan, coords, _sceneTime, angleRadians);
+            EvaluatePhysicalSceneColors(layout, transform, screenAspect, layerIndex, scene, SpatialScenes, angleRadians, brightness, segmentCount, rgbSpan);
         }
         else
         {
-            // Per-device mode: each light runs RenderLinear independently with a subtle deterministic phase offset.
-            scene.RenderLinear(linearSpan, _sceneTime + (layerIndex * 0.85));
+            ResolveNonTargetedPhysicalColors(layer, layout, transform, screenAspect, layerIndex, segmentCount, rgbSpan);
         }
 
         var rad = transform.RotationDeg * (Math.PI / 180.0);
@@ -653,12 +684,27 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             if (!isOpenFrameShape)
             {
                 // Soft ambient glow halo + subtle dark housing behind compact lamps/strips.
-                var midColor = ToRgb(linearSpan[segmentCount / 2], brightness);
-                var haloBrush = _brushes.Get(0x38, midColor.R, midColor.G, midColor.B);
-                context.DrawRectangle(haloBrush, null, localRect.Inflate(7), 10, 10);
+                var midColor = rgbSpan[segmentCount / 2];
+                if (isTargeted)
+                {
+                    var haloBrush = _brushes.Get(0x38, midColor.R, midColor.G, midColor.B);
+                    context.DrawRectangle(haloBrush, null, localRect.Inflate(7), 10, 10);
+                }
 
                 var housing = localRect.Inflate(2.5);
-                context.DrawRectangle(DeviceHousingBrush, DeviceHousingPen, housing, 5, 5);
+                if (isTargetedHighlight)
+                {
+                    context.DrawRectangle(null, TargetGlowPen, housing.Inflate(1.5), 6.5, 6.5);
+                    context.DrawRectangle(DeviceHousingBrush, TargetOutlinePen, housing, 5, 5);
+                }
+                else
+                {
+                    context.DrawRectangle(DeviceHousingBrush, DeviceHousingPen, housing, 5, 5);
+                }
+            }
+            else if (isTargetedHighlight)
+            {
+                DrawOpenFrameTargetOutline(context, layout, localRect);
             }
 
             for (var i = 0; i < nodeCount; i++)
@@ -671,10 +717,10 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                     Math.Max(3.5, node.Bounds.H * localRect.Height));
 
                 var idx = Math.Clamp(node.VisualIndex, 0, segmentCount - 1);
-                var rgb = ToRgb(linearSpan[idx], brightness);
+                var rgb = rgbSpan[idx];
                 var brush = _brushes.Get(rgb);
 
-                if (isOpenFrameShape)
+                if (isOpenFrameShape && isTargeted)
                 {
                     var segHalo = _brushes.Get(0x36, rgb.R, rgb.G, rgb.B);
                     context.DrawRectangle(segHalo, null, segRect.Inflate(3.5), 5, 5);
@@ -704,21 +750,153 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         var aabb = BoundsOf(corners);
         var preferTop = layout.Shape == DeviceShapeKind.TvPerimeter;
         var preferSide = layout.Shape == DeviceShapeKind.DualLightBars;
-        DrawDeviceTag(context, layer.Name, aabb, preferTop, preferSide);
+        DrawDeviceTag(context, layer.Name, aabb, preferTop, preferSide, isTargetedHighlight);
+    }
+
+    private void DrawOpenFrameTargetOutline(DrawingContext context, DevicePhysicalLayout layout, Rect localRect)
+    {
+        if (layout.Shape == DeviceShapeKind.DualLightBars)
+        {
+            var maxPart = 0;
+            var nodes = layout.Nodes;
+            for (var i = 0; i < nodes.Count; i++)
+            {
+                var p = nodes[i].PartIndex ?? 0;
+                if (p > maxPart)
+                {
+                    maxPart = p;
+                }
+            }
+
+            var partCount = maxPart + 1;
+            EnsurePartBuffers(partCount);
+            for (var p = 0; p < partCount; p++)
+            {
+                _partHasBounds[p] = false;
+            }
+
+            for (var i = 0; i < nodes.Count; i++)
+            {
+                var node = nodes[i];
+                var p = node.PartIndex ?? 0;
+                if ((uint)p >= (uint)partCount)
+                {
+                    continue;
+                }
+
+                var segRect = new Rect(
+                    localRect.X + (node.Bounds.X * localRect.Width),
+                    localRect.Y + (node.Bounds.Y * localRect.Height),
+                    Math.Max(3.5, node.Bounds.W * localRect.Width),
+                    Math.Max(3.5, node.Bounds.H * localRect.Height));
+                _partBounds[p] = _partHasBounds[p] ? _partBounds[p].Union(segRect) : segRect;
+                _partHasBounds[p] = true;
+            }
+
+            for (var p = 0; p < partCount; p++)
+            {
+                if (!_partHasBounds[p])
+                {
+                    continue;
+                }
+
+                var frame = _partBounds[p].Inflate(3.0);
+                context.DrawRectangle(null, TargetGlowPen, frame.Inflate(1.5), 6.5, 6.5);
+                context.DrawRectangle(DeviceHousingBrush, TargetOutlinePen, frame, 5, 5);
+            }
+
+            return;
+        }
+
+        var perimeter = localRect.Inflate(3.5);
+        context.DrawRectangle(null, TargetGlowPen, perimeter.Inflate(1.5), 9, 9);
+        context.DrawRectangle(null, TargetOutlinePen, perimeter, 8, 8);
+    }
+
+    private void EvaluatePhysicalSceneColors(
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        double screenAspect,
+        int layerIndex,
+        LightingScene scene,
+        bool spatial,
+        float angleRadians,
+        float brightness,
+        int segmentCount,
+        Span<Rgb> destination)
+    {
+        var linearSpan = _linearBuffer.AsSpan(0, segmentCount);
+        if (spatial)
+        {
+            var coords = GetOrBuildPhysicalCoords(layerIndex, layout, transform, segmentCount, screenAspect);
+            scene.RenderSpatial(linearSpan, coords, _sceneTime, angleRadians);
+        }
+        else
+        {
+            scene.RenderLinear(linearSpan, _sceneTime + (layerIndex * 0.85));
+        }
+
+        for (var i = 0; i < segmentCount; i++)
+        {
+            destination[i] = ToRgb(linearSpan[i], brightness);
+        }
+    }
+
+    private void ResolveNonTargetedPhysicalColors(
+        PreviewLayer layer,
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        double screenAspect,
+        int layerIndex,
+        int segmentCount,
+        Span<Rgb> destination)
+    {
+        if (layer.Colors is { Count: > 0 } liveColors)
+        {
+            for (var i = 0; i < segmentCount; i++)
+            {
+                destination[i] = liveColors[Math.Clamp(i, 0, liveColors.Count - 1)];
+            }
+
+            return;
+        }
+
+        if (layer.LightingState is { } state)
+        {
+            if (state.Mode == LightingMode.Scene)
+            {
+                var layerScene = LightingScenes.Find(state.SceneId);
+                var layerAngle = (float)(state.DirectionDegrees * (Math.PI / 180.0));
+                EvaluatePhysicalSceneColors(layout, transform, screenAspect, layerIndex, layerScene, state.SpatialScenes, layerAngle, state.Brightness, segmentCount, destination);
+                return;
+            }
+
+            if (state.Mode == LightingMode.SolidColor)
+            {
+                var solid = ScaleRgb(state.SolidColor, state.Brightness);
+                destination.Fill(solid);
+                return;
+            }
+        }
+
+        destination.Fill(NonTargetIdleColor);
     }
 
     private void DrawZoneFallbackLayer(
         DrawingContext context,
         PreviewLayer layer,
+        int layerIndex,
         Rect monitor,
         LightingScene scene,
         float angleRadians,
-        float brightness)
+        float brightness,
+        bool isTargeted,
+        bool isTargetedHighlight)
     {
         var count = Math.Max(1, layer.Zones.Count);
         EnsureEvalBuffers(count);
-        var linearSpan = _linearBuffer.AsSpan(0, count);
         var coordSpan = _coordBuffer.AsSpan(0, count);
+        var rgbSpan = _rgbBuffer.AsSpan(0, count);
 
         for (var i = 0; i < count; i++)
         {
@@ -732,13 +910,62 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             }
         }
 
-        if (SpatialScenes)
+        if (isTargeted)
         {
-            scene.RenderSpatial(linearSpan, coordSpan, _sceneTime, angleRadians);
+            var linearSpan = _linearBuffer.AsSpan(0, count);
+            if (SpatialScenes)
+            {
+                scene.RenderSpatial(linearSpan, coordSpan, _sceneTime, angleRadians);
+            }
+            else
+            {
+                scene.RenderLinear(linearSpan, _sceneTime + (layerIndex * 0.85));
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                rgbSpan[i] = ToRgb(linearSpan[i], brightness);
+            }
+        }
+        else if (layer.Colors is { Count: > 0 } liveColors)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                rgbSpan[i] = liveColors[Math.Clamp(i, 0, liveColors.Count - 1)];
+            }
+        }
+        else if (layer.LightingState is { } state)
+        {
+            if (state.Mode == LightingMode.Scene)
+            {
+                var layerScene = LightingScenes.Find(state.SceneId);
+                var linearSpan = _linearBuffer.AsSpan(0, count);
+                if (state.SpatialScenes)
+                {
+                    layerScene.RenderSpatial(linearSpan, coordSpan, _sceneTime, (float)(state.DirectionDegrees * (Math.PI / 180.0)));
+                }
+                else
+                {
+                    layerScene.RenderLinear(linearSpan, _sceneTime + (layerIndex * 0.85));
+                }
+
+                for (var i = 0; i < count; i++)
+                {
+                    rgbSpan[i] = ToRgb(linearSpan[i], state.Brightness);
+                }
+            }
+            else if (state.Mode == LightingMode.SolidColor)
+            {
+                rgbSpan.Fill(ScaleRgb(state.SolidColor, state.Brightness));
+            }
+            else
+            {
+                rgbSpan.Fill(NonTargetIdleColor);
+            }
         }
         else
         {
-            scene.RenderLinear(linearSpan, _sceneTime);
+            rgbSpan.Fill(NonTargetIdleColor);
         }
 
         for (var i = 0; i < count; i++)
@@ -746,20 +973,29 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             var pt = new Point(
                 monitor.X + (coordSpan[i].X * monitor.Width),
                 monitor.Y + (coordSpan[i].Y * monitor.Height));
-            var rgb = ToRgb(linearSpan[i], brightness);
-            context.DrawEllipse(_brushes.Get(0x40, rgb.R, rgb.G, rgb.B), null, pt, 10, 10);
+            var rgb = rgbSpan[i];
+            if (isTargeted)
+            {
+                context.DrawEllipse(_brushes.Get(0x40, rgb.R, rgb.G, rgb.B), null, pt, 10, 10);
+            }
+
+            if (isTargetedHighlight)
+            {
+                context.DrawEllipse(null, TargetOutlinePen, pt, 7.5, 7.5);
+            }
+
             context.DrawEllipse(_brushes.Get(rgb), null, pt, 4.5, 4.5);
         }
     }
 
-    private void DrawDeviceTag(DrawingContext context, string name, Rect aabb, bool preferTop, bool preferSide)
+    private void DrawDeviceTag(DrawingContext context, string name, Rect aabb, bool preferTop, bool preferSide, bool isTargetedHighlight)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return;
         }
 
-        var text = _text.Get(name, 9.5, TagTextBrush);
+        var text = _text.Get(name, 9.5, isTargetedHighlight ? TagTextHighlightBrush : TagTextBrush);
         const double padX = 5.0;
         const double padY = 1.5;
         var tagW = text.Width + (padX * 2);
@@ -800,7 +1036,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         }
 
         _placedTags.Add(tagRect);
-        context.DrawRectangle(TagFillBrush, TagBorderPen, tagRect, 4, 4);
+        context.DrawRectangle(TagFillBrush, isTargetedHighlight ? TagBorderHighlightPen : TagBorderPen, tagRect, 4, 4);
         context.DrawText(text, new Point(tagRect.X + padX, tagRect.Y + padY));
     }
 
@@ -998,7 +1234,39 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         {
             Marshal.Copy(source, y * rowBytes, destination + (y * destinationRowBytes), rowBytes);
         }
+
+        if (_rgbBuffer.Length < count)
+        {
+            _rgbBuffer = new Rgb[count];
+        }
     }
+
+    private void EnsurePartBuffers(int count)
+    {
+        if (_partBounds.Length < count)
+        {
+            _partBounds = new Rect[count];
+            _partHasBounds = new bool[count];
+        }
+    }
+
+    private static bool ContainsId(IReadOnlyList<string> ids, string id)
+    {
+        for (var i = 0; i < ids.Count; i++)
+        {
+            if (string.Equals(ids[i], id, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Rgb ScaleRgb(Rgb color, float brightness) => new(
+        (byte)Math.Clamp((int)MathF.Round(color.R * brightness), 0, 255),
+        (byte)Math.Clamp((int)MathF.Round(color.G * brightness), 0, 255),
+        (byte)Math.Clamp((int)MathF.Round(color.B * brightness), 0, 255));
 
     private static Vector2[] BuildBackdropCoords()
     {

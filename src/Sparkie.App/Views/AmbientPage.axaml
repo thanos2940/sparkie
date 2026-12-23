@@ -124,7 +124,15 @@
       <Grid ColumnDefinitions="*,Auto,Auto">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Ambient lighting" />
-          <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" VerticalAlignment="Center" />
+            <Border Name="RoomMixedHeaderBadge"
+                    Classes="badge mixed"
+                    IsVisible="{Binding IsSelectedRoomMixed}"
+                    ToolTip.Tip="{Binding SelectedRoomMixedToolTip}">
+              <TextBlock Text="{Binding SelectedRoomMixedLabel}" />
+            </Border>
+          </StackPanel>
         </StackPanel>
         <Button Grid.Column="1" Name="AmbientAllButton" VerticalAlignment="Center" Margin="16,0,10,0"
                 IsVisible="{Binding ShowAmbientAllButton}"
@@ -200,6 +208,12 @@
                     SelectedItem="{Binding SelectedTarget}"
                     AutomationProperties.Name="Apply to room or light"
                     ToolTip.Tip="Choose whether to update all lights, a room, or one light" />
+          <Border Name="RoomMixedTargetBadge"
+                  Classes="badge mixed"
+                  IsVisible="{Binding IsSelectedRoomMixed}"
+                  ToolTip.Tip="{Binding SelectedRoomMixedToolTip}">
+            <TextBlock Text="{Binding SelectedRoomMixedLabel}" />
+          </Border>
           <Button Content="Reset"
                   IsVisible="{Binding SelectedTargetHasOverride}"
                   Command="{Binding ClearSelectedTargetOverrideCommand}"
@@ -245,7 +259,8 @@
                              Classes="caption"
                              VerticalAlignment="Center"
                              IsVisible="{Binding HasIndividualTarget}"
-                             Text="{Binding EffectiveBrightnessText}" />
+                             Text="{Binding EffectiveBrightnessText}"
+                             ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
@@ -500,6 +515,7 @@
             <c:SpatialScenePreview Name="SpatialScenePreview"
                                    MinHeight="156"
                                    Layers="{Binding Main.Preview.Layers}"
+                                   HighlightIds="{Binding SelectedTargetDeviceIds}"
                                    AspectRatio="{Binding Main.Preview.AspectRatio}"
                                    SceneId="{Binding ActiveSceneId}"
                                    SpatialScenes="{Binding SpatialScenes}"
@@ -513,18 +529,16 @@
             <Grid Name="SceneControlsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10">
               <Border Grid.Row="0" Grid.Column="0" Classes="sceneControlTile">
                 <StackPanel Spacing="2">
-                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                    <TextBlock Classes="sliderName" Text="Ambient brightness" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <TextBlock Name="SceneEffectiveBrightnessText"
-                               Grid.Column="1"
-                               Classes="caption"
-                               VerticalAlignment="Center"
-                               IsVisible="{Binding HasIndividualTarget}"
-                               Text="{Binding EffectiveBrightnessCompactText}"
-                               ToolTip.Tip="{Binding EffectiveBrightnessText}" />
-                    <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                   </Grid>
                   <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
+                  <TextBlock Name="SceneEffectiveBrightnessText"
+                             Classes="caption"
+                             IsVisible="{Binding HasIndividualTarget}"
+                             Text="{Binding EffectiveBrightnessCompactText}"
+                             ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                 </StackPanel>
               </Border>
 
