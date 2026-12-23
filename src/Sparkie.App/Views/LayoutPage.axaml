@@ -345,7 +345,7 @@
 
               <Border Classes="notice" IsVisible="{Binding NeedsReapplyConfirm}">
                 <StackPanel Spacing="8">
-                  <TextBlock TextWrapping="Wrap" Text="This replaces combined segments and custom screen areas." />
+                  <TextBlock TextWrapping="Wrap" Text="This replaces combined segments, custom screen areas, and turned-off segments." />
                   <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button Classes="accent" Content="Apply anyway" Command="{Binding ConfirmApplyShapeCommand}" />
                     <Button Content="Cancel" Command="{Binding CancelApplyShapeCommand}" />
@@ -454,7 +454,7 @@
               <c:SegmentPickerBar ShowUnplacedButton="True" />
 
               <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="6"
-                      ToolTip.Tip="Click a segment to pick it; merged segments come along (Ctrl+click picks just one). Double-click picks its whole part, Shift+click a range, a box several. Dashed segments have no screen area yet.">
+                      ToolTip.Tip="Click a segment to pick it; merged segments come along (Ctrl+click picks just one). Double-click picks its whole part, Shift+click a range, a box several. Amber dashed segments have no screen area yet; dark hatched segments are turned off.">
                 <c:DeviceShapeView x:Name="ShapeView"
                                    Height="150"
                                    Focusable="True"
@@ -465,6 +465,7 @@
                                    VisualToHardware="{Binding VisualToHardware}"
                                    GroupIds="{Binding SegmentGroupIds}"
                                    UnplacedSegments="{Binding UnplacedSegments}"
+                                   ExcludedSegments="{Binding ExcludedSegments}"
                                    SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}" />
               </Border>
 
@@ -807,6 +808,7 @@
                                      Layout="{Binding ArrangeLayout}"
                                      Colors="{Binding SelectedDeviceVisualColors}"
                                      VisualToHardware="{Binding VisualToHardware}"
+                                     ExcludedSegments="{Binding ExcludedSegments}"
                                      SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}"
                                      GridColumns="{Binding ArrangeGridColumns}"
                                      GridRows="{Binding ArrangeGridRows}"

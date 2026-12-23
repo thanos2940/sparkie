@@ -497,7 +497,7 @@ public sealed partial class ScreenPreview
             using (context.PushTransform(matrix))
             {
                 DrawRoomLightHousing(context, layout, geo.LocalRect, segments, isHollow, entry.PartHousings);
-                DrawRoomSegments(context, layout, segments, colors, count, walk);
+                DrawRoomSegments(context, layout, segments, colors, count, walk, layer.ExcludedSegments);
             }
         }
         else
@@ -506,7 +506,7 @@ public sealed partial class ScreenPreview
             using (context.PushOpacity(isHighlighted ? 0.42 : 1.0))
             using (context.PushTransform(matrix))
             {
-                DrawRoomSegments(context, layout, segments, colors, count, walk);
+                DrawRoomSegments(context, layout, segments, colors, count, walk, layer.ExcludedSegments);
             }
 
             // Only register non-overlapping perimeter segments for single-click light switching outside the monitor bounds.
@@ -664,12 +664,41 @@ public sealed partial class ScreenPreview
         RoomSegmentHit[] segments,
         IReadOnlyList<Rgb>? colors,
         int count,
-        int? walk)
+        int? walk,
+        IReadOnlyList<int>? excludedSegments)
     {
+        var excluded = walk is null && excludedSegments is { Count: > 0 } off ? new HashSet<int>(off) : null;
         for (var i = 0; i < layout.Nodes.Count; i++)
         {
             var node = layout.Nodes[i];
             var segRect = segments[i].LocalRect;
+            var isCircle = node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome;
+
+            if (excluded?.Contains(node.VisualIndex) == true)
+            {
+                if (isCircle)
+                {
+                    context.DrawEllipse(
+                        PreviewDrawing.ExcludedFillBrush,
+                        PreviewDrawing.ExcludedOutlinePen,
+                        segRect.Center,
+                        segRect.Width * 0.5,
+                        segRect.Height * 0.5);
+                }
+                else
+                {
+                    var cornerR = Math.Min(3.0, Math.Min(segRect.Width, segRect.Height) * 0.3);
+                    context.DrawRectangle(
+                        PreviewDrawing.ExcludedFillBrush,
+                        PreviewDrawing.ExcludedOutlinePen,
+                        segRect,
+                        cornerR,
+                        cornerR);
+                }
+
+                PreviewDrawing.DrawExcludedHatch(context, segRect, isCircle);
+                continue;
+            }
 
             Rgb rgb;
             IPen? pen = null;
@@ -689,7 +718,7 @@ public sealed partial class ScreenPreview
             }
 
             var brush = _brushes.Get(rgb);
-            if (node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome)
+            if (isCircle)
             {
                 context.DrawEllipse(brush, pen, segRect.Center, segRect.Width * 0.5, segRect.Height * 0.5);
             }

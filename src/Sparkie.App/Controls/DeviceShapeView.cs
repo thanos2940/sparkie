@@ -90,6 +90,10 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     public static readonly StyledProperty<IReadOnlyList<int>?> UnplacedSegmentsProperty =
         AvaloniaProperty.Register<DeviceShapeView, IReadOnlyList<int>?>(nameof(UnplacedSegments));
 
+    /// <summary>Segments turned off (blacked out), drawn dark with a muted dashed outline and diagonal hatch.</summary>
+    public static readonly StyledProperty<IReadOnlyList<int>?> ExcludedSegmentsProperty =
+        AvaloniaProperty.Register<DeviceShapeView, IReadOnlyList<int>?>(nameof(ExcludedSegments));
+
     /// <summary>Placing by lighting: a click anywhere on the canvas runs <see cref="CanvasClickedCommand"/> instead of selecting.</summary>
     public static readonly StyledProperty<bool> IsPlacingProperty =
         AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(IsPlacing));
@@ -180,6 +184,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             GridRowsProperty,
             GroupIdsProperty,
             UnplacedSegmentsProperty,
+            ExcludedSegmentsProperty,
             IsPlacingProperty,
             PlacementGhostProperty,
             ZoomProperty,
@@ -234,6 +239,12 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     {
         get => GetValue(UnplacedSegmentsProperty);
         set => SetValue(UnplacedSegmentsProperty, value);
+    }
+
+    public IReadOnlyList<int>? ExcludedSegments
+    {
+        get => GetValue(ExcludedSegmentsProperty);
+        set => SetValue(ExcludedSegmentsProperty, value);
     }
 
     public bool IsPlacing
@@ -885,6 +896,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         var colors = Colors;
         var count = layout.Nodes.Count;
         var unplaced = UnplacedSegments is { Count: > 0 } missing ? new HashSet<int>(missing) : null;
+        var excluded = ExcludedSegments is { Count: > 0 } off ? new HashSet<int>(off) : null;
         List<(SegmentNode Node, Rect Rect)>? small = null;
         if (AllowNodeDragging && !Compact && !isCalMode)
         {
@@ -897,6 +909,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             var rect = MapNodeRect(node.Bounds, canvas);
             var isSelected = selectedSet?.Contains(node.VisualIndex) == true;
             var isHighlighted = HighlightedVisualIndex == node.VisualIndex;
+            var isExcluded = !isCalMode && excluded?.Contains(node.VisualIndex) == true;
 
             IBrush fill;
             if (isHighlighted)
@@ -907,6 +920,10 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             {
                 var mappedHw = node.VisualIndex < assignments!.Count ? assignments[node.VisualIndex] : null;
                 fill = mappedHw is not null ? AssignedNodeTintBrush : UnassignedNodeBrush;
+            }
+            else if (isExcluded)
+            {
+                fill = PreviewDrawing.ExcludedFillBrush;
             }
             else if (colors is not null && node.VisualIndex < colors.Count)
             {
@@ -921,22 +938,43 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
                 fill = _brushes.Get(alpha, placeholder.R, placeholder.G, placeholder.B);
             }
 
-            var pen = isHighlighted ? ActiveHighlightPen
-                : isSelected ? SelectedPen
-                : NodePen;
-
-            DrawNode(context, node, rect, fill, pen);
-            if (unplaced?.Contains(node.VisualIndex) == true && !isCalMode)
+            if (isExcluded && !isHighlighted)
             {
-                // Follows no part of the screen yet.
-                DrawNode(context, node, rect.Inflate(2.5), null, UnplacedPen);
+                var isCircle = node.Primitive is SegmentPrimitive.Circle or SegmentPrimitive.BulbDome;
+                var outlinePen = isSelected ? NodePen : PreviewDrawing.ExcludedOutlinePen;
+                DrawNode(context, node, rect, fill, outlinePen);
+                PreviewDrawing.DrawExcludedHatch(context, rect, isCircle);
+                if (isSelected)
+                {
+                    DrawNode(context, node, rect.Deflate(1.5), null, PreviewDrawing.ExcludedOutlinePen);
+                    DrawNode(context, node, rect, null, SelectedPen);
+                }
+
+                if (!Compact)
+                {
+                    var hasLabel = ShowLabels && rect.Width >= 14 && rect.Height >= 12;
+                    PreviewDrawing.DrawExcludedIcon(context, rect, centered: !hasLabel);
+                }
+            }
+            else
+            {
+                var pen = isHighlighted ? ActiveHighlightPen
+                    : isSelected ? SelectedPen
+                    : NodePen;
+
+                DrawNode(context, node, rect, fill, pen);
+                if (unplaced?.Contains(node.VisualIndex) == true && !isCalMode)
+                {
+                    // Follows no part of the screen yet.
+                    DrawNode(context, node, rect.Inflate(2.5), null, UnplacedPen);
+                }
             }
 
             if (!Compact && ShowLabels)
             {
                 if (rect.Width >= 14 && rect.Height >= 12)
                 {
-                    DrawNodeLabel(context, node, rect, isCalMode, assignments);
+                    DrawNodeLabel(context, node, rect, isCalMode, isExcluded, assignments);
                 }
                 else if (!isCalMode)
                 {
@@ -1274,6 +1312,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         SegmentNode node,
         Rect rect,
         bool isCalMode,
+        bool isExcluded,
         IReadOnlyList<int?>? assignments)
     {
         string text;
@@ -1299,7 +1338,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             text = hw != node.VisualIndex && rect.Width >= 28 && rect.Height >= 22
                 ? string.Create(CultureInfo.InvariantCulture, $"{node.VisualIndex + 1}→{hw + 1}")
                 : TextLayoutCache.Number(node.VisualIndex + 1);
-            textBrush = LabelBrush;
+            textBrush = isExcluded ? MutedLabelBrush : LabelBrush;
         }
 
         var fontSize = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.42, 8.5, 13.0);
