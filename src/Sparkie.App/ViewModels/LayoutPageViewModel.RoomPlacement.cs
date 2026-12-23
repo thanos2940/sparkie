@@ -13,6 +13,7 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class LayoutPageViewModel
 {
     private bool _isLiveLinkZones;
+    private bool _pendingSyncZonesBulk;
     private RoomTransformEdit? _liveRoomTransform;
 
     /// <summary>When true, the stage switches to unified 2D Room Placement mode for all visible lights.</summary>
@@ -72,8 +73,12 @@ public sealed partial class LayoutPageViewModel
     /// <summary>True when the stage allows drawing/resizing screen sampling regions (Step 3 outside Room Placement mode).</summary>
     public bool AllowStageRegionSelection => IsScreenAreasStep && !IsRoomPlacementMode;
 
-    /// <summary>Maximum height of the stage <see cref="ScreenPreview"/>: expands in Room Placement mode so the 16:9 monitor keeps its 300px height alongside the wider room margin.</summary>
-    public double StagePreviewMaxHeight => IsRoomPlacementMode ? 460 : 380;
+    private bool HasRoomPlacementBanner => NeedsSyncZonesConfirm || HasSyncZonesStatus;
+
+    /// <summary>Maximum height of the stage <see cref="ScreenPreview"/>: expands in Room Placement mode so the 16:9 monitor keeps its 300px height alongside the wider room margin, and contracts while an inline banner is open so bottom light tags stay unclipped.</summary>
+    public double StagePreviewMaxHeight => !IsRoomPlacementMode
+        ? 380
+        : HasRoomPlacementBanner ? 380 : 460;
 
     /// <summary>True when the selected light has a saved 2D room-space transform.</summary>
     public bool HasRoomTransform => SelectedDevice?.Model.HasRoomTransform == true;
@@ -92,14 +97,45 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>True while waiting for the user to confirm replacing custom screen areas with projected room zones.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSyncZonesFromPosition), nameof(SyncZonesConfirmText))]
+    [NotifyPropertyChangedFor(nameof(CanSyncZonesFromPosition), nameof(CanSyncAllLights), nameof(SyncZonesConfirmText), nameof(StagePreviewMaxHeight))]
     public partial bool NeedsSyncZonesConfirm { get; private set; }
 
-    /// <summary>Inline prompt shown when syncing zones from room position would replace existing custom regions.</summary>
+    partial void OnNeedsSyncZonesConfirmChanged(bool value)
+    {
+        if (!value)
+        {
+            _pendingSyncZonesBulk = false;
+        }
+    }
+
+    /// <summary>Inline prompt shown when matching zones from room position would replace existing custom regions.</summary>
     public string SyncZonesConfirmText
     {
         get
         {
+            if (_pendingSyncZonesBulk)
+            {
+                var affectedLights = 0;
+                var totalAreas = 0;
+                foreach (var device in Devices)
+                {
+                    if (!device.Model.HasRoomTransform || device.Model.SegmentRegions.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    affectedLights++;
+                    totalAreas += device.Model.SegmentRegions.Count;
+                }
+
+                var areaLabel = totalAreas == 1
+                    ? "1 custom screen area"
+                    : $"{totalAreas} custom screen areas";
+                return affectedLights == 1
+                    ? $"Replace {areaLabel} on 1 light with projected zones?"
+                    : $"Replace {areaLabel} across {affectedLights} lights with projected zones?";
+            }
+
             var count = SelectedDevice?.Model.SegmentRegions.Count ?? 0;
             return count == 1
                 ? "Replace 1 custom screen area with projected zones?"
@@ -109,14 +145,14 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>Concise status message shown in the stage toolbar after projecting zones from room position.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSyncZonesStatus))]
+    [NotifyPropertyChangedFor(nameof(HasSyncZonesStatus), nameof(StagePreviewMaxHeight))]
     public partial string SyncZonesStatus { get; private set; }
 
     /// <summary>True when a post-sync zone projection status message is displayed in the stage toolbar.</summary>
     public bool HasSyncZonesStatus => SyncZonesStatus.Length > 0;
 
     /// <summary>True when at least one light has a saved room transform that can be bulk-projected to screen zones.</summary>
-    public bool CanSyncAllLights => Devices.Any(d => d.Model.HasRoomTransform);
+    public bool CanSyncAllLights => Devices.Any(d => d.Model.HasRoomTransform) && !NeedsSyncZonesConfirm;
 
     private const double RoomScaleStep = 0.05;
     private const double RoomRotationStepDeg = 5.0;
@@ -285,7 +321,9 @@ public sealed partial class LayoutPageViewModel
         if (HasCustomRegions)
         {
             SyncZonesStatus = string.Empty;
+            _pendingSyncZonesBulk = false;
             NeedsSyncZonesConfirm = true;
+            OnPropertyChanged(nameof(SyncZonesConfirmText));
             return;
         }
 
@@ -296,7 +334,20 @@ public sealed partial class LayoutPageViewModel
     [RelayCommand]
     private void ConfirmSyncZones()
     {
+        var isBulk = _pendingSyncZonesBulk;
+        _pendingSyncZonesBulk = false;
         NeedsSyncZonesConfirm = false;
+        if (isBulk)
+        {
+            var targets = Devices.Where(d => d.Model.HasRoomTransform).ToList();
+            if (targets.Count > 0)
+            {
+                ApplySyncAllLights(targets);
+            }
+
+            return;
+        }
+
         if (SelectedDevice is { } device)
         {
             ApplySyncZonesFromPosition(device);
@@ -305,7 +356,11 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>Dismisses the inline zone replacement confirmation without changing custom screen areas.</summary>
     [RelayCommand]
-    private void CancelSyncZones() => NeedsSyncZonesConfirm = false;
+    private void CancelSyncZones()
+    {
+        _pendingSyncZonesBulk = false;
+        NeedsSyncZonesConfirm = false;
+    }
 
     private void ApplySyncZonesFromPosition(DeviceViewModel device)
     {
@@ -328,7 +383,7 @@ public sealed partial class LayoutPageViewModel
 
     /// <summary>
     /// Projects room-space segment positions onto <see cref="SegmentRegionMapping"/> zones for every room-placed light
-    /// in a single grouped undo step.
+    /// in a single grouped undo step, prompting inline first when any placed light has custom regions.
     /// </summary>
     [RelayCommand]
     private void SyncAllLights()
@@ -339,6 +394,21 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
+        if (targets.Any(d => d.Model.SegmentRegions.Count > 0))
+        {
+            SyncZonesStatus = string.Empty;
+            _pendingSyncZonesBulk = true;
+            NeedsSyncZonesConfirm = true;
+            OnPropertyChanged(nameof(SyncZonesConfirmText));
+            return;
+        }
+
+        ApplySyncAllLights(targets);
+    }
+
+    private void ApplySyncAllLights(List<DeviceViewModel> targets)
+    {
+        _pendingSyncZonesBulk = false;
         NeedsSyncZonesConfirm = false;
         var updated = 0;
         AsGroupedStep(() =>

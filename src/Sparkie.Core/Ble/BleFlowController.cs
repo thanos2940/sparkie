@@ -69,7 +69,7 @@ internal sealed record BleFlowTimes
 /// </summary>
 internal sealed class BleFlowController
 {
-    private const double MinRate = 4;
+    private const double MinRate = 3;
 
     /// <summary>Messages since the last check that make a light busy, and enough of them to check again.</summary>
     private const int BusyMessages = 10;
@@ -140,6 +140,7 @@ internal sealed class BleFlowController
     private double _measuringSince;
     private (double At, Check Check)? _openingAnswer;
     private double _answerLostAt = double.PositiveInfinity;
+    private int _consecutiveTimeouts;
     private string? _message;
 
     // For the log only.
@@ -156,20 +157,23 @@ internal sealed class BleFlowController
     /// <param name="intervalMs">The connection interval Windows reports, if known.</param>
     /// <param name="neverAnswers"><see cref="NeverAnswers"/> of the light's previous connection.</param>
     /// <param name="trace">Gets a line for the debug log whenever something notable happens.</param>
+    /// <param name="initialRate">Optional remembered safe rate from a prior session at the same connection interval.</param>
     public BleFlowController(
         TimeSpan now,
         double setting,
         double? intervalMs,
         BleFlowTimes? times = null,
         bool neverAnswers = false,
-        Action<string>? trace = null)
+        Action<string>? trace = null,
+        double? initialRate = null)
     {
         _times = times ?? new BleFlowTimes();
         _reliability = neverAnswers ? Reliability.NoAnswer : Reliability.Unknown;
         _trace = trace;
         _setting = Math.Clamp(setting, 1, 200);
         _reportedInterval = intervalMs is > 0 ? intervalMs.Value : 0;
-        _rate = _proven = Math.Min(_setting, IntervalCap);
+        var cap = Math.Min(_setting, IntervalCap);
+        _rate = _proven = initialRate is > 0 ? Math.Clamp(initialRate.Value, LowestRate, cap) : cap;
         _lastCheckAt = now.TotalMilliseconds;
         _lastTested = _lastAnswer = new Mark(_lastCheckAt, 0);
     }
@@ -287,7 +291,7 @@ internal sealed class BleFlowController
     private bool IsBusy => _reliability != Reliability.Poor && _messages - _lastCheckMessages >= BusyMessages;
 
     /// <summary>A careful rate for the connection interval, used until the light's answers show what the link carries.</summary>
-    private double IntervalCap => _reportedInterval > 0 ? Math.Max(5, 1000 / Math.Max(_reportedInterval * 0.75, 10)) : double.PositiveInfinity;
+    private double IntervalCap => _reportedInterval > 0 ? Math.Max(5, 1000 / Math.Max(_reportedInterval, 10)) : double.PositiveInfinity;
 
     private double LowestRate => Math.Min(MinRate, _setting);
 
@@ -320,7 +324,7 @@ internal sealed class BleFlowController
         lock (_gate)
         {
             Apply(now.TotalMilliseconds, setting, intervalMs);
-            if (_sibling == BleSibling.None)
+            if (_sibling == BleSibling.None || sibling == BleSibling.ConnectingAfterFailure)
             {
                 _siblingRate = SiblingRate;
             }
@@ -365,10 +369,20 @@ internal sealed class BleFlowController
     }
 
     /// <summary>What happened since the previous call.</summary>
-    public BleFlowSummary TakeSummary()
+    public BleFlowSummary TakeSummary(TimeSpan? now = null)
     {
         lock (_gate)
         {
+            if (now is { } at && _pausedSince is { } since)
+            {
+                var current = at.TotalMilliseconds;
+                if (current > since)
+                {
+                    _pausedMs += current - since;
+                    _pausedSince = current;
+                }
+            }
+
             var summary = new BleFlowSummary(_rate, _checks - _countedChecks, [.. _answerTimes], NormalAnswer, _pauses, _pausedMs);
             _answerTimes.Clear();
             _countedChecks = _checks;
@@ -469,6 +483,13 @@ internal sealed class BleFlowController
             return SendCheck(now, _sibling != BleSibling.None ? CheckKind.Shared : IsBusy ? CheckKind.Busy : CheckKind.Quiet, isKeepAlive: true);
         }
 
+        // A light that previously answered but missed consecutive checks is likely dying; hold colours until an
+        // answer comes back so unacked writes don't fill the adapter's shared TX buffer and stall healthy lights.
+        if (_consecutiveTimeouts >= 2 && _reliability == Reliability.Good)
+        {
+            return WaitUntil(keepAliveAt);
+        }
+
         if (now < pausedUntil)
         {
             return WaitUntil(Math.Min(pausedUntil, keepAliveAt));
@@ -511,9 +532,9 @@ internal sealed class BleFlowController
         _siblingRate = SiblingRate;
         if (kind != CheckKind.Shared && _sibling == BleSibling.None && _reliability != Reliability.Poor)
         {
-            SlowQuietLight();
+            _consecutiveTimeouts++;
+            SlowQuietLight(timedOut: true);
             _message = $"No answer to AA 01 for {age:0} ms; sending {_rate:0} messages/s.";
-            JudgeAnswers();
         }
     }
 
@@ -544,6 +565,7 @@ internal sealed class BleFlowController
         _answers++;
         _answeredAt = now;
         _checksSinceAnswer = 0;
+        _consecutiveTimeouts = 0;
         if (_reliability is Reliability.Unknown or Reliability.NoAnswer)
         {
             _reliability = Reliability.Good;
@@ -591,6 +613,11 @@ internal sealed class BleFlowController
             else
             {
                 HandleBusyAnswer(now, check, took);
+            }
+
+            if (_unanswered.Count == 0)
+            {
+                JudgeAnswers();
             }
 
             _lastTested = new Mark(check.SentAt, check.Messages);
@@ -654,36 +681,43 @@ internal sealed class BleFlowController
             return giveUpAt;
         }
 
+        _consecutiveTimeouts++;
         _rate = Math.Max(LowestRate, 0.7 * _rate);
         _raiseAt = now + FirstRetryMs;
         _message = $"No answer to AA 01 for {now - _measuringSince:0} ms; sending {_rate:0} messages/s.";
         Resume();
-        JudgeAnswers();
         return null;
     }
 
     private void FinishMeasuring(double now, Check closing, double took)
     {
         LearnNormalAnswer(now, took);
-        var answersSlowly = true;
+        var answersSlowly = false;
         if (_openingAnswer is { } opening)
         {
             var messages = closing.Messages - opening.Check.Messages;
             var apart = now - opening.At;
+            var sentGap = closing.SentAt - opening.Check.SentAt;
+            var openingTook = opening.At - opening.Check.SentAt;
             var speed = 1000 * messages / Math.Max(1, apart);
-            if (messages >= 3 && speed < 1.2 * _rate)
+            var previousRate = _rate;
+            if (messages >= 3 && speed < 1.2 * previousRate)
             {
                 SlowDown(now, speed);
                 _message = $"The connection carries about {speed:0} messages/s right now; sending {_rate:0}/s.";
 
-                // No queue grew if both answers came as far apart as their checks were sent.
-                answersSlowly = apart <= closing.SentAt - opening.Check.SentAt + Interval;
+                // Steady slow responder: both answers took about the same time, arrived as far apart as their
+                // checks were sent (not bunched after a stall), and the link kept up with the previous rate.
+                answersSlowly = apart >= sentGap - Interval
+                    && apart <= sentGap + Interval
+                    && Math.Abs(took - openingTook) <= Interval
+                    && speed >= 0.85 * previousRate;
             }
         }
 
         if (answersSlowly)
         {
-            // Only a hiccup, or the light takes longer to answer than before.
+            // The light keeps up but takes longer to answer than before.
             _fastest = took;
             _fastestBefore = double.PositiveInfinity;
         }
@@ -735,7 +769,11 @@ internal sealed class BleFlowController
         }
     }
 
-    private void SlowQuietLight() => _rate = Math.Min(_rate, Math.Max(QuietFloor * _setting, 0.85 * _rate));
+    private void SlowQuietLight(bool timedOut = false)
+    {
+        var floor = timedOut ? LowestRate : QuietFloor * _setting;
+        _rate = Math.Min(_rate, Math.Max(floor, 0.85 * _rate));
+    }
 
     private void SlowDown(double now, double speed)
     {

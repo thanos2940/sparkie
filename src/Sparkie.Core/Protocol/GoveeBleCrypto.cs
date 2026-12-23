@@ -157,6 +157,7 @@ public sealed class GoveeBleSession : IDisposable
     private readonly byte[] _rxIvKey;
     private readonly int _tagLength;
     private uint _txCounter;
+    private bool _disposed;
 
     public GoveeBleSession(byte[] deviceKey, byte[] txIvKey, byte[] rxIvKey, int tagLength = GoveeBleCrypto.DefaultTagLength)
     {
@@ -187,6 +188,7 @@ public sealed class GoveeBleSession : IDisposable
 
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             _txCounter++;
             BinaryPrimitives.WriteUInt32BigEndian(destination, _txCounter);
             Span<byte> nonce = stackalloc byte[GoveeBleCrypto.IvLength];
@@ -212,7 +214,7 @@ public sealed class GoveeBleSession : IDisposable
 
     /// <summary>
     /// Decrypts a notification from the light into <paramref name="destination"/>.
-    /// Returns <see langword="false"/> if the packet is too short, <paramref name="destination"/> is too small, or authentication fails.
+    /// Returns <see langword="false"/> if the packet is too short, <paramref name="destination"/> is too small, the session is disposed, or authentication fails.
     /// </summary>
     public bool TryOpen(ReadOnlySpan<byte> packet, Span<byte> destination, out int bytesWritten)
     {
@@ -237,6 +239,11 @@ public sealed class GoveeBleSession : IDisposable
         {
             lock (_gate)
             {
+                if (_disposed)
+                {
+                    return false;
+                }
+
                 _gcm.Decrypt(
                     nonce,
                     packet.Slice(GoveeBleCrypto.CounterLength, cipherLength),
@@ -272,5 +279,17 @@ public sealed class GoveeBleSession : IDisposable
         return plain;
     }
 
-    public void Dispose() => _gcm.Dispose();
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _gcm.Dispose();
+        }
+    }
 }

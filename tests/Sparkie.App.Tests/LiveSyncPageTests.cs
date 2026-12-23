@@ -198,7 +198,8 @@ public sealed class LiveSyncPageTests
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Sync);
         var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
-        var radios = ui.Window.GetVisualDescendants().OfType<RadioButton>().Where(r => r.Classes.Contains("segment")).ToList();
+        var modeToggle = Assert.Single(ui.Window.GetVisualDescendants().OfType<SyncModeToggle>());
+        var radios = modeToggle.GetVisualDescendants().OfType<RadioButton>().Where(r => r.Classes.Contains("segment")).ToList();
         Assert.Equal(2, radios.Count);
         Assert.True(radios[0].IsChecked);
 

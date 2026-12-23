@@ -72,6 +72,7 @@ internal sealed class WinRtBleLink : IBleLink
     private bool _prepared;
     private bool _reachedWithCachedServices;
     private volatile bool _connected;
+    private volatile bool _intentionalClose;
     private int _disconnectRaised;
     private int _disposed;
 
@@ -201,6 +202,8 @@ internal sealed class WinRtBleLink : IBleLink
             _log.Debug(Source, $"{Address}: connect timed out using cached GATT services; will refresh over the air on next retry.");
         }
     }
+
+    public void MarkIntentionalClose() => _intentionalClose = true;
 
     private async Task ConnectCoreAsync(ulong address, CancellationToken ct)
     {
@@ -481,118 +484,74 @@ internal sealed class WinRtBleLink : IBleLink
     /// </summary>
     private static class SharedAdvertisementWatcher
     {
-        private static readonly Lock Gate = new();
-        private static readonly List<Waiter> Waiters = [];
-        private static BluetoothLEAdvertisementWatcher? s_watcher;
+        private static readonly SharedAdvertisementWatcherCoordinator Coordinator = new(new WinRtAdvertisementWatcherFactory());
 
-        public static async Task<BluetoothAddressType?> WaitForAsync(ulong address, TimeSpan timeout, CancellationToken ct)
+        public static Task<BluetoothAddressType?> WaitForAsync(ulong address, TimeSpan timeout, CancellationToken ct) =>
+            Coordinator.WaitForAsync(address, timeout, ct);
+    }
+
+    private sealed class WinRtAdvertisementWatcherFactory : IAdvertisementWatcherFactory
+    {
+        public IAdvertisementWatcher Create() => new WinRtAdvertisementWatcher();
+    }
+
+    private sealed class WinRtAdvertisementWatcher : IAdvertisementWatcher
+    {
+        private readonly BluetoothLEAdvertisementWatcher _inner = new() { ScanningMode = BluetoothLEScanningMode.Passive };
+        private Action<IAdvertisementWatcher, ulong, BluetoothAddressType>? _received;
+        private Action<IAdvertisementWatcher, BluetoothError>? _stopped;
+
+        public event Action<IAdvertisementWatcher, ulong, BluetoothAddressType>? Received
         {
-            var waiter = new Waiter(address);
-            lock (Gate)
+            add
             {
-                Waiters.Add(waiter);
-                if (s_watcher is null)
+                var wasNull = _received is null;
+                _received += value;
+                if (wasNull && _received is not null)
                 {
-                    var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Passive };
-                    watcher.Received += OnReceived;
-                    watcher.Stopped += OnStopped;
-                    try
-                    {
-                        watcher.Start();
-                        s_watcher = watcher;
-                    }
-                    catch
-                    {
-                        watcher.Received -= OnReceived;
-                        watcher.Stopped -= OnStopped;
-                        Waiters.Remove(waiter);
-                        throw;
-                    }
+                    _inner.Received += OnInnerReceived;
                 }
             }
-
-            try
+            remove
             {
-                return await waiter.Found.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                return null;
-            }
-            finally
-            {
-                lock (Gate)
+                _received -= value;
+                if (_received is null)
                 {
-                    Waiters.Remove(waiter);
-                    if (Waiters.Count == 0 && s_watcher is not null)
-                    {
-                        var watcher = s_watcher;
-                        s_watcher = null;
-                        watcher.Received -= OnReceived;
-                        watcher.Stopped -= OnStopped;
-                        TryRun(watcher.Stop);
-                    }
+                    _inner.Received -= OnInnerReceived;
                 }
             }
         }
 
-        private static void OnReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
+        public event Action<IAdvertisementWatcher, BluetoothError>? Stopped
         {
-            List<TaskCompletionSource<BluetoothAddressType?>>? matched = null;
-            lock (Gate)
+            add
             {
-                foreach (var waiter in Waiters)
+                var wasNull = _stopped is null;
+                _stopped += value;
+                if (wasNull && _stopped is not null)
                 {
-                    if (waiter.Address == args.BluetoothAddress)
-                    {
-                        (matched ??= []).Add(waiter.Found);
-                    }
+                    _inner.Stopped += OnInnerStopped;
                 }
             }
-
-            if (matched is not null)
+            remove
             {
-                foreach (var tcs in matched)
+                _stopped -= value;
+                if (_stopped is null)
                 {
-                    tcs.TrySetResult(args.BluetoothAddressType);
+                    _inner.Stopped -= OnInnerStopped;
                 }
             }
         }
 
-        private static void OnStopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args)
-        {
-            List<Waiter> pending;
-            lock (Gate)
-            {
-                if (ReferenceEquals(s_watcher, sender))
-                {
-                    s_watcher = null;
-                    sender.Received -= OnReceived;
-                    sender.Stopped -= OnStopped;
-                }
+        public void Start() => _inner.Start();
 
-                pending = [.. Waiters];
-            }
+        public void Stop() => _inner.Stop();
 
-            foreach (var waiter in pending)
-            {
-                if (args.Error != BluetoothError.Success)
-                {
-                    waiter.Found.TrySetException(new IOException($"Bluetooth scan stopped ({args.Error}). Check that Bluetooth is turned on."));
-                }
-                else
-                {
-                    waiter.Found.TrySetResult(null);
-                }
-            }
-        }
+        private void OnInnerReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args) =>
+            Volatile.Read(ref _received)?.Invoke(this, args.BluetoothAddress, args.BluetoothAddressType);
 
-        private sealed class Waiter(ulong address)
-        {
-            public ulong Address { get; } = address;
-
-            public TaskCompletionSource<BluetoothAddressType?> Found { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
+        private void OnInnerStopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args) =>
+            Volatile.Read(ref _stopped)?.Invoke(this, args.Error);
     }
 
     private static async Task WaitForActiveSessionAsync(GattSession session, CancellationToken ct)
@@ -725,10 +684,11 @@ internal sealed class WinRtBleLink : IBleLink
     {
         ReleasePreferredParameters();
         var counted = false;
+        var intentional = _intentionalClose;
         Rebalance(now =>
         {
             ActiveLinks.Remove(this);
-            counted = SpeedPolicy.Closed(this, now);
+            counted = SpeedPolicy.Closed(this, now, intentional);
         });
         if (counted)
         {
@@ -884,7 +844,17 @@ internal sealed class WinRtBleLink : IBleLink
     {
         if (args.CharacteristicValue is IBuffer buffer)
         {
-            Notification?.Invoke(buffer.ToArray());
+            try
+            {
+                Notification?.Invoke(buffer.ToArray());
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _log.Debug(Source, $"{Address}: notification callback failed: {ex.Message}");
+            }
         }
     }
 
@@ -957,5 +927,149 @@ internal sealed class WinRtBleLink : IBleLink
         catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException or TypeLoadException or MissingMethodException)
         {
         }
+    }
+}
+
+internal interface IAdvertisementWatcher
+{
+    event Action<IAdvertisementWatcher, ulong, BluetoothAddressType>? Received;
+
+    event Action<IAdvertisementWatcher, BluetoothError>? Stopped;
+
+    void Start();
+
+    void Stop();
+}
+
+internal interface IAdvertisementWatcherFactory
+{
+    IAdvertisementWatcher Create();
+}
+
+internal sealed class SharedAdvertisementWatcherCoordinator(IAdvertisementWatcherFactory watcherFactory)
+{
+    private readonly Lock _gate = new();
+    private readonly List<Waiter> _waiters = [];
+    private IAdvertisementWatcher? _watcher;
+
+    public async Task<BluetoothAddressType?> WaitForAsync(ulong address, TimeSpan timeout, CancellationToken ct)
+    {
+        var waiter = new Waiter(address);
+        lock (_gate)
+        {
+            _waiters.Add(waiter);
+            if (_watcher is null)
+            {
+                var watcher = watcherFactory.Create();
+                watcher.Received += OnReceived;
+                watcher.Stopped += OnStopped;
+                try
+                {
+                    watcher.Start();
+                    _watcher = watcher;
+                }
+                catch
+                {
+                    watcher.Received -= OnReceived;
+                    watcher.Stopped -= OnStopped;
+                    _waiters.Remove(waiter);
+                    throw;
+                }
+            }
+        }
+
+        try
+        {
+            return await waiter.Found.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _waiters.Remove(waiter);
+                if (_waiters.Count == 0 && _watcher is not null)
+                {
+                    var watcher = _watcher;
+                    _watcher = null;
+                    watcher.Received -= OnReceived;
+                    watcher.Stopped -= OnStopped;
+                    TryStop(watcher);
+                }
+            }
+        }
+    }
+
+    private void OnReceived(IAdvertisementWatcher sender, ulong bluetoothAddress, BluetoothAddressType addressType)
+    {
+        List<TaskCompletionSource<BluetoothAddressType?>>? matched = null;
+        lock (_gate)
+        {
+            foreach (var waiter in _waiters)
+            {
+                if (waiter.Address == bluetoothAddress)
+                {
+                    (matched ??= []).Add(waiter.Found);
+                }
+            }
+        }
+
+        if (matched is not null)
+        {
+            foreach (var tcs in matched)
+            {
+                tcs.TrySetResult(addressType);
+            }
+        }
+    }
+
+    private void OnStopped(IAdvertisementWatcher sender, BluetoothError error)
+    {
+        List<Waiter> pending;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_watcher, sender))
+            {
+                return;
+            }
+
+            _watcher = null;
+            sender.Received -= OnReceived;
+            sender.Stopped -= OnStopped;
+            pending = [.. _waiters];
+        }
+
+        foreach (var waiter in pending)
+        {
+            if (error != BluetoothError.Success)
+            {
+                waiter.Found.TrySetException(new IOException($"Bluetooth scan stopped ({error}). Check that Bluetooth is turned on."));
+            }
+            else
+            {
+                waiter.Found.TrySetResult(null);
+            }
+        }
+    }
+
+    private static void TryStop(IAdvertisementWatcher watcher)
+    {
+        try
+        {
+            watcher.Stop();
+        }
+        catch (Exception ex) when (ex is COMException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private sealed class Waiter(ulong address)
+    {
+        public ulong Address { get; } = address;
+
+        public TaskCompletionSource<BluetoothAddressType?> Found { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }

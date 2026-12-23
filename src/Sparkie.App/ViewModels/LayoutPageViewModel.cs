@@ -118,6 +118,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         SelectedDevice = main.Devices.FirstOrDefault();
     }
 
+    public void ReloadFromConfig()
+    {
+        SelectedDevice = Devices.FirstOrDefault();
+        ForgetRemovedHistories();
+        OnPropertyChanged(nameof(HasDevices));
+        OnPropertyChanged(nameof(HasNoDevices));
+        OnPropertyChanged(nameof(CanSyncAllLights));
+    }
+
     private void OnSaveStateChanged() => OnPropertyChanged(nameof(FooterSaveStatus));
 
     public MainViewModel Main => _main;
@@ -372,7 +381,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     public bool HasCustomRegions => SelectedDevice?.Model.SegmentRegions.Count > 0;
 
-    public bool HasExcludedSegments => SelectedDevice?.Model.ExcludedSegments.Count > 0;
+    public bool HasExcludedSegments => _excludedSegments.Count > 0;
 
     public bool IsSelectionExcluded
     {
@@ -510,9 +519,19 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         get
         {
             var segments = SelectedDevice?.Model.SegmentCount ?? 0;
-            return PerimeterTotal == segments
+            var total = PerimeterTotal;
+            var gap = (int)Math.Clamp(PerimeterBottomGap ?? 0, 0, PerimeterBottomGapMax);
+            if (gap > 0)
+            {
+                var lit = Math.Max(0, total - gap);
+                return total == segments
+                    ? $"{lit} lit, {gap} stand gap ({total} total)"
+                    : $"{lit} lit, {gap} stand gap ({total} of {segments} segments)";
+            }
+
+            return total == segments
                 ? $"Uses all {segments} segments."
-                : $"Uses {PerimeterTotal} segments; this light has {segments}.";
+                : $"Uses {total} segments; this light has {segments}.";
         }
     }
 
@@ -1385,7 +1404,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void NotifyCustomRegionsChanged(DeviceViewModel device)
     {
-        if (!HasCustomRegions)
+        if (!_pendingSyncZonesBulk && !HasCustomRegions)
+        {
+            NeedsSyncZonesConfirm = false;
+        }
+        else if (_pendingSyncZonesBulk && !Devices.Any(d => d.Model.HasRoomTransform && d.Model.SegmentRegions.Count > 0))
         {
             NeedsSyncZonesConfirm = false;
         }
@@ -2176,6 +2199,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             MappingSummary = string.Empty;
             HasMappingWarning = false;
             UnplacedSegments = [];
+            ExcludedSegments = [];
             return;
         }
 
@@ -2198,9 +2222,15 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             .Where(r => r is not null && r.SegmentIndex >= 0 && r.SegmentIndex < count)
             .Select(r => r.SegmentIndex)
             .ToHashSet();
-        var excludedSet = device.Model.ExcludedSegments
-            .Where(i => i >= 0 && i < count)
-            .ToHashSet();
+        int[] excluded =
+        [
+            .. device.Model.ExcludedSegments
+                .Where(i => i >= 0 && i < count)
+                .Distinct()
+                .OrderBy(i => i),
+        ];
+        var excludedSet = excluded.ToHashSet();
+        ExcludedSegments = excluded;
 
         int[] unplaced = count == 1
             ? (resolvedZones.Any(z => z is not null) || excludedSet.Contains(0) ? [] : [0])

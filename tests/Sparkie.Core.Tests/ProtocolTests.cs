@@ -320,4 +320,75 @@ public class GoveeBleCryptoTests
         Assert.Equal(GoveeBle.FrameLength, written);
         Assert.Equal("aa010100000000000000000000000000000000aa", Convert.ToHexStringLower(dest[..written]));
     }
+
+    [Fact]
+    public void Session_AfterDispose_TryOpenReturnsFalse_SealThrows_AndDisposeIsIdempotent()
+    {
+        var reply = GoveeBleCrypto.ParseHandshakeResponse(Convert.FromHexString(Response));
+        var session = GoveeBleSession.FromHandshake(TxIvKey, reply);
+        var validPacket = Convert.FromHexString(Notification);
+        var plain = GoveeBle.Power(true);
+        var sealedDest = new byte[session.SealedLength(plain.Length)];
+        var openedDest = new byte[64];
+
+        session.Dispose();
+        session.Dispose();
+
+        Assert.False(session.TryOpen(validPacket, openedDest, out var written));
+        Assert.Equal(0, written);
+        Assert.Throws<ObjectDisposedException>(() => session.Seal(plain, sealedDest));
+        Assert.Throws<ObjectDisposedException>(() => session.Seal(plain));
+    }
+
+    [Fact]
+    public async Task Session_ConcurrentTryOpenAndDispose_NeverThrows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var reply = GoveeBleCrypto.ParseHandshakeResponse(Convert.FromHexString(Response));
+        var validPacket = Convert.FromHexString(Notification);
+        var expectedPlain = Convert.FromHexString("aa010100000000000000000000000000000000aa");
+
+        for (var iteration = 0; iteration < 32; iteration++)
+        {
+            using var session = GoveeBleSession.FromHandshake(TxIvKey, reply);
+            using var start = new ManualResetEventSlim(false);
+
+            var readers = new Task[4];
+            for (var i = 0; i < readers.Length; i++)
+            {
+                readers[i] = Task.Run(() =>
+                {
+                    var dest = new byte[64];
+                    start.Wait(ct);
+                    for (var attempt = 0; attempt < 250; attempt++)
+                    {
+                        var opened = session.TryOpen(validPacket, dest, out var written);
+                        if (opened)
+                        {
+                            Assert.Equal(expectedPlain.Length, written);
+                            Assert.Equal(expectedPlain, dest[..written]);
+                        }
+                        else
+                        {
+                            Assert.Equal(0, written);
+                        }
+                    }
+                }, ct);
+            }
+
+            var disposer = Task.Run(() =>
+            {
+                start.Wait(ct);
+                Thread.SpinWait(iteration * 10);
+                session.Dispose();
+                session.Dispose();
+            }, ct);
+
+            start.Set();
+            await Task.WhenAll([.. readers, disposer]).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            Assert.False(session.TryOpen(validPacket, new byte[64], out var postWritten));
+            Assert.Equal(0, postWritten);
+        }
+    }
 }

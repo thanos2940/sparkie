@@ -45,6 +45,16 @@
               <ToggleSwitch IsChecked="{Binding LetterboxDetection}" OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
             </StackPanel>
           </Grid>
+          <Border Name="SettingsWindowEmptyState" Classes="notice" IsVisible="{Binding ShowWindowEmptyState}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
+                         Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
+              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
+                      Command="{Binding RefreshWindowsCommand}" />
+              <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
+                      Command="{Binding SwitchToDisplayCommand}" />
+            </Grid>
+          </Border>
           <Grid ColumnDefinitions="150,*,52">
             <TextBlock Text="Frames per second" VerticalAlignment="Center" />
             <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" AutomationProperties.Name="Frames per second" />
@@ -74,6 +84,9 @@
                             AutomationProperties.Name="Sampling resolution" />
                 </StackPanel>
               </Grid>
+              <TextBlock Classes="caption"
+                         IsVisible="{Binding IsWindowTarget}"
+                         Text="Window mode always uses Windows Graphics Capture. Display capture methods apply only in Display mode and stay saved for when you switch back." />
               <TextBlock Classes="caption" Text="Windows Graphics Capture samples individual windows and rotated monitors on the graphics card with low CPU use. Protected video (some streaming apps) shows as black in any screen capture; turning off hardware acceleration in the browser often helps." />
             </StackPanel>
           </Expander>
@@ -228,9 +241,22 @@
 
       <Border Classes="card">
         <StackPanel Spacing="10">
-          <TextBlock Classes="h2" Text="About" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Classes="h2" Text="About" VerticalAlignment="Center" />
+            <Border x:Name="ConfigModeBadge"
+                    Classes="badge"
+                    VerticalAlignment="Center"
+                    IsVisible="{Binding IsCustomConfigDirectory}">
+              <TextBlock Text="{Binding ConfigModeBadgeText}" />
+            </Border>
+          </StackPanel>
           <TextBlock Classes="caption" Text="{Binding Version, StringFormat='Sparkie {0}. Not affiliated with Govee.'}" />
-          <TextBlock Classes="caption" Text="{Binding ConfigPath, StringFormat='Settings file: {0}'}" />
+          <TextBlock Classes="caption" Text="{Binding ConfigPath, StringFormat='Settings file: {0}'}" TextWrapping="Wrap" />
+          <TextBlock x:Name="ConfigModeCaptionText"
+                     Classes="caption"
+                     Text="{Binding ConfigModeCaption}"
+                     TextWrapping="Wrap"
+                     IsVisible="{Binding HasConfigModeCaption}" />
           <ToggleSwitch IsChecked="{Binding CheckForUpdatesOnLaunch}"
                         OnContent="Check for updates automatically"
                         OffContent="Check for updates automatically" />
@@ -247,7 +273,19 @@
                     Command="{Binding Main.OpenReleaseNotesCommand}"
                     ToolTip.Tip="Read about this version on its release page" />
             <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
+            <Button Margin="0,0,8,6" Content="Export settings…" Command="{Binding ExportSettingsCommand}" />
+            <Button Margin="0,0,8,6" Content="Import settings…" Command="{Binding ImportSettingsCommand}" />
           </WrapPanel>
+          <TextBlock x:Name="ConfigTransferStatusText"
+                     Classes="caption"
+                     Text="{Binding ConfigTransferStatus}"
+                     TextWrapping="Wrap"
+                     IsVisible="{Binding HasConfigTransferStatus}" />
+          <TextBlock x:Name="ConfigTransferErrorText"
+                     Classes="caption error"
+                     Text="{Binding ConfigTransferError}"
+                     TextWrapping="Wrap"
+                     IsVisible="{Binding HasConfigTransferError}" />
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />
           <TextBlock Classes="caption" Text="{Binding Main.UpdateStatusText}" IsVisible="{Binding Main.HasUpdateStatus}" />
           <TextBlock Classes="caption error" Text="{Binding Main.UpdateError}" IsVisible="{Binding Main.HasUpdateError}" />

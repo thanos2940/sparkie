@@ -31,6 +31,10 @@ public abstract class BleLinkStubBase : IBleLink, IBleLinkFactory
     {
     }
 
+    public virtual void MarkIntentionalClose()
+    {
+    }
+
     public virtual Task<byte[]?> ReadVersionAsync(CancellationToken ct) => Task.FromResult<byte[]?>(null);
 
     public virtual Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => Task.CompletedTask;
