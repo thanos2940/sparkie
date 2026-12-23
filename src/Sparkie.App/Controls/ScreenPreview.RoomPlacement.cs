@@ -270,7 +270,7 @@ public sealed partial class ScreenPreview
         for (var i = 0; i < segments.Length; i++)
         {
             var node = layout.Nodes[i];
-            var segRect = SegmentLocalRect(node, transform, localRect);
+            var segRect = PreviewDrawing.SegmentLocalRect(node, transform, localRect);
             segments[i] = new RoomSegmentHit(node.VisualIndex, segRect, TransformRect(segRect, matrix));
         }
 
@@ -382,18 +382,6 @@ public sealed partial class ScreenPreview
         {
             context.DrawRectangle(RoomBackdropBrush, RoomBackdropPen, partRect.Inflate(3), 4, 4);
         }
-    }
-
-    /// <summary>A segment's rectangle inside the light's unrotated box, mirrored the way the light is flipped.</summary>
-    private static Rect SegmentLocalRect(SegmentNode node, RoomTransform transform, Rect localRect)
-    {
-        var nx = transform.FlipX ? 1.0 - (node.Bounds.X + node.Bounds.W) : node.Bounds.X;
-        var ny = transform.FlipY ? 1.0 - (node.Bounds.Y + node.Bounds.H) : node.Bounds.Y;
-        return new Rect(
-            localRect.X + (nx * localRect.Width),
-            localRect.Y + (ny * localRect.Height),
-            Math.Max(3, node.Bounds.W * localRect.Width),
-            Math.Max(3, node.Bounds.H * localRect.Height));
     }
 
     private void DrawRoomSegments(

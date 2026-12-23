@@ -296,6 +296,8 @@
             <c:SpatialScenePreview Name="SpatialScenePreview"
                                    MinHeight="156"
                                    Layers="{Binding Main.Preview.Layers}"
+                                   TargetedLayerIds="{Binding TargetedPreviewLayerIds}"
+                                   ScopeLabel="{Binding PreviewScopeLabel}"
                                    AspectRatio="{Binding Main.Preview.AspectRatio}"
                                    SceneId="{Binding ActiveSceneId}"
                                    SpatialScenes="{Binding SpatialScenes}"

@@ -101,6 +101,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private Color? _lastHueColor;
     private Color? _lastKelvinColor;
     private bool _updatingColor;
+    private HashSet<string>? _targetedPreviewLayerIds;
+    private string? _previewScopeLabel;
 
     public AmbientPageViewModel(MainViewModel main)
     {
@@ -110,6 +112,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         HueBrush = Brushes.Red;
         SaturationTrackBrush = Brushes.Transparent;
         KelvinThumbBrush = Brushes.White;
+        _main.Devices.CollectionChanged += (_, _) => UpdatePreviewScope();
         RefreshTargets();
 
         if (TargetLighting.Mode == LightingMode.Scene)
@@ -146,6 +149,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsTargetingAllLights));
             OnPropertyChanged(nameof(HasIndividualTarget));
+            UpdatePreviewScope();
             NotifyOverridePropertiesChanged();
             SyncControlsFromTarget();
         }
@@ -154,6 +158,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public bool IsTargetingAllLights => _selectedTarget.IsAllLights;
 
     public bool HasIndividualTarget => !_selectedTarget.IsAllLights;
+
+    public IReadOnlySet<string>? TargetedPreviewLayerIds => _targetedPreviewLayerIds;
+
+    public string? PreviewScopeLabel => _previewScopeLabel;
 
     public bool SelectedTargetHasOverride => _selectedTarget.Device is { } device
         ? device.HasLightingOverride
@@ -919,8 +927,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             OnPropertyChanged(nameof(SelectedTarget));
             OnPropertyChanged(nameof(IsTargetingAllLights));
             OnPropertyChanged(nameof(HasIndividualTarget));
+            UpdatePreviewScope();
             NotifyOverridePropertiesChanged();
             SyncControlsFromTarget();
+        }
+        else
+        {
+            UpdatePreviewScope();
         }
     }
 
@@ -932,6 +945,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             if (existing is not null && !string.Equals(existing.Label, device.Title, StringComparison.Ordinal))
             {
                 RefreshTargets();
+            }
+            else
+            {
+                UpdatePreviewScope();
             }
         }
 
@@ -999,6 +1016,51 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(ResetAllOverridesText));
         OnPropertyChanged(nameof(ShowAmbientAllButton));
         OnPropertyChanged(nameof(AmbientAllConfirmationText));
+    }
+
+    private void UpdatePreviewScope()
+    {
+        HashSet<string>? nextIds;
+        string? nextLabel;
+
+        if (_selectedTarget.Device is { } device)
+        {
+            nextIds = new HashSet<string>(StringComparer.Ordinal) { device.Id };
+            nextLabel = device.Title;
+        }
+        else if (_selectedTarget.IsRoom)
+        {
+            var roomDevices = GetSelectedRoomDevices();
+            nextIds = new HashSet<string>(roomDevices.Count, StringComparer.Ordinal);
+            foreach (var roomDevice in roomDevices)
+            {
+                nextIds.Add(roomDevice.Id);
+            }
+
+            var roomName = _selectedTarget.RoomName ?? _selectedTarget.Label;
+            nextLabel = roomDevices.Count > 0
+                ? $"{roomName} · {roomDevices.Count} {(roomDevices.Count == 1 ? "light" : "lights")}"
+                : roomName;
+        }
+        else
+        {
+            nextIds = null;
+            nextLabel = null;
+        }
+
+        var idsChanged = (nextIds is null) != (_targetedPreviewLayerIds is null)
+            || (nextIds is not null && _targetedPreviewLayerIds is not null && !_targetedPreviewLayerIds.SetEquals(nextIds));
+        if (idsChanged)
+        {
+            _targetedPreviewLayerIds = nextIds;
+            OnPropertyChanged(nameof(TargetedPreviewLayerIds));
+        }
+
+        if (!string.Equals(_previewScopeLabel, nextLabel, StringComparison.Ordinal))
+        {
+            _previewScopeLabel = nextLabel;
+            OnPropertyChanged(nameof(PreviewScopeLabel));
+        }
     }
 
     public void SyncFromGlobalLighting()

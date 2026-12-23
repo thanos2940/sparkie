@@ -32,4 +32,16 @@ internal static class PreviewDrawing
         target.Y + (bounds.Y * target.Height),
         minSize > 0 ? Math.Max(minSize, bounds.W * target.Width) : bounds.W * target.Width,
         minSize > 0 ? Math.Max(minSize, bounds.H * target.Height) : bounds.H * target.Height);
+
+    /// <summary>A segment's rectangle inside the light's unrotated box, mirrored the way the light is flipped.</summary>
+    public static Rect SegmentLocalRect(SegmentNode node, RoomTransform transform, Rect localRect, double minSize = 3.0)
+    {
+        var nx = transform.FlipX ? 1.0 - (node.Bounds.X + node.Bounds.W) : node.Bounds.X;
+        var ny = transform.FlipY ? 1.0 - (node.Bounds.Y + node.Bounds.H) : node.Bounds.Y;
+        return new Rect(
+            localRect.X + (nx * localRect.Width),
+            localRect.Y + (ny * localRect.Height),
+            Math.Max(minSize, node.Bounds.W * localRect.Width),
+            Math.Max(minSize, node.Bounds.H * localRect.Height));
+    }
 }
