@@ -364,7 +364,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             if (!IsExpectedTextureFormat(_hdrPolicy.PixelFormat, texture.Description.Format))
             {
                 // Discard any stale frame queued with the previous pixel format while the recreated pool fills.
-                return null;
+                return false;
             }
 
             if (!_downscaler.QueueFrame(texture, protectedContent: false, out var metadataChanged))
@@ -487,7 +487,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             if (drainStaleFrames)
             {
                 DrainAndDiscardLocked();
-                _frameSignal.Reset();
+                _frameWaiter.Reset();
             }
         }
 
