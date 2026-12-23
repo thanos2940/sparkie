@@ -152,6 +152,48 @@ public static partial class SegmentGroups
     }
 
     /// <summary>
+    /// Mask-aware overload of <see cref="Leaders(int, IEnumerable{SegmentGroup}?)"/> that detaches excluded indices
+    /// (<c>leaders[i] = i</c>) and elects the first non-excluded member as the leader for each remaining group.
+    /// Returns <see langword="null"/> when masking leaves no group with two or more active members.
+    /// </summary>
+    public static int[]? Leaders(int segmentCount, IEnumerable<SegmentGroup>? groups, bool[]? excludedMask)
+    {
+        var leaders = Leaders(segmentCount, groups);
+        if (leaders is null || excludedMask is null || excludedMask.Length == 0)
+        {
+            return leaders;
+        }
+
+        var activeLeader = new int[segmentCount];
+        Array.Fill(activeLeader, -1);
+        var grouped = false;
+
+        for (var i = 0; i < segmentCount; i++)
+        {
+            if (i < excludedMask.Length && excludedMask[i])
+            {
+                leaders[i] = i;
+                continue;
+            }
+
+            var originalLeader = leaders[i];
+            var elected = activeLeader[originalLeader];
+            if (elected >= 0)
+            {
+                leaders[i] = elected;
+                grouped = true;
+            }
+            else
+            {
+                activeLeader[originalLeader] = i;
+                leaders[i] = i;
+            }
+        }
+
+        return grouped ? leaders : null;
+    }
+
+    /// <summary>
     /// Joins segments <paramref name="start"/> to <paramref name="start"/> + <paramref name="count"/> - 1 into one
     /// group. Groups that share a segment with it are replaced, and returned so the change can be explained.
     /// </summary>

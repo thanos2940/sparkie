@@ -1728,23 +1728,17 @@ public sealed class SyncEngine : IAsyncDisposable
                         _visualRawLinear[i] = i < _zoneLinear.Length ? _zoneLinear[i] : Vector3.Zero;
                     }
 
-                    if (color.SpatialBlend > 0f && channels > 1 && device.Runs.Count > 0)
+                    if (color.SpatialBlend > 0f && channels > 1 && config.BlendRuns.Length > 0)
                     {
-                        foreach (var run in device.Runs)
+                        foreach (var run in config.BlendRuns)
                         {
-                            var start = Math.Max(0, run.Start);
-                            var end = Math.Min(channels, run.Start + run.Count);
-                            var count = end - start;
-                            if (count > 1)
-                            {
-                                ColorProcessor.SpatialBlend(_visualRawLinear, start, count, color.SpatialBlend);
-                            }
+                            ColorProcessor.SpatialBlend(_visualRawLinear, run.Start, run.Count, color.SpatialBlend);
                         }
                     }
 
                     if (config.Leaders is { } leaders && channels > 1)
                     {
-                        AverageGroupedLinear(_visualRawLinear.AsSpan(0, channels), leaders);
+                        AverageGroupedLinear(_visualRawLinear.AsSpan(0, channels), leaders, config.Zones);
                     }
                 }
                 ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
@@ -1763,7 +1757,7 @@ public sealed class SyncEngine : IAsyncDisposable
             MapAndSubmit(config, channels);
         }
 
-        private static void AverageGroupedLinear(Span<Vector3> linear, ReadOnlySpan<int> leaders)
+        private static void AverageGroupedLinear(Span<Vector3> linear, ReadOnlySpan<int> leaders, ReadOnlySpan<RectN?> zones = default)
         {
             var limit = Math.Min(leaders.Length, linear.Length);
             if (limit <= 1)
@@ -1771,26 +1765,45 @@ public sealed class SyncEngine : IAsyncDisposable
                 return;
             }
 
+            var filterZones = !zones.IsEmpty;
+
             // Grouped segments act as one: each takes the average light of all of its group's areas together.
             Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
             for (var i = 0; i < limit; i++)
             {
+                if (filterZones && (i >= zones.Length || zones[i] is null))
+                {
+                    continue;
+                }
+
                 var leader = leaders[i];
                 if ((uint)leader < (uint)limit)
                 {
-                    counts[leader]++;
-                    if (leader != i)
+                    if (counts[leader] == 0)
+                    {
+                        linear[leader] = linear[i];
+                    }
+                    else
                     {
                         linear[leader] += linear[i];
                     }
+
+                    counts[leader]++;
                 }
             }
 
             for (var i = 0; i < limit; i++)
             {
-                if (leaders[i] == i && counts[i] > 1)
+                if (leaders[i] == i)
                 {
-                    linear[i] /= counts[i];
+                    if (counts[i] > 1)
+                    {
+                        linear[i] /= counts[i];
+                    }
+                    else if (filterZones && counts[i] == 0)
+                    {
+                        linear[i] = Vector3.Zero;
+                    }
                 }
             }
 
@@ -2019,7 +2032,9 @@ public sealed class SyncEngine : IAsyncDisposable
             return snapshot;
         }
 
-        /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
+        internal readonly record struct BlendRun(int Start, int Count);
+
+        /// <param name="Leaders">For each segment, the first active segment of its group; null when nothing is grouped.</param>
         internal sealed record SlotConfig(
             DeviceConfig Device,
             DevicePhysicalLayout PhysicalLayout,
@@ -2033,7 +2048,8 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingSettings Lighting,
             LightingScene? ActiveScene,
             bool FollowsGlobalLighting,
-            bool[]? ExcludedMask)
+            bool[]? ExcludedMask,
+            BlendRun[] BlendRuns)
         {
             public static SlotConfig For(DeviceConfig device, ColorSettings? color, LightingSettings lighting, LightingScene? activeScene, bool followsGlobalLighting = false)
             {
@@ -2041,19 +2057,6 @@ public sealed class SyncEngine : IAsyncDisposable
                 var spatialBlend = color?.SpatialBlend ?? 0.25f;
                 var overlap = spatialBlend * 0.35;
                 var zones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
-                var leaders = SegmentGroups.Leaders(zones.Length, device.Groups);
-                var layout = DeviceGeometryBuilder.Build(device);
-                var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
-                var isIdentity = true;
-                for (var i = 0; i < v2h.Length; i++)
-                {
-                    if (v2h[i] != i)
-                    {
-                        isIdentity = false;
-                        break;
-                    }
-                }
-
                 var channels = Math.Max(1, device.EffectiveSegmentCount);
                 bool[]? excludedMask = null;
                 if (device.ExcludedSegments is { Count: > 0 })
@@ -2068,8 +2071,68 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
+                var leaders = SegmentGroups.Leaders(zones.Length, device.Groups, excludedMask);
+                var layout = DeviceGeometryBuilder.Build(device);
+                var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
+                var isIdentity = true;
+                for (var i = 0; i < v2h.Length; i++)
+                {
+                    if (v2h[i] != i)
+                    {
+                        isIdentity = false;
+                        break;
+                    }
+                }
+
+                var blendRuns = BuildBlendRuns(device.Runs, zones, excludedMask, channels);
                 var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
-                return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene, followsGlobalLighting, excludedMask);
+                return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene, followsGlobalLighting, excludedMask, blendRuns);
+            }
+
+            private static BlendRun[] BuildBlendRuns(List<SegmentRun> runs, RectN?[] zones, bool[]? excludedMask, int channels)
+            {
+                if (channels <= 1 || runs.Count == 0)
+                {
+                    return [];
+                }
+
+                List<BlendRun>? result = null;
+                foreach (var run in runs)
+                {
+                    var start = Math.Max(0, run.Start);
+                    var end = Math.Min(channels, run.Start + run.Count);
+                    var subStart = -1;
+                    for (var i = start; i < end; i++)
+                    {
+                        var isExcluded = excludedMask is not null && i < excludedMask.Length && excludedMask[i];
+                        var hasZone = i < zones.Length && zones[i] is not null;
+                        if (!isExcluded && hasZone)
+                        {
+                            if (subStart < 0)
+                            {
+                                subStart = i;
+                            }
+                        }
+                        else
+                        {
+                            if (subStart >= 0 && i - subStart >= 2)
+                            {
+                                result ??= [];
+                                result.Add(new BlendRun(subStart, i - subStart));
+                            }
+
+                            subStart = -1;
+                        }
+                    }
+
+                    if (subStart >= 0 && end - subStart >= 2)
+                    {
+                        result ??= [];
+                        result.Add(new BlendRun(subStart, end - subStart));
+                    }
+                }
+
+                return result is { Count: > 0 } ? [.. result] : [];
             }
         }
     }
