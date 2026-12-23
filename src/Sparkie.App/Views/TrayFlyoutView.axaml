@@ -156,23 +156,34 @@
           <c:SyncModeToggle DataContext="{Binding Main.SettingsPage}" GroupName="TraySyncArea" ShowDescriptions="False" />
         </Border>
 
-        <ItemsControl ItemsSource="{Binding QuickSwatches}" IsVisible="{Binding IsSolidColorMode}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <UniformGrid Columns="8" ColumnSpacing="6" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
-              <Button Classes="traySwatch" Classes.selected="{Binding IsSelected}"
-                      Command="{Binding SelectCommand}"
-                      ToolTip.Tip="{Binding Name}"
-                      AutomationProperties.Name="{Binding Name}">
-                <Border CornerRadius="5" Background="{Binding Brush}" />
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+        <StackPanel Spacing="8" IsVisible="{Binding IsSolidColorMode}">
+          <ItemsControl ItemsSource="{Binding QuickSwatches}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="8" ColumnSpacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
+                <Button Classes="traySwatch" Classes.selected="{Binding IsSelected}"
+                        Command="{Binding SelectCommand}"
+                        ToolTip.Tip="{Binding Name}"
+                        AutomationProperties.Name="{Binding Name}">
+                  <Border CornerRadius="5" Background="{Binding Brush}" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="link" HorizontalAlignment="Right"
+                  Command="{Binding OpenAmbientCommand}"
+                  CommandParameter="{x:Static lighting:LightingMode.SolidColor}"
+                  ToolTip.Tip="Open the Ambient page for custom hex colours and white temperature">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="More colour controls" FontSize="12" VerticalAlignment="Center" />
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
 
         <StackPanel Spacing="8" IsVisible="{Binding IsSceneMode}">
           <ItemsControl ItemsSource="{Binding QuickScenes}">
@@ -193,6 +204,7 @@
           </ItemsControl>
           <Button Classes="link" HorizontalAlignment="Right"
                   Command="{Binding OpenAmbientCommand}"
+                  CommandParameter="{x:Static lighting:LightingMode.Scene}"
                   ToolTip.Tip="Open the Ambient page to adjust scene speed and lighting options">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <TextBlock Text="More scene controls" FontSize="12" VerticalAlignment="Center" />
@@ -202,16 +214,29 @@
         </StackPanel>
       </StackPanel>
 
-      <!-- Mode-aware brightness: screen sync colour brightness or ambient lighting brightness. -->
-      <StackPanel Spacing="2">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Classes="sliderName" Text="Brightness" />
-          <TextBlock Grid.Column="1" Classes="value"
-                     Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-        </Grid>
-        <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
-                AutomationProperties.Name="Brightness"
-                ToolTip.Tip="{Binding BrightnessToolTip}" />
+      <!-- Mode-aware brightness: single slider in uniform or ambient-only mixed modes; stacked Live sync + Ambient sliders when both are active. -->
+      <StackPanel Spacing="10">
+        <StackPanel Spacing="2">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="sliderName" Text="{Binding BrightnessLabel}" />
+            <TextBlock Grid.Column="1" Classes="value"
+                       Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+          </Grid>
+          <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                  AutomationProperties.Name="{Binding BrightnessLabel}"
+                  ToolTip.Tip="{Binding BrightnessToolTip}" />
+        </StackPanel>
+
+        <StackPanel Spacing="2" IsVisible="{Binding ShowDualBrightnessSliders}">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="sliderName" Text="Ambient brightness" />
+            <TextBlock Grid.Column="1" Classes="value"
+                       Text="{Binding AmbientBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+          </Grid>
+          <Slider x:Name="AmbientBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding AmbientBrightnessPercent}"
+                  AutomationProperties.Name="Ambient brightness"
+                  ToolTip.Tip="How bright the ambient lighting is" />
+        </StackPanel>
       </StackPanel>
 
       <StackPanel Spacing="6">
