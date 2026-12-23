@@ -2747,4 +2747,231 @@ public class LightingTests
 
         await engine.StopAsync();
     }
+
+    [Fact]
+    public async Task SyncEngine_LightingOnlyUpdate_ReusesSlotGeometry_SkipsUpdateSettings_AndAppliesSpatialAngle()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var outputs = new Dictionary<string, RecordingLightOutput>(StringComparer.Ordinal);
+        await using var engine = new SyncEngine(
+            CountingCapture(Rgb.Black),
+            device =>
+            {
+                var output = new RecordingLightOutput(device);
+                outputs[device.Id] = output;
+                return output;
+            },
+            NullLog.Instance);
+
+        var config = new AppConfig
+        {
+            Color = new ColorSettings { EdgeInset = 0.02f, SpatialBlend = 0.25f },
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "rainbow",
+                SceneSpeed = 0.25,
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0.0,
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "strip-a",
+                    Name = "Strip A",
+                    Sku = "H6199",
+                    Enabled = true,
+                    Transport = TransportKind.Lan,
+                    Address = "192.168.1.10",
+                    SegmentCount = 8,
+                    Runs = [new SegmentRun { Start = 0, Count = 8, Edge = EdgePreset.Top }],
+                    Calibration = new SegmentCalibration { VisualToHardware = [0, 1, 2, 3, 4, 5, 6, 7] },
+                    ExcludedSegments = [7],
+                    CanvasX = 0.25,
+                    CanvasY = 0.5,
+                },
+                new DeviceConfig
+                {
+                    Id = "strip-b",
+                    Name = "Strip B",
+                    Sku = "H6056",
+                    Enabled = true,
+                    Transport = TransportKind.Lan,
+                    Address = "192.168.1.11",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Bottom }],
+                    CanvasX = 0.75,
+                    CanvasY = 0.5,
+                },
+            ],
+        };
+
+        engine.Start(config.Clone());
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var initialA));
+        Assert.True(engine.TryGetSlotConfig("strip-b", out var initialB));
+
+        // Wait until at least one frame has been submitted at 0°.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && outputs["strip-a"].LastFrame is null)
+        {
+            await Task.Delay(15, ct);
+        }
+
+        Assert.NotNull(outputs["strip-a"].LastFrame);
+
+        // 1. Lighting-only angle updates reuse SlotConfig geometry arrays and skip ILightOutput.UpdateSettings.
+        foreach (var angle in new[] { 45.0, 90.0, 135.0, 180.0 })
+        {
+            config.Lighting.SceneDirectionDegrees = angle;
+            engine.UpdateConfig(config.Clone());
+        }
+
+        Assert.Equal(0, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(0, outputs["strip-b"].UpdateSettingsCount);
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var afterAngleA));
+        Assert.True(engine.TryGetSlotConfig("strip-b", out var afterAngleB));
+
+        Assert.Same(initialA.Zones, afterAngleA.Zones);
+        Assert.Same(initialA.SpatialCoords, afterAngleA.SpatialCoords);
+        Assert.Same(initialA.VisualToHardware, afterAngleA.VisualToHardware);
+        Assert.Same(initialA.PhysicalLayout, afterAngleA.PhysicalLayout);
+        Assert.Same(initialA.ExcludedMask, afterAngleA.ExcludedMask);
+        Assert.Same(initialB.Zones, afterAngleB.Zones);
+        Assert.Same(initialB.SpatialCoords, afterAngleB.SpatialCoords);
+        Assert.Equal(180.0, afterAngleA.Lighting.SceneDirectionDegrees, 6);
+        Assert.Equal(180.0, afterAngleB.Lighting.SceneDirectionDegrees, 6);
+
+        // Per-device LightingOverride edit also stays on the lighting-only fast path.
+        config.Devices[0].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "aurora",
+            SpatialScenes = true,
+            SceneDirectionDegrees = 270.0,
+            Brightness = 0.8,
+        };
+        engine.UpdateConfig(config.Clone());
+
+        Assert.Equal(0, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(0, outputs["strip-b"].UpdateSettingsCount);
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var afterOverrideA));
+        Assert.Same(initialA.Zones, afterOverrideA.Zones);
+        Assert.Same(initialA.SpatialCoords, afterOverrideA.SpatialCoords);
+        Assert.False(afterOverrideA.FollowsGlobalLighting);
+        Assert.Equal(270.0, afterOverrideA.Lighting.SceneDirectionDegrees, 6);
+        Assert.Equal("aurora", afterOverrideA.ActiveScene?.Id);
+
+        // Verify the engine renders frames after the lighting-only update (angle is live in Pipeline).
+        var submittedBefore = outputs["strip-a"].SubmitCount;
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && outputs["strip-a"].SubmitCount <= submittedBefore)
+        {
+            await Task.Delay(15, ct);
+        }
+
+        Assert.True(outputs["strip-a"].SubmitCount > submittedBefore);
+
+        // 2. Non-lighting edits bypass the fast path and trigger full rebuilds + UpdateSettings.
+        // 2a. ColorSettings.EdgeInset change rebuilds all slots.
+        config.Color.EdgeInset = 0.05f;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(1, outputs["strip-b"].UpdateSettingsCount);
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var afterInsetA));
+        Assert.NotSame(initialA.Zones, afterInsetA.Zones);
+
+        // 2b. ColorSettings.SpatialBlend change rebuilds all slots.
+        config.Color.SpatialBlend = 0.40f;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(2, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(2, outputs["strip-b"].UpdateSettingsCount);
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var afterBlendA));
+        Assert.NotSame(afterInsetA.Zones, afterBlendA.Zones);
+
+        // 2c. Per-device MaxFps, Brightness (ColorAdjust), ExcludedSegments, Calibration, and CanvasX rebuild the edited slot.
+        config.Devices[0].MaxFps = 45;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(3, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(2, outputs["strip-b"].UpdateSettingsCount);
+
+        config.Devices[0].Brightness = 0.65;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(4, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(2, outputs["strip-b"].UpdateSettingsCount);
+
+        config.Devices[0].ExcludedSegments = [0, 7];
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(5, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(2, outputs["strip-b"].UpdateSettingsCount);
+
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var beforeCalA));
+        config.Devices[0].Calibration.VisualToHardware = [7, 6, 5, 4, 3, 2, 1, 0];
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(6, outputs["strip-a"].UpdateSettingsCount);
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var afterCalA));
+        Assert.NotSame(beforeCalA.VisualToHardware, afterCalA.VisualToHardware);
+
+        Assert.True(engine.TryGetSlotConfig("strip-b", out var beforeRoomB));
+        config.Devices[0].CanvasX = 0.1;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(7, outputs["strip-a"].UpdateSettingsCount);
+        Assert.Equal(2, outputs["strip-b"].UpdateSettingsCount);
+        Assert.True(engine.TryGetSlotConfig("strip-b", out var afterRoomB));
+        Assert.NotSame(beforeRoomB.SpatialCoords, afterRoomB.SpatialCoords);
+
+        // 2d. Fleet membership change (disabling strip-b) recomputes spatial coordinates for remaining devices.
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var beforeDisableA));
+        config.Devices[1].Enabled = false;
+        engine.UpdateConfig(config.Clone());
+        Assert.False(engine.TryGetSlotConfig("strip-b", out _));
+        Assert.True(engine.TryGetSlotConfig("strip-a", out var afterDisableA));
+        Assert.NotSame(beforeDisableA.SpatialCoords, afterDisableA.SpatialCoords);
+
+        await engine.StopAsync();
+    }
+
+    private sealed class RecordingLightOutput(DeviceConfig device) : ILightOutput
+    {
+        private int _updateSettingsCount;
+        private int _submitCount;
+        private Rgb[]? _lastFrame;
+
+        public DeviceConfig Device { get; private set; } = device;
+
+        public OutputState State => OutputState.Running;
+
+        public string Status => "Streaming";
+
+        public double FramesPerSecond => 30;
+
+        public double PacketsPerSecond => 30;
+
+        public int UpdateSettingsCount => Volatile.Read(ref _updateSettingsCount);
+
+        public int SubmitCount => Volatile.Read(ref _submitCount);
+
+        public Rgb[]? LastFrame => Volatile.Read(ref _lastFrame);
+
+        public event EventHandler<string>? AddressChanged { add { } remove { } }
+
+        public void Start() { }
+
+        public void Submit(ReadOnlySpan<Rgb> segments, int kelvin = 0, int brightnessPercent = 0)
+        {
+            Volatile.Write(ref _lastFrame, segments.ToArray());
+            Interlocked.Increment(ref _submitCount);
+        }
+
+        public void UpdateSettings(DeviceConfig device)
+        {
+            Device = device;
+            Interlocked.Increment(ref _updateSettingsCount);
+        }
+
+        public Task StopAsync() => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }

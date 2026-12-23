@@ -1956,4 +1956,153 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Ambient_scene_direction_drag_skips_layer_rebuilds_and_fires_override_notifications_only_on_creation()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "desk-left", Name = "Desk Left", Room = "Desk", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.10", SegmentCount = 12 },
+                new DeviceConfig { Id = "desk-right", Name = "Desk Right", Room = "Desk", Sku = "H6199", Transport = TransportKind.Lan, Address = "192.168.1.11", SegmentCount = 15 },
+                new DeviceConfig { Id = "wall-bar", Name = "Wall Bar", Room = "Wall", Sku = "H6061", Transport = TransportKind.Lan, Address = "192.168.1.20", SegmentCount = 10 },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        string[] overrideProps =
+        [
+            nameof(AmbientPageViewModel.SelectedTargetHasOverride),
+            nameof(AmbientPageViewModel.HasAnyOverrides),
+            nameof(AmbientPageViewModel.ShowResetAllOverrides),
+            nameof(AmbientPageViewModel.ResetAllOverridesText),
+            nameof(AmbientPageViewModel.ShowAmbientAllButton),
+            nameof(AmbientPageViewModel.AmbientAllConfirmationText),
+        ];
+
+        var vmProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
+
+        var deviceProps = new Dictionary<string, List<string?>>();
+        foreach (var d in ui.Main.Devices)
+        {
+            var list = new List<string?>();
+            deviceProps[d.Id] = list;
+            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
+        }
+
+        // 1. All lights target: multi-degree drag updates angle & text, keeps pending save, skips layer rebuild & override notifications.
+        var layersBeforeAll = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        foreach (var list in deviceProps.Values)
+        {
+            list.Clear();
+        }
+
+        vm.SceneDirectionDegrees = 15;
+        vm.SceneDirectionDegrees = 45;
+        vm.SceneDirectionDegrees = 90;
+        vm.SceneDirectionDegrees = 180;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeAll, ui.Main.Preview.Layers);
+        Assert.Equal(180.0, vm.SceneDirectionDegrees);
+        Assert.Equal("180° ←", vm.SceneDirectionText);
+        Assert.Equal(180.0, ui.Host.Config.Lighting.SceneDirectionDegrees, 4);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+        Assert.Contains(nameof(AmbientPageViewModel.SceneDirectionDegrees), vmProps);
+        Assert.Contains(nameof(AmbientPageViewModel.SceneDirectionText), vmProps);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.All(deviceProps.Values, list => Assert.Empty(list));
+
+        // 2. Single-device target: first move creates override & notifies once; subsequent moves skip override & device notifications.
+        var wallBar = ui.Main.Devices.Single(d => d.Id == "wall-bar");
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, wallBar));
+        UiHarness.Pump();
+        Assert.False(wallBar.HasLightingOverride);
+
+        var layersBeforeSingle = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        deviceProps["wall-bar"].Clear();
+
+        vm.SceneDirectionDegrees = 30;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeSingle, ui.Main.Preview.Layers);
+        Assert.True(wallBar.HasLightingOverride);
+        Assert.Equal(30.0, wallBar.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("30°", vm.SceneDirectionText);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps["wall-bar"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        vmProps.Clear();
+        deviceProps["wall-bar"].Clear();
+
+        vm.SceneDirectionDegrees = 60;
+        vm.SceneDirectionDegrees = 90;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeSingle, ui.Main.Preview.Layers);
+        Assert.Equal(90.0, wallBar.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("90° ↓", vm.SceneDirectionText);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.Empty(deviceProps["wall-bar"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        // 3. Room target: first move creates overrides on all room devices & notifies once; subsequent moves skip override & device notifications.
+        var deskLeft = ui.Main.Devices.Single(d => d.Id == "desk-left");
+        var deskRight = ui.Main.Devices.Single(d => d.Id == "desk-right");
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && string.Equals(t.RoomName, "Desk", StringComparison.OrdinalIgnoreCase));
+        UiHarness.Pump();
+        Assert.False(deskLeft.HasLightingOverride);
+        Assert.False(deskRight.HasLightingOverride);
+
+        var layersBeforeRoom = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        deviceProps["desk-left"].Clear();
+        deviceProps["desk-right"].Clear();
+
+        vm.SceneDirectionDegrees = 120;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeRoom, ui.Main.Preview.Layers);
+        Assert.True(deskLeft.HasLightingOverride);
+        Assert.True(deskRight.HasLightingOverride);
+        Assert.Equal(120.0, deskLeft.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal(120.0, deskRight.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("120°", vm.SceneDirectionText);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps["desk-left"]);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps["desk-right"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        vmProps.Clear();
+        deviceProps["desk-left"].Clear();
+        deviceProps["desk-right"].Clear();
+
+        vm.SceneDirectionDegrees = 150;
+        vm.SceneDirectionDegrees = 270;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeRoom, ui.Main.Preview.Layers);
+        Assert.Equal(270.0, deskLeft.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal(270.0, deskRight.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("270° ↑", vm.SceneDirectionText);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.Empty(deviceProps["desk-left"]);
+        Assert.Empty(deviceProps["desk-right"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
 }
