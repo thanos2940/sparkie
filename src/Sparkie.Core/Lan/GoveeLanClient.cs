@@ -135,11 +135,21 @@ public sealed class GoveeLanClient : IDisposable
                 return;
             }
 
-            _started = true;
-            _command = CreateUdpSocket();
-            _command.EnableBroadcast = true;
-            _command.Bind(new IPEndPoint(IPAddress.Any, 0));
-            _ = ReceiveLoopAsync(_command, _cts.Token);
+            Socket? command = null;
+            try
+            {
+                command = CreateUdpSocket();
+                command.EnableBroadcast = true;
+                command.Bind(new IPEndPoint(IPAddress.Any, 0));
+                _command = command;
+                command = null;
+                _started = true;
+                _ = ReceiveLoopAsync(_command, _cts.Token);
+            }
+            finally
+            {
+                command?.Dispose();
+            }
 
             var prevContested = _portContested;
             var prevWarning = _listenWarning;

@@ -131,6 +131,145 @@ public sealed class GoveeLanSocketCleanupTests
         Assert.All(listenAttempts, socket => Assert.Equal(1, socket.DisposeCount));
     }
 
+    [Fact]
+    public void Start_DoesNotLatchStarted_WhenCommandSocketCreationFails()
+    {
+        var attempts = 0;
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            SocketFactory = () =>
+            {
+                if (attempts++ == 0)
+                {
+                    throw new SocketException((int)SocketError.AccessDenied);
+                }
+
+                return new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            },
+        };
+
+        Assert.Throws<SocketException>(() => client.Start());
+        Assert.False(client.ListeningForBroadcasts);
+
+        client.Start();
+
+        Assert.True(client.ListeningForBroadcasts);
+        Assert.Equal(3, attempts);
+    }
+
+    [Fact]
+    public void Start_DisposesCommandSocketAndRecovers_WhenCommandBindFails()
+    {
+        var attempts = 0;
+        TrackingSocket? failedCommand = null;
+        var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            SocketFactory = () =>
+            {
+                if (attempts++ == 0)
+                {
+                    // Already bound so EnableBroadcast succeeds and Bind(IPAddress.Any, 0) deterministically throws SocketException.
+                    failedCommand = new TrackingSocket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                    failedCommand.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    return failedCommand;
+                }
+
+                return new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            },
+        };
+
+        try
+        {
+            Assert.Throws<SocketException>(() => client.Start());
+            Assert.NotNull(failedCommand);
+            Assert.Equal(1, failedCommand.DisposeCount);
+            Assert.False(client.ListeningForBroadcasts);
+
+            client.Start();
+
+            Assert.True(client.ListeningForBroadcasts);
+            Assert.Equal(3, attempts);
+        }
+        finally
+        {
+            client.Dispose();
+        }
+
+        Assert.Equal(1, failedCommand!.DisposeCount);
+    }
+
+    [Fact]
+    public void Start_DisposesCommandSocketAndRecovers_WhenCommandConfigurationFails()
+    {
+        var attempts = 0;
+        TrackingSocket? failedCommand = null;
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            SocketFactory = () =>
+            {
+                if (attempts++ == 0)
+                {
+                    failedCommand = new TrackingSocket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp)
+                    {
+                        DualMode = false,
+                    };
+                    return failedCommand;
+                }
+
+                return new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            },
+        };
+
+        Assert.Throws<SocketException>(() => client.Start());
+        Assert.NotNull(failedCommand);
+        Assert.Equal(1, failedCommand.DisposeCount);
+        Assert.False(client.ListeningForBroadcasts);
+
+        client.Start();
+
+        Assert.True(client.ListeningForBroadcasts);
+        Assert.Equal(3, attempts);
+    }
+
+    [Fact]
+    public void Start_ThrowsObjectDisposedException_BeforeCreatingSocket_WhenDisposed()
+    {
+        var factoryCalls = 0;
+        var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            SocketFactory = () =>
+            {
+                factoryCalls++;
+                return new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            },
+        };
+
+        client.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => client.Start());
+        Assert.Equal(0, factoryCalls);
+    }
+
     private static int FreeUdpPort()
     {
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
