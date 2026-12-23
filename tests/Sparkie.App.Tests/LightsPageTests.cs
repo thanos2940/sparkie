@@ -752,23 +752,40 @@ public sealed class LightsPageTests
         Assert.NotNull(readNamesRight);
         Assert.True(readNamesRight.Value.X <= flyoutContent.Bounds.Width + 1,
             $"Read names button right edge {readNamesRight.Value.X} overflowed flyout width {flyoutContent.Bounds.Width}.");
-        Assert.True(readNamesButton.IsEnabled);
+        Assert.False(page.CanFetchNames);
+        Assert.False(readNamesButton.IsEnabled);
+
+        // Whitespace-only input keeps Read names disabled and prevents Enter from calling the cloud client.
+        page.ApiKey = "   ";
+        apiKeyBox.Focus();
+        UiHarness.Pump();
+        Assert.False(page.CanFetchNames);
+        Assert.False(readNamesButton.IsEnabled);
+        ui.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        UiHarness.Pump();
+        Assert.False(page.IsFetchingNames);
+        Assert.Empty(ui.Cloud.Requests);
 
         page.ApiKey = "enter-test-key";
+        UiHarness.Pump();
+        Assert.True(page.CanFetchNames);
+        Assert.True(readNamesButton.IsEnabled);
         apiKeyBox.Focus();
         UiHarness.Pump();
         ui.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
         Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout), "Pressing Enter should start GetNamesCommand.");
         UiHarness.Pump();
         Assert.False(readNamesButton.IsEnabled);
+        Assert.Equal("enter-test-key", page.ApiKey);
         Assert.False(page.HasNamesBanner);
 
-        // Fail with 401: flyout stays open, Read names re-enables, inline error is shown, no top banner.
+        // Fail with 401: flyout stays open, ApiKey is preserved for retry, Read names re-enables, inline error is shown, no top banner.
         gate.SetResult((HttpStatusCode.Unauthorized, ""));
         Assert.True(await UiHarness.WaitUntilAsync(() => !page.IsFetchingNames, Timeout));
         UiHarness.Pump();
         Assert.True(flyout.IsOpen);
         Assert.True(page.ShowNameImport);
+        Assert.Equal("enter-test-key", page.ApiKey);
         Assert.True(readNamesButton.IsEnabled);
         Assert.True(page.HasNamesError);
         Assert.False(page.HasNamesBanner);
@@ -1020,19 +1037,22 @@ public sealed class LightsPageTests
         page.ApiKey = "inflight-secret-key";
         var fetchTask = page.GetNamesCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout));
-        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.Equal("inflight-secret-key", page.ApiKey);
         Assert.False(page.HasNamesBanner);
 
-        // Dismiss the flyout while the cloud request is still in flight.
+        // Dismiss the flyout while the cloud request is still in flight; closing clears ApiKey immediately.
         flyout.Hide();
         UiHarness.Pump();
 
         Assert.False(flyout.IsOpen);
         Assert.False(page.ShowNameImport);
+        Assert.Equal(string.Empty, page.ApiKey);
         Assert.True(page.HasNamesBanner);
 
         var banner = ui.Window.GetVisualDescendants().OfType<Border>()
-            .Single(b => b.Classes.Contains("notice") && b.IsEffectivelyVisible);
+            .Single(b => b.Classes.Contains("banner") && b.IsEffectivelyVisible);
+        var bannerAccent = banner.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Classes.Contains("bannerAccent"));
         var bannerText = banner.GetVisualDescendants().OfType<TextBlock>()
             .Single(t => t.Text == page.NamesStatus);
         var bannerProgress = banner.GetVisualDescendants().OfType<ProgressBar>().Single();
@@ -1040,7 +1060,10 @@ public sealed class LightsPageTests
         var tryAgainButton = banner.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Try again"));
 
         Assert.Equal(page.NamesStatus, bannerText.Text);
+        Assert.DoesNotContain("notice", banner.Classes);
+        Assert.DoesNotContain("error", banner.Classes);
         Assert.DoesNotContain("error", bannerText.Classes);
+        Assert.True(bannerAccent.IsEffectivelyVisible);
         Assert.True(bannerProgress.IsEffectivelyVisible);
         Assert.False(dismissButton.IsEffectivelyVisible);
         Assert.False(tryAgainButton.IsEffectivelyVisible);
@@ -1056,7 +1079,10 @@ public sealed class LightsPageTests
         Assert.True(page.HasNamesError);
         Assert.True(page.HasNamesBanner);
         Assert.True(banner.IsEffectivelyVisible);
-        Assert.Contains("error", bannerText.Classes);
+        Assert.Contains("banner", banner.Classes);
+        Assert.Contains("error", banner.Classes);
+        Assert.DoesNotContain("error", bannerText.Classes);
+        Assert.True(bannerAccent.IsEffectivelyVisible);
         Assert.False(bannerProgress.IsEffectivelyVisible);
         Assert.True(dismissButton.IsEffectivelyVisible);
         Assert.True(tryAgainButton.IsEffectivelyVisible);

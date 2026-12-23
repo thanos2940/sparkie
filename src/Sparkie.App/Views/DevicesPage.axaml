@@ -63,7 +63,7 @@
                           Margin="8,0,0,0"
                           Classes="accent"
                           Content="Read names"
-                          IsEnabled="{Binding !IsFetchingNames}"
+                          IsEnabled="{Binding CanFetchNames}"
                           Command="{Binding GetNamesCommand}" />
                 </Grid>
                 <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
@@ -94,28 +94,34 @@
     </Grid>
 
     <!-- Govee name import status banner -->
-    <Border DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasNamesBanner}">
-      <StackPanel Spacing="8">
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-          <TextBlock Text="{Binding NamesStatus}"
-                     Classes.error="{Binding IsNamesError}"
-                     TextWrapping="Wrap"
-                     VerticalAlignment="Center" />
-          <StackPanel Grid.Column="1"
-                      Orientation="Horizontal"
-                      Spacing="8"
-                      VerticalAlignment="Center"
-                      IsVisible="{Binding !IsFetchingNames}">
-            <Button Content="Try again"
-                    IsVisible="{Binding HasNamesError}"
-                    Command="{Binding ToggleNameImportCommand}" />
-            <Button Content="Dismiss"
-                    IsVisible="{Binding !IsFetchingNames}"
-                    Command="{Binding DismissNamesStatusCommand}" />
-          </StackPanel>
-        </Grid>
-        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
-      </StackPanel>
+    <Border DockPanel.Dock="Top"
+            Classes="banner"
+            Classes.error="{Binding IsNamesError}"
+            Margin="0,0,0,14"
+            IsVisible="{Binding HasNamesBanner}">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+        <Border Classes="bannerAccent" />
+        <StackPanel Grid.Column="1" Spacing="8">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <TextBlock Text="{Binding NamesStatus}"
+                       TextWrapping="Wrap"
+                       VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        VerticalAlignment="Center"
+                        IsVisible="{Binding !IsFetchingNames}">
+              <Button Content="Try again"
+                      IsVisible="{Binding HasNamesError}"
+                      Command="{Binding ToggleNameImportCommand}" />
+              <Button Content="Dismiss"
+                      IsVisible="{Binding !IsFetchingNames}"
+                      Command="{Binding DismissNamesStatusCommand}" />
+            </StackPanel>
+          </Grid>
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
+        </StackPanel>
+      </Grid>
     </Border>
 
     <!-- Recently removed light undo banner -->
