@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
@@ -279,5 +281,176 @@ public class WarningBannerTests
             Assert.Contains(expectedFragment, formatted, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("Open the log for details.", formatted, StringComparison.Ordinal);
         }
+    }
+
+    [AvaloniaFact]
+    public async Task Queued_notice_flyout_shows_lower_priority_items_supports_per_row_dismissal_and_retry_and_auto_closes()
+    {
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, 0));
+        var port = ((IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        await using var ui = UiHarness.Create(
+            new AppConfig(),
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+
+        // Activate 3 notices: UI exception (top, error) + LAN warning (queued #1) + Installed update (queued #2).
+        ui.Main.ShowUpdateOutcome(new UpdateOutcome
+        {
+            Status = UpdateInstallStatus.Installed,
+            FromVersion = "0.1.2",
+            ToVersion = "9.9.9",
+            WrittenAt = DateTimeOffset.UtcNow,
+        });
+        Assert.True(ui.Main.ReportUiException(new InvalidOperationException("internal detail")));
+        UiHarness.Pump();
+
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Equal(2, ui.Main.QueuedBannerCount);
+        Assert.Equal("+2 more", ui.Main.QueuedBannersText);
+        Assert.Equal([NoticeKind.LanListen, NoticeKind.UpdateOutcomeInstalled], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        // NoticeQueuedBadge is an accessible, focusable button with tooltip and flyout.
+        var badge = ui.Window.FindControl<Button>("NoticeQueuedBadge");
+        Assert.NotNull(badge);
+        Assert.True(badge.IsEffectivelyVisible);
+        Assert.True(badge.Focusable);
+        Assert.Equal("Show 2 queued notices", AutomationProperties.GetName(badge));
+        Assert.Equal("Show queued notices", ToolTip.GetTip(badge));
+
+        var flyout = Assert.IsType<Flyout>(badge.Flyout);
+        flyout.ShowAt(badge);
+        UiHarness.Pump();
+
+        Assert.True(flyout.IsOpen);
+        // Active top banner stays visible and undismissed while flyout is open.
+        Assert.True(ui.Main.HasNotice);
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Contains("Open the log for details.", ui.Main.Notice);
+
+        var flyoutRoot = Assert.IsAssignableFrom<Control>(flyout.Content);
+        var flyoutTexts = UiHarness.VisibleTexts(flyoutRoot).ToList();
+        Assert.Contains("Queued notices", flyoutTexts);
+        Assert.Contains("2 waiting", flyoutTexts);
+        Assert.Contains(ui.Host.Lan.ListenWarning!, flyoutTexts);
+        Assert.Contains("Sparkie is updated to 9.9.9.", flyoutTexts);
+
+        // Dismissing the queued installed-update row removes only that row without altering the top banner.
+        var dismissInstalledButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Dismiss") && Equals(b.CommandParameter, NoticeKind.UpdateOutcomeInstalled));
+        dismissInstalledButton.Command!.Execute(dismissInstalledButton.CommandParameter);
+        UiHarness.Pump();
+
+        Assert.Equal(1, ui.Main.QueuedBannerCount);
+        Assert.Equal("+1 more", ui.Main.QueuedBannersText);
+        Assert.Equal([NoticeKind.LanListen], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+        Assert.True(flyout.IsOpen);
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Contains("Open the log for details.", ui.Main.Notice);
+
+        // Activating View log on the queued LAN warning navigates to Log and closes the flyout.
+        var viewLogButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "View log") && Equals(b.CommandParameter, NoticeKind.LanListen));
+        viewLogButton.Command!.Execute(viewLogButton.CommandParameter);
+        UiHarness.Pump();
+
+        Assert.Equal(AppPage.Log, ui.Main.CurrentPage);
+        Assert.False(flyout.IsOpen);
+
+        // Re-open flyout, free the UDP port, and click Retry now on the queued LAN warning row.
+        flyout.ShowAt(badge);
+        UiHarness.Pump();
+        Assert.True(flyout.IsOpen);
+
+        occupier.Dispose();
+        var retryLanButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Retry now") && Equals(b.CommandParameter, NoticeKind.LanListen));
+        var retryTask = Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(retryLanButton.Command)
+            .ExecuteAsync(retryLanButton.CommandParameter);
+        await retryTask;
+        UiHarness.Pump();
+
+        // Last queued notice resolved: flyout closes automatically, badge hides, top UI exception remains active.
+        Assert.Equal(0, ui.Main.QueuedBannerCount);
+        Assert.False(ui.Main.HasQueuedBanners);
+        Assert.False(flyout.IsOpen);
+        Assert.False(badge.IsEffectivelyVisible);
+        Assert.True(ui.Main.HasNotice);
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Queued_notice_flyout_constrains_width_and_enables_vertical_scrolling_at_minimum_window_size()
+    {
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, 0));
+        var port = ((IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        await using var ui = UiHarness.Create(
+            new AppConfig(),
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+
+        ui.Window.Width = 1000;
+        ui.Window.Height = 640;
+        UiHarness.Pump();
+
+        // Trigger ConfigSave error (top) + UI exception + LAN warning + Installed update = 3 queued notices.
+        var tempBlocker = ui.ConfigPath + ".tmp";
+        Directory.CreateDirectory(tempBlocker);
+        try
+        {
+            ui.Main.FlushSave();
+            ui.Main.ShowUpdateOutcome(new UpdateOutcome
+            {
+                Status = UpdateInstallStatus.Installed,
+                FromVersion = "0.1.2",
+                ToVersion = "9.9.9",
+                WrittenAt = DateTimeOffset.UtcNow,
+            });
+            Assert.True(ui.Main.ReportUiException(new IOException("disk issue")));
+            UiHarness.Pump();
+
+            Assert.Equal(3, ui.Main.QueuedBannerCount);
+            Assert.Equal(
+                [NoticeKind.UiException, NoticeKind.LanListen, NoticeKind.UpdateOutcomeInstalled],
+                ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+            var badge = ui.Window.FindControl<Button>("NoticeQueuedBadge");
+            Assert.NotNull(badge);
+            var flyout = Assert.IsType<Flyout>(badge.Flyout);
+            flyout.ShowAt(badge);
+            UiHarness.Pump();
+
+            Assert.True(flyout.IsOpen);
+            var flyoutRoot = Assert.IsAssignableFrom<Control>(flyout.Content);
+            var scroller = flyoutRoot.GetVisualDescendants().OfType<ScrollViewer>().Single();
+            Assert.Equal(ScrollBarVisibility.Auto, scroller.VerticalScrollBarVisibility);
+            Assert.Equal(ScrollBarVisibility.Disabled, scroller.HorizontalScrollBarVisibility);
+            Assert.True(scroller.MaxHeight <= 360);
+            Assert.True(flyoutRoot.Bounds.Width <= 400, $"Flyout content width {flyoutRoot.Bounds.Width} exceeded 400.");
+            Assert.True(flyoutRoot.Bounds.Height <= 440, $"Flyout content height {flyoutRoot.Bounds.Height} exceeded safe height for 1000x640 window.");
+
+            if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+            {
+                ui.Screenshot("banner-queued-flyout-3items-1000x640");
+            }
+
+            flyout.Hide();
+            UiHarness.Pump();
+        }
+        finally
+        {
+            Directory.Delete(tempBlocker, recursive: true);
+        }
+
+        Assert.Empty(ui.BindingErrors);
     }
 }

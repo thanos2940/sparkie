@@ -124,10 +124,10 @@
                            Text="{Binding RoomTransformSummary}" />
               </Grid>
               <WrapPanel IsVisible="{Binding IsRoomPlacementMode}">
-                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Sync all lights"
+                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Match all zones"
                         IsEnabled="{Binding CanSyncAllLights}"
                         Command="{Binding SyncAllLightsCommand}"
-                        ToolTip.Tip="Project room-placed segment positions onto screen sampling zones for all placed lights (one undo step)" />
+                        ToolTip.Tip="Project every placed light's room position onto screen sampling zones (one undo step)" />
                 <Button Margin="0,0,6,4" Padding="9,4" Content="Flip H"
                         Classes.accent="{Binding IsRoomFlippedX}"
                         IsEnabled="{Binding CanFlipRoomTransform}"
@@ -138,10 +138,10 @@
                         IsEnabled="{Binding CanFlipRoomTransform}"
                         Command="{Binding FlipRoomVerticalCommand}"
                         ToolTip.Tip="Mirror this light vertically in room space" />
-                <Button Margin="0,0,6,4" Padding="9,4" Content="Sync this light"
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Match zones"
                         IsEnabled="{Binding CanSyncZonesFromPosition}"
                         Command="{Binding SyncZonesFromPositionCommand}"
-                        ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
+                        ToolTip.Tip="Project this light's placed room position onto screen sampling zones" />
                 <Button Margin="0,0,10,4" Padding="9,4" Content="Reset position"
                         IsEnabled="{Binding HasRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
@@ -345,7 +345,7 @@
 
               <Border Classes="notice" IsVisible="{Binding NeedsReapplyConfirm}">
                 <StackPanel Spacing="8">
-                  <TextBlock TextWrapping="Wrap" Text="This replaces combined segments and custom screen areas." />
+                  <TextBlock TextWrapping="Wrap" Text="This replaces combined segments, custom screen areas, and turned-off segments." />
                   <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button Classes="accent" Content="Apply anyway" Command="{Binding ConfirmApplyShapeCommand}" />
                     <Button Content="Cancel" Command="{Binding CancelApplyShapeCommand}" />
@@ -454,7 +454,7 @@
               <c:SegmentPickerBar ShowUnplacedButton="True" />
 
               <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="6"
-                      ToolTip.Tip="Click a segment to pick it; merged segments come along (Ctrl+click picks just one). Double-click picks its whole part, Shift+click a range, a box several. Dashed segments have no screen area yet.">
+                      ToolTip.Tip="Click a segment to pick it; merged segments come along (Ctrl+click picks just one). Double-click picks its whole part, Shift+click a range, a box several. Amber dashed segments have no screen area yet; dark hatched segments are turned off.">
                 <c:DeviceShapeView x:Name="ShapeView"
                                    Height="150"
                                    Focusable="True"
@@ -465,6 +465,7 @@
                                    VisualToHardware="{Binding VisualToHardware}"
                                    GroupIds="{Binding SegmentGroupIds}"
                                    UnplacedSegments="{Binding UnplacedSegments}"
+                                   ExcludedSegments="{Binding ExcludedSegments}"
                                    SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}" />
               </Border>
 
@@ -807,6 +808,7 @@
                                      Layout="{Binding ArrangeLayout}"
                                      Colors="{Binding SelectedDeviceVisualColors}"
                                      VisualToHardware="{Binding VisualToHardware}"
+                                     ExcludedSegments="{Binding ExcludedSegments}"
                                      SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}"
                                      GridColumns="{Binding ArrangeGridColumns}"
                                      GridRows="{Binding ArrangeGridRows}"

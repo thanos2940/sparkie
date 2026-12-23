@@ -49,7 +49,8 @@
       <Setter Property="Template">
         <ControlTemplate TargetType="Slider">
           <Grid Height="28" VerticalAlignment="Center">
-            <Border Height="6" CornerRadius="3" VerticalAlignment="Center"
+            <Border Name="PART_TrackBar"
+                    Height="6" CornerRadius="3" VerticalAlignment="Center"
                     Background="{TemplateBinding Background}"
                     IsHitTestVisible="False" />
             <Track Name="PART_Track"
@@ -99,6 +100,22 @@
         </ControlTemplate>
       </Setter>
     </Style>
+    <Style Selector="Slider.gradient.inactive /template/ Border#PART_TrackBar">
+      <Setter Property="Opacity" Value="0.4" />
+    </Style>
+    <Style Selector="Slider.gradient.inactive /template/ Thumb#thumb">
+      <Setter Property="Opacity" Value="0.55" />
+      <Setter Property="BorderBrush" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Slider.gradient.inactive:pointerover /template/ Border#PART_TrackBar">
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <Style Selector="Slider.gradient.inactive:pointerover /template/ Thumb#thumb">
+      <Setter Property="Opacity" Value="0.85" />
+    </Style>
+    <Style Selector="TextBlock.value.inactive">
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
   </UserControl.Styles>
   <ScrollViewer>
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
@@ -107,7 +124,15 @@
       <Grid ColumnDefinitions="*,Auto,Auto">
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Classes="h1" Text="Ambient lighting" />
-          <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Classes="muted" Text="{Binding AmbientHeadline}" VerticalAlignment="Center" />
+            <Border Name="RoomMixedHeaderBadge"
+                    Classes="badge mixed"
+                    IsVisible="{Binding IsSelectedRoomMixed}"
+                    ToolTip.Tip="{Binding SelectedRoomMixedToolTip}">
+              <TextBlock Text="{Binding SelectedRoomMixedLabel}" />
+            </Border>
+          </StackPanel>
         </StackPanel>
         <Button Grid.Column="1" Name="AmbientAllButton" VerticalAlignment="Center" Margin="16,0,10,0"
                 IsVisible="{Binding ShowAmbientAllButton}"
@@ -136,21 +161,40 @@
         </Grid>
       </Border>
 
+      <!-- Inline undo bar after clearing per-light overrides -->
+      <Border Name="ClearedOverridesUndoBar" Classes="banner info" IsVisible="{Binding IsOverrideUndoVisible}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding OverrideUndoText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="UndoClearedOverridesButton" Classes="accent" Content="Undo" VerticalAlignment="Center"
+                  Command="{Binding UndoClearedOverridesCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+          <Button Grid.Column="3" Name="DismissClearedOverridesButton" Content="Dismiss" VerticalAlignment="Center"
+                  Command="{Binding DismissOverrideUndoCommand}" />
+        </Grid>
+      </Border>
+
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
-        <Grid ColumnDefinitions="*,*" ColumnSpacing="12" MaxWidth="640" Margin="0,0,16,8">
+        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12" MaxWidth="780" Margin="0,0,16,8">
           <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
             <StackPanel Spacing="2">
               <TextBlock Text="Solid colour" FontWeight="SemiBold" />
-              <TextBlock Classes="caption" Text="Any colour or white warmth at steady brightness" />
+              <TextBlock Classes="caption" Text="Steady colour or white warmth" />
             </StackPanel>
           </RadioButton>
           <RadioButton Grid.Column="1" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsGradientMode}" AutomationProperties.Name="Gradient">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Gradient" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="Static multi-stop colour blend" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="2" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSceneMode}" AutomationProperties.Name="Scenes &amp; effects">
             <StackPanel Spacing="2">
               <TextBlock Text="Scenes &amp; effects" FontWeight="SemiBold" />
-              <TextBlock Classes="caption" Text="Animated ambient palettes across your lights" />
+              <TextBlock Classes="caption" Text="Animated ambient palettes" />
             </StackPanel>
           </RadioButton>
         </Grid>
@@ -164,6 +208,12 @@
                     SelectedItem="{Binding SelectedTarget}"
                     AutomationProperties.Name="Apply to room or light"
                     ToolTip.Tip="Choose whether to update all lights, a room, or one light" />
+          <Border Name="RoomMixedTargetBadge"
+                  Classes="badge mixed"
+                  IsVisible="{Binding IsSelectedRoomMixed}"
+                  ToolTip.Tip="{Binding SelectedRoomMixedToolTip}">
+            <TextBlock Text="{Binding SelectedRoomMixedLabel}" />
+          </Border>
           <Button Content="Reset"
                   IsVisible="{Binding SelectedTargetHasOverride}"
                   Command="{Binding ClearSelectedTargetOverrideCommand}"
@@ -209,7 +259,8 @@
                              Classes="caption"
                              VerticalAlignment="Center"
                              IsVisible="{Binding HasIndividualTarget}"
-                             Text="{Binding EffectiveBrightnessText}" />
+                             Text="{Binding EffectiveBrightnessText}"
+                             ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
@@ -246,14 +297,18 @@
           </Grid>
 
           <StackPanel Spacing="10">
-            <TextBlock Classes="section" Text="White temperatures" />
             <StackPanel Spacing="2">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Classes="sliderName" Text="White temperature" />
-                <TextBlock Grid.Column="1" Classes="value" Text="{Binding KelvinText}" />
+                <TextBlock Classes="section" Text="White temperature" VerticalAlignment="Center" />
+                <TextBlock Name="KelvinReadoutText"
+                           Grid.Column="1"
+                           Classes="value"
+                           Classes.inactive="{Binding !IsWhiteTemperatureActive}"
+                           Text="{Binding KelvinText}" />
               </Grid>
               <Slider Name="KelvinSlider"
                       Classes="gradient"
+                      Classes.inactive="{Binding !IsWhiteTemperatureActive}"
                       Minimum="2000" Maximum="9000"
                       TickFrequency="50"
                       SmallChange="50"
@@ -289,6 +344,170 @@
         </StackPanel>
       </Border>
 
+      <!-- GRADIENT -->
+      <Border Name="GradientEditorCard" Classes="card" IsVisible="{Binding IsGradientMode}">
+        <StackPanel Spacing="18">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <TextBlock Classes="caption" Text="Click bar to add stop, drag handles to blend" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Name="AddGradientStopButton" Content="+ Add stop"
+                      Command="{Binding AddGradientStopCommand}"
+                      IsEnabled="{Binding CanAddGradientStop}"
+                      ToolTip.Tip="Add a new colour stop (up to 8 stops)" />
+            </Grid>
+            <c:GradientStopBar Name="GradientStopBar"
+                               Height="40"
+                               Stops="{Binding GradientStops}"
+                               SelectedIndex="{Binding SelectedGradientStopIndex}"
+                               StopSelected="OnGradientStopSelected"
+                               StopInserted="OnGradientStopInserted"
+                               StopMoved="OnGradientStopMoved"
+                               RemoveSelectedStopRequested="OnGradientStopRemoveRequested"
+                               AutomationProperties.Name="Gradient stop bar"
+                               ToolTip.Tip="Click a handle to select, drag to move, or click the bar to insert a stop" />
+          </StackPanel>
+
+          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,18">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="24">
+              <StackPanel Spacing="8" Width="210" VerticalAlignment="Center">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                  <Border Name="GradientSelectedSwatch" Width="64" Height="64" CornerRadius="12"
+                          Background="{Binding PreviewBrush}"
+                          BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
+                          VerticalAlignment="Top" />
+                  <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                    <TextBox Name="GradientHexColorInput"
+                             Text="{Binding HexColor}"
+                             Classes.invalid="{Binding IsHexColorInvalid}"
+                             FontFamily="{StaticResource MonoFont}"
+                             HorizontalContentAlignment="Center"
+                             MaxLength="9"
+                             LostFocus="OnHexColorLostFocus"
+                             KeyDown="OnHexColorKeyDown"
+                             AutomationProperties.Name="Selected stop hex colour"
+                             ToolTip.Tip="Hex colour code for the selected stop, e.g. #E0448A" />
+                    <Button Name="RemoveGradientStopButton"
+                            Content="Remove stop"
+                            Command="{Binding RemoveSelectedGradientStopCommand}"
+                            IsEnabled="{Binding CanRemoveGradientStop}"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center"
+                            ToolTip.Tip="Remove the selected colour stop (minimum 2 stops)" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="caption"
+                           Classes.error="{Binding IsHexColorInvalid}"
+                           FontSize="11"
+                           Text="{Binding HexColorHint}"
+                           IsVisible="{Binding IsHexColorInvalid}" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="1" Spacing="14" VerticalAlignment="Center">
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                    <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
+                    <TextBlock Name="GradientEffectiveBrightnessText"
+                               Grid.Column="1"
+                               Classes="caption"
+                               VerticalAlignment="Center"
+                               IsVisible="{Binding HasIndividualTarget}"
+                               Text="{Binding EffectiveBrightnessText}" />
+                    <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                  </Grid>
+                  <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
+                </StackPanel>
+
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="sliderName" Text="Hue" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding Hue, StringFormat='{}{0:0}°'}" />
+                  </Grid>
+                  <Slider Name="GradientHueSlider"
+                          Classes="gradient"
+                          Minimum="0" Maximum="360"
+                          Value="{Binding Hue}"
+                          Background="{StaticResource HueSpectrumBrush}"
+                          Foreground="{Binding HueBrush}"
+                          AutomationProperties.Name="Hue" />
+                </StackPanel>
+
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="sliderName" Text="Saturation" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
+                  </Grid>
+                  <Slider Name="GradientSaturationSlider"
+                          Classes="gradient"
+                          Minimum="0" Maximum="100"
+                          Value="{Binding SaturationPercent}"
+                          Background="{Binding SaturationTrackBrush}"
+                          Foreground="{Binding PreviewBrush}"
+                          AutomationProperties.Name="Saturation" />
+                </StackPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,18">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+              <Border Grid.Column="0" Classes="sceneControlTile">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                  <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Classes="sliderName" Text="Spatial sync" />
+                    <TextBlock Classes="caption" Text="{Binding GradientSpatialModeText}" />
+                  </StackPanel>
+                  <ToggleSwitch Grid.Column="1"
+                                Name="GradientSpatialToggle"
+                                Classes="bare"
+                                VerticalAlignment="Center"
+                                Margin="0,0,-12,0"
+                                IsChecked="{Binding GradientSpatial}"
+                                AutomationProperties.Name="Spatial sync"
+                                ToolTip.Tip="Project the gradient across your room layout (Room sync) or stretch it along each light (Per device)" />
+                </Grid>
+              </Border>
+
+              <Border Grid.Column="1" Classes="sceneControlTile">
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Classes="sliderName" Text="Flow direction" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding GradientAngleText}" />
+                  </Grid>
+                  <Slider Name="GradientAngleSlider"
+                          Minimum="0" Maximum="360"
+                          IsEnabled="{Binding GradientSpatial}"
+                          Value="{Binding GradientAngleDegrees}"
+                          AutomationProperties.Name="Flow direction"
+                          ToolTip.Tip="Gradient projection angle across your room layout (0° left to right, 90° top to bottom)" />
+                </StackPanel>
+              </Border>
+            </Grid>
+          </Border>
+
+          <StackPanel Spacing="10">
+            <TextBlock Classes="section" Text="Gradient presets" />
+            <ItemsControl Name="GradientPresetsList" ItemsSource="{Binding GradientPresets}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:GradientPresetItemViewModel">
+                  <Button Classes="swatchPill" Margin="0,0,8,8" Padding="10,7" Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Border Width="26" Height="10" CornerRadius="5" Background="{Binding PreviewBrush}"
+                              BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
       <!-- SCENES & EFFECTS -->
       <Border Classes="card" IsVisible="{Binding IsSceneMode}">
         <StackPanel Spacing="14">
@@ -296,7 +515,7 @@
             <c:SpatialScenePreview Name="SpatialScenePreview"
                                    MinHeight="156"
                                    Layers="{Binding Main.Preview.Layers}"
-                                   TargetedLayerIds="{Binding TargetedPreviewLayerIds}"
+                                   HighlightIds="{Binding SelectedTargetDeviceIds}"
                                    ScopeLabel="{Binding PreviewScopeLabel}"
                                    AspectRatio="{Binding Main.Preview.AspectRatio}"
                                    SceneId="{Binding ActiveSceneId}"
@@ -311,18 +530,16 @@
             <Grid Name="SceneControlsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10">
               <Border Grid.Row="0" Grid.Column="0" Classes="sceneControlTile">
                 <StackPanel Spacing="2">
-                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                    <TextBlock Classes="sliderName" Text="Ambient brightness" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <TextBlock Name="SceneEffectiveBrightnessText"
-                               Grid.Column="1"
-                               Classes="caption"
-                               VerticalAlignment="Center"
-                               IsVisible="{Binding HasIndividualTarget}"
-                               Text="{Binding EffectiveBrightnessCompactText}"
-                               ToolTip.Tip="{Binding EffectiveBrightnessText}" />
-                    <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                   </Grid>
                   <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
+                  <TextBlock Name="SceneEffectiveBrightnessText"
+                             Classes="caption"
+                             IsVisible="{Binding HasIndividualTarget}"
+                             Text="{Binding EffectiveBrightnessCompactText}"
+                             ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                 </StackPanel>
               </Border>
 
@@ -346,7 +563,6 @@
                                 Classes="bare"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
-                                Margin="0,2,-12,0"
                                 IsChecked="{Binding SpatialScenes}"
                                 AutomationProperties.Name="Spatial sync"
                                 ToolTip.Tip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />

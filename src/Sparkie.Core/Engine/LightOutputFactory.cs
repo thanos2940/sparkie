@@ -27,6 +27,23 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
         _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate) { ConnectHistory = _connectHistory },
     };
 
+    /// <summary>Sends a one-shot hardware power-off command to an idle light (outside an active sync session).</summary>
+    public Task PowerOffAsync(DeviceConfig device, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (string.IsNullOrWhiteSpace(device.Address))
+        {
+            return Task.CompletedTask;
+        }
+
+        return device.Transport switch
+        {
+            TransportKind.Lan => LanLightOutput.PowerOffDeviceAsync(device, Lan, ct),
+            _ when Bluetooth is null => Task.CompletedTask,
+            _ => BleLightOutput.PowerOffDeviceAsync(device, Bluetooth.Links, log, BluetoothConnectGate, _connectHistory, ct),
+        };
+    }
+
     /// <summary>
     /// Settings that need a new connection when they change. Everything else (colours, layout, segment count,
     /// frame and packet rates, gradient, start options) is passed to the running output with

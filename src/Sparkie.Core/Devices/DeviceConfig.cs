@@ -68,8 +68,14 @@ public sealed class DeviceConfig
 
     public TransportKind Transport { get; set; } = TransportKind.Lan;
 
-    /// <summary>IP address (LAN) or Bluetooth MAC address "AA:BB:CC:DD:EE:FF" (BLE).</summary>
+    /// <summary>IP address (LAN) or Bluetooth MAC address "AA:BB:CC:DD:EE:FF" (BLE) for the active transport.</summary>
     public string Address { get; set; } = string.Empty;
+
+    /// <summary>Saved Wi-Fi IP address for this light.</summary>
+    public string LanAddress { get; set; } = string.Empty;
+
+    /// <summary>Saved Bluetooth MAC address ("AA:BB:CC:DD:EE:FF") for this light.</summary>
+    public string BleAddress { get; set; } = string.Empty;
 
     /// <summary>
     /// Govee device id of a Wi-Fi light, from its discovery reply. Lets Sparkie find the light again when the
@@ -194,6 +200,63 @@ public sealed class DeviceConfig
         copy.CanvasFlipY = CanvasFlipY;
         copy.LightingOverride = LightingOverride?.Clone();
         return copy;
+    }
+
+    /// <summary>Returns the saved address for <paramref name="transport"/>.</summary>
+    public string GetTransportAddress(TransportKind transport) =>
+        transport == TransportKind.Lan ? LanAddress : BleAddress;
+
+    /// <summary>Updates the saved address for <paramref name="transport"/> and keeps <see cref="Address"/> in sync when active.</summary>
+    public void SetTransportAddress(TransportKind transport, string? value)
+    {
+        var trimmed = (value ?? string.Empty).Trim();
+        if (transport == TransportKind.Lan)
+        {
+            LanAddress = trimmed;
+        }
+        else
+        {
+            BleAddress = trimmed;
+        }
+
+        if (Transport == transport)
+        {
+            Address = trimmed;
+        }
+    }
+
+    /// <summary>
+    /// Normalizes <see cref="Address"/>, <see cref="LanAddress"/>, and <see cref="BleAddress"/>, seeding the active
+    /// transport slot from <see cref="Address"/> on legacy configs and keeping <see cref="Address"/> synchronized.
+    /// </summary>
+    public void NormalizeAddresses()
+    {
+        Address = (Address ?? string.Empty).Trim();
+        LanAddress = (LanAddress ?? string.Empty).Trim();
+        BleAddress = (BleAddress ?? string.Empty).Trim();
+
+        if (Transport == TransportKind.Lan)
+        {
+            if (string.IsNullOrEmpty(LanAddress) && !string.IsNullOrEmpty(Address))
+            {
+                LanAddress = Address;
+            }
+            else if (!string.IsNullOrEmpty(LanAddress))
+            {
+                Address = LanAddress;
+            }
+        }
+        else
+        {
+            if (string.IsNullOrEmpty(BleAddress) && !string.IsNullOrEmpty(Address))
+            {
+                BleAddress = Address;
+            }
+            else if (!string.IsNullOrEmpty(BleAddress))
+            {
+                Address = BleAddress;
+            }
+        }
     }
 
     /// <summary>

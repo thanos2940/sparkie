@@ -485,6 +485,177 @@ public sealed class UpdateUiTests
     }
 
     [AvaloniaFact]
+    public async Task Queued_notice_flyout_lists_lan_warning_and_ready_update_and_runs_update_actions()
+    {
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, 0));
+        var port = ((IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        await using var ui = UiHarness.Create(
+            UiTests.DemoConfig(),
+            new FakeReleaseHandler(),
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+
+        Assert.True(ui.Main.ReportUiException(new InvalidOperationException("internal error")));
+        UiHarness.Pump();
+
+        // Top banner shows UI exception; flyout lists LAN warning and ready update.
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Equal(2, ui.Main.QueuedBannerCount);
+        Assert.Equal([NoticeKind.LanListen, NoticeKind.UpdateAvailable], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        var badge = ui.Window.FindControl<Button>("NoticeQueuedBadge");
+        Assert.NotNull(badge);
+        var flyout = Assert.IsType<Flyout>(badge.Flyout);
+        flyout.ShowAt(badge);
+        UiHarness.Pump();
+
+        Assert.True(flyout.IsOpen);
+        var flyoutRoot = Assert.IsAssignableFrom<Control>(flyout.Content);
+        var flyoutTexts = UiHarness.VisibleTexts(flyoutRoot).ToList();
+        Assert.Contains(ui.Host.Lan.ListenWarning!, flyoutTexts);
+        Assert.Contains("Sparkie 9.9.9 is ready to install", flyoutTexts);
+
+        // Activating What's new opens the release notes URL.
+        string? openedUrl = null;
+        ui.Main.OpenShell = url =>
+        {
+            openedUrl = url;
+            return new ShellLaunchResult(true, null);
+        };
+        var whatsNewButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "What's new"));
+        whatsNewButton.Command!.Execute(whatsNewButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Equal("https://example.test/releases/v9.9.9", openedUrl);
+
+        // Activating Restart & update triggers RestartForUpdateRequested cleanly.
+        var restarts = 0;
+        ui.Main.RestartForUpdateRequested += () => restarts++;
+        var restartButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Restart & update"));
+        await Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(restartButton.Command)
+            .ExecuteAsync(restartButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Equal(1, restarts);
+
+        // Activating Later removes only the queued update row without altering the top UI exception banner.
+        var laterButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Later") && Equals(b.CommandParameter, NoticeKind.UpdateAvailable));
+        laterButton.Command!.Execute(laterButton.CommandParameter);
+        UiHarness.Pump();
+
+        Assert.Equal(1, ui.Main.QueuedBannerCount);
+        Assert.Equal([NoticeKind.LanListen], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Contains("Open the log for details.", ui.Main.Notice);
+        Assert.True(flyout.IsOpen);
+
+        flyout.Hide();
+        UiHarness.Pump();
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Update_queued_badge_opens_flyout_and_auto_closes_when_last_queued_notice_dismissed()
+    {
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, 0));
+        var port = ((IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        var handler = new FakeReleaseHandler { Gate = new TaskCompletionSource() };
+        await using var ui = UiHarness.Create(
+            UiTests.DemoConfig(),
+            handler,
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        ui.Main.InstallUpdateCommand.Execute(null);
+        UiHarness.Pump();
+
+        // UpdateInProgress is the active top banner; LAN warning is queued behind UpdateQueuedBadge.
+        Assert.True(ui.Main.IsUpdateBannerActive);
+        Assert.Equal(1, ui.Main.QueuedBannerCount);
+        Assert.Equal([NoticeKind.LanListen], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        var updateBadge = ui.Window.FindControl<Button>("UpdateQueuedBadge");
+        Assert.NotNull(updateBadge);
+        Assert.True(updateBadge.IsEffectivelyVisible);
+        var updateFlyout = Assert.IsType<Flyout>(updateBadge.Flyout);
+        updateFlyout.ShowAt(updateBadge);
+        UiHarness.Pump();
+
+        Assert.True(updateFlyout.IsOpen);
+        var flyoutRoot = Assert.IsAssignableFrom<Control>(updateFlyout.Content);
+        Assert.Contains(ui.Host.Lan.ListenWarning!, UiHarness.VisibleTexts(flyoutRoot));
+
+        // Dismissing the queued LAN warning closes the flyout automatically and hides UpdateQueuedBadge.
+        var dismissLanButton = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Dismiss") && Equals(b.CommandParameter, NoticeKind.LanListen));
+        dismissLanButton.Command!.Execute(dismissLanButton.CommandParameter);
+        UiHarness.Pump();
+
+        Assert.Equal(0, ui.Main.QueuedBannerCount);
+        Assert.False(updateFlyout.IsOpen);
+        Assert.False(updateBadge.IsEffectivelyVisible);
+        Assert.True(ui.Main.IsUpdateBannerActive);
+
+        ui.Main.DismissUpdateBannerCommand.Execute(null);
+        handler.Gate.SetResult();
+        UiHarness.Pump();
+
+        // Second harness: Lights page with LAN warning active + Ready update + Installed update queued (matches design mockup).
+        await using var ui2 = UiHarness.Create(
+            new Sparkie.Core.Config.AppConfig(),
+            new FakeReleaseHandler(),
+            listenPort: port,
+            listenRetryInterval: TimeSpan.FromSeconds(30));
+        ui2.ShowPage(AppPage.Lights);
+        await ui2.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui2.Main.IsUpdateReadyToInstall, Timeout));
+        ui2.Main.ShowUpdateOutcome(new UpdateOutcome
+        {
+            Status = UpdateInstallStatus.Installed,
+            FromVersion = "0.1.2",
+            ToVersion = "9.9.9",
+            WrittenAt = DateTimeOffset.UtcNow,
+        });
+        UiHarness.Pump();
+
+        Assert.Equal(BannerSeverity.Warning, ui2.Main.BannerSeverity);
+        Assert.Equal(2, ui2.Main.QueuedBannerCount);
+        Assert.Equal([NoticeKind.UpdateAvailable, NoticeKind.UpdateOutcomeInstalled], ui2.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        var noticeBadge = ui2.Window.FindControl<Button>("NoticeQueuedBadge");
+        Assert.NotNull(noticeBadge);
+        var noticeFlyout = Assert.IsType<Flyout>(noticeBadge.Flyout);
+        noticeFlyout.ShowAt(noticeBadge);
+        UiHarness.Pump();
+
+        Assert.True(noticeFlyout.IsOpen);
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui2.Screenshot("banner-queued-flyout-open");
+        }
+
+        noticeFlyout.Hide();
+        UiHarness.Pump();
+        AssertNoBindingErrors(ui);
+        AssertNoBindingErrors(ui2);
+    }
+
+    [AvaloniaFact]
     public async Task Settings_about_shows_plain_language_check_status_and_whats_new_button()
     {
         var checkGate = new TaskCompletionSource();

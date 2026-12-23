@@ -14,6 +14,7 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
+using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Xunit;
 
@@ -33,7 +34,8 @@ public sealed class AmbientPageTests
         Assert.Contains("Ambient lighting", texts);
         Assert.Contains("Solid colour", texts);
         Assert.Contains("Scenes & effects", texts);
-        Assert.Contains("White temperatures", texts);
+        Assert.Contains("White temperature", texts);
+        Assert.DoesNotContain("White temperatures", texts);
         Assert.Contains("Colour presets", texts);
 
         var vm = ui.Main.AmbientPage;
@@ -479,7 +481,7 @@ public sealed class AmbientPageTests
             .Where(r => r.Classes.Contains("segment"))
             .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
             .ToList();
-        Assert.Equal(2, modeCaptions.Count);
+        Assert.Equal(3, modeCaptions.Count);
 
         var sceneButtons = ui.Window.GetVisualDescendants()
             .OfType<Button>()
@@ -1116,7 +1118,7 @@ public sealed class AmbientPageTests
         Assert.False(tv.HasLightingOverride);
         Assert.Equal(LightingMode.ScreenSync, tv.EffectiveLightingMode);
 
-        // Selecting "All lights" and choosing a scene clears all per-light overrides and applies uniformly.
+        // Selecting "All lights" and choosing a scene updates shared lights while preserving per-light overrides.
         ui.ShowPage(AppPage.Ambient);
         UiHarness.Pump();
         vm.SelectedTarget = vm.Targets[0];
@@ -1124,9 +1126,23 @@ public sealed class AmbientPageTests
         vm.Scenes[0].SelectCommand.Execute(null); // Aurora
         UiHarness.Pump();
 
+        Assert.True(ui.Main.HasAnyLightingOverrides);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride?.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride?.SolidColor);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.Null(tv.Model.LightingOverride);
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.True(vm.ShowResetAllOverrides);
+        Assert.Equal("Reset all (1)", vm.ResetAllOverridesText);
+
+        // Explicit Reset all clears the remaining override.
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
         Assert.False(ui.Main.HasAnyLightingOverrides);
         Assert.False(ui.Main.IsMixedMode);
-        Assert.True(ui.Main.IsAmbientOnlyActive);
         Assert.All(ui.Main.Devices, d => Assert.Null(d.Model.LightingOverride));
         Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
 
@@ -1354,7 +1370,7 @@ public sealed class AmbientPageTests
         var ambientSliders = ui.Window.GetVisualDescendants().OfType<Slider>()
             .Where(s => AutomationProperties.GetName(s) == "Ambient brightness")
             .ToList();
-        Assert.Equal(2, ambientSliders.Count);
+        Assert.Equal(3, ambientSliders.Count);
 
         // Targeting a single light (85% Ambient brightness x 80% Light cap = 68% effective) displays the readout.
         vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
@@ -1875,11 +1891,20 @@ public sealed class AmbientPageTests
 
         var vm = ui.Main.AmbientPage;
         var kelvinSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "KelvinSlider");
+        var kelvinReadout = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "KelvinReadoutText");
         Assert.Equal(LightingSettings.MinKelvin, kelvinSlider.Minimum);
         Assert.Equal(LightingSettings.MaxKelvin, kelvinSlider.Maximum);
         Assert.Equal(50, kelvinSlider.TickFrequency);
         Assert.IsType<LinearGradientBrush>(kelvinSlider.Background);
         Assert.Equal("White temperature", AutomationProperties.GetName(kelvinSlider));
+
+        // Initial RGB state shows muted inactive styling and "RGB active" while keeping the slider enabled.
+        Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+        Assert.True(kelvinSlider.IsEnabled);
 
         // Selecting Neutral 4500K white swatch sets SolidKelvin, syncs slider, and updates headline.
         vm.WhiteSwatches[3].SelectCommand.Execute(null); // Neutral 4500K
@@ -1889,7 +1914,10 @@ public sealed class AmbientPageTests
         Assert.Equal(4500, ui.Host.Config.Lighting.SolidKelvin);
         Assert.Equal(4500, vm.Kelvin);
         Assert.Equal("4500K", vm.KelvinText);
+        Assert.Equal("4500K", kelvinReadout.Text);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
         Assert.True(vm.WhiteSwatches[3].IsSelected);
         Assert.All(vm.WhiteSwatches.Where((_, idx) => idx != 3), s => Assert.False(s.IsSelected));
         Assert.Equal("Showing white 4500K at 85%", vm.AmbientHeadline);
@@ -1903,21 +1931,43 @@ public sealed class AmbientPageTests
         Assert.Equal(3200, ui.Host.Config.Lighting.SolidKelvin);
         Assert.Equal(expected3200, ui.Host.Config.Lighting.SolidColor);
         Assert.Equal("3200K", vm.KelvinText);
+        Assert.Equal("3200K", kelvinReadout.Text);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
         Assert.Equal("Showing white 3200K at 85%", vm.AmbientHeadline);
         Assert.All(vm.WhiteSwatches, s => Assert.False(s.IsSelected));
 
-        // Editing Hue clears SolidKelvin.
+        // Editing Hue clears SolidKelvin and shows inactive state + "RGB active".
         vm.Hue = 200;
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+        Assert.True(kelvinSlider.IsEnabled);
+
+        // Re-activating Kelvin at the same cached value restores white temperature mode.
+        vm.Kelvin = 3200;
+        UiHarness.Pump();
+        Assert.Equal(3200, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("3200K", vm.KelvinText);
+        Assert.Equal("3200K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
 
         // Scrubbing Kelvin back to a preset (6500K) highlights Daylight 6500K.
         vm.Kelvin = 6500;
         UiHarness.Pump();
         Assert.Equal(6500, ui.Host.Config.Lighting.SolidKelvin);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("6500K", vm.KelvinText);
+        Assert.Equal("6500K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
         Assert.True(vm.WhiteSwatches[4].IsSelected);
 
         // Editing Saturation clears SolidKelvin.
@@ -1925,6 +1975,10 @@ public sealed class AmbientPageTests
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
 
         // Selecting Warm White 2700K sets SolidKelvin, then editing Hex clears SolidKelvin.
         vm.WhiteSwatches[1].SelectCommand.Execute(null);
@@ -1932,20 +1986,63 @@ public sealed class AmbientPageTests
         Assert.Equal(2700, ui.Host.Config.Lighting.SolidKelvin);
         Assert.Equal(2700, vm.Kelvin);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("2700K", vm.KelvinText);
+        Assert.Equal("2700K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
 
         vm.HexColor = "#22AAFF";
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
 
         // Selecting a colour preset clears SolidKelvin.
         vm.Kelvin = 2200;
         UiHarness.Pump();
         Assert.Equal(2200, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal("2200K", vm.KelvinText);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
         vm.ColorSwatches[0].SelectCommand.Execute(null); // Coral
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+
+        // Switching Apply to between a white-temperature light and an RGB target refreshes KelvinText and inactive state.
+        var allLightsTarget = vm.Targets.First(t => t.IsAllLights);
+        var singleLightTarget = vm.Targets.First(t => t.Device is not null);
+        vm.SelectedTarget = singleLightTarget;
+        UiHarness.Pump();
+        vm.Kelvin = 5000;
+        UiHarness.Pump();
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("5000K", vm.KelvinText);
+        Assert.Equal("5000K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
+
+        vm.SelectedTarget = allLightsTarget;
+        UiHarness.Pump();
+        Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+
+        vm.SelectedTarget = singleLightTarget;
+        UiHarness.Pump();
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("5000K", vm.KelvinText);
+        Assert.Equal("5000K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
 
         // Narrow window width check (1000px) — slider does not clip and zero binding errors.
         ui.Window.Width = 1000;
@@ -1955,6 +2052,781 @@ public sealed class AmbientPageTests
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_scene_direction_drag_skips_layer_rebuilds_and_fires_override_notifications_only_on_creation()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "desk-left", Name = "Desk Left", Room = "Desk", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.10", SegmentCount = 12 },
+                new DeviceConfig { Id = "desk-right", Name = "Desk Right", Room = "Desk", Sku = "H6199", Transport = TransportKind.Lan, Address = "192.168.1.11", SegmentCount = 15 },
+                new DeviceConfig { Id = "wall-bar", Name = "Wall Bar", Room = "Wall", Sku = "H6061", Transport = TransportKind.Lan, Address = "192.168.1.20", SegmentCount = 10 },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        string[] overrideProps =
+        [
+            nameof(AmbientPageViewModel.SelectedTargetHasOverride),
+            nameof(AmbientPageViewModel.HasAnyOverrides),
+            nameof(AmbientPageViewModel.ShowResetAllOverrides),
+            nameof(AmbientPageViewModel.ResetAllOverridesText),
+            nameof(AmbientPageViewModel.ShowAmbientAllButton),
+            nameof(AmbientPageViewModel.AmbientAllConfirmationText),
+        ];
+
+        var vmProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
+
+        var deviceProps = new Dictionary<string, List<string?>>();
+        foreach (var d in ui.Main.Devices)
+        {
+            var list = new List<string?>();
+            deviceProps[d.Id] = list;
+            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
+        }
+
+        // 1. All lights target: multi-degree drag updates angle & text, keeps pending save, skips layer rebuild & override notifications.
+        var layersBeforeAll = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        foreach (var list in deviceProps.Values)
+        {
+            list.Clear();
+        }
+
+        vm.SceneDirectionDegrees = 15;
+        vm.SceneDirectionDegrees = 45;
+        vm.SceneDirectionDegrees = 90;
+        vm.SceneDirectionDegrees = 180;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeAll, ui.Main.Preview.Layers);
+        Assert.Equal(180.0, vm.SceneDirectionDegrees);
+        Assert.Equal("180° ←", vm.SceneDirectionText);
+        Assert.Equal(180.0, ui.Host.Config.Lighting.SceneDirectionDegrees, 4);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+        Assert.Contains(nameof(AmbientPageViewModel.SceneDirectionDegrees), vmProps);
+        Assert.Contains(nameof(AmbientPageViewModel.SceneDirectionText), vmProps);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.All(deviceProps.Values, list => Assert.Empty(list));
+
+        // 2. Single-device target: first move creates override & notifies once; subsequent moves skip override & device notifications.
+        var wallBar = ui.Main.Devices.Single(d => d.Id == "wall-bar");
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, wallBar));
+        UiHarness.Pump();
+        Assert.False(wallBar.HasLightingOverride);
+
+        var layersBeforeSingle = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        deviceProps["wall-bar"].Clear();
+
+        vm.SceneDirectionDegrees = 30;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeSingle, ui.Main.Preview.Layers);
+        Assert.True(wallBar.HasLightingOverride);
+        Assert.Equal(30.0, wallBar.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("30°", vm.SceneDirectionText);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps["wall-bar"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        vmProps.Clear();
+        deviceProps["wall-bar"].Clear();
+
+        vm.SceneDirectionDegrees = 60;
+        vm.SceneDirectionDegrees = 90;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeSingle, ui.Main.Preview.Layers);
+        Assert.Equal(90.0, wallBar.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("90° ↓", vm.SceneDirectionText);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.Empty(deviceProps["wall-bar"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        // 3. Room target: first move creates overrides on all room devices & notifies once; subsequent moves skip override & device notifications.
+        var deskLeft = ui.Main.Devices.Single(d => d.Id == "desk-left");
+        var deskRight = ui.Main.Devices.Single(d => d.Id == "desk-right");
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && string.Equals(t.RoomName, "Desk", StringComparison.OrdinalIgnoreCase));
+        UiHarness.Pump();
+        Assert.False(deskLeft.HasLightingOverride);
+        Assert.False(deskRight.HasLightingOverride);
+
+        var layersBeforeRoom = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        deviceProps["desk-left"].Clear();
+        deviceProps["desk-right"].Clear();
+
+        vm.SceneDirectionDegrees = 120;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeRoom, ui.Main.Preview.Layers);
+        Assert.True(deskLeft.HasLightingOverride);
+        Assert.True(deskRight.HasLightingOverride);
+        Assert.Equal(120.0, deskLeft.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal(120.0, deskRight.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("120°", vm.SceneDirectionText);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps["desk-left"]);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps["desk-right"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        vmProps.Clear();
+        deviceProps["desk-left"].Clear();
+        deviceProps["desk-right"].Clear();
+
+        vm.SceneDirectionDegrees = 150;
+        vm.SceneDirectionDegrees = 270;
+        UiHarness.Pump();
+
+        Assert.Same(layersBeforeRoom, ui.Main.Preview.Layers);
+        Assert.Equal(270.0, deskLeft.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal(270.0, deskRight.Model.LightingOverride!.SceneDirectionDegrees, 4);
+        Assert.Equal("270° ↑", vm.SceneDirectionText);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.Empty(deviceProps["desk-left"]);
+        Assert.Empty(deviceProps["desk-right"]);
+        Assert.True(ui.Main.HasPendingSave);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_gradient_tab_edits_stops_presets_spatial_and_single_light_override()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        Assert.Equal(6, vm.GradientPresets.Count);
+
+        // Switch to Gradient tab and select Sunset Glow preset (3 stops).
+        vm.IsGradientMode = true;
+        UiHarness.Pump();
+        Assert.True(vm.IsGradientMode);
+        Assert.False(vm.IsSolidMode);
+        Assert.False(vm.IsSceneMode);
+
+        vm.GradientPresets[0].SelectCommand.Execute(null); // Sunset Glow
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(3, vm.GradientStops.Count);
+        Assert.Equal(1, vm.SelectedGradientStopIndex);
+        Assert.Equal("#E0448A", vm.HexColor);
+        Assert.Equal("Showing 3-stop gradient at 85%", vm.AmbientHeadline);
+        Assert.True(vm.GradientPresets[0].IsSelected);
+
+        // Spatial sync toggle & Flow direction slider.
+        vm.GradientAngleDegrees = 45;
+        UiHarness.Pump();
+        Assert.Equal(45, ui.Host.Config.Lighting.GradientAngleDegrees);
+        Assert.Equal("45°", vm.GradientAngleText);
+        ui.Screenshot("ambient-gradient");
+
+        var angleSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GradientAngleSlider");
+        Assert.True(angleSlider.IsEnabled);
+        vm.GradientSpatial = false;
+        UiHarness.Pump();
+        Assert.False(ui.Host.Config.Lighting.GradientSpatial);
+        Assert.Equal("Per device", vm.GradientSpatialModeText);
+        Assert.False(angleSlider.IsEnabled);
+
+        // Edit selected stop via Hex input.
+        vm.HexColor = "#33CCFF";
+        UiHarness.Pump();
+        Assert.Equal(new Rgb(0x33, 0xCC, 0xFF), ui.Host.Config.Lighting.GradientStops[1].Color);
+
+        // Move stop past another stop and verify sorted index tracking.
+        var movedIdx = vm.MoveGradientStop(0, 0.80);
+        UiHarness.Pump();
+        Assert.Equal(1, movedIdx);
+        Assert.Equal(1, vm.SelectedGradientStopIndex);
+
+        // Add stops up to 8 max, verifying CanAddGradientStop disables at 8.
+        while (vm.CanAddGradientStop)
+        {
+            vm.AddGradientStopCommand.Execute(null);
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(LightingSettings.MaxGradientStops, vm.GradientStops.Count);
+        Assert.False(vm.CanAddGradientStop);
+        var addBtn = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AddGradientStopButton");
+        Assert.False(addBtn.IsEnabled);
+
+        // Remove stops down to 2 min, verifying CanRemoveGradientStop disables at 2.
+        while (vm.CanRemoveGradientStop)
+        {
+            vm.RemoveSelectedGradientStopCommand.Execute(null);
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(LightingSettings.MinGradientStops, vm.GradientStops.Count);
+        Assert.False(vm.CanRemoveGradientStop);
+        var removeBtn = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "RemoveGradientStopButton");
+        Assert.False(removeBtn.IsEnabled);
+
+        // Single-light override: switch global back to Solid, then override one light with Gradient and Reset.
+        vm.ColorSwatches[0].SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+
+        var stripDevice = ui.Main.Devices[0];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, stripDevice));
+        UiHarness.Pump();
+        vm.GradientPresets[1].SelectCommand.Execute(null); // Aurora Mist on single device
+        UiHarness.Pump();
+
+        Assert.True(stripDevice.HasLightingOverride);
+        Assert.Equal(LightingMode.Gradient, stripDevice.EffectiveLightingMode);
+        Assert.Equal("Gradient", stripDevice.LightingModeBadge);
+        Assert.False(ui.Main.Devices[1].HasLightingOverride);
+        Assert.Contains("3-stop gradient", vm.AmbientHeadline, StringComparison.Ordinal);
+
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(stripDevice.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, stripDevice.EffectiveLightingMode);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_shared_swatches_scenes_and_tab_switches_preserve_per_light_overrides()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        // Start ambient solid colour on all lights, then give Desk lamp a custom warm-white override.
+        vm.ColorSwatches[5].SelectCommand.Execute(null); // Ocean
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientOnlyActive, Timeout));
+        UiHarness.Pump();
+
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+        var warmWhite = vm.WhiteSwatches[1]; // Warm White 2700K
+        warmWhite.SelectCommand.Execute(null);
+        vm.BrightnessPercent = 65;
+        UiHarness.Pump();
+
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+
+        // Return to All lights: clicking white swatch, colour swatch, scene card, or switching tabs preserves Desk lamp's override.
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.True(vm.ShowResetAllOverrides);
+        Assert.Equal("Reset all (1)", vm.ResetAllOverridesText);
+
+        // 1. White swatch
+        var daylight = vm.WhiteSwatches[4]; // Daylight 6500K
+        daylight.SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(daylight.Rgb, ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(6500, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride!.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.Null(tv.Model.LightingOverride);
+        Assert.True(vm.ShowResetAllOverrides);
+
+        // 2. Colour swatch
+        var coral = vm.ColorSwatches[0]; // Coral
+        coral.SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(coral.Rgb, ui.Host.Config.Lighting.SolidColor);
+        Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride!.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.True(vm.ShowResetAllOverrides);
+
+        // 3. Switching to Scenes & effects tab while ambient-only is active
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.True(vm.ShowResetAllOverrides);
+
+        // 4. Selecting a scene card
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("aurora", ui.Host.Config.Lighting.SceneId);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.True(vm.ShowResetAllOverrides);
+
+        // 5. Switching back to Solid colour tab while active
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride!.SolidColor);
+
+        // 6. Switching tabs while stopped in ambient mode also preserves overrides
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride!.SolidColor);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_room_target_highlights_preview_shows_mixed_state_and_updates_effective_brightness_range()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "aurora";
+        config.Lighting.Brightness = 0.85;
+        // Flow Plus bars + Desk lamp in Room: Desk; TV backlight in Room: Living.
+        config.Devices[0].Room = "Desk";
+        config.Devices[0].Brightness = 1.00;
+        config.Devices[1].Room = "Living";
+        config.Devices[1].Brightness = 1.00;
+        config.Devices[2].Room = "Desk";
+        config.Devices[2].Brightness = 0.75;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var deskLamp = ui.Main.Devices[2];
+
+        // Start ambient so headlines and live preview are active.
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora on All lights
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<SpatialScenePreview>().Single(p => p.Name == "SpatialScenePreview");
+        var headerBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedHeaderBadge");
+        var targetBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedTargetBadge");
+        var solidEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SolidEffectiveBrightnessText");
+        var sceneEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SceneEffectiveBrightnessText");
+
+        // All lights: HighlightIds is null, every layer is targeted, mixed badges hidden, effective text hidden.
+        Assert.Null(vm.SelectedTargetDeviceIds);
+        Assert.Null(preview.HighlightIds);
+        Assert.True(preview.IsLayerTargetedForTesting(bars.Id));
+        Assert.True(preview.IsLayerTargetedForTesting(tv.Id));
+        Assert.True(preview.IsLayerTargetedForTesting(deskLamp.Id));
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        // Give Desk lamp a different scene (Sunset) so Room: Desk has mixed scenes.
+        var sunsetOverride = ui.Host.Config.Lighting.Clone();
+        sunsetOverride.Mode = LightingMode.Scene;
+        sunsetOverride.SceneId = "sunset";
+        sunsetOverride.Brightness = 0.85;
+        deskLamp.SetLightingOverride(sunsetOverride);
+        UiHarness.Pump();
+
+        // Select Room: Desk -> preview highlights only Desk lights, mixed scenes badge appears, effective range shows 64%–85%.
+        var deskRoomTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Desk");
+        vm.SelectedTarget = deskRoomTarget;
+        UiHarness.Pump();
+
+        Assert.Equal([bars.Id, deskLamp.Id], vm.SelectedTargetDeviceIds);
+        Assert.Equal([bars.Id, deskLamp.Id], preview.HighlightIds);
+        Assert.True(preview.IsLayerTargetedForTesting(bars.Id));
+        Assert.True(preview.IsLayerTargetedForTesting(deskLamp.Id));
+        Assert.False(preview.IsLayerTargetedForTesting(tv.Id));
+        Assert.Equal(3, preview.Layers?.Count);
+
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed scenes", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed scenes at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+        Assert.All(vm.Scenes, s => Assert.False(s.IsSelected));
+
+        Assert.True(sceneEffective.IsVisible);
+        Assert.Equal("Effective: 64%–85%", sceneEffective.Text);
+        var roomTip = ToolTip.GetTip(sceneEffective) as string;
+        Assert.NotNull(roomTip);
+        Assert.Contains("Flow Plus bars: 85% (85% × 100% cap)", roomTip, StringComparison.Ordinal);
+        Assert.Contains("Desk lamp: 64% (85% × 75% cap)", roomTip, StringComparison.Ordinal);
+
+        ui.Screenshot("ambient-room-mixed-scenes");
+
+        // Changing a room member's brightness cap updates the room effective brightness range live.
+        deskLamp.BrightnessPercent = 100;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 85%", sceneEffective.Text);
+        Assert.Equal("Effective: 85%", vm.EffectiveBrightnessText);
+
+        bars.BrightnessPercent = 50;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 43%–85%", sceneEffective.Text);
+        Assert.Equal("Effective: 43%–85%", vm.EffectiveBrightnessText);
+
+        // Switch Desk lamp to Solid colour while bars stay on Aurora -> Mixed settings.
+        var solidOverride = ui.Host.Config.Lighting.Clone();
+        solidOverride.Mode = LightingMode.SolidColor;
+        solidOverride.SolidColor = new Rgb(0xFF, 0xA8, 0x5C);
+        solidOverride.Brightness = 0.85;
+        deskLamp.SetLightingOverride(solidOverride);
+        UiHarness.Pump();
+
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed settings", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed settings at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+
+        // Solid tab also shows the room effective brightness range and tooltip.
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+        Assert.True(solidEffective.IsVisible);
+        Assert.Equal("Effective: 43%–85%", solidEffective.Text);
+        var solidTip = ToolTip.GetTip(solidEffective) as string;
+        Assert.NotNull(solidTip);
+        Assert.Contains("Flow Plus bars: 43% (85% × 50% cap)", solidTip, StringComparison.Ordinal);
+        Assert.Contains("Desk lamp: 85% (85% × 100% cap)", solidTip, StringComparison.Ordinal);
+
+        // Applying Aurora to Room: Desk unifies the room and clears mixed indicators.
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        UiHarness.Pump();
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.Equal(string.Empty, vm.SelectedRoomMixedLabel);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+        Assert.Equal("Desk: Playing Aurora at 85%", vm.AmbientHeadline);
+        Assert.True(vm.Scenes[0].IsSelected);
+
+        // Differing brightnesses on the same scene also trigger Mixed settings.
+        var dimAurora = bars.EffectiveLighting.Clone();
+        dimAurora.Brightness = 0.50;
+        bars.SetLightingOverride(dimAurora);
+        UiHarness.Pump();
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed settings", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed settings", vm.AmbientHeadline);
+
+        // Selecting a single light highlights only that light, hides room mixed badges, and preserves single-light effective format.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, deskLamp));
+        UiHarness.Pump();
+        Assert.Equal([deskLamp.Id], vm.SelectedTargetDeviceIds);
+        Assert.Equal([deskLamp.Id], preview.HighlightIds);
+        Assert.True(preview.IsLayerTargetedForTesting(deskLamp.Id));
+        Assert.False(preview.IsLayerTargetedForTesting(bars.Id));
+        Assert.False(preview.IsLayerTargetedForTesting(tv.Id));
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+        Assert.Equal("Effective: 85% (85% × 100% cap)", vm.EffectiveBrightnessText);
+        Assert.Equal("Effective: 85%", sceneEffective.Text);
+        ui.Screenshot("ambient-single-light-highlight");
+
+        // Narrow window width check (1000px) with room mixed state — no clipping or binding errors.
+        vm.SelectedTarget = deskRoomTarget;
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        Assert.True(WindowRect(ui.Window, headerBadge).Right <= 1000);
+        Assert.True(WindowRect(ui.Window, targetBadge).Right <= 1000);
+        Assert.True(WindowRect(ui.Window, sceneEffective).Right <= 1000);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_reset_all_and_ambient_all_show_inline_undo_bar_and_restore_overrides()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+        var undoBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "ClearedOverridesUndoBar");
+        var undoButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "UndoClearedOverridesButton");
+        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DismissClearedOverridesButton");
+        var resetAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ResetAllOverridesButton");
+        var ambientAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientAllButton");
+
+        Assert.False(undoBar.IsVisible);
+        Assert.Contains("banner", undoBar.Classes);
+        Assert.Contains("info", undoBar.Classes);
+
+        // Start ScreenSync and give Desk lamp a custom warm-white override (mixed mode).
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        UiHarness.Pump();
+
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+        var warmWhite = vm.WhiteSwatches[1]; // Warm White 2700K
+        warmWhite.SelectCommand.Execute(null);
+        vm.BrightnessPercent = 65;
+        UiHarness.Pump();
+
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.True(resetAllButton.IsVisible);
+        Assert.Equal("Reset all (1)", vm.ResetAllOverridesText);
+
+        // 1. Clicking Reset all (1) clears the override and displays the inline Undo banner.
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(desk.HasLightingOverride);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.False(resetAllButton.IsVisible);
+        Assert.True(vm.IsOverrideUndoVisible);
+        Assert.True(undoBar.IsVisible);
+        Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm.OverrideUndoText);
+        ui.Screenshot("ambient-reset-all-undo");
+
+        // Verify narrow width (1000 px) layout has no clipping or overlap on Undo banner.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        Assert.True(WindowRect(ui.Window, undoBar).Right <= 1000);
+        Assert.False(WindowRect(ui.Window, undoButton).Intersects(WindowRect(ui.Window, dismissButton)));
+        ui.Window.Width = 1280;
+        UiHarness.Pump();
+
+        // Clicking Undo restores the exact LightingOverride, updates the live engine, and hides the bar.
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.UndoClearedOverridesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.False(undoBar.IsVisible);
+        Assert.True(ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.Equal("Solid", desk.LightingModeBadge);
+        Assert.True(resetAllButton.IsVisible);
+        Assert.True(ui.Main.IsMixedActive);
+
+        // 2. Confirming Ambient all with 2 overrides clears them, shows the Undo banner, and Undo restores overrides + shared ScreenSync mode.
+        tv.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "aurora",
+            Brightness = 0.50,
+        });
+        UiHarness.Pump();
+        Assert.Equal("Reset all (2)", vm.ResetAllOverridesText);
+
+        await vm.RequestAmbientAllCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(vm.IsAmbientAllConfirmationOpen);
+
+        await vm.ConfirmAmbientAllCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(vm.IsAmbientAllConfirmationOpen);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.True(undoBar.IsVisible);
+        Assert.Contains("Cleared 2 custom overrides", vm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(tv.Title, vm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, vm.OverrideUndoText, StringComparison.Ordinal);
+
+        engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.UndoClearedOverridesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(undoBar.IsVisible);
+        Assert.True(ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.True(ui.Main.IsMixedActive);
+        Assert.True(ambientAllButton.IsVisible);
+        Assert.True(resetAllButton.IsVisible);
+        Assert.Equal("Reset all (2)", vm.ResetAllOverridesText);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.True(tv.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, tv.Model.LightingOverride!.Mode);
+        Assert.Equal("aurora", tv.Model.LightingOverride.SceneId);
+        Assert.Equal(0.50, tv.Model.LightingOverride.Brightness, 3);
+
+        // 3. Clicking Dismiss hides the Undo banner and discards the snapshot.
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(undoBar.IsVisible);
+
+        vm.DismissOverrideUndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(undoBar.IsVisible);
+        Assert.False(vm.IsOverrideUndoVisible);
+        vm.UndoClearedOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+
+        // 4. Manually creating a new per-light override hides the Undo banner and discards the snapshot.
+        desk.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(undoBar.IsVisible);
+
+        tv.SetLightingModeCommand.Execute(LightingMode.Scene);
+        UiHarness.Pump();
+        Assert.False(undoBar.IsVisible);
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.False(desk.HasLightingOverride);
+        Assert.True(tv.HasLightingOverride);
+
+        // 5. Removing all snapshotted devices hides the Undo banner and discards the snapshot.
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(undoBar.IsVisible);
+
+        await ui.Main.RemoveDeviceAsync(tv);
+        UiHarness.Pump();
+        Assert.False(undoBar.IsVisible);
+        Assert.False(vm.IsOverrideUndoVisible);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public void Spatial_scene_preview_dims_non_targeted_layers_and_keeps_their_actual_state()
+    {
+        var leftBar = new DeviceConfig { Id = "targeted", Name = "Desk Bars", Sku = "H6056", SegmentCount = 6 };
+        var topStrip = new DeviceConfig { Id = "other", Name = "TV Strip", Sku = "H6199", SegmentCount = 6 };
+
+        var layers = new[]
+        {
+            new PreviewLayer(
+                leftBar.Id,
+                leftBar.Name,
+                LayoutBuilder.ResolveVisualZones(leftBar),
+                Colors: null,
+                Enabled: true,
+                RoomTransform: new RoomTransform(0.2, 0.5, 1.0, 0),
+                PhysicalLayout: DeviceGeometryBuilder.Build(leftBar),
+                LightingState: new PreviewLightingState(LightingMode.Scene, new Rgb(255, 255, 255), "aurora", 0.85f, true, 0f)),
+            new PreviewLayer(
+                topStrip.Id,
+                topStrip.Name,
+                LayoutBuilder.ResolveVisualZones(topStrip),
+                Colors: Enumerable.Repeat(new Rgb(20, 60, 220), 6).ToArray(),
+                Enabled: true,
+                RoomTransform: new RoomTransform(0.8, 0.5, 1.0, 0),
+                PhysicalLayout: DeviceGeometryBuilder.Build(topStrip),
+                LightingState: new PreviewLightingState(LightingMode.SolidColor, new Rgb(20, 60, 220), "aurora", 0.85f, true, 0f)),
+        };
+
+        var preview = new SpatialScenePreview
+        {
+            Width = 480,
+            Height = 220,
+            Layers = layers,
+            HighlightIds = ["targeted"],
+            SceneId = "fireplace",
+            SpatialScenes = false,
+            BrightnessPercent = 100,
+            IsActive = false,
+        };
+        var window = new Window { Width = 520, Height = 260, Content = preview };
+        window.Show();
+        UiHarness.Pump();
+
+        using var frameA = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(480, 220), new Vector(96, 96));
+        using (var ctx = frameA.CreateDrawingContext())
+        {
+            preview.Render(ctx);
+        }
+
+        // Changing edited SceneId from fireplace (warm red/orange) to ocean (cool blue) must change pixels on the targeted side,
+        // while keeping the non-targeted light's region invariant (it renders its actual solid blue live Colors, not the edited scene).
+        preview.SceneId = "ocean";
+        using var frameB = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(480, 220), new Vector(96, 96));
+        using (var ctx = frameB.CreateDrawingContext())
+        {
+            preview.Render(ctx);
+        }
+
+        // Verify steady-state HighlightIds rendering does not blow up allocations compared to warmup.
+        var pixelsA = ReadBitmapBgra(frameA);
+        var pixelsB = ReadBitmapBgra(frameB);
+
+        var leftDiff = SumRgbDiff(pixelsA, pixelsB, 480, x0: 40, x1: 210, y0: 40, y1: 180);
+        var rightDiff = SumRgbDiff(pixelsA, pixelsB, 480, x0: 270, x1: 440, y0: 40, y1: 180);
+        Assert.True(leftDiff > 2000, $"Expected targeted light region to change with edited SceneId, got diff={leftDiff}.");
+        Assert.Equal(0, rightDiff);
+
+        window.Close();
+    }
+
+    private static byte[] ReadBitmapBgra(Avalonia.Media.Imaging.RenderTargetBitmap bitmap)
+    {
+        var size = bitmap.PixelSize;
+        var stride = size.Width * 4;
+        var buffer = new byte[stride * size.Height];
+        var handle = System.Runtime.InteropServices.GCHandle.Alloc(buffer, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            bitmap.CopyPixels(new PixelRect(0, 0, size.Width, size.Height), handle.AddrOfPinnedObject(), buffer.Length, stride);
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        return buffer;
+    }
+
+    private static long SumRgbDiff(byte[] a, byte[] b, int width, int x0, int x1, int y0, int y1)
+    {
+        long sum = 0;
+        for (var y = y0; y < y1; y++)
+        {
+            for (var x = x0; x < x1; x++)
+            {
+                var i = ((y * width) + x) * 4;
+                sum += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+            }
+        }
+
+        return sum;
     }
 
     [AvaloniaFact]
@@ -2031,9 +2903,9 @@ public sealed class AmbientPageTests
 
         // 1. All lights: no target filter, no scope badge.
         Assert.True(vm.IsTargetingAllLights);
-        Assert.Null(vm.TargetedPreviewLayerIds);
+        Assert.Null(vm.SelectedTargetDeviceIds);
         Assert.Null(vm.PreviewScopeLabel);
-        Assert.Null(preview.TargetedLayerIds);
+        Assert.Null(preview.HighlightIds);
         Assert.Null(preview.ScopeLabel);
         Assert.Equal(default, preview.ScopePillRectForTesting);
         Assert.True(preview.DegreePillRectForTesting.Width > 0);
@@ -2044,13 +2916,13 @@ public sealed class AmbientPageTests
         vm.SelectedTarget = livingRoomTarget;
         UiHarness.Pump();
 
-        Assert.NotNull(vm.TargetedPreviewLayerIds);
-        Assert.Equal(2, vm.TargetedPreviewLayerIds.Count);
-        Assert.Contains("tv", vm.TargetedPreviewLayerIds);
-        Assert.Contains("lamp", vm.TargetedPreviewLayerIds);
-        Assert.DoesNotContain("desk", vm.TargetedPreviewLayerIds);
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Equal(2, vm.SelectedTargetDeviceIds.Count);
+        Assert.Contains("tv", vm.SelectedTargetDeviceIds);
+        Assert.Contains("lamp", vm.SelectedTargetDeviceIds);
+        Assert.DoesNotContain("desk", vm.SelectedTargetDeviceIds);
         Assert.Equal("Living room · 2 lights", vm.PreviewScopeLabel);
-        Assert.Same(vm.TargetedPreviewLayerIds, preview.TargetedLayerIds);
+        Assert.Same(vm.SelectedTargetDeviceIds, preview.HighlightIds);
         Assert.Equal("Living room · 2 lights", preview.ScopeLabel);
         Assert.True(preview.ScopePillRectForTesting.Width > 0);
         Assert.True(preview.DegreePillRectForTesting.Width > 0);
@@ -2062,9 +2934,9 @@ public sealed class AmbientPageTests
         vm.SelectedTarget = floorLampTarget;
         UiHarness.Pump();
 
-        Assert.NotNull(vm.TargetedPreviewLayerIds);
-        Assert.Single(vm.TargetedPreviewLayerIds);
-        Assert.Contains("lamp", vm.TargetedPreviewLayerIds);
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Single(vm.SelectedTargetDeviceIds);
+        Assert.Contains("lamp", vm.SelectedTargetDeviceIds);
         Assert.Equal("Floor lamp", vm.PreviewScopeLabel);
         Assert.Equal("Floor lamp", preview.ScopeLabel);
         Assert.False(preview.ScopePillRectForTesting.Intersects(preview.DegreePillRectForTesting));
@@ -2073,7 +2945,7 @@ public sealed class AmbientPageTests
         // 4. Dynamic updates when Main.Devices changes while a room is targeted.
         vm.SelectedTarget = livingRoomTarget;
         UiHarness.Pump();
-        Assert.Equal(2, vm.TargetedPreviewLayerIds!.Count);
+        Assert.Equal(2, vm.SelectedTargetDeviceIds!.Count);
 
         var added = ui.Main.AddDevice(new DeviceConfig
         {
@@ -2087,23 +2959,23 @@ public sealed class AmbientPageTests
         });
         UiHarness.Pump();
 
-        Assert.NotNull(vm.TargetedPreviewLayerIds);
-        Assert.Equal(3, vm.TargetedPreviewLayerIds.Count);
-        Assert.Contains("accent", vm.TargetedPreviewLayerIds);
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Equal(3, vm.SelectedTargetDeviceIds.Count);
+        Assert.Contains("accent", vm.SelectedTargetDeviceIds);
         Assert.Equal("Living room · 3 lights", vm.PreviewScopeLabel);
 
         await ui.Main.RemoveDeviceAsync(added);
         UiHarness.Pump();
 
-        Assert.NotNull(vm.TargetedPreviewLayerIds);
-        Assert.Equal(2, vm.TargetedPreviewLayerIds.Count);
-        Assert.DoesNotContain("accent", vm.TargetedPreviewLayerIds);
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Equal(2, vm.SelectedTargetDeviceIds.Count);
+        Assert.DoesNotContain("accent", vm.SelectedTargetDeviceIds);
         Assert.Equal("Living room · 2 lights", vm.PreviewScopeLabel);
 
         // 5. Returning to All lights clears scope badge and target set.
         vm.SelectedTarget = vm.Targets.First(t => t.IsAllLights);
         UiHarness.Pump();
-        Assert.Null(vm.TargetedPreviewLayerIds);
+        Assert.Null(vm.SelectedTargetDeviceIds);
         Assert.Null(vm.PreviewScopeLabel);
         Assert.Equal(default, preview.ScopePillRectForTesting);
         Assert.Empty(ui.BindingErrors);

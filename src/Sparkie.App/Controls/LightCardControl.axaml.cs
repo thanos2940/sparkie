@@ -67,6 +67,6 @@ public partial class LightCardControl : UserControl
         }
 
         HeaderGrid.ColumnDefinitions = ColumnDefinitions.Parse(
-            ShowSettingsButton ? "Auto,*,Auto,Auto,38" : "Auto,*,Auto,Auto");
+            ShowSettingsButton ? "Auto,*,Auto,Auto,72" : "Auto,*,Auto,Auto,36");
     }
 }

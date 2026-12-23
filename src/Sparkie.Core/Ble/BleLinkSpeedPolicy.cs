@@ -27,11 +27,20 @@ internal sealed class BleLinkSpeedPolicy
         _countUntil.Remove(address);
     }
 
-    /// <summary>The link was closed. Does nothing for a link that never found its light, or that was closed before.</summary>
-    public bool Closed(object link, TimeSpan now)
+    /// <summary>
+    /// The link was closed. Does nothing for a link that never found its light, or that was closed before.
+    /// Returns true when the light still counts during <see cref="CountAfterLoss"/> so the caller should rebalance later.
+    /// </summary>
+    public bool Closed(object link, TimeSpan now, bool intentional = false)
     {
         if (!_links.Remove(link, out var address))
         {
+            return false;
+        }
+
+        if (intentional)
+        {
+            _countUntil.Remove(address);
             return false;
         }
 
@@ -39,9 +48,10 @@ internal sealed class BleLinkSpeedPolicy
         if (!_links.ContainsValue(address))
         {
             _countUntil[address] = now + CountAfterLoss;
+            return true;
         }
 
-        return true;
+        return false;
     }
 
     public int CountLights(TimeSpan now)

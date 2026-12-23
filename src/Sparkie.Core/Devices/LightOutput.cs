@@ -45,6 +45,9 @@ public interface ILightOutput : IAsyncDisposable
     void UpdateSettings(DeviceConfig device);
 
     Task StopAsync();
+
+    /// <summary>Stops streaming if active and sends a hardware power-off command to the light.</summary>
+    Task PowerOffAsync(CancellationToken ct = default) => StopAsync();
 }
 
 /// <summary>Counts events and reports a per-second rate.</summary>
@@ -125,6 +128,8 @@ public abstract class LightOutputBase : ILightOutput
     private Task? _run;
     private Task? _stopTask;
     private volatile bool _disposed;
+    private volatile bool _powerOffOnStop;
+    private volatile bool _sessionPoweredOff;
     private volatile OutputState _state = OutputState.Stopped;
     private volatile string _status = "Stopped";
     private volatile DeviceConfig _device;
@@ -191,6 +196,8 @@ public abstract class LightOutputBase : ILightOutput
 
             var generation = ++_sessionGeneration;
             var cts = new CancellationTokenSource();
+            _powerOffOnStop = false;
+            _sessionPoweredOff = false;
             _lifecycleState = LifecycleState.Running;
             _cts = cts;
             _run = Task.Run(() => RunWithRetriesAsync(cts, generation));
@@ -257,6 +264,52 @@ public abstract class LightOutputBase : ILightOutput
         return completion!.Task;
     }
 
+    public async Task PowerOffAsync(CancellationToken ct = default)
+    {
+        bool hadActiveSession;
+        Task? stopTask;
+        Task? run;
+        CancellationTokenSource? cts;
+        long generation;
+        TaskCompletionSource? completion;
+        lock (_lifecycleGate)
+        {
+            hadActiveSession = _run is not null || _stopTask is not null;
+            if (hadActiveSession)
+            {
+                _powerOffOnStop = true;
+                stopTask = BeginStopLocked(out run, out cts, out generation, out completion);
+            }
+            else
+            {
+                stopTask = null;
+                run = null;
+                cts = null;
+                generation = 0;
+                completion = null;
+            }
+        }
+
+        if (hadActiveSession)
+        {
+            if (stopTask is null)
+            {
+                _ = StopCoreAsync(run!, cts!, generation, completion!);
+                stopTask = completion!.Task;
+            }
+
+            await stopTask.WaitAsync(ct).ConfigureAwait(false);
+            if (!_sessionPoweredOff)
+            {
+                await PowerOffIdleAsync(ct).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        await PowerOffIdleAsync(ct).ConfigureAwait(false);
+    }
+
     public async ValueTask DisposeAsync()
     {
         Task? existing;
@@ -289,7 +342,14 @@ public abstract class LightOutputBase : ILightOutput
         GC.SuppressFinalize(this);
     }
 
+    protected bool PowerOffOnStop => _powerOffOnStop;
+
+    protected void MarkSessionPoweredOff() => _sessionPoweredOff = true;
+
     protected abstract Task RunSessionAsync(CancellationToken ct);
+
+    /// <summary>Sends a one-shot hardware power-off command when no streaming session handled teardown.</summary>
+    protected virtual Task PowerOffIdleAsync(CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>Called on the submitting thread after new colours arrived, for sessions that don't use <see cref="WaitForFrameAsync"/>.</summary>
     protected virtual void OnFrameSubmitted()
@@ -733,6 +793,8 @@ public sealed class UnavailableOutput(DeviceConfig device, string reason) : ILig
     }
 
     public Task StopAsync() => Task.CompletedTask;
+
+    public Task PowerOffAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
