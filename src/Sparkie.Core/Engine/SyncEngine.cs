@@ -1562,12 +1562,14 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastFrameSequence = -1;
 
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            var effectiveBrightness = brightness * Math.Clamp(device.Brightness, 0.0, 1.0);
             // Native white applies to the whole light, so a light with turned-off segments keeps using per-segment RGB.
-            var solidKelvin = lighting.Mode == LightingMode.SolidColor && config.ExcludedMask is null && lighting.SolidKelvin is int k
+            // At 0% effective brightness, fall back to RGB black because hardware brightness commands clamp to 1..100.
+            var solidKelvin = lighting.Mode == LightingMode.SolidColor && config.ExcludedMask is null && effectiveBrightness > 0.0 && lighting.SolidKelvin is int k
                 ? Math.Clamp(k, LightingSettings.MinKelvin, LightingSettings.MaxKelvin)
                 : 0;
             var solidBrightnessPercent = solidKelvin > 0
-                ? Math.Clamp((int)Math.Round(brightness * Math.Clamp(device.Brightness, 0.0, 1.0) * 100.0), 1, 100)
+                ? Math.Clamp((int)Math.Round(effectiveBrightness * 100.0), 1, 100)
                 : 0;
 
             if (!_wasTest &&

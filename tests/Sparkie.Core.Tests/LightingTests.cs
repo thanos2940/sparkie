@@ -209,18 +209,30 @@ public class LightingTests
 
         Assert.Contains((Rgb.Black, 6500), device.ColorWcFrames);
 
-        // Clear Kelvin and send RGB -> restores hardware brightness to 100% and sends RGB colorwc with kelvin=0.
+        // Clear Kelvin and send RGB -> sends RGB colorwc with kelvin=0 before restoring hardware brightness to 100%.
+        var commandsBeforeRgb = device.Commands.Count;
         var brightnessCountBeforeRgb = device.BrightnessValues.Count;
         var ocean = new Rgb(42, 168, 248);
         output.Submit([ocean], kelvin: 0, brightnessPercent: 0);
         deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == ocean && f.Kelvin == 0))
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Any(f => f.Color == ocean && f.Kelvin == 0) ||
+                !device.BrightnessValues.Skip(brightnessCountBeforeRgb).Contains(100)))
         {
             await Task.Delay(20, ct);
         }
 
         Assert.Contains((ocean, 0), device.ColorWcFrames);
         Assert.Contains(100, device.BrightnessValues.Skip(brightnessCountBeforeRgb));
+
+        var exitCommands = device.Commands.Skip(commandsBeforeRgb)
+            .Where(c => c is "colorwc" or "brightness")
+            .ToArray();
+        var colorWcIndex = Array.IndexOf(exitCommands, "colorwc");
+        var brightnessIndex = Array.IndexOf(exitCommands, "brightness");
+        Assert.True(colorWcIndex >= 0, $"Expected a colorwc command on Kelvin exit, saw: [{string.Join(", ", exitCommands)}]");
+        Assert.True(brightnessIndex >= 0, $"Expected a brightness command on Kelvin exit, saw: [{string.Join(", ", exitCommands)}]");
+        Assert.True(colorWcIndex < brightnessIndex, $"Expected colorwc before brightness on Kelvin exit, saw: [{string.Join(", ", exitCommands)}]");
 
         await output.StopAsync();
     }
@@ -321,6 +333,107 @@ public class LightingTests
 
         Assert.Contains(device.ColorWcFrames.Skip(framesBeforeScene), f => f.Kelvin == 0 && f.Color != Rgb.Black);
         Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_SolidKelvin_ZeroDeviceBrightness_FallsBackToRgbBlack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H6008");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = CountingCapture(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var gains3500 = ColorTemperature.ToRgbGains(3500);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = Rgb.FromUnit(gains3500.X, gains3500.Y, gains3500.Z),
+                SolidKelvin = 3500,
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "bulb-wc-zero",
+                    Name = "Desk Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    Address = "127.0.0.1",
+                    SegmentCount = 1,
+                    Brightness = 0.0,
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && !device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 0))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 0), device.ColorWcFrames);
+        Assert.DoesNotContain(device.ColorWcFrames, f => f.Kelvin > 0);
+        Assert.DoesNotContain(1, device.BrightnessValues);
+
+        // Raising brightness enters native Kelvin mode; muting back to 0% sends ColorWc(Black, 0) before Brightness(100).
+        config.Devices[0].Brightness = 0.6;
+        engine.UpdateConfig(config.Clone());
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Any(f => f.Color == Rgb.Black && f.Kelvin == 3500) ||
+                !device.BrightnessValues.Contains(60)))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 3500), device.ColorWcFrames);
+        Assert.Contains(60, device.BrightnessValues);
+
+        var commandsBeforeMute = device.Commands.Count;
+        var framesBeforeMute = device.ColorWcFrames.Count;
+        var brightnessBeforeMute = device.BrightnessValues.Count;
+        config.Devices[0].Brightness = 0.0;
+        engine.UpdateConfig(config.Clone());
+
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+               (!device.ColorWcFrames.Skip(framesBeforeMute).Any(f => f.Color == Rgb.Black && f.Kelvin == 0) ||
+                !device.BrightnessValues.Skip(brightnessBeforeMute).Contains(100)))
+        {
+            await Task.Delay(20, ct);
+        }
+
+        Assert.Contains((Rgb.Black, 0), device.ColorWcFrames.Skip(framesBeforeMute));
+        Assert.DoesNotContain(1, device.BrightnessValues.Skip(brightnessBeforeMute));
+        Assert.Contains(100, device.BrightnessValues.Skip(brightnessBeforeMute));
+
+        var muteCommands = device.Commands.Skip(commandsBeforeMute)
+            .Where(c => c is "colorwc" or "brightness")
+            .ToArray();
+        var colorWcIndex = Array.IndexOf(muteCommands, "colorwc");
+        var brightnessIndex = Array.IndexOf(muteCommands, "brightness");
+        Assert.True(colorWcIndex >= 0, $"Expected a colorwc command on Kelvin mute, saw: [{string.Join(", ", muteCommands)}]");
+        Assert.True(brightnessIndex >= 0, $"Expected a brightness command on Kelvin mute, saw: [{string.Join(", ", muteCommands)}]");
+        Assert.True(colorWcIndex < brightnessIndex, $"Expected colorwc before brightness on Kelvin mute, saw: [{string.Join(", ", muteCommands)}]");
 
         await engine.StopAsync();
     }

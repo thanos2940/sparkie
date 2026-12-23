@@ -456,17 +456,19 @@ public sealed class LanLightOutput : LightOutputBase
                             continue;
                         }
 
-                        if (lastSentKelvin > 0 && lastSentBrightness != 100)
+                        var restoreBrightness = lastSentKelvin > 0 && lastSentBrightness != 100;
+                        await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
+                        CountPackets();
+
+                        if (restoreBrightness)
                         {
                             await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
                             CountPackets();
                         }
 
-                        await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
                         lastSent = [color];
                         lastSentKelvin = 0;
                         lastSentBrightness = 0;
-                        CountPackets();
                     }
                 }
                 else
