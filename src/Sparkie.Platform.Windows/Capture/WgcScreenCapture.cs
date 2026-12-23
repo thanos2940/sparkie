@@ -31,6 +31,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         "The selected window is not currently open — waiting for it to appear, or choose another target in Settings.";
 
     private static readonly TimeSpan ReattachCheckInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan HdrRefreshInterval = TimeSpan.FromSeconds(1);
 
     private static readonly FeatureLevel[] FeatureLevels =
         [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0];
@@ -50,13 +51,14 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly ID3D11DeviceContext _context;
     private readonly IDirect3DDevice _winrtDevice;
     private readonly D3D11MipDownscaler _downscaler;
+    private readonly WgcHdrFormatPolicy _hdrPolicy;
+    private readonly AsyncDisplayRefresher<bool?> _hdrRefresher;
     private readonly ManualResetEventSlim _frameSignal = new(initialState: false);
     private readonly object _sessionLock = new();
 
     private IntPtr _targetHwnd;
     private string _targetLabel;
     private string? _monitorDeviceName;
-    private bool _hdrOutput;
     private DirectXPixelFormat _poolPixelFormat;
     private SizeInt32 _contentSize;
     private GraphicsCaptureItem? _item;
@@ -91,7 +93,6 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         _targetHwnd = targetHwnd;
         _windowProcessName = windowProcessName;
         _windowTitle = windowTitle;
-        _hdrOutput = hdrOutput;
 
         try
         {
@@ -107,12 +108,23 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             _context = context;
             _winrtDevice = CreateWinRtDevice(_device);
 
+            var supportsFp16MipAutogen = D3D11MipDownscaler.SupportsMipAutogen(_device, Format.R16G16B16A16_Float);
+            _hdrPolicy = new WgcHdrFormatPolicy(hdrOutput, supportsFp16MipAutogen, monitorDeviceName);
+            _poolPixelFormat = ToDirectXPixelFormat(_hdrPolicy.PixelFormat);
+
             _downscaler = new D3D11MipDownscaler(
                 _device,
                 _context,
                 _maxWidth,
                 ResolveSdrWhiteLevel,
-                _hdrOutput);
+                _hdrPolicy.PixelFormat == WgcCapturePixelFormat.Rgba16Float);
+
+            _hdrRefresher = new AsyncDisplayRefresher<bool?>(
+                initialValue: hdrOutput,
+                interval: HdrRefreshInterval,
+                query: ResolveMonitorHdr,
+                triggerInitialRefresh: false,
+                publishNullResults: false);
 
             if (!_isWindowTarget && !string.IsNullOrEmpty(monitorDeviceName))
             {
@@ -139,7 +151,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
 
         var label = Monitors.LabelOf(monitor);
-        var hdr = IsMonitorHdr(monitor.DeviceName);
+        var hdr = TryIsMonitorHdr(monitor.DeviceName) ?? false;
         var capture = new WgcScreenCapture(
             isWindowTarget: false,
             maxWidth: maxWidth,
@@ -180,7 +192,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                     : $"{settings.WindowTitle} — {settings.WindowProcessName}"
                 : "Selected window");
         var monitorDeviceName = hwnd != IntPtr.Zero ? WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd) : null;
-        var hdr = !string.IsNullOrEmpty(monitorDeviceName) && IsMonitorHdr(monitorDeviceName);
+        var hdr = TryIsMonitorHdr(monitorDeviceName) ?? false;
 
         var capture = new WgcScreenCapture(
             isWindowTarget: true,
@@ -249,6 +261,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 WaitBriefly(timeoutMs);
                 return null;
             }
+
+            RefreshWindowMonitor();
         }
         else
         {
@@ -258,6 +272,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 throw new IOException("Windows Graphics Capture session closed (display configuration changed).");
             }
         }
+
+        ApplyPendingHdrTransition();
 
         Direct3D11CaptureFrame? latest = DrainToLatestFrame();
         if (latest is null && timeoutMs > 0)
@@ -298,9 +314,10 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             }
 
             using var texture = ExtractTexture2D(latest.Surface);
-            if (_isWindowTarget)
+            if (!IsExpectedTextureFormat(_hdrPolicy.PixelFormat, texture.Description.Format))
             {
-                _monitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(_targetHwnd);
+                // Discard any stale frame queued with the previous pixel format while the recreated pool fills.
+                return null;
             }
 
             var frame = _downscaler.QueueAndReadback(texture, protectedContent: false, out var metadataChanged);
@@ -333,10 +350,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             throw new InvalidOperationException("Capture target has zero size.");
         }
 
-        var useHdr = _hdrOutput && D3D11MipDownscaler.SupportsMipAutogen(_device, Format.R16G16B16A16_Float);
-        _poolPixelFormat = useHdr
-            ? DirectXPixelFormat.R16G16B16A16Float
-            : DirectXPixelFormat.B8G8R8A8UIntNormalized;
+        _poolPixelFormat = ToDirectXPixelFormat(_hdrPolicy.PixelFormat);
         _contentSize = size;
         _itemClosed = false;
 
@@ -382,7 +396,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
     }
 
-    private void RecreateFramePool(SizeInt32 newSize)
+    private void RecreateFramePool(SizeInt32 newSize, bool drainStaleFrames = false)
     {
         lock (_sessionLock)
         {
@@ -391,11 +405,89 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 return;
             }
 
+            if (drainStaleFrames)
+            {
+                DrainAndDiscardLocked();
+            }
+
             _framePool.Recreate(_winrtDevice, _poolPixelFormat, numberOfBuffers: 2, newSize);
             _contentSize = newSize;
+
+            if (drainStaleFrames)
+            {
+                DrainAndDiscardLocked();
+                _frameSignal.Reset();
+            }
         }
 
         _description = Describe();
+    }
+
+    private void DrainAndDiscardLocked()
+    {
+        if (_framePool is null)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            var stale = _framePool.TryGetNextFrame();
+            if (stale is null)
+            {
+                break;
+            }
+
+            stale.Dispose();
+        }
+    }
+
+    private void RefreshWindowMonitor()
+    {
+        var deviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(_targetHwnd);
+        if (!_hdrPolicy.TryUpdateMonitor(deviceName))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _monitorDeviceName, _hdrPolicy.MonitorDeviceName);
+        _hdrRefresher.Reset(value: null, triggerRefresh: true);
+        if (_downscaler.ResetSdrWhite(triggerRefresh: _hdrPolicy.PixelFormat == WgcCapturePixelFormat.Rgba16Float))
+        {
+            _description = Describe();
+        }
+    }
+
+    private void ApplyPendingHdrTransition()
+    {
+        var transition = _hdrPolicy.ApplyObservedHdr(_hdrRefresher.GetValue());
+        if (!transition.HdrStateChanged)
+        {
+            return;
+        }
+
+        var descriptionChanged = false;
+        if (transition.PixelFormatChanged)
+        {
+            _poolPixelFormat = ToDirectXPixelFormat(transition.PixelFormat);
+            if (_contentSize.Width > 0 && _contentSize.Height > 0)
+            {
+                RecreateFramePool(_contentSize, drainStaleFrames: true);
+            }
+
+            descriptionChanged = true;
+        }
+
+        if (transition.ShouldResetSdrWhite &&
+            _downscaler.ResetSdrWhite(triggerRefresh: transition.ShouldRefreshSdrWhite))
+        {
+            descriptionChanged = true;
+        }
+
+        if (descriptionChanged)
+        {
+            _description = Describe();
+        }
     }
 
     private Direct3D11CaptureFrame? DrainToLatestFrame()
@@ -443,8 +535,12 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             var hwnd = new IntPtr(matched.Handle);
             _targetHwnd = hwnd;
             _targetLabel = matched.Label;
-            _monitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd);
-            _hdrOutput = !string.IsNullOrEmpty(_monitorDeviceName) && IsMonitorHdr(_monitorDeviceName);
+            var deviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd);
+            Volatile.Write(ref _monitorDeviceName, deviceName);
+            var hdr = TryIsMonitorHdr(deviceName) ?? false;
+            _hdrPolicy.Reset(hdr, deviceName);
+            _hdrRefresher.Reset(hdr, triggerRefresh: false);
+            _downscaler.ResetSdrWhite(triggerRefresh: _hdrPolicy.PixelFormat == WgcCapturePixelFormat.Rgba16Float);
             var item = CreateCaptureItemForWindow(hwnd);
             StartSession(item);
         }
@@ -481,8 +577,14 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private float? ResolveSdrWhiteLevel()
     {
-        var deviceName = _monitorDeviceName;
+        var deviceName = Volatile.Read(ref _monitorDeviceName);
         return string.IsNullOrEmpty(deviceName) ? null : DisplayConfig.TryGetSdrWhiteLevel(deviceName);
+    }
+
+    private bool? ResolveMonitorHdr()
+    {
+        var deviceName = Volatile.Read(ref _monitorDeviceName);
+        return TryIsMonitorHdr(deviceName);
     }
 
     private string Describe()
@@ -493,7 +595,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             ? $"Windows Graphics Capture · {_targetLabel} · {fullW}×{fullH} → {_downscaler.Width}×{_downscaler.Height}"
             : $"Windows Graphics Capture · {_targetLabel}";
 
-        if (_downscaler is not null && _downscaler.SourceFormat == Format.R16G16B16A16_Float)
+        if (_downscaler is not null && _poolPixelFormat == DirectXPixelFormat.R16G16B16A16Float)
         {
             return text + $" · HDR, SDR white {_downscaler.SdrWhite * 80:0} nits";
         }
@@ -505,6 +607,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private void DisposeResources()
     {
+        _hdrRefresher?.Dispose();
         _targetMonitorWatcher?.Dispose();
         StopSession();
         _frameSignal.Dispose();
@@ -513,6 +616,19 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         _context?.Dispose();
         _device?.Dispose();
     }
+
+    private static DirectXPixelFormat ToDirectXPixelFormat(WgcCapturePixelFormat format) => format switch
+    {
+        WgcCapturePixelFormat.Rgba16Float => DirectXPixelFormat.R16G16B16A16Float,
+        _ => DirectXPixelFormat.B8G8R8A8UIntNormalized,
+    };
+
+    private static bool IsExpectedTextureFormat(WgcCapturePixelFormat expected, Format actual) => expected switch
+    {
+        WgcCapturePixelFormat.Rgba16Float => actual == Format.R16G16B16A16_Float,
+        WgcCapturePixelFormat.Bgra8 => actual is Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb,
+        _ => false,
+    };
 
     private static void ConfigureSession(GraphicsCaptureSession session)
     {
@@ -540,8 +656,13 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
     }
 
-    private static bool IsMonitorHdr(string deviceName)
+    private static bool? TryIsMonitorHdr(string? deviceName)
     {
+        if (string.IsNullOrEmpty(deviceName))
+        {
+            return null;
+        }
+
         try
         {
             using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
@@ -587,7 +708,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         {
         }
 
-        return false;
+        return null;
     }
 
     private static IDirect3DDevice CreateWinRtDevice(ID3D11Device device)
