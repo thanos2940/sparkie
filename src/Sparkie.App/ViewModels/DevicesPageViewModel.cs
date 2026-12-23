@@ -998,6 +998,20 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     internal void RefreshRoomGroupStates() => RoomGroupSync.RefreshStates(FilteredRoomGroups);
 
+    public void ReloadFromConfig()
+    {
+        ClearRemovedDeviceUndo();
+        _pinnedEditedDevice = null;
+        RebuildConfiguredDeviceIndex();
+        RefreshAdded();
+        RefreshProjection();
+        SelectedDevice = Devices.FirstOrDefault();
+        RefreshSelectedGeometry();
+        OnPropertyChanged(nameof(NamesSummary));
+        OnPropertyChanged(nameof(ShowGoveeNamesButton));
+        OnPropertyChanged(nameof(LightsCountSummary));
+    }
+
     internal void RefreshProjection()
     {
         var previousSelection = _selectedDevice;

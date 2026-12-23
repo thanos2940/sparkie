@@ -1833,6 +1833,58 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SetSavePending(false);
     }
 
+    /// <summary>
+    /// Reloads all UI state and running engine config after <see cref="AppHost.ImportConfig"/> replaces
+    /// <see cref="AppHost.Config"/>. Cancels active tests/calibrations before rebuilding <see cref="Devices"/>.
+    /// </summary>
+    public async Task ReloadFromHostConfigAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        await LayoutPage.CancelSegmentCalibrationAsync();
+        await LightsPage.CloseCalibrationAsync();
+        await LightsPage.CloseSegmentFinderAsync();
+        await StopTestAsync();
+        await StopCalibrationAsync();
+
+        _applyTimer.Stop();
+        _saveTimer.Stop();
+        SetSavePending(false);
+
+        _zones.Clear();
+        _visualColors.Clear();
+        _snapshotDevices.Clear();
+
+        Devices.Clear();
+        for (var i = 0; i < Host.Config.Devices.Count; i++)
+        {
+            var device = Host.Config.Devices[i];
+            device.SortOrder = i;
+            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting));
+        }
+
+        SyncRoomGroups();
+        SettingsPage.ReloadFromConfig();
+        AmbientPage.ReloadFromConfig();
+        LightsPage.ReloadFromConfig();
+        LayoutPage.ReloadFromConfig();
+        SyncPage.NotifyState();
+
+        RebuildLayers();
+        RefreshLightingStatus();
+        OnPropertyChanged(nameof(ActiveBrightnessPercent));
+        OnPropertyChanged(nameof(LightingMode));
+        NotifySyncStateChanged();
+
+        if (IsSyncing && !_stopPending && !_disposed)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+        }
+    }
+
     private void SetSavePending(bool pending) => IsSavePending = pending;
 
     public void Dispose()
