@@ -931,6 +931,73 @@
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
 
+    <!-- Full-width secondary hardware power-off button in the tray flyout (below the primary sync toggle). -->
+    <Style Selector="Button.powerOffSecondary">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.powerOffSecondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#252A34" />
+      <Setter Property="BorderBrush" Value="#4A505E" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.powerOffSecondary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1C2029" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.powerOffSecondary:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Compact hardware power-off icon button used in room headers, light cards, and tray light rows. -->
+    <Style Selector="Button.powerOffIcon">
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.powerOffIcon.compact">
+      <Setter Property="Width" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="Button.powerOffIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2B2125" />
+      <Setter Property="BorderBrush" Value="#80F87171" />
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+    <Style Selector="Button.powerOffIcon:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3A2328" />
+      <Setter Property="BorderBrush" Value="#F87171" />
+      <Setter Property="Foreground" Value="#FCA5A5" />
+    </Style>
+    <Style Selector="Button.powerOffIcon:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+
     <!-- Layout page stepper: three step buttons; the current one gets the warm fill and an amber number. -->
     <Style Selector="Button.step">
       <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />

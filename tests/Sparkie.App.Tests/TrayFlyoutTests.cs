@@ -2088,6 +2088,75 @@ public sealed class TrayFlyoutTests
             vm.Dispose();
         }
     }
+
+    [AvaloniaFact]
+    public async Task Power_off_all_lights_stops_sync_and_sends_hardware_power_off_while_toggle_power_only_stops_sync()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            var powerOffButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Name == "PowerOffAllLightsButton");
+            Assert.Same(vm.PowerOffAllLightsCommand, powerOffButton.Command);
+            Assert.Contains("Power off all lights", UiHarness.VisibleTexts(view));
+
+            // Start sync, then stop via TogglePowerCommand -> must NOT send hardware power-off.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Main.IsSyncing, Timeout));
+            Assert.DoesNotContain(false, ui.Light.TurnValues);
+            Assert.DoesNotContain(ui.Bluetooth.Frames, f => f.SequenceEqual(Sparkie.Core.Protocol.GoveeBle.Power(false)));
+
+            // Start sync again, then invoke PowerOffAllLightsCommand -> stops sync AND sends LAN + BLE hardware power-off.
+            var framesBefore = ui.Light.RazerFrames.Count;
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Light.RazerFrames.Count > framesBefore, Timeout));
+
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.False(ui.Main.IsSyncing);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Bluetooth.Frames.Any(f => f.SequenceEqual(Sparkie.Core.Protocol.GoveeBle.Power(false))),
+                Timeout));
+            // Enabled flags stay intact so starting sync again can power lights back on.
+            Assert.True(ui.Main.Devices[0].Enabled);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_per_light_power_off_disables_light_during_sync_and_sends_hardware_power_off()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, _) = ShowFlyout(ui);
+        try
+        {
+            var lanDevice = ui.Main.Devices[0];
+            var powerOffIcon = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("powerOffIcon") && ReferenceEquals(b.DataContext, lanDevice));
+            Assert.Same(lanDevice.PowerOffCommand, powerOffIcon.Command);
+
+            await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+            await lanDevice.PowerOffCommand.ExecuteAsync(null);
+            Assert.False(lanDevice.Enabled);
+            Assert.True(ui.Main.IsSyncing);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 }
 
 internal static class TrayFlyoutWindowTestExtensions

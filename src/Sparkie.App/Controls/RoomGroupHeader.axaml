@@ -30,10 +30,23 @@
       <Setter Property="Width" Value="120" />
     </Style>
     <Style Selector="c|RoomGroupHeader.compact Slider.roomBrightness">
-      <Setter Property="Width" Value="76" />
+      <Setter Property="Width" Value="64" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact Button.roomPowerOff">
+      <Setter Property="Width" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="PathIcon.roomPowerOffGlyph">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="14" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact PathIcon.roomPowerOffGlyph">
+      <Setter Property="Width" Value="12" />
+      <Setter Property="Height" Value="12" />
     </Style>
   </UserControl.Styles>
-  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto">
+  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto,Auto">
     <DockPanel Classes="roomHeaderLabels" HorizontalAlignment="Left" VerticalAlignment="Center">
       <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
       <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -48,7 +61,14 @@
       <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
                  Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
     </Grid>
-    <ToggleSwitch Grid.Column="2" Classes="bare"
+    <Button Grid.Column="2" Classes="powerOffIcon roomPowerOff"
+            Command="{Binding PowerOffRoomCommand}"
+            VerticalAlignment="Center"
+            ToolTip.Tip="{Binding PowerOffToolTip}"
+            AutomationProperties.Name="{Binding PowerOffAutomationName}">
+      <PathIcon Classes="roomPowerOffGlyph" Data="{StaticResource IconPower}" />
+    </Button>
+    <ToggleSwitch Grid.Column="3" Classes="bare"
                   Classes.partial="{Binding IsPartiallyEnabled}"
                   IsChecked="{Binding IsAllEnabled, Mode=TwoWay}"
                   VerticalAlignment="Center"

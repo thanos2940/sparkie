@@ -217,7 +217,59 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    public Task StopAsync()
+    public Task StopAsync() => StopCoreEntryAsync(powerOffOutputs: false, CancellationToken.None);
+
+    /// <summary>Stops sync and sends hardware power-off to all active outputs before disposing them.</summary>
+    public Task StopAndPowerOffAsync(CancellationToken ct = default) => StopCoreEntryAsync(powerOffOutputs: true, ct);
+
+    /// <summary>
+    /// Removes the specified active lights from the running pipeline, applies <paramref name="updatedConfig"/> so
+    /// no more frames are sent to them, and sends hardware power-off to those outputs before disposing them.
+    /// Returns the IDs of devices that had an active output in the engine.
+    /// </summary>
+    public async Task<HashSet<string>> PowerOffDevicesAsync(
+        IReadOnlyCollection<string> deviceIds,
+        AppConfig updatedConfig,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(deviceIds);
+        ArgumentNullException.ThrowIfNull(updatedConfig);
+
+        var handled = new HashSet<string>(StringComparer.Ordinal);
+        var powerOffTasks = new List<Task>();
+        lock (_gate)
+        {
+            if (_thread is null || _stopRequested || deviceIds.Count == 0)
+            {
+                return handled;
+            }
+
+            _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+            foreach (var id in deviceIds)
+            {
+                if (_slots.Remove(id, out var slot))
+                {
+                    handled.Add(id);
+                    var task = PowerOffAndDisposeOutputAsync(slot.Output, ct);
+                    _pendingStops.Add(new PendingStop(task, slot.SnapshotEndpointKeys()));
+                    powerOffTasks.Add(task);
+                }
+            }
+
+            Interlocked.Increment(ref _configUpdateCount);
+            ApplyLocked(updatedConfig);
+            _wakeSignal.Set();
+        }
+
+        if (powerOffTasks.Count > 0)
+        {
+            await Task.WhenAll(powerOffTasks).ConfigureAwait(false);
+        }
+
+        return handled;
+    }
+
+    private Task StopCoreEntryAsync(bool powerOffOutputs, CancellationToken ct)
     {
         Thread thread;
         DeviceSlot[] slots;
@@ -246,17 +298,23 @@ public sealed class SyncEngine : IAsyncDisposable
             _stopTask = completion.Task;
         }
 
-        _ = StopCoreAsync(thread, slots, pending, completion);
+        _ = StopCoreAsync(thread, slots, pending, powerOffOutputs, completion, ct);
         return completion.Task;
     }
 
-    private async Task StopCoreAsync(Thread thread, DeviceSlot[] slots, Task[] pending, TaskCompletionSource completion)
+    private async Task StopCoreAsync(
+        Thread thread,
+        DeviceSlot[] slots,
+        Task[] pending,
+        bool powerOffOutputs,
+        TaskCompletionSource completion,
+        CancellationToken ct)
     {
         Exception? failure = null;
         try
         {
             await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-            await DisposeOutputsAsync(slots, pending).ConfigureAwait(false);
+            await DisposeOutputsAsync(slots, pending, powerOffOutputs, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -292,18 +350,20 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        _log.Info(Source, "Sync stopped.");
+        _log.Info(Source, powerOffOutputs ? "Sync stopped and lights powered off." : "Sync stopped.");
         completion.TrySetResult();
     }
 
-    private static Task DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending)
+    private Task DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending, bool powerOffOutputs, CancellationToken ct)
     {
         var tasks = new List<Task>(slots.Length + pending.Length);
         foreach (var slot in slots)
         {
             try
             {
-                tasks.Add(slot.Output.DisposeAsync().AsTask());
+                tasks.Add(powerOffOutputs
+                    ? PowerOffAndDisposeOutputAsync(slot.Output, ct)
+                    : slot.Output.DisposeAsync().AsTask());
             }
             catch (Exception ex)
             {
@@ -313,6 +373,22 @@ public sealed class SyncEngine : IAsyncDisposable
 
         tasks.AddRange(pending);
         return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
+    }
+
+    private async Task PowerOffAndDisposeOutputAsync(ILightOutput output, CancellationToken ct)
+    {
+        try
+        {
+            await output.PowerOffAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.Warn(Source, $"Couldn't power off {output.Device.Name}", ex);
+        }
+        finally
+        {
+            await output.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
