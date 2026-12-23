@@ -269,6 +269,87 @@ public class DxgiCapturePolicyTests
     }
 
     [Fact]
+    public void AutoUpgradeCapture_WithWgcFallback_LogsWgcOnNonTransientFailureAndRecoversToDxgi()
+    {
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var wgcFallback = new FakeCapture("Windows Graphics Capture · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+        var dxgi = new FakeCapture("Desktop Duplication · Recovered");
+        var attempts = 0;
+
+        using var capture = new AutoUpgradeCapture(
+            () =>
+            {
+                attempts++;
+                if (attempts <= 2)
+                {
+                    throw new FakeDxgiException(unchecked((int)0x80004005));
+                }
+
+                return dxgi;
+            },
+            ex => DxgiCapturePolicy.IsTransientException(ex, static e => e is FakeDxgiException f ? f.HResultCode : null),
+            wgcFallback,
+            log,
+            time);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        capture.CaptureFrame(16);
+        time.Advance(TimeSpan.FromSeconds(2));
+        capture.CaptureFrame(16);
+
+        Assert.Equal(2, attempts);
+        Assert.True(capture.IsUsingFallback);
+        Assert.Single(log.Messages, m => m.Contains("keeping Windows Graphics Capture and retrying with backoff.", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages, m => m.Contains("GDI", StringComparison.Ordinal));
+
+        time.Advance(TimeSpan.FromSeconds(4));
+        capture.CaptureFrame(16);
+
+        Assert.Equal(3, attempts);
+        Assert.False(capture.IsUsingFallback);
+        Assert.True(wgcFallback.Disposed);
+        Assert.Equal("Desktop Duplication · Recovered", capture.Description);
+        Assert.Single(log.Messages, m => m.Contains("Desktop Duplication recovered", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AutoUpgradeCapture_StartingOnPreferred_LogsWgcWhenRuntimeNotSupportedFallsBackToWgc()
+    {
+        var time = new ManualTimeProvider();
+        var log = new RecordingLog();
+        var initialDxgi = new ThrowingCapture("Desktop Duplication · Initial", () => new NotSupportedException("Unsupported desktop pixel format"));
+        var healthyDxgi = new FakeCapture("Desktop Duplication · Healthy");
+        var wgcFallback = new FakeCapture("Windows Graphics Capture · Display 1 · 1920×1080 → 160×90 · HDR, SDR white 240 nits");
+
+        using var capture = new AutoUpgradeCapture(
+            () => healthyDxgi,
+            _ => false,
+            initialDxgi,
+            log,
+            time,
+            createFallback: () => wgcFallback,
+            initialUsingFallback: false);
+
+        var fallbackFrame = capture.CaptureFrame(16);
+
+        Assert.NotNull(fallbackFrame);
+        Assert.True(initialDxgi.Disposed);
+        Assert.True(capture.IsUsingFallback);
+        Assert.Equal(wgcFallback.Description, capture.Description);
+        Assert.Single(log.Messages, m => m.Contains("falling back to Windows Graphics Capture and retrying with backoff.", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages, m => m.Contains("GDI", StringComparison.Ordinal));
+
+        // After 2 s backoff (FailedUpgradeAttempts == 1), recovers to DXGI and disposes WGC.
+        time.Advance(TimeSpan.FromSeconds(2));
+        var recoveredFrame = capture.CaptureFrame(16);
+        Assert.NotNull(recoveredFrame);
+        Assert.False(capture.IsUsingFallback);
+        Assert.True(wgcFallback.Disposed);
+        Assert.Equal(healthyDxgi.Description, capture.Description);
+    }
+
+    [Fact]
     public void AutoUpgradeCapture_Dispose_DisposesActiveCaptureAndRejectsFurtherFrames()
     {
         var fallback = new FakeCapture("GDI");

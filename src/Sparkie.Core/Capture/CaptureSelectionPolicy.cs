@@ -99,41 +99,14 @@ public static class CaptureSelectionPolicy
             IScreenCapture? fallback = null;
             try
             {
-                if (ex is NotSupportedException)
-                {
-                    // Rotated displays or unsupported DXGI modes prefer GPU-accelerated WGC before GDI.
-                    try
-                    {
-                        fallback = createWgcDisplay();
-                        var wgcMessage = $"Desktop Duplication unavailable ({ex.Message}); using Windows Graphics Capture.";
-                        if (fallbackLog.ShouldLog(settings.MonitorId, wgcMessage))
-                        {
-                            log.Info("Capture", wgcMessage);
-                        }
-                    }
-                    catch (Exception wgcEx)
-                    {
-                        var gdiMessage = $"Desktop Duplication unavailable ({ex.Message}) and Windows Graphics Capture failed ({wgcEx.Message}); using GDI and retrying periodically.";
-                        if (fallbackLog.ShouldLog(settings.MonitorId, gdiMessage))
-                        {
-                            log.Info("Capture", gdiMessage);
-                        }
-
-                        fallback = createGdi();
-                    }
-                }
-                else
-                {
-                    var message = transient
-                        ? $"Desktop Duplication temporarily unavailable ({ex.Message}); using GDI until it recovers."
-                        : $"Desktop Duplication unavailable ({ex.Message}); using GDI and retrying periodically.";
-                    if (fallbackLog.ShouldLog(settings.MonitorId, message))
-                    {
-                        log.Info("Capture", message);
-                    }
-
-                    fallback = createGdi();
-                }
+                fallback = CreateWgcOrGdiFallback(
+                    createWgcDisplay,
+                    createGdi,
+                    settings.MonitorId,
+                    fallbackLog,
+                    log,
+                    dxgiFailure: ex,
+                    transient: transient);
 
                 var wrapped = new AutoUpgradeCapture(
                     createDxgiWithReset,
@@ -158,21 +131,67 @@ public static class CaptureSelectionPolicy
         Func<IScreenCapture> createGdi,
         string? monitorId,
         CaptureFallbackLogState fallbackLog,
-        ILog log)
+        ILog log,
+        Exception? dxgiFailure = null,
+        bool transient = false)
     {
+        IScreenCapture? wgc = null;
+        Exception? wgcFailure = null;
         try
         {
-            return createWgcDisplay();
+            wgc = createWgcDisplay();
         }
         catch (Exception ex)
         {
-            var message = $"Windows Graphics Capture unavailable ({ex.Message}); falling back to GDI.";
-            if (fallbackLog.ShouldLog(monitorId, message))
+            wgcFailure = ex;
+        }
+
+        if (wgc is not null)
+        {
+            try
             {
-                log.Info("Capture", message);
+                if (dxgiFailure is not null)
+                {
+                    var wgcMessage = transient
+                        ? $"Desktop Duplication temporarily unavailable ({dxgiFailure.Message}); using Windows Graphics Capture until it recovers."
+                        : $"Desktop Duplication unavailable ({dxgiFailure.Message}); using Windows Graphics Capture and retrying periodically.";
+                    if (fallbackLog.ShouldLog(monitorId, wgcMessage))
+                    {
+                        log.Info("Capture", wgcMessage);
+                    }
+                }
+
+                var result = wgc;
+                wgc = null;
+                return result;
+            }
+            finally
+            {
+                wgc?.Dispose();
+            }
+        }
+
+        var gdiMessage = dxgiFailure is not null
+            ? transient
+                ? $"Desktop Duplication temporarily unavailable ({dxgiFailure.Message}) and Windows Graphics Capture failed ({wgcFailure!.Message}); using GDI until it recovers."
+                : $"Desktop Duplication unavailable ({dxgiFailure.Message}) and Windows Graphics Capture failed ({wgcFailure!.Message}); using GDI and retrying periodically."
+            : $"Windows Graphics Capture unavailable ({wgcFailure!.Message}); falling back to GDI.";
+
+        IScreenCapture? gdi = createGdi();
+        try
+        {
+            if (fallbackLog.ShouldLog(monitorId, gdiMessage))
+            {
+                log.Info("Capture", gdiMessage);
             }
 
-            return createGdi();
+            var result = gdi;
+            gdi = null;
+            return result;
+        }
+        finally
+        {
+            gdi?.Dispose();
         }
     }
 }
