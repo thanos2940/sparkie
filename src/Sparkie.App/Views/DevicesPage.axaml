@@ -127,6 +127,15 @@
       </Grid>
     </Border>
 
+    <!-- Filter cleared on add notice -->
+    <Border x:Name="FilterClearedNoticeBanner" DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasFilterClearedNotice}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding FilterClearedNoticeText}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,4,0" />
+        <Button Grid.Column="1" Content="Dismiss" VerticalAlignment="Center" Command="{Binding DismissFilterClearedNoticeCommand}"
+                AutomationProperties.Name="Dismiss filter notice" />
+      </Grid>
+    </Border>
+
     <!-- Inline discovery -->
     <Border DockPanel.Dock="Top" Classes="card" Padding="18,16" Margin="0,0,0,16" IsVisible="{Binding ShowDiscovery}">
       <StackPanel Spacing="8">
@@ -506,6 +515,13 @@
                         <TextBlock Classes="label" Text="Address" />
                         <TextBox Text="{Binding Device.Address}" PlaceholderText="{Binding Device.AddressHint}"
                                  AutomationProperties.Name="Address" />
+                        <TextBlock x:Name="AddressValidationText"
+                                   Classes="caption"
+                                   Classes.warning="{Binding Device.IsAddressEmpty}"
+                                   Classes.error="{Binding Device.IsAddressInvalid}"
+                                   Margin="0,4,0,0"
+                                   Text="{Binding Device.AddressValidationError}"
+                                   IsVisible="{Binding Device.HasAddressValidationError}" />
                       </StackPanel>
 
                       <StackPanel Spacing="12" IsVisible="{Binding Device.IsLan}">

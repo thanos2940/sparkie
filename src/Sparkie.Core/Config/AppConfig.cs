@@ -206,7 +206,7 @@ public static class ConfigStore
             device.Name ??= "Govee light";
             device.Sku ??= string.Empty;
             device.Room = (device.Room ?? string.Empty).Trim();
-            device.Address ??= string.Empty;
+            device.NormalizeAddresses();
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
             device.Calibration ??= new SegmentCalibration();

@@ -73,6 +73,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         SelectedDeviceVisualToHardware = [];
         RoomSuggestions = [];
         RemovedDeviceBannerText = string.Empty;
+        FilterClearedNoticeText = string.Empty;
         DiscoveryStatus = string.Empty;
         NamesStatus = string.Empty;
         _bleFlushTimer = new DispatcherTimer { Interval = BleRebuildInterval };
@@ -184,6 +185,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _searchQuery, value ?? string.Empty))
             {
                 _pinnedEditedDevice = null;
+                FilterClearedNoticeText = string.Empty;
                 OnPropertyChanged(nameof(HasSearchQuery));
                 RefreshProjection();
             }
@@ -191,6 +193,16 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
+
+    /// <summary>True while a notice explains that the search filter was cleared to show a newly added light.</summary>
+    public bool HasFilterClearedNotice => !string.IsNullOrEmpty(FilterClearedNoticeText);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFilterClearedNotice))]
+    public partial string FilterClearedNoticeText { get; private set; }
+
+    [RelayCommand]
+    private void DismissFilterClearedNotice() => FilterClearedNoticeText = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowFlatList))]
@@ -687,9 +699,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             Name = found.Title,
             Sku = found.Sku ?? string.Empty,
             Transport = found.Transport,
-            Address = found.Address,
             LanDeviceId = found.DeviceId,
         };
+        device.SetTransportAddress(found.Transport, found.Address);
         ModelCatalog.ApplyDefaults(device);
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
         var added = _main.AddDevice(device);
@@ -698,6 +710,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             added.SignalDbm = found.Rssi;
         }
 
+        EnsureAddedDeviceVisible(added);
         SelectedDevice = added;
         found.IsAdded = true;
     }
@@ -707,10 +720,24 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         var device = new DeviceConfig { Name = $"Light {Devices.Count + 1}" };
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
-        SelectedDevice = _main.AddDevice(device);
+        var added = _main.AddDevice(device);
+        EnsureAddedDeviceVisible(added);
+        SelectedDevice = added;
 
         // The address is what a manually added light needs first, and it lives on the Connection tab.
         SelectedDetailTab = ConnectionTab;
+    }
+
+    private void EnsureAddedDeviceVisible(DeviceViewModel added)
+    {
+        if (!HasSearchQuery || MatchesSearch(added))
+        {
+            return;
+        }
+
+        var previousQuery = _searchQuery.Trim();
+        SearchQuery = string.Empty;
+        FilterClearedNoticeText = $"Cleared filter \"{previousQuery}\" to show {added.Title}.";
     }
 
     /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
