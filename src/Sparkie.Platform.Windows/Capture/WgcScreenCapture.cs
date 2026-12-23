@@ -52,7 +52,6 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly ID3D11DeviceContext _context;
     private readonly IDirect3DDevice _winrtDevice;
     private readonly D3D11MipDownscaler _downscaler;
-<<<<<<< HEAD
     private readonly ILog _log;
     private readonly DxgiReadback _readback = new();
     private readonly WgcFrameWaiter _frameWaiter = new();
@@ -60,11 +59,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly Func<int, int> _getAcquireTimeoutMs;
     private readonly Func<Direct3D11CaptureFrame?> _drainToLatestFrame;
     private readonly Func<bool> _isItemClosed;
-=======
     private readonly WgcHdrFormatPolicy _hdrPolicy;
     private readonly AsyncDisplayRefresher<bool?> _hdrRefresher;
-    private readonly ManualResetEventSlim _frameSignal = new(initialState: false);
->>>>>>> origin/stitch/wgc-hdr-frame-pool-reconfigure-jm0-a9c3f163-bfdf-43ca-859d-be387f712365
     private readonly object _sessionLock = new();
 
     private IntPtr _targetHwnd;
@@ -134,11 +130,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 _context,
                 _maxWidth,
                 ResolveSdrWhiteLevel,
-<<<<<<< HEAD
-                _hdrOutput);
-            _getAcquireTimeoutMs = _downscaler.GetAcquireTimeoutMs;
-=======
                 _hdrPolicy.PixelFormat == WgcCapturePixelFormat.Rgba16Float);
+            _getAcquireTimeoutMs = _downscaler.GetAcquireTimeoutMs;
 
             _hdrRefresher = new AsyncDisplayRefresher<bool?>(
                 initialValue: hdrOutput,
@@ -146,7 +139,6 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 query: ResolveMonitorHdr,
                 triggerInitialRefresh: false,
                 publishNullResults: false);
->>>>>>> origin/stitch/wgc-hdr-frame-pool-reconfigure-jm0-a9c3f163-bfdf-43ca-859d-be387f712365
 
             if (_isWindowTarget)
             {
@@ -304,14 +296,9 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             }
         }
 
-<<<<<<< HEAD
-        if (_readback.TakeSummary() is { } summary)
-=======
         ApplyPendingHdrTransition();
 
-        Direct3D11CaptureFrame? latest = DrainToLatestFrame();
-        if (latest is null && timeoutMs > 0)
->>>>>>> origin/stitch/wgc-hdr-frame-pool-reconfigure-jm0-a9c3f163-bfdf-43ca-859d-be387f712365
+        if (_readback.TakeSummary() is { } summary)
         {
             _log.Debug("Capture", summary);
         }
@@ -339,22 +326,16 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         {
             if (_itemClosed)
             {
-<<<<<<< HEAD
                 if (_isWindowTarget)
                 {
                     StopSession();
                     Notice = ClosedNotice;
-                    _lastReattachCheck = Stopwatch.GetTimestamp();
+                    _windowReattachPoller?.Reset();
                 }
                 else
                 {
                     throw new IOException("Windows Graphics Capture session closed (display configuration changed).");
                 }
-=======
-                StopSession();
-                Notice = ClosedNotice;
-                _windowReattachPoller?.Reset();
->>>>>>> origin/stitch/defer-window-scan-offload-wgc-reattach-jm1-c52cc0be-4574-4536-ba72-77cb312c5282
             }
 
             return false;
