@@ -884,7 +884,17 @@ internal sealed class WinRtBleLink : IBleLink
     {
         if (args.CharacteristicValue is IBuffer buffer)
         {
-            Notification?.Invoke(buffer.ToArray());
+            try
+            {
+                Notification?.Invoke(buffer.ToArray());
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _log.Debug(Source, $"{Address}: notification callback failed: {ex.Message}");
+            }
         }
     }
 
