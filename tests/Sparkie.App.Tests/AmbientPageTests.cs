@@ -33,7 +33,8 @@ public sealed class AmbientPageTests
         Assert.Contains("Ambient lighting", texts);
         Assert.Contains("Solid colour", texts);
         Assert.Contains("Scenes & effects", texts);
-        Assert.Contains("White temperatures", texts);
+        Assert.Contains("White temperature", texts);
+        Assert.DoesNotContain("White temperatures", texts);
         Assert.Contains("Colour presets", texts);
 
         var vm = ui.Main.AmbientPage;
@@ -1875,11 +1876,20 @@ public sealed class AmbientPageTests
 
         var vm = ui.Main.AmbientPage;
         var kelvinSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "KelvinSlider");
+        var kelvinReadout = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "KelvinReadoutText");
         Assert.Equal(LightingSettings.MinKelvin, kelvinSlider.Minimum);
         Assert.Equal(LightingSettings.MaxKelvin, kelvinSlider.Maximum);
         Assert.Equal(50, kelvinSlider.TickFrequency);
         Assert.IsType<LinearGradientBrush>(kelvinSlider.Background);
         Assert.Equal("White temperature", AutomationProperties.GetName(kelvinSlider));
+
+        // Initial RGB state shows muted inactive styling and "RGB active" while keeping the slider enabled.
+        Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+        Assert.True(kelvinSlider.IsEnabled);
 
         // Selecting Neutral 4500K white swatch sets SolidKelvin, syncs slider, and updates headline.
         vm.WhiteSwatches[3].SelectCommand.Execute(null); // Neutral 4500K
@@ -1889,7 +1899,10 @@ public sealed class AmbientPageTests
         Assert.Equal(4500, ui.Host.Config.Lighting.SolidKelvin);
         Assert.Equal(4500, vm.Kelvin);
         Assert.Equal("4500K", vm.KelvinText);
+        Assert.Equal("4500K", kelvinReadout.Text);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
         Assert.True(vm.WhiteSwatches[3].IsSelected);
         Assert.All(vm.WhiteSwatches.Where((_, idx) => idx != 3), s => Assert.False(s.IsSelected));
         Assert.Equal("Showing white 4500K at 85%", vm.AmbientHeadline);
@@ -1903,21 +1916,43 @@ public sealed class AmbientPageTests
         Assert.Equal(3200, ui.Host.Config.Lighting.SolidKelvin);
         Assert.Equal(expected3200, ui.Host.Config.Lighting.SolidColor);
         Assert.Equal("3200K", vm.KelvinText);
+        Assert.Equal("3200K", kelvinReadout.Text);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
         Assert.Equal("Showing white 3200K at 85%", vm.AmbientHeadline);
         Assert.All(vm.WhiteSwatches, s => Assert.False(s.IsSelected));
 
-        // Editing Hue clears SolidKelvin.
+        // Editing Hue clears SolidKelvin and shows inactive state + "RGB active".
         vm.Hue = 200;
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+        Assert.True(kelvinSlider.IsEnabled);
+
+        // Re-activating Kelvin at the same cached value restores white temperature mode.
+        vm.Kelvin = 3200;
+        UiHarness.Pump();
+        Assert.Equal(3200, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("3200K", vm.KelvinText);
+        Assert.Equal("3200K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
 
         // Scrubbing Kelvin back to a preset (6500K) highlights Daylight 6500K.
         vm.Kelvin = 6500;
         UiHarness.Pump();
         Assert.Equal(6500, ui.Host.Config.Lighting.SolidKelvin);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("6500K", vm.KelvinText);
+        Assert.Equal("6500K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
         Assert.True(vm.WhiteSwatches[4].IsSelected);
 
         // Editing Saturation clears SolidKelvin.
@@ -1925,6 +1960,10 @@ public sealed class AmbientPageTests
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
 
         // Selecting Warm White 2700K sets SolidKelvin, then editing Hex clears SolidKelvin.
         vm.WhiteSwatches[1].SelectCommand.Execute(null);
@@ -1932,20 +1971,63 @@ public sealed class AmbientPageTests
         Assert.Equal(2700, ui.Host.Config.Lighting.SolidKelvin);
         Assert.Equal(2700, vm.Kelvin);
         Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("2700K", vm.KelvinText);
+        Assert.Equal("2700K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
 
         vm.HexColor = "#22AAFF";
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
 
         // Selecting a colour preset clears SolidKelvin.
         vm.Kelvin = 2200;
         UiHarness.Pump();
         Assert.Equal(2200, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal("2200K", vm.KelvinText);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
         vm.ColorSwatches[0].SelectCommand.Execute(null); // Coral
         UiHarness.Pump();
         Assert.Null(ui.Host.Config.Lighting.SolidKelvin);
         Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+
+        // Switching Apply to between a white-temperature light and an RGB target refreshes KelvinText and inactive state.
+        var allLightsTarget = vm.Targets.First(t => t.IsAllLights);
+        var singleLightTarget = vm.Targets.First(t => t.Device is not null);
+        vm.SelectedTarget = singleLightTarget;
+        UiHarness.Pump();
+        vm.Kelvin = 5000;
+        UiHarness.Pump();
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("5000K", vm.KelvinText);
+        Assert.Equal("5000K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
+
+        vm.SelectedTarget = allLightsTarget;
+        UiHarness.Pump();
+        Assert.False(vm.IsWhiteTemperatureActive);
+        Assert.Equal("RGB active", vm.KelvinText);
+        Assert.Equal("RGB active", kelvinReadout.Text);
+        Assert.Contains("inactive", kelvinSlider.Classes);
+        Assert.Contains("inactive", kelvinReadout.Classes);
+
+        vm.SelectedTarget = singleLightTarget;
+        UiHarness.Pump();
+        Assert.True(vm.IsWhiteTemperatureActive);
+        Assert.Equal("5000K", vm.KelvinText);
+        Assert.Equal("5000K", kelvinReadout.Text);
+        Assert.DoesNotContain("inactive", kelvinSlider.Classes);
+        Assert.DoesNotContain("inactive", kelvinReadout.Classes);
 
         // Narrow window width check (1000px) — slider does not clip and zero binding errors.
         ui.Window.Width = 1000;

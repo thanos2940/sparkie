@@ -590,7 +590,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
-    public string KelvinText => $"{_kelvin:0}K";
+    public string KelvinText => IsWhiteTemperatureActive ? $"{_kelvin:0}K" : "RGB active";
 
     public bool IsWhiteTemperatureActive => TargetLighting.SolidKelvin.HasValue;
 
@@ -974,6 +974,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsWhiteTemperatureActive));
+        OnPropertyChanged(nameof(KelvinText));
         OnPropertyChanged(nameof(SpatialScenes));
         OnPropertyChanged(nameof(SpatialModeText));
         OnPropertyChanged(nameof(SceneDirectionDegrees));
@@ -1114,6 +1115,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         SyncFromSolidColor(color, solidKelvin, updateHsb);
         RefreshSwatchSelections();
         OnPropertyChanged(nameof(IsWhiteTemperatureActive));
+        OnPropertyChanged(nameof(KelvinText));
         OnPropertyChanged(nameof(AmbientHeadline));
         NotifyOverridePropertiesChanged();
         NotifyAffectedDevices(affectedDevices);

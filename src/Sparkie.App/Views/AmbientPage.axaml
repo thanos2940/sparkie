@@ -49,7 +49,8 @@
       <Setter Property="Template">
         <ControlTemplate TargetType="Slider">
           <Grid Height="28" VerticalAlignment="Center">
-            <Border Height="6" CornerRadius="3" VerticalAlignment="Center"
+            <Border Name="PART_TrackBar"
+                    Height="6" CornerRadius="3" VerticalAlignment="Center"
                     Background="{TemplateBinding Background}"
                     IsHitTestVisible="False" />
             <Track Name="PART_Track"
@@ -98,6 +99,22 @@
           </Grid>
         </ControlTemplate>
       </Setter>
+    </Style>
+    <Style Selector="Slider.gradient.inactive /template/ Border#PART_TrackBar">
+      <Setter Property="Opacity" Value="0.4" />
+    </Style>
+    <Style Selector="Slider.gradient.inactive /template/ Thumb#thumb">
+      <Setter Property="Opacity" Value="0.55" />
+      <Setter Property="BorderBrush" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Slider.gradient.inactive:pointerover /template/ Border#PART_TrackBar">
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <Style Selector="Slider.gradient.inactive:pointerover /template/ Thumb#thumb">
+      <Setter Property="Opacity" Value="0.85" />
+    </Style>
+    <Style Selector="TextBlock.value.inactive">
+      <Setter Property="Opacity" Value="0.7" />
     </Style>
   </UserControl.Styles>
   <ScrollViewer>
@@ -246,14 +263,18 @@
           </Grid>
 
           <StackPanel Spacing="10">
-            <TextBlock Classes="section" Text="White temperatures" />
             <StackPanel Spacing="2">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Classes="sliderName" Text="White temperature" />
-                <TextBlock Grid.Column="1" Classes="value" Text="{Binding KelvinText}" />
+                <TextBlock Classes="section" Text="White temperature" VerticalAlignment="Center" />
+                <TextBlock Name="KelvinReadoutText"
+                           Grid.Column="1"
+                           Classes="value"
+                           Classes.inactive="{Binding !IsWhiteTemperatureActive}"
+                           Text="{Binding KelvinText}" />
               </Grid>
               <Slider Name="KelvinSlider"
                       Classes="gradient"
+                      Classes.inactive="{Binding !IsWhiteTemperatureActive}"
                       Minimum="2000" Maximum="9000"
                       TickFrequency="50"
                       SmallChange="50"
