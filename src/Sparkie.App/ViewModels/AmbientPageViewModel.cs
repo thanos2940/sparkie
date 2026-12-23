@@ -189,11 +189,25 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return device.EffectiveLighting;
             }
 
-            if (_selectedTarget.IsRoom)
+            if (_selectedTarget.RoomKey is { } roomKey)
             {
-                var roomDevices = GetSelectedRoomDevices();
-                return (roomDevices.FirstOrDefault(d => d.HasLightingOverride) ?? roomDevices.FirstOrDefault())?.EffectiveLighting
-                    ?? _main.Host.Config.Lighting;
+                DeviceViewModel? first = null;
+                foreach (var roomDevice in _main.Devices)
+                {
+                    if (!string.Equals(MainViewModel.NormalizeRoomKey(roomDevice.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (roomDevice.HasLightingOverride)
+                    {
+                        return roomDevice.EffectiveLighting;
+                    }
+
+                    first ??= roomDevice;
+                }
+
+                return first?.EffectiveLighting ?? _main.Host.Config.Lighting;
             }
 
             return _main.Host.Config.Lighting;
@@ -498,17 +512,65 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (Math.Abs(TargetLighting.SceneDirectionDegrees - normalized) > 1e-6)
             {
-                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-                foreach (var editable in lightings)
+                if (_selectedTarget.Device is { } device)
                 {
-                    editable.SceneDirectionDegrees = normalized;
+                    var createdOverride = device.Model.LightingOverride is null;
+                    if (createdOverride)
+                    {
+                        device.Model.LightingOverride = _main.Host.Config.Lighting.Clone();
+                    }
+
+                    device.Model.LightingOverride!.SceneDirectionDegrees = normalized;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(SceneDirectionText));
+                    if (createdOverride)
+                    {
+                        NotifyOverridePropertiesChanged();
+                        device.NotifyLightingModeChanged();
+                    }
+                }
+                else if (_selectedTarget.RoomKey is { } roomKey)
+                {
+                    var createdAnyOverride = false;
+                    foreach (var roomDevice in _main.Devices)
+                    {
+                        if (!string.Equals(MainViewModel.NormalizeRoomKey(roomDevice.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var createdOverride = roomDevice.Model.LightingOverride is null;
+                        if (createdOverride)
+                        {
+                            roomDevice.Model.LightingOverride = _main.Host.Config.Lighting.Clone();
+                            createdAnyOverride = true;
+                        }
+
+                        roomDevice.Model.LightingOverride!.SceneDirectionDegrees = normalized;
+                    }
+
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(SceneDirectionText));
+                    if (createdAnyOverride)
+                    {
+                        NotifyOverridePropertiesChanged();
+                        foreach (var roomDevice in _main.Devices)
+                        {
+                            if (string.Equals(MainViewModel.NormalizeRoomKey(roomDevice.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                roomDevice.NotifyLightingModeChanged();
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    _main.Host.Config.Lighting.SceneDirectionDegrees = normalized;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(SceneDirectionText));
                 }
 
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(SceneDirectionText));
-                NotifyOverridePropertiesChanged();
-                NotifyAffectedDevices(affectedDevices);
-                _main.ConfigChanged();
+                _main.ConfigChanged(rebuildLayers: false);
             }
         }
     }

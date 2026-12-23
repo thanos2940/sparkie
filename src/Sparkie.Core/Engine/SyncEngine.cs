@@ -317,6 +317,25 @@ public sealed class SyncEngine : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
 
+    internal bool TryGetSlotConfig(string deviceId, out DeviceSlot.SlotConfig config)
+    {
+        var pipeline = _pipeline;
+        if (pipeline is not null)
+        {
+            foreach (var entry in pipeline.Slots)
+            {
+                if (string.Equals(entry.Config.Device.Id, deviceId, StringComparison.Ordinal))
+                {
+                    config = entry.Config;
+                    return true;
+                }
+            }
+        }
+
+        config = null!;
+        return false;
+    }
+
     private void ApplyLocked(AppConfig config)
     {
         if (_stopRequested)
@@ -324,13 +343,24 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        var wanted = config.Devices
-            .Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address))
-            .GroupBy(d => d.Id)
-            .ToDictionary(g => g.Key, g => g.First().Clone());
+        var priorPipeline = _pipeline;
+        if (priorPipeline is not null && TryApplyLightingOnlyFastPath(config, priorPipeline))
+        {
+            return;
+        }
+
+        var wanted = new Dictionary<string, DeviceConfig>(config.Devices.Count, StringComparer.Ordinal);
+        foreach (var device in config.Devices)
+        {
+            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address))
+            {
+                wanted.TryAdd(device.Id, device);
+            }
+        }
 
         _pendingStops.RemoveAll(s => s.Task.IsCompleted);
 
+        var fleetChanged = priorPipeline is null || priorPipeline.Slots.Length != wanted.Count;
         foreach (var (id, slot) in _slots.ToArray())
         {
             if (wanted.TryGetValue(id, out var device) && slot.AcceptsKey(LightOutputFactory.ConnectionKey(device)))
@@ -338,14 +368,26 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
+            fleetChanged = true;
             _slots.Remove(id);
             _pendingStops.RemoveAll(s => s.Task.IsCompleted);
             _pendingStops.Add(new PendingStop(slot.Output.DisposeAsync().AsTask(), slot.SnapshotEndpointKeys()));
         }
 
+        Dictionary<string, DeviceSlot.SlotConfig>? priorConfigs = null;
+        if (priorPipeline is { Slots.Length: > 0 })
+        {
+            priorConfigs = new Dictionary<string, DeviceSlot.SlotConfig>(priorPipeline.Slots.Length, StringComparer.Ordinal);
+            foreach (var priorEntry in priorPipeline.Slots)
+            {
+                priorConfigs[priorEntry.Config.Device.Id] = priorEntry.Config;
+            }
+        }
+
         var colorCopy = config.Color.Clone();
         var entries = new SlotEntry[wanted.Count];
         var entryIdx = 0;
+        var allReused = !fleetChanged;
 
         foreach (var device in wanted.Values)
         {
@@ -354,21 +396,41 @@ public sealed class SyncEngine : IAsyncDisposable
             var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
                 ? LightingScenes.Find(effectiveLighting.SceneId)
                 : null;
-            var slotConfig = DeviceSlot.SlotConfig.For(device, colorCopy, effectiveLighting, effectiveScene, followsGlobalLighting);
 
+            DeviceSlot.SlotConfig slotConfig;
             if (_slots.TryGetValue(device.Id, out var slot))
             {
-                slot.TrackEndpoints(device);
-                slot.Output.UpdateSettings(device.Clone());
+                if (priorConfigs is not null &&
+                    priorConfigs.TryGetValue(device.Id, out var priorConfig) &&
+                    CanReuseSlotConfig(device, colorCopy, priorConfig))
+                {
+                    slotConfig = priorConfig with
+                    {
+                        Lighting = effectiveLighting,
+                        ActiveScene = effectiveScene,
+                        FollowsGlobalLighting = followsGlobalLighting,
+                    };
+                }
+                else
+                {
+                    allReused = false;
+                    var deviceCopy = device.Clone();
+                    slotConfig = DeviceSlot.SlotConfig.For(deviceCopy, colorCopy, effectiveLighting, effectiveScene, followsGlobalLighting);
+                    slot.TrackEndpoints(deviceCopy);
+                    slot.Output.UpdateSettings(device.Clone());
+                }
             }
             else
             {
-                var endpointKeys = LightOutputFactory.EndpointKeys(device);
+                allReused = false;
+                var deviceCopy = device.Clone();
+                slotConfig = DeviceSlot.SlotConfig.For(deviceCopy, colorCopy, effectiveLighting, effectiveScene, followsGlobalLighting);
+                var endpointKeys = LightOutputFactory.EndpointKeys(deviceCopy);
                 var output = _createOutput(device.Clone());
-                slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), endpointKeys);
-                _slots[device.Id] = slot;
+                slot = new DeviceSlot(deviceCopy, output, LightOutputFactory.ConnectionKey(deviceCopy), endpointKeys);
+                _slots[deviceCopy.Id] = slot;
                 var moving = slot;
-                var deviceId = device.Id;
+                var deviceId = deviceCopy.Id;
                 output.AddressChanged += (_, address) => OnAddressChanged(moving, address);
 
                 // Let a previous connection to the same physical light close first (Bluetooth allows one at a time,
@@ -400,11 +462,101 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
             }
 
+            if (allReused && (priorPipeline is null || !ReferenceEquals(priorPipeline.Slots[entryIdx].Slot, slot)))
+            {
+                allReused = false;
+            }
+
             entries[entryIdx++] = new SlotEntry(slot, slotConfig);
         }
 
-        AssignSpatialCoordinates(entries);
+        if (!allReused)
+        {
+            AssignSpatialCoordinates(entries);
+        }
 
+        PublishPipeline(config, colorCopy, entries);
+    }
+
+    private bool TryApplyLightingOnlyFastPath(AppConfig config, Pipeline priorPipeline)
+    {
+        var priorSlots = priorPipeline.Slots;
+        if (_slots.Count != priorSlots.Length)
+        {
+            return false;
+        }
+
+        var color = config.Color;
+        var slotIdx = 0;
+        for (var i = 0; i < config.Devices.Count; i++)
+        {
+            var device = config.Devices[i];
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            {
+                continue;
+            }
+
+            if (slotIdx >= priorSlots.Length)
+            {
+                return false;
+            }
+
+            var priorEntry = priorSlots[slotIdx];
+            if (!CanReuseSlotConfig(device, color, priorEntry.Config))
+            {
+                return false;
+            }
+
+            if (!_slots.TryGetValue(device.Id, out var activeSlot) || !ReferenceEquals(activeSlot, priorEntry.Slot))
+            {
+                return false;
+            }
+
+            slotIdx++;
+        }
+
+        if (slotIdx != priorSlots.Length)
+        {
+            return false;
+        }
+
+        if (_pendingStops.Count > 0)
+        {
+            _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+        }
+
+        var colorCopy = color.Clone();
+        var entries = new SlotEntry[priorSlots.Length];
+        slotIdx = 0;
+        for (var i = 0; i < config.Devices.Count; i++)
+        {
+            var device = config.Devices[i];
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            {
+                continue;
+            }
+
+            var priorEntry = priorSlots[slotIdx];
+            var followsGlobalLighting = device.LightingOverride is null;
+            var effectiveLighting = (device.LightingOverride ?? config.Lighting).Clone();
+            var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
+                ? LightingScenes.Find(effectiveLighting.SceneId)
+                : null;
+            var slotConfig = priorEntry.Config with
+            {
+                Lighting = effectiveLighting,
+                ActiveScene = effectiveScene,
+                FollowsGlobalLighting = followsGlobalLighting,
+            };
+            entries[slotIdx++] = new SlotEntry(priorEntry.Slot, slotConfig);
+        }
+
+        PublishPipeline(config, colorCopy, entries);
+        return true;
+    }
+
+    private void PublishPipeline(AppConfig config, ColorSettings colorCopy, SlotEntry[] entries)
+    {
         var lightingCopy = config.Lighting.Clone();
         var hasScreenSync = entries.Length == 0
             ? lightingCopy.Mode == LightingMode.ScreenSync
@@ -414,6 +566,260 @@ public sealed class SyncEngine : IAsyncDisposable
             : entries.Any(static e => e.Config.Lighting.Mode != LightingMode.ScreenSync);
         var ambientDescription = DescribeAmbient(entries, lightingCopy);
         _pipeline = new Pipeline(config.Capture.Clone(), colorCopy, lightingCopy, hasScreenSync, hasAmbient, ambientDescription, entries);
+    }
+
+    private static bool CanReuseSlotConfig(DeviceConfig device, ColorSettings color, DeviceSlot.SlotConfig priorConfig) =>
+        priorConfig.EdgeInset.Equals(color.EdgeInset) &&
+        priorConfig.SpatialBlend.Equals(color.SpatialBlend) &&
+        DeviceNonLightingEquals(device, priorConfig.Device);
+
+    private static bool DeviceNonLightingEquals(DeviceConfig a, DeviceConfig b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        return string.Equals(a.Id, b.Id, StringComparison.Ordinal) &&
+            string.Equals(a.Name, b.Name, StringComparison.Ordinal) &&
+            string.Equals(a.Sku, b.Sku, StringComparison.Ordinal) &&
+            string.Equals(a.Room, b.Room, StringComparison.Ordinal) &&
+            a.SortOrder == b.SortOrder &&
+            a.Enabled == b.Enabled &&
+            a.Transport == b.Transport &&
+            string.Equals(a.Address, b.Address, StringComparison.Ordinal) &&
+            string.Equals(a.LanDeviceId, b.LanDeviceId, StringComparison.Ordinal) &&
+            a.SegmentCount == b.SegmentCount &&
+            a.LanMode == b.LanMode &&
+            a.RazerGradient == b.RazerGradient &&
+            a.RazerStartDelayMs == b.RazerStartDelayMs &&
+            a.BleMode == b.BleMode &&
+            a.BleEncryption == b.BleEncryption &&
+            a.BlePacketsPerSecond == b.BlePacketsPerSecond &&
+            a.MaxFps == b.MaxFps &&
+            a.TurnOnWhenSyncStarts == b.TurnOnWhenSyncStarts &&
+            a.Brightness.Equals(b.Brightness) &&
+            a.RedGain.Equals(b.RedGain) &&
+            a.GreenGain.Equals(b.GreenGain) &&
+            a.BlueGain.Equals(b.BlueGain) &&
+            a.ColorTemperatureK == b.ColorTemperatureK &&
+            a.Gamma.Equals(b.Gamma) &&
+            a.RelativeBrightness.Equals(b.RelativeBrightness) &&
+            Nullable.Equals(a.CanvasX, b.CanvasX) &&
+            Nullable.Equals(a.CanvasY, b.CanvasY) &&
+            Nullable.Equals(a.CanvasScale, b.CanvasScale) &&
+            Nullable.Equals(a.CanvasRotationDeg, b.CanvasRotationDeg) &&
+            a.CanvasFlipX == b.CanvasFlipX &&
+            a.CanvasFlipY == b.CanvasFlipY &&
+            RunsEqual(a.Runs, b.Runs) &&
+            GroupsEqual(a.Groups, b.Groups) &&
+            CalibrationEqual(a.Calibration, b.Calibration) &&
+            SegmentRegionsEqual(a.SegmentRegions, b.SegmentRegions) &&
+            IntListsEqual(a.ExcludedSegments, b.ExcludedSegments, treatNullAsEmpty: true) &&
+            CustomLayoutEqual(a.CustomLayout, b.CustomLayout);
+    }
+
+    private static bool RunsEqual(List<SegmentRun>? a, List<SegmentRun>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var ra = a![i];
+            var rb = b![i];
+            if (ReferenceEquals(ra, rb))
+            {
+                continue;
+            }
+
+            if (ra is null || rb is null ||
+                ra.Start != rb.Start ||
+                ra.Count != rb.Count ||
+                ra.Edge != rb.Edge ||
+                !ra.From.Equals(rb.From) ||
+                !ra.To.Equals(rb.To) ||
+                !ra.Depth.Equals(rb.Depth) ||
+                ra.Reverse != rb.Reverse ||
+                ra.CustomArea != rb.CustomArea ||
+                ra.CustomAxis != rb.CustomAxis)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool GroupsEqual(List<SegmentGroup>? a, List<SegmentGroup>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var ga = a![i];
+            var gb = b![i];
+            if (ReferenceEquals(ga, gb))
+            {
+                continue;
+            }
+
+            if (ga is null || gb is null ||
+                ga.Start != gb.Start ||
+                ga.Count != gb.Count ||
+                !IntListsEqual(ga.Members, gb.Members, treatNullAsEmpty: false))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CalibrationEqual(SegmentCalibration? a, SegmentCalibration? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null)
+        {
+            return false;
+        }
+
+        return a.Orientation == b.Orientation &&
+            a.FlipHorizontal == b.FlipHorizontal &&
+            a.FlipVertical == b.FlipVertical &&
+            a.Reversed == b.Reversed &&
+            IntListsEqual(a.VisualToHardware, b.VisualToHardware, treatNullAsEmpty: false);
+    }
+
+    private static bool SegmentRegionsEqual(List<SegmentRegionMapping>? a, List<SegmentRegionMapping>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var ra = a![i];
+            var rb = b![i];
+            if (ReferenceEquals(ra, rb))
+            {
+                continue;
+            }
+
+            if (ra is null || rb is null ||
+                ra.SegmentIndex != rb.SegmentIndex ||
+                ra.Area != rb.Area)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CustomLayoutEqual(CustomSegmentLayout? a, CustomSegmentLayout? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null)
+        {
+            return false;
+        }
+
+        if (!a.AspectRatio.Equals(b.AspectRatio) || a.GridRows != b.GridRows)
+        {
+            return false;
+        }
+
+        var countA = a.Nodes?.Count ?? 0;
+        var countB = b.Nodes?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var na = a.Nodes![i];
+            var nb = b.Nodes![i];
+            if (ReferenceEquals(na, nb))
+            {
+                continue;
+            }
+
+            if (na is null || nb is null ||
+                na.Bounds != nb.Bounds ||
+                !string.Equals(na.Part, nb.Part, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IntListsEqual(List<int>? a, List<int>? b, bool treatNullAsEmpty)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (!treatNullAsEmpty && (a is null || b is null))
+        {
+            return false;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            if (a![i] != b![i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string DescribeAmbient(SlotEntry[] slots, LightingSettings fallback)
