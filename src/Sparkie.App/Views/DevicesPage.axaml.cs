@@ -17,12 +17,16 @@ public partial class DevicesPage : UserControl
     public DevicesPage()
     {
         InitializeComponent();
+        SizeChanged += OnPageSizeChanged;
         if (GoveeNamesFlyout is { } flyout)
         {
             flyout.Opened += OnGoveeNamesFlyoutOpened;
             flyout.Closed += OnGoveeNamesFlyoutClosed;
         }
     }
+
+    private void OnPageSizeChanged(object? sender, SizeChangedEventArgs e) =>
+        Classes.Set("compactCalibration", e.NewSize.Height > 0 && e.NewSize.Height < 700);
 
     public DevicesPageViewModel? ViewModel => DataContext as DevicesPageViewModel;
 
