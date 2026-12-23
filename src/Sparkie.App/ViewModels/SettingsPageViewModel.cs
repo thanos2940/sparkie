@@ -31,7 +31,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
-        RefreshWindows();
+        RefreshWindowsInternal(autoSelectIfUnset: false);
     }
 
     [ObservableProperty]
@@ -74,7 +74,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             Capture.TargetKind = value;
             if (value == CaptureTargetKind.Window)
             {
-                RefreshWindows();
+                RefreshWindowsInternal(autoSelectIfUnset: false);
                 if (Capture.WindowHandle == 0 &&
                     string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
                     Windows.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
@@ -88,6 +88,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsDisplayTarget));
             OnPropertyChanged(nameof(IsWindowTarget));
+            OnPropertyChanged(nameof(IsBackendForcedToWgc));
+            OnPropertyChanged(nameof(CanSelectCaptureBackend));
+            OnPropertyChanged(nameof(ShowEmptyWindowGuidance));
             OnPropertyChanged(nameof(Window));
             OnModelChanged();
         }
@@ -164,13 +167,34 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                 _lastLiveBackend = Capture.Backend;
             }
 
-            Set(Capture.Backend, next, v => Capture.Backend = v, [nameof(IsTestPattern), nameof(CanExitTestPattern)]);
+            Set(
+                Capture.Backend,
+                next,
+                v => Capture.Backend = v,
+                [
+                    nameof(IsTestPattern),
+                    nameof(CanExitTestPattern),
+                    nameof(IsCaptureSourceEnabled),
+                    nameof(CanSelectWindow),
+                    nameof(IsBackendForcedToWgc),
+                    nameof(CanSelectCaptureBackend),
+                ]);
         }
     }
 
     public bool IsTestPattern => IsTestPatternBackend(Capture.Backend);
 
     public bool CanExitTestPattern => IsTestPattern && FirstLiveBackend is not null;
+
+    public bool IsCaptureSourceEnabled => !IsTestPattern;
+
+    public bool CanSelectWindow => !IsTestPattern && HasWindows;
+
+    public bool IsBackendForcedToWgc => IsWindowTarget && !IsTestPattern;
+
+    public bool CanSelectCaptureBackend => !IsBackendForcedToWgc;
+
+    public bool ShowEmptyWindowGuidance => IsWindowTarget && !HasWindows;
 
     public bool CanUndoColorReset => _colorResetSnapshot is not null;
 
@@ -549,10 +573,25 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     {
         var target = !IsTestPatternBackend(_lastLiveBackend) && Backends.Any(b => b.Value == _lastLiveBackend)
             ? _lastLiveBackend
-            : CaptureBackendKind.Auto;
+            : FirstLiveBackend?.Value ?? CaptureBackendKind.Auto;
         _lastLiveBackend = target;
-        Set(Capture.Backend, target, v => Capture.Backend = v, [nameof(IsTestPattern)], nameof(Backend));
+        Set(
+            Capture.Backend,
+            target,
+            v => Capture.Backend = v,
+            [
+                nameof(IsTestPattern),
+                nameof(CanExitTestPattern),
+                nameof(IsCaptureSourceEnabled),
+                nameof(CanSelectWindow),
+                nameof(IsBackendForcedToWgc),
+                nameof(CanSelectCaptureBackend),
+            ],
+            nameof(Backend));
     }
+
+    [RelayCommand]
+    private void SwitchToDisplay() => TargetKind = CaptureTargetKind.Display;
 
     private void SetColor<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
     {
@@ -596,7 +635,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void RefreshWindows()
+    private void RefreshWindows() => RefreshWindowsInternal(autoSelectIfUnset: true);
+
+    private void RefreshWindowsInternal(bool autoSelectIfUnset)
     {
         var choices = new List<Choice<WindowDescriptor?>>();
         try
@@ -630,10 +671,29 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             choices.Add(new Choice<WindowDescriptor?>(null, "No capturable windows found"));
         }
 
+        var autoSelected = false;
+        if (autoSelectIfUnset &&
+            TargetKind == CaptureTargetKind.Window &&
+            Capture.WindowHandle == 0 &&
+            string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
+            choices.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
+        {
+            Capture.WindowHandle = firstWindow.Handle;
+            Capture.WindowProcessName = firstWindow.ProcessName;
+            Capture.WindowTitle = firstWindow.Title;
+            autoSelected = true;
+        }
+
         Windows = choices;
         OnPropertyChanged(nameof(Windows));
         OnPropertyChanged(nameof(HasWindows));
+        OnPropertyChanged(nameof(CanSelectWindow));
+        OnPropertyChanged(nameof(ShowEmptyWindowGuidance));
         OnPropertyChanged(nameof(Window));
+        if (autoSelected)
+        {
+            OnModelChanged();
+        }
     }
 
     private Choice<WindowDescriptor?> FindSelectedWindowChoice()
