@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Logging;
@@ -47,6 +46,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly string? _windowProcessName;
     private readonly string? _windowTitle;
     private readonly TargetMonitorWatcher? _targetMonitorWatcher;
+    private readonly AsyncWindowReattachPoller? _windowReattachPoller;
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
     private readonly IDirect3DDevice _winrtDevice;
@@ -70,7 +70,6 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private Direct3D11CaptureFramePool? _framePool;
     private GraphicsCaptureSession? _session;
     private volatile bool _itemClosed;
-    private long _lastReattachCheck;
     private string _description;
     private volatile bool _disposed;
     private int _disposeStarted;
@@ -129,7 +128,13 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 _hdrOutput);
             _getAcquireTimeoutMs = _downscaler.GetAcquireTimeoutMs;
 
-            if (!_isWindowTarget && !string.IsNullOrEmpty(monitorDeviceName))
+            if (_isWindowTarget)
+            {
+                _windowReattachPoller = new AsyncWindowReattachPoller(
+                    ReattachCheckInterval,
+                    () => WindowsEnumerator.FindMatchingWindow(0, _windowProcessName, _windowTitle));
+            }
+            else if (!string.IsNullOrEmpty(monitorDeviceName))
             {
                 _targetMonitorWatcher = new TargetMonitorWatcher(
                     monitorId,
@@ -214,7 +219,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         if (matched is null)
         {
             capture.Notice = WaitingForWindowNotice;
-            capture._lastReattachCheck = Stopwatch.GetTimestamp();
+            capture._windowReattachPoller?.Reset();
             return capture;
         }
 
@@ -229,7 +234,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             // Window may have closed or minimized between enumeration and session creation.
             capture._targetHwnd = IntPtr.Zero;
             capture.Notice = WaitingForWindowNotice;
-            capture._lastReattachCheck = Stopwatch.GetTimestamp();
+            capture._windowReattachPoller?.Reset();
             return capture;
         }
     }
@@ -250,7 +255,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 {
                     StopSession();
                     Notice = ClosedNotice;
-                    _lastReattachCheck = Stopwatch.GetTimestamp();
+                    _windowReattachPoller?.Reset();
                 }
 
                 TryReattachWindow();
@@ -305,6 +310,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         {
             if (_itemClosed)
             {
+<<<<<<< HEAD
                 if (_isWindowTarget)
                 {
                     StopSession();
@@ -315,6 +321,11 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 {
                     throw new IOException("Windows Graphics Capture session closed (display configuration changed).");
                 }
+=======
+                StopSession();
+                Notice = ClosedNotice;
+                _windowReattachPoller?.Reset();
+>>>>>>> origin/stitch/defer-window-scan-offload-wgc-reattach-jm1-c52cc0be-4574-4536-ba72-77cb312c5282
             }
 
             return false;
@@ -492,13 +503,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private void TryReattachWindow()
     {
-        if (Stopwatch.GetElapsedTime(_lastReattachCheck) < ReattachCheckInterval)
-        {
-            return;
-        }
-
-        _lastReattachCheck = Stopwatch.GetTimestamp();
-        var matched = WindowsEnumerator.FindMatchingWindow(0, _windowProcessName, _windowTitle);
+        var matched = _windowReattachPoller?.Poll();
         if (matched is null)
         {
             return;
@@ -567,6 +572,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private void DisposeResources()
     {
         _targetMonitorWatcher?.Dispose();
+        _windowReattachPoller?.Dispose();
         StopSession();
         _frameWaiter.Dispose();
         _downscaler?.Dispose();
