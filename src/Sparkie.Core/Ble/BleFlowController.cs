@@ -320,7 +320,7 @@ internal sealed class BleFlowController
         lock (_gate)
         {
             Apply(now.TotalMilliseconds, setting, intervalMs);
-            if (_sibling == BleSibling.None)
+            if (_sibling == BleSibling.None || sibling == BleSibling.ConnectingAfterFailure)
             {
                 _siblingRate = SiblingRate;
             }
