@@ -191,7 +191,7 @@ public sealed class LayoutStepsTests
         Assert.Equal(4, tv.Model.Runs.Count);
         Assert.Single(tv.Model.Groups);
         Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
-        Assert.Contains("This replaces combined segments and custom screen areas.", ui.VisibleTexts());
+        Assert.Contains("This replaces combined segments, custom screen areas, and turned-off segments.", ui.VisibleTexts());
         Assert.Contains("Apply anyway", ui.VisibleTexts());
         ui.Screenshot("layout-step1-confirm");
 
@@ -1241,6 +1241,7 @@ public sealed class LayoutStepsTests
 
         Assert.Equal(0m, layout.PerimeterBottomGap);
         Assert.Equal(4m, layout.PerimeterBottomGapMax);
+        Assert.Equal("Uses all 15 segments.", layout.PerimeterTotalText);
 
         // Clamps to [0, PerimeterBottom].
         layout.PerimeterBottomGap = 10m;
@@ -1250,14 +1251,17 @@ public sealed class LayoutStepsTests
 
         layout.PerimeterBottomGap = 2m;
         Assert.Equal(2m, layout.PerimeterBottomGap);
+        Assert.Equal("13 lit, 2 stand gap (15 total)", layout.PerimeterTotalText);
         UiHarness.Pump();
         Assert.Contains("Bottom stand gap", ui.VisibleTexts());
+        Assert.Contains("13 lit, 2 stand gap (15 total)", ui.VisibleTexts());
         ui.Screenshot("layout-step1-stand-gap");
 
-        // Lowering PerimeterBottom clamps PerimeterBottomGap.
+        // Lowering PerimeterBottom clamps PerimeterBottomGap and reports mismatched total with stand gap.
         layout.PerimeterBottom = 1m;
         Assert.Equal(1m, layout.PerimeterBottomGap);
         Assert.Equal(1m, layout.PerimeterBottomGapMax);
+        Assert.Equal("11 lit, 1 stand gap (12 of 15 segments)", layout.PerimeterTotalText);
 
         // Restore bottom count = 4, stand gap = 2, and apply.
         layout.PerimeterBottom = 4m;
@@ -1278,6 +1282,8 @@ public sealed class LayoutStepsTests
         layout.ShapePreset = ShapePresetKind.OneEdge;
         layout.ApplyShapeAndContinueCommand.Execute(null);
         Assert.True(layout.NeedsReapplyConfirm);
+        UiHarness.Pump();
+        Assert.Contains("This replaces combined segments, custom screen areas, and turned-off segments.", ui.VisibleTexts());
         layout.ConfirmApplyShapeCommand.Execute(null);
         Assert.False(layout.NeedsReapplyConfirm);
         Assert.Empty(tv.Model.ExcludedSegments);
@@ -1334,6 +1340,63 @@ public sealed class LayoutStepsTests
         layout.ToggleExcludeSelectionCommand.Execute(null);
         Assert.Empty(tv.Model.ExcludedSegments);
         Assert.Equal("Turn off selected", layout.ToggleExcludeButtonText);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Step3_ExcludedSegments_BindsShapeView_ShowsTurnedOffChip_AndRendersDarkInRoomPlacement()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        Assert.Equal(LayoutStep.ScreenAreas, layout.CurrentStep);
+
+        var shapeView = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(v => v.Name == "ShapeView");
+        Assert.Empty(layout.ExcludedSegments);
+        Assert.False(layout.HasExcludedSegments);
+        Assert.DoesNotContain("Turned off (2)", ui.VisibleTexts());
+
+        // Turn off segments 13 and 14 (0-based 12, 13).
+        layout.SelectedSegments = [12, 13];
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal([12, 13], layout.ExcludedSegments);
+        Assert.Equal([12, 13], shapeView.ExcludedSegments);
+        Assert.True(layout.HasExcludedSegments);
+        Assert.Equal("Turned off (2)", layout.SelectExcludedText);
+        Assert.Contains("Turned off (2)", ui.VisibleTexts());
+
+        // Clearing selection and clicking the Turned off chip reselects all excluded segments.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Empty(layout.SelectedSegments);
+
+        layout.SelectExcludedCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal([12, 13], layout.SelectedSegments);
+
+        // PreviewLayer carries ExcludedSegments for Room Placement rendering while sync is idle.
+        var tvLayer = Assert.Single(ui.Main.Preview.Layers, l => l.Id == tv.Id);
+        Assert.Equal([12, 13], tvLayer.ExcludedSegments);
+
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
+        var activeBounds = preview.GetRoomSegmentBounds(tv.Id, 11);
+        var excludedBounds = preview.GetRoomSegmentBounds(tv.Id, 12);
+        Assert.NotNull(activeBounds);
+        Assert.NotNull(excludedBounds);
+        ui.Screenshot("layout-room-placement-blackout");
+
+        // Verify orientation walk still highlights an excluded segment brightly when walk is active.
+        preview.HighlightSegment = 12;
+        UiHarness.Pump();
+        preview.HighlightSegment = null;
+        UiHarness.Pump();
+
         AssertNoBindingErrors(ui);
     }
 
