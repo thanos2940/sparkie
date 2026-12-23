@@ -704,17 +704,13 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             }
             else if (isTargetedHighlight)
             {
-                DrawOpenFrameTargetOutline(context, layout, localRect);
+                DrawOpenFrameTargetOutline(context, layout, transform, localRect);
             }
 
             for (var i = 0; i < nodeCount; i++)
             {
                 var node = layout.Nodes[i];
-                var segRect = new Rect(
-                    localRect.X + (node.Bounds.X * localRect.Width),
-                    localRect.Y + (node.Bounds.Y * localRect.Height),
-                    Math.Max(3.5, node.Bounds.W * localRect.Width),
-                    Math.Max(3.5, node.Bounds.H * localRect.Height));
+                var segRect = PreviewDrawing.SegmentLocalRect(node, transform, localRect, minSize: 3.5);
 
                 var idx = Math.Clamp(node.VisualIndex, 0, segmentCount - 1);
                 var rgb = rgbSpan[idx];
@@ -753,7 +749,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         DrawDeviceTag(context, layer.Name, aabb, preferTop, preferSide, isTargetedHighlight);
     }
 
-    private void DrawOpenFrameTargetOutline(DrawingContext context, DevicePhysicalLayout layout, Rect localRect)
+    private void DrawOpenFrameTargetOutline(DrawingContext context, DevicePhysicalLayout layout, RoomTransform transform, Rect localRect)
     {
         if (layout.Shape == DeviceShapeKind.DualLightBars)
         {
@@ -784,11 +780,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                     continue;
                 }
 
-                var segRect = new Rect(
-                    localRect.X + (node.Bounds.X * localRect.Width),
-                    localRect.Y + (node.Bounds.Y * localRect.Height),
-                    Math.Max(3.5, node.Bounds.W * localRect.Width),
-                    Math.Max(3.5, node.Bounds.H * localRect.Height));
+                var segRect = PreviewDrawing.SegmentLocalRect(node, transform, localRect, minSize: 3.5);
                 _partBounds[p] = _partHasBounds[p] ? _partBounds[p].Union(segRect) : segRect;
                 _partHasBounds[p] = true;
             }
