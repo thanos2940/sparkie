@@ -50,7 +50,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly ID3D11DeviceContext _context;
     private readonly IDirect3DDevice _winrtDevice;
     private readonly D3D11MipDownscaler _downscaler;
-    private readonly ManualResetEventSlim _frameSignal = new(initialState: false);
+    private readonly FrameSignalGate _frameSignal = new();
     private readonly object _sessionLock = new();
 
     private IntPtr _targetHwnd;
@@ -65,7 +65,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private volatile bool _itemClosed;
     private long _lastReattachCheck;
     private string _description;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private int _disposeStarted;
 
     private WgcScreenCapture(
         bool isWindowTarget,
@@ -126,6 +127,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
         catch
         {
+            _disposed = true;
             DisposeResources();
             throw;
         }
@@ -262,8 +264,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         Direct3D11CaptureFrame? latest = DrainToLatestFrame();
         if (latest is null && timeoutMs > 0)
         {
-            _frameSignal.Wait(Math.Clamp(timeoutMs, 1, 250));
-            _frameSignal.Reset();
+            _frameSignal.WaitAndReset(Math.Clamp(timeoutMs, 1, 250));
             latest = DrainToLatestFrame();
         }
 
@@ -316,12 +317,12 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     public void Dispose()
     {
-        if (_disposed)
+        _disposed = true;
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         DisposeResources();
     }
 
@@ -459,7 +460,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     {
         if (!_disposed)
         {
-            _frameSignal.Set();
+            _frameSignal.Signal();
         }
     }
 
@@ -468,15 +469,14 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         _itemClosed = true;
         if (!_disposed)
         {
-            _frameSignal.Set();
+            _frameSignal.Signal();
         }
     }
 
     private void WaitBriefly(int timeoutMs)
     {
         var delay = Math.Clamp(timeoutMs, 1, 50);
-        _frameSignal.Wait(delay);
-        _frameSignal.Reset();
+        _frameSignal.WaitAndReset(delay);
     }
 
     private float? ResolveSdrWhiteLevel()
