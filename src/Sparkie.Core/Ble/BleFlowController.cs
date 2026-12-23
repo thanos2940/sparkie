@@ -509,10 +509,11 @@ internal sealed class BleFlowController
     {
         _unanswered.Clear();
         _siblingRate = SiblingRate;
-        if (kind != CheckKind.Shared && _sibling == BleSibling.None)
+        if (kind != CheckKind.Shared && _sibling == BleSibling.None && _reliability != Reliability.Poor)
         {
             SlowQuietLight();
             _message = $"No answer to AA 01 for {age:0} ms; sending {_rate:0} messages/s.";
+            JudgeAnswers();
         }
     }
 
@@ -653,9 +654,11 @@ internal sealed class BleFlowController
             return giveUpAt;
         }
 
-        SlowDown(now, 0.7 * _rate / SafeShare);
+        _rate = Math.Max(LowestRate, 0.7 * _rate);
+        _raiseAt = now + FirstRetryMs;
         _message = $"No answer to AA 01 for {now - _measuringSince:0} ms; sending {_rate:0} messages/s.";
         Resume();
+        JudgeAnswers();
         return null;
     }
 

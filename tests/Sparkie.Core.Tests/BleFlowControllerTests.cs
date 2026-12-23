@@ -206,6 +206,79 @@ public sealed class BleFlowControllerTests
     }
 
     [Fact]
+    public void Repeated_consecutive_lost_answers_restore_the_proven_rate_and_stop_measuring()
+    {
+        var sender = new Sender();
+        for (var i = 0; i < 3; i++)
+        {
+            sender.Run(2000);
+            sender.LoseAnswers(2);
+        }
+
+        sender.Run(3000);
+        Assert.Contains(sender.Log, line => line.Contains("left out", StringComparison.Ordinal));
+        Assert.Equal(40, sender.Rate);
+
+        // Keep-alives continue every 1.5 s without further 1.2 s colour freezes.
+        var checks = sender.Checks.Count;
+        sender.LongestColorGap = 0;
+        sender.LoseAnswers(int.MaxValue);
+        sender.Run(9000);
+        Assert.InRange(sender.Checks.Count - checks, 5, 7);
+        Assert.All(sender.CheckGaps().Skip(checks), gap => Assert.InRange(gap, 1450, 1600));
+        Assert.InRange(sender.LongestColorGap, 0, 100);
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Fact]
+    public void A_light_that_stops_answering_mid_session_restores_the_proven_rate_and_stops_pausing()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.LoseAnswers(int.MaxValue);
+
+        sender.Run(15_000);
+        Assert.Contains(sender.Log, line => line.Contains("left out", StringComparison.Ordinal));
+        Assert.Equal(40, sender.Rate);
+
+        // Once judged unreliable, keep-alives stay on a 1.5 s cadence and colours do not freeze.
+        var checks = sender.Checks.Count;
+        sender.LongestColorGap = 0;
+        sender.Run(9000);
+        Assert.InRange(sender.Checks.Count - checks, 5, 7);
+        Assert.All(sender.CheckGaps().Skip(checks), gap => Assert.InRange(gap, 1450, 1600));
+        Assert.InRange(sender.LongestColorGap, 0, 100);
+        Assert.Equal(40, sender.Rate);
+    }
+
+    [Fact]
+    public void A_slow_light_that_stops_answering_restores_its_measured_rate()
+    {
+        var sender = new Sender();
+        sender.Run(2000);
+        sender.Carries = 10;
+        sender.Run(4000);
+
+        var measuredRate = sender.Rate;
+        Assert.InRange(measuredRate, 8.5, 9.5);
+
+        sender.LoseAnswers(int.MaxValue);
+        sender.Run(15_000);
+
+        Assert.Contains(sender.Log, line => line.Contains("left out", StringComparison.Ordinal));
+        Assert.Equal(measuredRate, sender.Rate, 1);
+
+        // Keep-alives continue at 1.5 s and colours stream at the measured rate without 1.2 s freezes.
+        var checks = sender.Checks.Count;
+        sender.LongestColorGap = 0;
+        sender.Run(9000);
+        Assert.InRange(sender.Checks.Count - checks, 5, 7);
+        Assert.All(sender.CheckGaps().Skip(checks), gap => Assert.InRange(gap, 1450, 1700));
+        Assert.InRange(sender.LongestColorGap, 0, 300);
+        Assert.Equal(measuredRate, sender.Rate, 1);
+    }
+
+    [Fact]
     public void A_new_connection_interval_starts_over()
     {
         var sender = new Sender(interval: 15);
