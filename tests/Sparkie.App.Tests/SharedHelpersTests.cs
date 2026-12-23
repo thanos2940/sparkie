@@ -78,6 +78,66 @@ public sealed class SharedHelpersTests
         Assert.Equal(Color.FromRgb(0xFF, 0xA9, 0x4D), PreviewDrawing.AccentColor);
     }
 
+    [Theory]
+    [InlineData(false, false, 30.0, 40.0)]
+    [InlineData(true, false, 140.0, 40.0)]
+    [InlineData(false, true, 30.0, 100.0)]
+    [InlineData(true, true, 140.0, 100.0)]
+    public void PreviewDrawing_SegmentLocalRect_mirrors_for_all_flip_combinations_and_matches_MapLocalPoint(
+        bool flipX,
+        bool flipY,
+        double expectedX,
+        double expectedY)
+    {
+        // localRect = (10, 20, 200, 120); node bounds = (0.1, 1/6, 0.25, 1/6) -> size (50, 20).
+        var localRect = new Rect(10, 20, 200, 120);
+        var bounds = new RectN(0.1, 1.0 / 6.0, 0.25, 1.0 / 6.0);
+        var node = new SegmentNode(0, bounds, SegmentPrimitive.RoundedRect, "Strip");
+        var transform = new RoomTransform(0.5, 0.5, 1.0, 0.0, FlipX: flipX, FlipY: flipY);
+
+        var rect = PreviewDrawing.SegmentLocalRect(node, transform, localRect);
+        Assert.Equal(expectedX, rect.X, precision: 6);
+        Assert.Equal(expectedY, rect.Y, precision: 6);
+        Assert.Equal(50.0, rect.Width, precision: 6);
+        Assert.Equal(20.0, rect.Height, precision: 6);
+
+        // Verify center matches RoomPlacement.MapLocalPoint normalized projection when unrotated.
+        var layout = new DevicePhysicalLayout(DeviceShapeKind.LedStrip, 2.0, [node], []);
+        var screenAspect = 16.0 / 9.0;
+        var (baseW, baseH) = RoomPlacement.BaseFootprint(layout, screenAspect);
+        var monitor = new Rect(0, 0, 160, 90);
+        var footLocal = new Rect(
+            monitor.Center.X - (baseW * monitor.Height * 0.5),
+            monitor.Center.Y - (baseH * monitor.Height * 0.5),
+            baseW * monitor.Height,
+            baseH * monitor.Height);
+        var mappedSeg = PreviewDrawing.SegmentLocalRect(node, transform, footLocal, minSize: 0);
+        var (mx, my) = RoomPlacement.MapLocalPoint(
+            layout,
+            transform,
+            bounds.X + (bounds.W * 0.5),
+            bounds.Y + (bounds.H * 0.5),
+            screenAspect);
+        Assert.Equal(monitor.X + (mx * monitor.Width), mappedSeg.Center.X, precision: 6);
+        Assert.Equal(monitor.Y + (my * monitor.Height), mappedSeg.Center.Y, precision: 6);
+    }
+
+    [Fact]
+    public void PreviewDrawing_SegmentLocalRect_clamps_tiny_dimensions_to_minSize()
+    {
+        var localRect = new Rect(0, 0, 100, 100);
+        var tinyNode = new SegmentNode(0, new RectN(0.1, 0.2, 0.01, 0.01), SegmentPrimitive.RoundedRect, "Strip");
+        var transform = new RoomTransform(0.5, 0.5, 1.0, 0.0, FlipX: true, FlipY: true);
+
+        var defaultMin = PreviewDrawing.SegmentLocalRect(tinyNode, transform, localRect);
+        Assert.Equal(3.0, defaultMin.Width, precision: 6);
+        Assert.Equal(3.0, defaultMin.Height, precision: 6);
+
+        var customMin = PreviewDrawing.SegmentLocalRect(tinyNode, transform, localRect, minSize: 3.5);
+        Assert.Equal(3.5, customMin.Width, precision: 6);
+        Assert.Equal(3.5, customMin.Height, precision: 6);
+    }
+
     [Fact]
     public void ViewModelBase_Set_notifies_and_calls_OnModelChanged_only_when_value_changes()
     {

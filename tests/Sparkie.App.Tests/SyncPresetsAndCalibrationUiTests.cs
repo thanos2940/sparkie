@@ -951,8 +951,9 @@ public sealed class SyncPresetsAndCalibrationUiTests
             Assert.True(daylightText.DesiredSize.Width <= daylightText.Bounds.Width + 0.5,
                 $"Step {step + 1} '10000 K (Daylight)' truncated: desired {daylightText.DesiredSize.Width:0.0} > bounds {daylightText.Bounds.Width:0.0}");
 
-            // Calibration card has no nested ScrollViewer; it flows inside the outer DevicesPage ScrollViewer.
-            Assert.Empty(card.GetVisualDescendants().OfType<ScrollViewer>());
+            // Calibration card uses one independent step-body ScrollViewer with no outer ScrollViewer ancestor.
+            Assert.Single(card.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.Empty(card.GetVisualAncestors().OfType<ScrollViewer>());
             var cardRect = WindowRect(ui.Window, card);
 
             foreach (var buttonText in new[] { "Cancel", "Reset to defaults", "Previous", step < 4 ? "Next" : "Done" })
@@ -1242,8 +1243,9 @@ public sealed class SyncPresetsAndCalibrationUiTests
                 .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
                 .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
 
-            // No nested ScrollViewer inside the inline calibration card.
-            Assert.Empty(card.GetVisualDescendants().OfType<ScrollViewer>());
+            // Independent step-body ScrollViewer inside the calibration card with no outer ScrollViewer ancestor.
+            Assert.Single(card.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.Empty(card.GetVisualAncestors().OfType<ScrollViewer>());
 
             // All 4 sliders render unclipped inside the card.
             var cardRect = WindowRect(ui.Window, card);
@@ -1276,6 +1278,160 @@ public sealed class SyncPresetsAndCalibrationUiTests
         }
 
         await page.CloseCalibrationAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_pins_header_revert_notice_and_footer_across_window_sizes()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var settings = ui.Main.SettingsPage;
+
+        device.ColorTemperatureK = 5500;
+        settings.SaturationPercent = 125;
+
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        settings.SaturationPercent = 140;
+        UiHarness.Pump();
+
+        var captureScreenshots = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS"));
+        var windowSizes = new (double Width, double Height)[]
+        {
+            (1280, 840),
+            (1280, 800),
+            (1000, 840),
+            (1000, 640),
+        };
+
+        foreach (var (width, height) in windowSizes)
+        {
+            ui.Window.Width = width;
+            ui.Window.Height = height;
+            UiHarness.Pump();
+
+            for (var step = 0; step < CalibrationPresets.Steps.Count; step++)
+            {
+                await cal.GoToStepAsync(step);
+                UiHarness.Pump();
+
+                var card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+                    .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+                var scroller = Assert.Single(card.GetVisualDescendants().OfType<ScrollViewer>());
+                Assert.Empty(card.GetVisualAncestors().OfType<ScrollViewer>());
+
+                var cardRect = WindowRect(ui.Window, card);
+                var scrollerRect = WindowRect(ui.Window, scroller);
+
+                // Pinned header and revert notice remain visible above the scrollable step body without scrolling.
+                var headerBlock = card.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader);
+                var revertBlock = card.GetVisualDescendants().OfType<TextBlock>()
+                    .Single(t => t.IsEffectivelyVisible && t.Text == "Leaving without clicking Done reverts edits");
+                var headerRect = WindowRect(ui.Window, headerBlock);
+                var revertRect = WindowRect(ui.Window, revertBlock);
+
+                Assert.True(headerRect.Top >= 0 && headerRect.Bottom <= scrollerRect.Top + 1,
+                    $"{width}x{height} step {step + 1} header not pinned above scroller: {headerRect} vs {scrollerRect}");
+                Assert.True(revertRect.Top >= 0 && revertRect.Bottom <= scrollerRect.Top + 1,
+                    $"{width}x{height} step {step + 1} revert notice not pinned above scroller: {revertRect} vs {scrollerRect}");
+
+                // Pinned footer buttons and Cancel remain visible inside the window without scrolling.
+                var actionButtons = new[] { "Cancel", "Reset to defaults", "Previous", step < 4 ? "Next" : "Done" };
+                var beforeExpandedPositions = new Dictionary<string, Rect>();
+                foreach (var buttonText in actionButtons)
+                {
+                    var button = card.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
+                    var rect = WindowRect(ui.Window, button);
+                    beforeExpandedPositions[buttonText] = rect;
+
+                    Assert.True(rect.Top >= cardRect.Top && rect.Bottom <= height,
+                        $"{width}x{height} step {step + 1} button '{buttonText}' outside window height: {rect} vs height {height}");
+                    Assert.True(rect.Left >= 0 && rect.Right <= width,
+                        $"{width}x{height} step {step + 1} button '{buttonText}' outside window width: {rect} vs width {width}");
+
+                    if (buttonText != "Cancel")
+                    {
+                        Assert.True(rect.Top >= scrollerRect.Bottom - 1,
+                            $"{width}x{height} step {step + 1} footer button '{buttonText}' not pinned below scroller: {rect} vs {scrollerRect}");
+                    }
+                }
+
+                // At least one primary slider must be visible inside the middle scroll viewport without scrolling.
+                var visibleSliders = scroller.GetVisualDescendants().OfType<Slider>()
+                    .Where(s => s.IsEffectivelyVisible)
+                    .ToList();
+                Assert.NotEmpty(visibleSliders);
+                var anySliderVisibleInViewport = visibleSliders.Any(s =>
+                {
+                    var track = s.GetTemplateDescendants().OfType<Track>().FirstOrDefault(t => t.IsEffectivelyVisible);
+                    var r = WindowRect(ui.Window, (Visual?)track ?? s);
+                    return r.Top >= scrollerRect.Top - 1 && r.Bottom <= scrollerRect.Bottom + 1;
+                });
+                Assert.True(anySliderVisibleInViewport,
+                    $"{width}x{height} step {step + 1} has no visible slider inside scroll viewport {scrollerRect}");
+
+                // Expanding "More light sliders" scrolls only the middle body and never clips or shifts pinned chrome.
+                cal.IsMoreSlidersExpanded = true;
+                UiHarness.Pump();
+                scroller.ScrollToEnd();
+                UiHarness.Pump();
+
+                foreach (var buttonText in actionButtons)
+                {
+                    var button = card.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
+                    var afterRect = WindowRect(ui.Window, button);
+                    var beforeRect = beforeExpandedPositions[buttonText];
+                    Assert.InRange(Math.Abs(afterRect.Top - beforeRect.Top), 0, 1.0);
+                    Assert.True(afterRect.Bottom <= height,
+                        $"{width}x{height} step {step + 1} expanded button '{buttonText}' clipped below window: {afterRect}");
+                }
+
+                if (captureScreenshots && width == 1000 && height == 640 && step == 3)
+                {
+                    ui.Screenshot("calibration-1000x640-step4-expanded");
+                }
+
+                scroller.ScrollToHome();
+                cal.IsMoreSlidersExpanded = false;
+                UiHarness.Pump();
+
+                if (captureScreenshots && width == 1280 && height == 840 && step == 3)
+                {
+                    ui.Screenshot("calibration-1280x840-step4-pinned");
+                }
+            }
+        }
+
+        // Switching away to Overview closes calibration, restores per-light and global edits, and leaves no footer gap.
+        device.ColorTemperatureK = 7800;
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        UiHarness.Pump();
+
+        Assert.False(page.IsCalibrating);
+        Assert.Null(page.Calibration);
+        Assert.Equal(5500, device.ColorTemperatureK);
+        Assert.Equal(125, settings.SaturationPercent);
+
+        if (captureScreenshots)
+        {
+            ui.Window.Width = 1280;
+            ui.Window.Height = 840;
+            UiHarness.Pump();
+            ui.Screenshot("devices-overview-1280x840");
+        }
+
         Assert.Empty(ui.BindingErrors);
     }
 

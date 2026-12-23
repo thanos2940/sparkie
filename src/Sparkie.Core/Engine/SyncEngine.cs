@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
@@ -217,7 +218,59 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    public Task StopAsync()
+    public Task StopAsync() => StopCoreEntryAsync(powerOffOutputs: false, CancellationToken.None);
+
+    /// <summary>Stops sync and sends hardware power-off to all active outputs before disposing them.</summary>
+    public Task StopAndPowerOffAsync(CancellationToken ct = default) => StopCoreEntryAsync(powerOffOutputs: true, ct);
+
+    /// <summary>
+    /// Removes the specified active lights from the running pipeline, applies <paramref name="updatedConfig"/> so
+    /// no more frames are sent to them, and sends hardware power-off to those outputs before disposing them.
+    /// Returns the IDs of devices that had an active output in the engine.
+    /// </summary>
+    public async Task<HashSet<string>> PowerOffDevicesAsync(
+        IReadOnlyCollection<string> deviceIds,
+        AppConfig updatedConfig,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(deviceIds);
+        ArgumentNullException.ThrowIfNull(updatedConfig);
+
+        var handled = new HashSet<string>(StringComparer.Ordinal);
+        var powerOffTasks = new List<Task>();
+        lock (_gate)
+        {
+            if (_thread is null || _stopRequested || deviceIds.Count == 0)
+            {
+                return handled;
+            }
+
+            _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+            foreach (var id in deviceIds)
+            {
+                if (_slots.Remove(id, out var slot))
+                {
+                    handled.Add(id);
+                    var task = PowerOffAndDisposeOutputAsync(slot.Output, ct);
+                    _pendingStops.Add(new PendingStop(task, slot.SnapshotEndpointKeys()));
+                    powerOffTasks.Add(task);
+                }
+            }
+
+            Interlocked.Increment(ref _configUpdateCount);
+            ApplyLocked(updatedConfig);
+            _wakeSignal.Set();
+        }
+
+        if (powerOffTasks.Count > 0)
+        {
+            await Task.WhenAll(powerOffTasks).ConfigureAwait(false);
+        }
+
+        return handled;
+    }
+
+    private Task StopCoreEntryAsync(bool powerOffOutputs, CancellationToken ct)
     {
         Thread thread;
         DeviceSlot[] slots;
@@ -246,17 +299,23 @@ public sealed class SyncEngine : IAsyncDisposable
             _stopTask = completion.Task;
         }
 
-        _ = StopCoreAsync(thread, slots, pending, completion);
+        _ = StopCoreAsync(thread, slots, pending, powerOffOutputs, completion, ct);
         return completion.Task;
     }
 
-    private async Task StopCoreAsync(Thread thread, DeviceSlot[] slots, Task[] pending, TaskCompletionSource completion)
+    private async Task StopCoreAsync(
+        Thread thread,
+        DeviceSlot[] slots,
+        Task[] pending,
+        bool powerOffOutputs,
+        TaskCompletionSource completion,
+        CancellationToken ct)
     {
         Exception? failure = null;
         try
         {
             await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-            await DisposeOutputsAsync(slots, pending).ConfigureAwait(false);
+            await DisposeOutputsAsync(slots, pending, powerOffOutputs, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -292,18 +351,20 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        _log.Info(Source, "Sync stopped.");
+        _log.Info(Source, powerOffOutputs ? "Sync stopped and lights powered off." : "Sync stopped.");
         completion.TrySetResult();
     }
 
-    private static Task DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending)
+    private Task DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending, bool powerOffOutputs, CancellationToken ct)
     {
         var tasks = new List<Task>(slots.Length + pending.Length);
         foreach (var slot in slots)
         {
             try
             {
-                tasks.Add(slot.Output.DisposeAsync().AsTask());
+                tasks.Add(powerOffOutputs
+                    ? PowerOffAndDisposeOutputAsync(slot.Output, ct)
+                    : slot.Output.DisposeAsync().AsTask());
             }
             catch (Exception ex)
             {
@@ -315,7 +376,42 @@ public sealed class SyncEngine : IAsyncDisposable
         return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
     }
 
+    private async Task PowerOffAndDisposeOutputAsync(ILightOutput output, CancellationToken ct)
+    {
+        try
+        {
+            await output.PowerOffAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.Warn(Source, $"Couldn't power off {output.Device.Name}", ex);
+        }
+        finally
+        {
+            await output.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
+
+    internal bool TryGetSlotConfig(string deviceId, out DeviceSlot.SlotConfig config)
+    {
+        var pipeline = _pipeline;
+        if (pipeline is not null)
+        {
+            foreach (var entry in pipeline.Slots)
+            {
+                if (string.Equals(entry.Config.Device.Id, deviceId, StringComparison.Ordinal))
+                {
+                    config = entry.Config;
+                    return true;
+                }
+            }
+        }
+
+        config = null!;
+        return false;
+    }
 
     private void ApplyLocked(AppConfig config)
     {
@@ -324,13 +420,24 @@ public sealed class SyncEngine : IAsyncDisposable
             return;
         }
 
-        var wanted = config.Devices
-            .Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address))
-            .GroupBy(d => d.Id)
-            .ToDictionary(g => g.Key, g => g.First().Clone());
+        var priorPipeline = _pipeline;
+        if (priorPipeline is not null && TryApplyLightingOnlyFastPath(config, priorPipeline))
+        {
+            return;
+        }
+
+        var wanted = new Dictionary<string, DeviceConfig>(config.Devices.Count, StringComparer.Ordinal);
+        foreach (var device in config.Devices)
+        {
+            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address))
+            {
+                wanted.TryAdd(device.Id, device);
+            }
+        }
 
         _pendingStops.RemoveAll(s => s.Task.IsCompleted);
 
+        var fleetChanged = priorPipeline is null || priorPipeline.Slots.Length != wanted.Count;
         foreach (var (id, slot) in _slots.ToArray())
         {
             if (wanted.TryGetValue(id, out var device) && slot.AcceptsKey(LightOutputFactory.ConnectionKey(device)))
@@ -338,14 +445,26 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
+            fleetChanged = true;
             _slots.Remove(id);
             _pendingStops.RemoveAll(s => s.Task.IsCompleted);
             _pendingStops.Add(new PendingStop(slot.Output.DisposeAsync().AsTask(), slot.SnapshotEndpointKeys()));
         }
 
+        Dictionary<string, DeviceSlot.SlotConfig>? priorConfigs = null;
+        if (priorPipeline is { Slots.Length: > 0 })
+        {
+            priorConfigs = new Dictionary<string, DeviceSlot.SlotConfig>(priorPipeline.Slots.Length, StringComparer.Ordinal);
+            foreach (var priorEntry in priorPipeline.Slots)
+            {
+                priorConfigs[priorEntry.Config.Device.Id] = priorEntry.Config;
+            }
+        }
+
         var colorCopy = config.Color.Clone();
         var entries = new SlotEntry[wanted.Count];
         var entryIdx = 0;
+        var allReused = !fleetChanged;
 
         foreach (var device in wanted.Values)
         {
@@ -354,21 +473,41 @@ public sealed class SyncEngine : IAsyncDisposable
             var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
                 ? LightingScenes.Find(effectiveLighting.SceneId)
                 : null;
-            var slotConfig = DeviceSlot.SlotConfig.For(device, colorCopy, effectiveLighting, effectiveScene, followsGlobalLighting);
 
+            DeviceSlot.SlotConfig slotConfig;
             if (_slots.TryGetValue(device.Id, out var slot))
             {
-                slot.TrackEndpoints(device);
-                slot.Output.UpdateSettings(device.Clone());
+                if (priorConfigs is not null &&
+                    priorConfigs.TryGetValue(device.Id, out var priorConfig) &&
+                    CanReuseSlotConfig(device, colorCopy, priorConfig))
+                {
+                    slotConfig = priorConfig with
+                    {
+                        Lighting = effectiveLighting,
+                        ActiveScene = effectiveScene,
+                        FollowsGlobalLighting = followsGlobalLighting,
+                    };
+                }
+                else
+                {
+                    allReused = false;
+                    var deviceCopy = device.Clone();
+                    slotConfig = DeviceSlot.SlotConfig.For(deviceCopy, colorCopy, effectiveLighting, effectiveScene, followsGlobalLighting);
+                    slot.TrackEndpoints(deviceCopy);
+                    slot.Output.UpdateSettings(device.Clone());
+                }
             }
             else
             {
-                var endpointKeys = LightOutputFactory.EndpointKeys(device);
+                allReused = false;
+                var deviceCopy = device.Clone();
+                slotConfig = DeviceSlot.SlotConfig.For(deviceCopy, colorCopy, effectiveLighting, effectiveScene, followsGlobalLighting);
+                var endpointKeys = LightOutputFactory.EndpointKeys(deviceCopy);
                 var output = _createOutput(device.Clone());
-                slot = new DeviceSlot(device, output, LightOutputFactory.ConnectionKey(device), endpointKeys);
-                _slots[device.Id] = slot;
+                slot = new DeviceSlot(deviceCopy, output, LightOutputFactory.ConnectionKey(deviceCopy), endpointKeys);
+                _slots[deviceCopy.Id] = slot;
                 var moving = slot;
-                var deviceId = device.Id;
+                var deviceId = deviceCopy.Id;
                 output.AddressChanged += (_, address) => OnAddressChanged(moving, address);
 
                 // Let a previous connection to the same physical light close first (Bluetooth allows one at a time,
@@ -400,11 +539,101 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
             }
 
+            if (allReused && (priorPipeline is null || !ReferenceEquals(priorPipeline.Slots[entryIdx].Slot, slot)))
+            {
+                allReused = false;
+            }
+
             entries[entryIdx++] = new SlotEntry(slot, slotConfig);
         }
 
-        AssignSpatialCoordinates(entries);
+        if (!allReused)
+        {
+            AssignSpatialCoordinates(entries);
+        }
 
+        PublishPipeline(config, colorCopy, entries);
+    }
+
+    private bool TryApplyLightingOnlyFastPath(AppConfig config, Pipeline priorPipeline)
+    {
+        var priorSlots = priorPipeline.Slots;
+        if (_slots.Count != priorSlots.Length)
+        {
+            return false;
+        }
+
+        var color = config.Color;
+        var slotIdx = 0;
+        for (var i = 0; i < config.Devices.Count; i++)
+        {
+            var device = config.Devices[i];
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            {
+                continue;
+            }
+
+            if (slotIdx >= priorSlots.Length)
+            {
+                return false;
+            }
+
+            var priorEntry = priorSlots[slotIdx];
+            if (!CanReuseSlotConfig(device, color, priorEntry.Config))
+            {
+                return false;
+            }
+
+            if (!_slots.TryGetValue(device.Id, out var activeSlot) || !ReferenceEquals(activeSlot, priorEntry.Slot))
+            {
+                return false;
+            }
+
+            slotIdx++;
+        }
+
+        if (slotIdx != priorSlots.Length)
+        {
+            return false;
+        }
+
+        if (_pendingStops.Count > 0)
+        {
+            _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+        }
+
+        var colorCopy = color.Clone();
+        var entries = new SlotEntry[priorSlots.Length];
+        slotIdx = 0;
+        for (var i = 0; i < config.Devices.Count; i++)
+        {
+            var device = config.Devices[i];
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            {
+                continue;
+            }
+
+            var priorEntry = priorSlots[slotIdx];
+            var followsGlobalLighting = device.LightingOverride is null;
+            var effectiveLighting = (device.LightingOverride ?? config.Lighting).Clone();
+            var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
+                ? LightingScenes.Find(effectiveLighting.SceneId)
+                : null;
+            var slotConfig = priorEntry.Config with
+            {
+                Lighting = effectiveLighting,
+                ActiveScene = effectiveScene,
+                FollowsGlobalLighting = followsGlobalLighting,
+            };
+            entries[slotIdx++] = new SlotEntry(priorEntry.Slot, slotConfig);
+        }
+
+        PublishPipeline(config, colorCopy, entries);
+        return true;
+    }
+
+    private void PublishPipeline(AppConfig config, ColorSettings colorCopy, SlotEntry[] entries)
+    {
         var lightingCopy = config.Lighting.Clone();
         var hasScreenSync = entries.Length == 0
             ? lightingCopy.Mode == LightingMode.ScreenSync
@@ -416,13 +645,270 @@ public sealed class SyncEngine : IAsyncDisposable
         _pipeline = new Pipeline(config.Capture.Clone(), colorCopy, lightingCopy, hasScreenSync, hasAmbient, ambientDescription, entries);
     }
 
+    private static bool CanReuseSlotConfig(DeviceConfig device, ColorSettings color, DeviceSlot.SlotConfig priorConfig) =>
+        priorConfig.EdgeInset.Equals(color.EdgeInset) &&
+        priorConfig.SpatialBlend.Equals(color.SpatialBlend) &&
+        DeviceNonLightingEquals(device, priorConfig.Device);
+
+    private static bool DeviceNonLightingEquals(DeviceConfig a, DeviceConfig b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        return string.Equals(a.Id, b.Id, StringComparison.Ordinal) &&
+            string.Equals(a.Name, b.Name, StringComparison.Ordinal) &&
+            string.Equals(a.Sku, b.Sku, StringComparison.Ordinal) &&
+            string.Equals(a.Room, b.Room, StringComparison.Ordinal) &&
+            a.SortOrder == b.SortOrder &&
+            a.Enabled == b.Enabled &&
+            a.Transport == b.Transport &&
+            string.Equals(a.Address, b.Address, StringComparison.Ordinal) &&
+            string.Equals(a.LanDeviceId, b.LanDeviceId, StringComparison.Ordinal) &&
+            a.SegmentCount == b.SegmentCount &&
+            a.LanMode == b.LanMode &&
+            a.RazerGradient == b.RazerGradient &&
+            a.RazerStartDelayMs == b.RazerStartDelayMs &&
+            a.BleMode == b.BleMode &&
+            a.BleEncryption == b.BleEncryption &&
+            a.BlePacketsPerSecond == b.BlePacketsPerSecond &&
+            a.MaxFps == b.MaxFps &&
+            a.TurnOnWhenSyncStarts == b.TurnOnWhenSyncStarts &&
+            a.Brightness.Equals(b.Brightness) &&
+            a.RedGain.Equals(b.RedGain) &&
+            a.GreenGain.Equals(b.GreenGain) &&
+            a.BlueGain.Equals(b.BlueGain) &&
+            a.ColorTemperatureK == b.ColorTemperatureK &&
+            a.Gamma.Equals(b.Gamma) &&
+            a.RelativeBrightness.Equals(b.RelativeBrightness) &&
+            Nullable.Equals(a.CanvasX, b.CanvasX) &&
+            Nullable.Equals(a.CanvasY, b.CanvasY) &&
+            Nullable.Equals(a.CanvasScale, b.CanvasScale) &&
+            Nullable.Equals(a.CanvasRotationDeg, b.CanvasRotationDeg) &&
+            a.CanvasFlipX == b.CanvasFlipX &&
+            a.CanvasFlipY == b.CanvasFlipY &&
+            RunsEqual(a.Runs, b.Runs) &&
+            GroupsEqual(a.Groups, b.Groups) &&
+            CalibrationEqual(a.Calibration, b.Calibration) &&
+            SegmentRegionsEqual(a.SegmentRegions, b.SegmentRegions) &&
+            IntListsEqual(a.ExcludedSegments, b.ExcludedSegments, treatNullAsEmpty: true) &&
+            CustomLayoutEqual(a.CustomLayout, b.CustomLayout);
+    }
+
+    private static bool RunsEqual(List<SegmentRun>? a, List<SegmentRun>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var ra = a![i];
+            var rb = b![i];
+            if (ReferenceEquals(ra, rb))
+            {
+                continue;
+            }
+
+            if (ra is null || rb is null ||
+                ra.Start != rb.Start ||
+                ra.Count != rb.Count ||
+                ra.Edge != rb.Edge ||
+                !ra.From.Equals(rb.From) ||
+                !ra.To.Equals(rb.To) ||
+                !ra.Depth.Equals(rb.Depth) ||
+                ra.Reverse != rb.Reverse ||
+                ra.CustomArea != rb.CustomArea ||
+                ra.CustomAxis != rb.CustomAxis)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool GroupsEqual(List<SegmentGroup>? a, List<SegmentGroup>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var ga = a![i];
+            var gb = b![i];
+            if (ReferenceEquals(ga, gb))
+            {
+                continue;
+            }
+
+            if (ga is null || gb is null ||
+                ga.Start != gb.Start ||
+                ga.Count != gb.Count ||
+                !IntListsEqual(ga.Members, gb.Members, treatNullAsEmpty: false))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CalibrationEqual(SegmentCalibration? a, SegmentCalibration? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null)
+        {
+            return false;
+        }
+
+        return a.Orientation == b.Orientation &&
+            a.FlipHorizontal == b.FlipHorizontal &&
+            a.FlipVertical == b.FlipVertical &&
+            a.Reversed == b.Reversed &&
+            IntListsEqual(a.VisualToHardware, b.VisualToHardware, treatNullAsEmpty: false);
+    }
+
+    private static bool SegmentRegionsEqual(List<SegmentRegionMapping>? a, List<SegmentRegionMapping>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var ra = a![i];
+            var rb = b![i];
+            if (ReferenceEquals(ra, rb))
+            {
+                continue;
+            }
+
+            if (ra is null || rb is null ||
+                ra.SegmentIndex != rb.SegmentIndex ||
+                ra.Area != rb.Area)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CustomLayoutEqual(CustomSegmentLayout? a, CustomSegmentLayout? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null)
+        {
+            return false;
+        }
+
+        if (!a.AspectRatio.Equals(b.AspectRatio) || a.GridRows != b.GridRows)
+        {
+            return false;
+        }
+
+        var countA = a.Nodes?.Count ?? 0;
+        var countB = b.Nodes?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            var na = a.Nodes![i];
+            var nb = b.Nodes![i];
+            if (ReferenceEquals(na, nb))
+            {
+                continue;
+            }
+
+            if (na is null || nb is null ||
+                na.Bounds != nb.Bounds ||
+                !string.Equals(na.Part, nb.Part, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IntListsEqual(List<int>? a, List<int>? b, bool treatNullAsEmpty)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (!treatNullAsEmpty && (a is null || b is null))
+        {
+            return false;
+        }
+
+        var countA = a?.Count ?? 0;
+        var countB = b?.Count ?? 0;
+        if (countA != countB)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < countA; i++)
+        {
+            if (a![i] != b![i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static string DescribeAmbient(SlotEntry[] slots, LightingSettings fallback)
     {
         if (slots.Length == 0)
         {
-            return fallback.Mode == LightingMode.SolidColor
-                ? "Solid colour"
-                : $"Scene · {LightingScenes.Find(fallback.SceneId).Name}";
+            return fallback.Mode switch
+            {
+                LightingMode.SolidColor => "Solid colour",
+                LightingMode.Gradient => "Gradient",
+                _ => $"Scene · {LightingScenes.Find(fallback.SceneId).Name}",
+            };
         }
 
         LightingMode? firstMode = null;
@@ -450,10 +936,14 @@ public sealed class SyncEngine : IAsyncDisposable
         return firstMode switch
         {
             LightingMode.SolidColor => "Solid colour",
+            LightingMode.Gradient => "Gradient",
             LightingMode.Scene => $"Scene · {LightingScenes.Find(firstSceneId).Name}",
-            _ => fallback.Mode == LightingMode.SolidColor
-                ? "Solid colour"
-                : $"Scene · {LightingScenes.Find(fallback.SceneId).Name}",
+            _ => fallback.Mode switch
+            {
+                LightingMode.SolidColor => "Solid colour",
+                LightingMode.Gradient => "Gradient",
+                _ => $"Scene · {LightingScenes.Find(fallback.SceneId).Name}",
+            },
         };
     }
 
@@ -590,12 +1080,12 @@ public sealed class SyncEngine : IAsyncDisposable
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
-                var isSolidColor = pipeline.Slots.All(static entry => entry.Config.Lighting.Mode == LightingMode.SolidColor);
+                var isStaticAmbient = pipeline.Slots.All(static entry => entry.Config.Lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient);
                 var hasOverrides = !_tests.IsEmpty || !_staticFrames.IsEmpty;
 
                 if (solidColorParked)
                 {
-                    var stillIdle = isSolidColor && !hasOverrides;
+                    var stillIdle = isStaticAmbient && !hasOverrides;
                     if (stillIdle)
                     {
                         foreach (var entry in pipeline.Slots)
@@ -603,7 +1093,7 @@ public sealed class SyncEngine : IAsyncDisposable
                             var deviceId = entry.Config.Device.Id;
                             TestPattern? test = _tests.TryGetValue(deviceId, out var p) ? p : null;
                             var staticFrame = _staticFrames.TryGetValue(deviceId, out var sf) ? sf : null;
-                            if (!entry.Slot.IsSolidColorIdle(entry.Config, test, staticFrame))
+                            if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame))
                             {
                                 stillIdle = false;
                                 break;
@@ -632,7 +1122,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     solidColorParked = false;
                 }
 
-                var allSlotsIdle = isSolidColor && !hasOverrides;
+                var allSlotsIdle = isStaticAmbient && !hasOverrides;
                 var lightingWorkStart = Stopwatch.GetTimestamp();
                 if (pipeline.GlobalLighting.Mode == LightingMode.Scene)
                 {
@@ -1457,6 +1947,10 @@ public sealed class SyncEngine : IAsyncDisposable
         private Rgb _lastSolidColor;
         private int? _lastSolidKelvin;
         private double _lastLightingBrightness;
+        private bool _lastGradientSpatial;
+        private double _lastGradientAngleDegrees;
+        private readonly GradientStop[] _lastGradientStops = new GradientStop[LightingSettings.MaxGradientStops];
+        private int _lastGradientStopCount;
         private bool _wasTest;
         private double _sceneTime;
 
@@ -1508,7 +2002,7 @@ public sealed class SyncEngine : IAsyncDisposable
         public string AcceptAddress(string address)
         {
             var moved = _endpointDevice.Clone();
-            moved.Address = address;
+            moved.SetTransportAddress(moved.Transport, address);
             _movedKey = LightOutputFactory.ConnectionKey(moved);
             foreach (var key in LightOutputFactory.EndpointKeys(moved))
             {
@@ -1518,10 +2012,10 @@ public sealed class SyncEngine : IAsyncDisposable
             return _endpointDevice.Name;
         }
 
-        public bool IsSolidColorIdle(SlotConfig config, TestPattern? test, Rgb[]? staticFrame)
+        public bool IsStaticAmbientIdle(SlotConfig config, TestPattern? test, Rgb[]? staticFrame)
         {
             var lighting = config.Lighting;
-            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode != LightingMode.SolidColor)
+            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode is not (LightingMode.SolidColor or LightingMode.Gradient))
             {
                 return false;
             }
@@ -1532,11 +2026,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
-            return _lastLightingMode == LightingMode.SolidColor &&
-                lighting.SolidColor == _lastSolidColor &&
-                lighting.SolidKelvin == _lastSolidKelvin &&
-                brightness == _lastLightingBrightness &&
-                ReferenceEquals(config, _lastSlotConfig) &&
+            return MatchesStaticAmbientCache(config, lighting, brightness) &&
                 _processor.IsSettled &&
                 _repeats >= UnchangedRepeats;
         }
@@ -1562,21 +2052,19 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastFrameSequence = -1;
 
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            var effectiveBrightness = brightness * Math.Clamp(device.Brightness, 0.0, 1.0);
             // Native white applies to the whole light, so a light with turned-off segments keeps using per-segment RGB.
-            var solidKelvin = lighting.Mode == LightingMode.SolidColor && config.ExcludedMask is null && lighting.SolidKelvin is int k
+            // At 0% effective brightness, fall back to RGB black because hardware brightness commands clamp to 1..100.
+            var solidKelvin = lighting.Mode == LightingMode.SolidColor && config.ExcludedMask is null && effectiveBrightness > 0.0 && lighting.SolidKelvin is int k
                 ? Math.Clamp(k, LightingSettings.MinKelvin, LightingSettings.MaxKelvin)
                 : 0;
             var solidBrightnessPercent = solidKelvin > 0
-                ? Math.Clamp((int)Math.Round(brightness * Math.Clamp(device.Brightness, 0.0, 1.0) * 100.0), 1, 100)
+                ? Math.Clamp((int)Math.Round(effectiveBrightness * 100.0), 1, 100)
                 : 0;
 
             if (!_wasTest &&
-                lighting.Mode == LightingMode.SolidColor &&
-                _lastLightingMode == LightingMode.SolidColor &&
-                lighting.SolidColor == _lastSolidColor &&
-                lighting.SolidKelvin == _lastSolidKelvin &&
-                brightness == _lastLightingBrightness &&
-                ReferenceEquals(config, _lastSlotConfig) &&
+                lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient &&
+                MatchesStaticAmbientCache(config, lighting, brightness) &&
                 _processor.IsSettled)
             {
                 var cachedHardware = config.IsIdentityMapping || config.VisualToHardware.Length != channels ? _visualOutput : _hardwareOutput;
@@ -1601,7 +2089,34 @@ public sealed class SyncEngine : IAsyncDisposable
                 _lastSolidColor = lighting.SolidColor;
                 _lastSolidKelvin = lighting.SolidKelvin;
                 _lastLightingBrightness = brightness;
+                _lastGradientStopCount = 0;
                 _lastSlotConfig = config;
+            }
+            else if (lighting.Mode == LightingMode.Gradient)
+            {
+                var dst = _visualRawLinear.AsSpan(0, channels);
+                var stopsSpan = lighting.GradientStops is { } stopList
+                    ? CollectionsMarshal.AsSpan(stopList)
+                    : ReadOnlySpan<GradientStop>.Empty;
+                if (lighting.GradientSpatial && config.SpatialCoords.Length >= channels)
+                {
+                    var angleRadians = (float)(lighting.GradientAngleDegrees * (Math.PI / 180.0));
+                    LightingGradients.RenderSpatial(dst, config.SpatialCoords.AsSpan(0, channels), stopsSpan, angleRadians);
+                }
+                else
+                {
+                    LightingGradients.RenderLinear(dst, stopsSpan);
+                }
+
+                if (config.Leaders is { } leaders && channels > 1)
+                {
+                    AverageGroupedLinear(dst, leaders);
+                }
+
+                ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
+                var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
+                SaveGradientCache(config, lighting, brightness, stopsSpan);
             }
             else
             {
@@ -1641,7 +2156,62 @@ public sealed class SyncEngine : IAsyncDisposable
 
             ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
             MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
-            return lighting.Mode == LightingMode.SolidColor && _processor.IsSettled && _repeats >= UnchangedRepeats;
+            return lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient && _processor.IsSettled && _repeats >= UnchangedRepeats;
+        }
+
+        private bool MatchesStaticAmbientCache(SlotConfig config, LightingSettings lighting, double brightness)
+        {
+            if (_lastLightingMode != lighting.Mode ||
+                brightness != _lastLightingBrightness ||
+                !ReferenceEquals(config, _lastSlotConfig))
+            {
+                return false;
+            }
+
+            if (lighting.Mode == LightingMode.SolidColor)
+            {
+                return lighting.SolidColor == _lastSolidColor &&
+                    lighting.SolidKelvin == _lastSolidKelvin;
+            }
+
+            if (lighting.Mode != LightingMode.Gradient ||
+                lighting.GradientSpatial != _lastGradientSpatial ||
+                (lighting.GradientSpatial && lighting.GradientAngleDegrees != _lastGradientAngleDegrees))
+            {
+                return false;
+            }
+
+            var stops = lighting.GradientStops is { } list
+                ? CollectionsMarshal.AsSpan(list)
+                : ReadOnlySpan<GradientStop>.Empty;
+            var count = Math.Min(stops.Length, LightingSettings.MaxGradientStops);
+            if (count != _lastGradientStopCount)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                if (stops[i] != _lastGradientStops[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void SaveGradientCache(SlotConfig config, LightingSettings lighting, double brightness, ReadOnlySpan<GradientStop> stops)
+        {
+            _lastLightingMode = LightingMode.Gradient;
+            _lastSolidKelvin = null;
+            _lastLightingBrightness = brightness;
+            _lastGradientSpatial = lighting.GradientSpatial;
+            _lastGradientAngleDegrees = lighting.GradientAngleDegrees;
+            var count = Math.Min(stops.Length, LightingSettings.MaxGradientStops);
+            stops[..count].CopyTo(_lastGradientStops);
+            _lastGradientStopCount = count;
+            _lastSlotConfig = config;
         }
 
         /// <param name="screenAverageLinear">
@@ -1726,23 +2296,17 @@ public sealed class SyncEngine : IAsyncDisposable
                         _visualRawLinear[i] = i < _zoneLinear.Length ? _zoneLinear[i] : Vector3.Zero;
                     }
 
-                    if (color.SpatialBlend > 0f && channels > 1 && device.Runs.Count > 0)
+                    if (color.SpatialBlend > 0f && channels > 1 && config.BlendRuns.Length > 0)
                     {
-                        foreach (var run in device.Runs)
+                        foreach (var run in config.BlendRuns)
                         {
-                            var start = Math.Max(0, run.Start);
-                            var end = Math.Min(channels, run.Start + run.Count);
-                            var count = end - start;
-                            if (count > 1)
-                            {
-                                ColorProcessor.SpatialBlend(_visualRawLinear, start, count, color.SpatialBlend);
-                            }
+                            ColorProcessor.SpatialBlend(_visualRawLinear, run.Start, run.Count, color.SpatialBlend);
                         }
                     }
 
                     if (config.Leaders is { } leaders && channels > 1)
                     {
-                        AverageGroupedLinear(_visualRawLinear.AsSpan(0, channels), leaders);
+                        AverageGroupedLinear(_visualRawLinear.AsSpan(0, channels), leaders, config.Zones);
                     }
                 }
                 ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
@@ -1761,7 +2325,7 @@ public sealed class SyncEngine : IAsyncDisposable
             MapAndSubmit(config, channels);
         }
 
-        private static void AverageGroupedLinear(Span<Vector3> linear, ReadOnlySpan<int> leaders)
+        private static void AverageGroupedLinear(Span<Vector3> linear, ReadOnlySpan<int> leaders, ReadOnlySpan<RectN?> zones = default)
         {
             var limit = Math.Min(leaders.Length, linear.Length);
             if (limit <= 1)
@@ -1769,26 +2333,45 @@ public sealed class SyncEngine : IAsyncDisposable
                 return;
             }
 
+            var filterZones = !zones.IsEmpty;
+
             // Grouped segments act as one: each takes the average light of all of its group's areas together.
             Span<int> counts = limit <= 64 ? stackalloc int[limit] : new int[limit];
             for (var i = 0; i < limit; i++)
             {
+                if (filterZones && (i >= zones.Length || zones[i] is null))
+                {
+                    continue;
+                }
+
                 var leader = leaders[i];
                 if ((uint)leader < (uint)limit)
                 {
-                    counts[leader]++;
-                    if (leader != i)
+                    if (counts[leader] == 0)
+                    {
+                        linear[leader] = linear[i];
+                    }
+                    else
                     {
                         linear[leader] += linear[i];
                     }
+
+                    counts[leader]++;
                 }
             }
 
             for (var i = 0; i < limit; i++)
             {
-                if (leaders[i] == i && counts[i] > 1)
+                if (leaders[i] == i)
                 {
-                    linear[i] /= counts[i];
+                    if (counts[i] > 1)
+                    {
+                        linear[i] /= counts[i];
+                    }
+                    else if (filterZones && counts[i] == 0)
+                    {
+                        linear[i] = Vector3.Zero;
+                    }
                 }
             }
 
@@ -1806,6 +2389,7 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             _lastLightingMode = null;
             _lastSolidKelvin = null;
+            _lastGradientStopCount = 0;
         }
 
         private void EnsureChannelBuffers(int channels)
@@ -2017,7 +2601,9 @@ public sealed class SyncEngine : IAsyncDisposable
             return snapshot;
         }
 
-        /// <param name="Leaders">For each segment, the first segment of its group; null when nothing is grouped.</param>
+        internal readonly record struct BlendRun(int Start, int Count);
+
+        /// <param name="Leaders">For each segment, the first active segment of its group; null when nothing is grouped.</param>
         internal sealed record SlotConfig(
             DeviceConfig Device,
             DevicePhysicalLayout PhysicalLayout,
@@ -2031,7 +2617,8 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingSettings Lighting,
             LightingScene? ActiveScene,
             bool FollowsGlobalLighting,
-            bool[]? ExcludedMask)
+            bool[]? ExcludedMask,
+            BlendRun[] BlendRuns)
         {
             public static SlotConfig For(DeviceConfig device, ColorSettings? color, LightingSettings lighting, LightingScene? activeScene, bool followsGlobalLighting = false)
             {
@@ -2039,19 +2626,6 @@ public sealed class SyncEngine : IAsyncDisposable
                 var spatialBlend = color?.SpatialBlend ?? 0.25f;
                 var overlap = spatialBlend * 0.35;
                 var zones = LayoutBuilder.ResolveVisualZones(device, overlap, edgeInset);
-                var leaders = SegmentGroups.Leaders(zones.Length, device.Groups);
-                var layout = DeviceGeometryBuilder.Build(device);
-                var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
-                var isIdentity = true;
-                for (var i = 0; i < v2h.Length; i++)
-                {
-                    if (v2h[i] != i)
-                    {
-                        isIdentity = false;
-                        break;
-                    }
-                }
-
                 var channels = Math.Max(1, device.EffectiveSegmentCount);
                 bool[]? excludedMask = null;
                 if (device.ExcludedSegments is { Count: > 0 })
@@ -2066,8 +2640,68 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
+                var leaders = SegmentGroups.Leaders(zones.Length, device.Groups, excludedMask);
+                var layout = DeviceGeometryBuilder.Build(device);
+                var v2h = (device.Calibration ?? new SegmentCalibration()).ResolveVisualToHardware(layout);
+                var isIdentity = true;
+                for (var i = 0; i < v2h.Length; i++)
+                {
+                    if (v2h[i] != i)
+                    {
+                        isIdentity = false;
+                        break;
+                    }
+                }
+
+                var blendRuns = BuildBlendRuns(device.Runs, zones, excludedMask, channels);
                 var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
-                return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene, followsGlobalLighting, excludedMask);
+                return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene, followsGlobalLighting, excludedMask, blendRuns);
+            }
+
+            private static BlendRun[] BuildBlendRuns(List<SegmentRun> runs, RectN?[] zones, bool[]? excludedMask, int channels)
+            {
+                if (channels <= 1 || runs.Count == 0)
+                {
+                    return [];
+                }
+
+                List<BlendRun>? result = null;
+                foreach (var run in runs)
+                {
+                    var start = Math.Max(0, run.Start);
+                    var end = Math.Min(channels, run.Start + run.Count);
+                    var subStart = -1;
+                    for (var i = start; i < end; i++)
+                    {
+                        var isExcluded = excludedMask is not null && i < excludedMask.Length && excludedMask[i];
+                        var hasZone = i < zones.Length && zones[i] is not null;
+                        if (!isExcluded && hasZone)
+                        {
+                            if (subStart < 0)
+                            {
+                                subStart = i;
+                            }
+                        }
+                        else
+                        {
+                            if (subStart >= 0 && i - subStart >= 2)
+                            {
+                                result ??= [];
+                                result.Add(new BlendRun(subStart, i - subStart));
+                            }
+
+                            subStart = -1;
+                        }
+                    }
+
+                    if (subStart >= 0 && end - subStart >= 2)
+                    {
+                        result ??= [];
+                        result.Add(new BlendRun(subStart, end - subStart));
+                    }
+                }
+
+                return result is { Count: > 0 } ? [.. result] : [];
             }
         }
     }

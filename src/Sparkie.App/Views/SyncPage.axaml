@@ -77,6 +77,71 @@
         </StackPanel>
       </Border>
 
+      <!-- Compact inline Capture source bar: always visible even when stopped and Details is collapsed. -->
+      <Border Name="CaptureSourceBar" Classes="card" CornerRadius="12" Padding="16,10">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
+            <TextBlock Grid.Column="0" Text="Capture source" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Border Grid.Column="1" Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource CardBorderBrush}"
+                    BorderThickness="1" CornerRadius="10" Padding="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <RadioButton Classes="segment" GroupName="SyncCaptureSource" Padding="12,4" CornerRadius="8"
+                             Content="Display" IsChecked="{Binding Main.SettingsPage.IsDisplayTarget}"
+                             AutomationProperties.Name="Display capture source" />
+                <RadioButton Classes="segment" GroupName="SyncCaptureSource" Padding="12,4" CornerRadius="8"
+                             Content="Window" IsChecked="{Binding Main.SettingsPage.IsWindowTarget}"
+                             AutomationProperties.Name="Window capture source" />
+              </StackPanel>
+            </Border>
+            <Grid Grid.Column="2" VerticalAlignment="Center">
+              <ComboBox HorizontalAlignment="Stretch" MinWidth="140"
+                        IsVisible="{Binding Main.SettingsPage.IsDisplayTarget}"
+                        ItemsSource="{Binding Main.SettingsPage.Monitors}"
+                        SelectedItem="{Binding Main.SettingsPage.Monitor}"
+                        AutomationProperties.Name="Capture display" />
+              <ComboBox HorizontalAlignment="Stretch" MinWidth="140"
+                        IsVisible="{Binding Main.SettingsPage.IsWindowTarget}"
+                        ItemsSource="{Binding Main.SettingsPage.Windows}"
+                        SelectedItem="{Binding Main.SettingsPage.Window}"
+                        IsEnabled="{Binding Main.SettingsPage.HasWindows}"
+                        AutomationProperties.Name="Capture window" />
+            </Grid>
+            <Button Grid.Column="3" Name="SyncCaptureRefreshButton" VerticalAlignment="Center" Padding="10,6"
+                    Command="{Binding Main.SettingsPage.RefreshActiveTargetCommand}"
+                    ToolTip.Tip="Refresh available displays or open windows">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                <TextBlock Text="Refresh" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">
+              <Button Classes="link" HorizontalAlignment="Right"
+                      Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}"
+                      ToolTip.Tip="Open screen capture settings">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <TextBlock FontSize="12" FontWeight="SemiBold" Text="Capture settings" VerticalAlignment="Center" />
+                  <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+                </StackPanel>
+              </Button>
+              <TextBlock Classes="caption" FontSize="11" HorizontalAlignment="Right"
+                         IsVisible="{Binding Main.SettingsPage.HasCaptureMethodCaption}"
+                         Text="{Binding Main.SettingsPage.CaptureMethodCaption}" />
+            </StackPanel>
+          </Grid>
+
+          <Border Name="SyncWindowEmptyState" Classes="notice" IsVisible="{Binding Main.SettingsPage.ShowWindowEmptyState}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
+                         Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
+              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
+                      Command="{Binding Main.SettingsPage.RefreshWindowsCommand}" />
+              <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
+                      Command="{Binding Main.SettingsPage.SwitchToDisplayCommand}" />
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+
       <Grid ColumnDefinitions="1.15*,*" ColumnSpacing="18">
         <!-- Sync settings: Part/All and the four everyday sliders. -->
         <Border Classes="card">

@@ -3,7 +3,7 @@ using Sparkie.Core.Logging;
 namespace Sparkie.Core.Capture;
 
 /// <summary>
-/// Temporarily uses a fallback capture (such as GDI) when the preferred capture (DXGI Desktop Duplication) is
+/// Temporarily uses a fallback capture (such as Windows Graphics Capture or GDI) when the preferred capture (DXGI Desktop Duplication) is
 /// unavailable, and periodically retries upgrading back to the preferred capture with capped exponential backoff.
 /// Never permanently locks out retries so display transitions and transient driver states always recover.
 /// </summary>
@@ -88,7 +88,7 @@ public sealed class AutoUpgradeCapture : IScreenCapture
             if (!_loggedNonTransientFailure)
             {
                 _loggedNonTransientFailure = true;
-                _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); falling back to GDI and retrying with backoff.");
+                _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); falling back to {GetFallbackBackendName(_active)} and retrying with backoff.");
             }
 
             failing.Dispose();
@@ -150,8 +150,35 @@ public sealed class AutoUpgradeCapture : IScreenCapture
             if (!_loggedNonTransientFailure)
             {
                 _loggedNonTransientFailure = true;
-                _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); keeping GDI and retrying with backoff.");
+                _log.Info("Capture", $"Desktop Duplication unavailable ({ex.Message}); keeping {GetFallbackBackendName(_active)} and retrying with backoff.");
             }
         }
+    }
+
+    private static string GetFallbackBackendName(IScreenCapture capture)
+    {
+        var description = capture.Description;
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            return "fallback";
+        }
+
+        var separatorIndex = description.IndexOf('·');
+        var prefix = (separatorIndex >= 0 ? description[..separatorIndex] : description).Trim();
+
+        if (prefix.StartsWith("Windows Graphics Capture", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("WGC", StringComparison.OrdinalIgnoreCase)
+            || prefix.StartsWith("WGC ", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Windows Graphics Capture";
+        }
+
+        if (prefix.Equals("GDI", StringComparison.OrdinalIgnoreCase)
+            || prefix.StartsWith("GDI ", StringComparison.OrdinalIgnoreCase))
+        {
+            return "GDI";
+        }
+
+        return string.IsNullOrEmpty(prefix) ? "fallback" : prefix;
     }
 }

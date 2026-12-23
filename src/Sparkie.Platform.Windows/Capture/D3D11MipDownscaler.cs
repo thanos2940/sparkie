@@ -71,6 +71,8 @@ internal sealed class D3D11MipDownscaler : IDisposable
 
     public int GetAcquireTimeoutMs(int remainingMs) => _stagingRing.GetAcquireTimeoutMs(remainingMs);
 
+    public void ResetStaging() => _stagingRing.Reset();
+
     public static (uint MipLevel, int Width, int Height) ComputeMipDimensions(uint fullWidth, uint fullHeight, int maxWidth)
     {
         var target = (uint)Math.Clamp(maxWidth, 16, 1024);
@@ -124,8 +126,13 @@ internal sealed class D3D11MipDownscaler : IDisposable
             throw new NotSupportedException($"Unexpected capture format {sourceFormat}.");
         }
 
+        var leavingHdr = _sourceFormat == Format.R16G16B16A16_Float && sourceFormat != Format.R16G16B16A16_Float;
         DisposeGpuTextures();
         _stagingRing.Reset();
+        if (leavingHdr)
+        {
+            ResetSdrWhite(triggerRefresh: false);
+        }
 
         (_mipLevel, _width, _height) = ComputeMipDimensions(fullWidth, fullHeight, _maxWidth);
         _fullWidth = fullWidth;
@@ -254,11 +261,6 @@ internal sealed class D3D11MipDownscaler : IDisposable
         return new ScreenFrame(_width, _height, pixels, ++_sequence);
     }
 
-    /// <summary>
-    /// Clears any in-flight staging slots so stale frames are not delivered after a capture session stops.
-    /// </summary>
-    public void ResetPending() => _stagingRing.Reset();
-
     public void Dispose()
     {
         if (_disposed)
@@ -321,7 +323,21 @@ internal sealed class D3D11MipDownscaler : IDisposable
             WhiteLevelRefresh,
             querySdrWhiteLevel,
             triggerInitialRefresh: hdrOutput,
-            timeProvider: timeProvider);
+            timeProvider: timeProvider,
+            publishNullResults: true);
+    }
+
+    /// <summary>
+    /// Resets cached SDR white-level state (for example when leaving HDR or moving a captured window to a different
+    /// monitor). Returns true when the active <see cref="SdrWhite"/> value changed.
+    /// </summary>
+    internal bool ResetSdrWhite(bool triggerRefresh)
+    {
+        var changed = Math.Abs(_sdrWhite - ScRgb.DefaultSdrWhite) > 0.001f;
+        _sdrWhite = ScRgb.DefaultSdrWhite;
+        _sdrWhiteRefreshStarted = triggerRefresh;
+        _sdrWhiteRefresher?.Reset(value: null, triggerRefresh: triggerRefresh);
+        return changed;
     }
 
     /// <summary>Picks up the monitor's latest SDR white level. Returns true when it changed.</summary>
@@ -333,9 +349,10 @@ internal sealed class D3D11MipDownscaler : IDisposable
             _sdrWhiteRefresher?.TriggerRefresh();
         }
 
-        if (_sdrWhiteRefresher?.GetValue() is float white && Math.Abs(_sdrWhite - white) > 0.001f)
+        var resolved = _sdrWhiteRefresher?.GetValue() ?? ScRgb.DefaultSdrWhite;
+        if (Math.Abs(_sdrWhite - resolved) > 0.001f)
         {
-            _sdrWhite = white;
+            _sdrWhite = resolved;
             return true;
         }
 

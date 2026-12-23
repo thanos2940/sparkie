@@ -23,6 +23,7 @@ public sealed partial class LayoutPageViewModel
     private string _segmentRangeText = string.Empty;
     private IReadOnlyList<int> _segmentGroupIds = [];
     private IReadOnlyList<int> _unplacedSegments = [];
+    private IReadOnlyList<int> _excludedSegments = [];
 
     // Placing by lighting: the segments still to place, and what each step changed so Back can put it back.
     private List<int> _placeQueue = [];
@@ -531,6 +532,34 @@ public sealed partial class LayoutPageViewModel
         if (_unplacedSegments.Count > 0)
         {
             SelectedSegments = _unplacedSegments;
+        }
+    }
+
+    /// <summary>Segments turned off / blacked out on the selected light.</summary>
+    public IReadOnlyList<int> ExcludedSegments
+    {
+        get => _excludedSegments;
+        private set
+        {
+            if (!_excludedSegments.SequenceEqual(value))
+            {
+                _excludedSegments = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasExcludedSegments));
+                OnPropertyChanged(nameof(SelectExcludedText));
+            }
+        }
+    }
+
+    public string SelectExcludedText => $"Turned off ({_excludedSegments.Count})";
+
+    /// <summary>Selects all turned-off segments so they can be inspected or turned back on.</summary>
+    [RelayCommand]
+    private void SelectExcluded()
+    {
+        if (_excludedSegments.Count > 0)
+        {
+            SelectedSegments = _excludedSegments;
         }
     }
 

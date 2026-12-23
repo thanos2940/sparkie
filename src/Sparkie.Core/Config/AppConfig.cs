@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Cloud;
@@ -7,6 +8,28 @@ using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Config;
+
+public enum ConfigDirectorySource
+{
+    Default,
+    PortableMarker,
+    SiblingConfig,
+    CommandLine,
+}
+
+public sealed record ConfigDirectoryResolution(
+    string Directory,
+    ConfigDirectorySource Source,
+    string? Warning = null)
+{
+    public bool IsPortable => Source is ConfigDirectorySource.PortableMarker or ConfigDirectorySource.SiblingConfig;
+
+    public bool IsCustom => Source != ConfigDirectorySource.Default;
+
+    public string ConfigPath => Path.Combine(Directory, ConfigStore.ConfigFileName);
+
+    public string LogPath => Path.Combine(Directory, ConfigStore.LogFileName);
+}
 
 public sealed class AppConfig
 {
@@ -55,16 +78,275 @@ public sealed class AppConfig
 
 public static class ConfigStore
 {
+    public const string ConfigFileName = "config.json";
+    public const string LogFileName = "sparkie.log";
+    public const string PortableMarkerFileName = "sparkie.portable";
+    public const string ConfigDirArgument = "--config-dir";
+
+    private static readonly HashSet<string> RecognizedRootProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "schemaVersion",
+        "capture",
+        "color",
+        "lighting",
+        "devices",
+        "extraLanAddresses",
+        "startSyncOnLaunch",
+        "startMinimized",
+        "minimizeToTray",
+        "checkForUpdatesOnLaunch",
+        "goveeNames",
+    };
+
     public static readonly JsonSerializerOptions JsonOptions = SparkieJsonContext.Default.Options;
 
     public static string DefaultDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Sparkie");
 
-    public static string DefaultPath => Path.Combine(DefaultDirectory, "config.json");
+    public static string DefaultPath => Path.Combine(DefaultDirectory, ConfigFileName);
+
+    /// <summary>
+    /// Resolves the active config directory in priority order:
+    /// 1. <c>--config-dir &lt;path&gt;</c> (absolute path),
+    /// 2. portable mode when <c>sparkie.portable</c> or <c>config.json</c> exists beside the executable,
+    /// 3. <see cref="DefaultDirectory"/>.
+    /// Invalid CLI arguments or read-only portable folders fall back to <see cref="DefaultDirectory"/> with a warning.
+    /// </summary>
+    public static ConfigDirectoryResolution ResolveDirectory(
+        IReadOnlyList<string>? args = null,
+        string? processPath = null,
+        string? defaultDirectory = null,
+        Func<string, bool>? fileExists = null,
+        Func<string, bool>? canWriteDirectory = null)
+    {
+        var fallback = string.IsNullOrWhiteSpace(defaultDirectory) ? DefaultDirectory : defaultDirectory;
+        var exists = fileExists ?? File.Exists;
+        var isWritable = canWriteDirectory ?? CanWriteToDirectory;
+
+        if (TryFindConfigDirArgument(args, out var cliValue))
+        {
+            if (string.IsNullOrWhiteSpace(cliValue))
+            {
+                return new ConfigDirectoryResolution(
+                    fallback,
+                    ConfigDirectorySource.Default,
+                    $"Ignored {ConfigDirArgument} because no folder path was provided; using {fallback}.");
+            }
+
+            if (!Path.IsPathFullyQualified(cliValue))
+            {
+                return new ConfigDirectoryResolution(
+                    fallback,
+                    ConfigDirectorySource.Default,
+                    $"Ignored {ConfigDirArgument} '{cliValue}' because it must be a full path; using {fallback}.");
+            }
+
+            try
+            {
+                var fullPath = Path.GetFullPath(cliValue);
+                return new ConfigDirectoryResolution(fullPath, ConfigDirectorySource.CommandLine);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return new ConfigDirectoryResolution(
+                    fallback,
+                    ConfigDirectorySource.Default,
+                    $"Ignored {ConfigDirArgument} '{cliValue}' ({ex.Message}); using {fallback}.");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(processPath))
+        {
+            var exeDir = Path.GetDirectoryName(processPath);
+            if (!string.IsNullOrWhiteSpace(exeDir))
+            {
+                ConfigDirectorySource? portableSource = null;
+                if (exists(Path.Combine(exeDir, PortableMarkerFileName)))
+                {
+                    portableSource = ConfigDirectorySource.PortableMarker;
+                }
+                else if (exists(Path.Combine(exeDir, ConfigFileName)))
+                {
+                    portableSource = ConfigDirectorySource.SiblingConfig;
+                }
+
+                if (portableSource is { } source)
+                {
+                    if (!isWritable(exeDir))
+                    {
+                        return new ConfigDirectoryResolution(
+                            fallback,
+                            ConfigDirectorySource.Default,
+                            $"Portable settings folder '{exeDir}' is not writable; using {fallback} instead.");
+                    }
+
+                    return new ConfigDirectoryResolution(exeDir, source);
+                }
+            }
+        }
+
+        return new ConfigDirectoryResolution(fallback, ConfigDirectorySource.Default);
+    }
+
+    private static bool TryFindConfigDirArgument(IReadOnlyList<string>? args, out string? value)
+    {
+        value = null;
+        if (args is null || args.Count == 0)
+        {
+            return false;
+        }
+
+        const string equalsPrefix = ConfigDirArgument + "=";
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (string.IsNullOrEmpty(arg))
+            {
+                continue;
+            }
+
+            if (string.Equals(arg, ConfigDirArgument, StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Count && !string.IsNullOrWhiteSpace(args[i + 1]) && !args[i + 1].StartsWith('-'))
+                {
+                    value = args[i + 1].Trim();
+                }
+                else
+                {
+                    value = null;
+                }
+
+                return true;
+            }
+
+            if (arg.StartsWith(equalsPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var inline = arg[equalsPrefix.Length..].Trim();
+                value = inline.Length > 0 ? inline : null;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CanWriteToDirectory(string directory)
+    {
+        try
+        {
+            if (!Directory.Exists(directory))
+            {
+                return false;
+            }
+
+            var probePath = Path.Combine(directory, $".sparkie-write-probe-{Guid.NewGuid():N}.tmp");
+            using (var stream = new FileStream(probePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+            {
+                stream.WriteByte(0);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
 
     public static string Serialize(AppConfig config) => JsonSerializer.Serialize(config, SparkieJsonContext.Default.AppConfig);
 
     public static AppConfig Deserialize(string json) => JsonSerializer.Deserialize(json, SparkieJsonContext.Default.AppConfig) ?? new AppConfig();
+
+    /// <summary>
+    /// Strictly validates and deserializes a settings JSON file for import without mutating any file on disk.
+    /// Rejects missing, unreadable, empty, corrupt, non-object, or unrecognized JSON files.
+    /// </summary>
+    public static bool TryLoadForImport(
+        string path,
+        [NotNullWhen(true)] out AppConfig? config,
+        [NotNullWhen(false)] out string? error)
+    {
+        config = null;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            error = "Settings file was not found.";
+            return false;
+        }
+
+        string json;
+        try
+        {
+            json = File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = $"Couldn't read settings file: {ex.Message}";
+            return false;
+        }
+
+        return TryParseForImport(json, out config, out error);
+    }
+
+    internal static bool TryParseForImport(
+        string json,
+        [NotNullWhen(true)] out AppConfig? config,
+        [NotNullWhen(false)] out string? error)
+    {
+        config = null;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            error = "Settings file is empty.";
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "Settings file must contain a JSON object.";
+                return false;
+            }
+
+            var hasRecognizedProperty = false;
+            foreach (var property in doc.RootElement.EnumerateObject())
+            {
+                if (RecognizedRootProperties.Contains(property.Name))
+                {
+                    hasRecognizedProperty = true;
+                    break;
+                }
+            }
+
+            if (!hasRecognizedProperty)
+            {
+                error = "Settings file does not appear to be a valid Sparkie configuration.";
+                return false;
+            }
+
+            var parsed = JsonSerializer.Deserialize(json, SparkieJsonContext.Default.AppConfig);
+            if (parsed is null)
+            {
+                error = "Settings file could not be parsed.";
+                return false;
+            }
+
+            Normalize(parsed);
+            config = parsed;
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        {
+            error = $"Settings file is not valid JSON: {ex.Message}";
+            return false;
+        }
+    }
 
     /// <summary>Loads the config; a corrupt file is set aside (config.json.broken) and defaults are returned.</summary>
     public static AppConfig Load(string path, out string? problem) =>
@@ -206,7 +488,7 @@ public static class ConfigStore
             device.Name ??= "Govee light";
             device.Sku ??= string.Empty;
             device.Room = (device.Room ?? string.Empty).Trim();
-            device.Address ??= string.Empty;
+            device.NormalizeAddresses();
             device.LanDeviceId ??= string.Empty;
             device.SegmentCount = Math.Clamp(device.SegmentCount, 1, Protocol.GoveeRazer.MaxColors);
             device.Calibration ??= new SegmentCalibration();
@@ -299,6 +581,8 @@ public static class ConfigStore
         lighting.SceneSpeed = FiniteOr(lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
         lighting.SceneId = LightingScenes.Find(lighting.SceneId).Id;
         lighting.SceneDirectionDegrees = NormalizeDegrees(lighting.SceneDirectionDegrees);
+        lighting.GradientStops = LightingSettings.NormalizeGradientStops(lighting.GradientStops);
+        lighting.GradientAngleDegrees = NormalizeDegrees(lighting.GradientAngleDegrees);
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>

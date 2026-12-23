@@ -54,7 +54,7 @@ public sealed class MipDownscalerReadbackTests
     }
 
     [Fact]
-    public void ResetPending_ClearsInFlightSlotsAndAllowsNonBlockingReadbackAcrossBothSlots()
+    public void ResetStaging_ClearsInFlightSlotsAndAllowsNonBlockingReadbackAcrossBothSlots()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Needs Direct3D.");
         D3D11.D3D11CreateDevice(
@@ -75,7 +75,7 @@ public sealed class MipDownscalerReadbackTests
         Assert.True(downscaler.HasInFlight);
 
         // Session stop resets pending slots so the stale red frame is not delivered.
-        downscaler.ResetPending();
+        downscaler.ResetStaging();
         Assert.False(downscaler.HasInFlight);
         Assert.True(downscaler.HasFreeSlot);
         Assert.Null(downscaler.TryReadback(newest: true, out _, out _));
