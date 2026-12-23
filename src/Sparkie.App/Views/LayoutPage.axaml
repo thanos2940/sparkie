@@ -345,7 +345,7 @@
 
               <Border Classes="notice" IsVisible="{Binding NeedsReapplyConfirm}">
                 <StackPanel Spacing="8">
-                  <TextBlock TextWrapping="Wrap" Text="This replaces combined segments and custom screen areas." />
+                  <TextBlock TextWrapping="Wrap" Text="This replaces combined segments, custom screen areas, and turned-off segments." />
                   <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button Classes="accent" Content="Apply anyway" Command="{Binding ConfirmApplyShapeCommand}" />
                     <Button Content="Cancel" Command="{Binding CancelApplyShapeCommand}" />
@@ -465,6 +465,7 @@
                                    VisualToHardware="{Binding VisualToHardware}"
                                    GroupIds="{Binding SegmentGroupIds}"
                                    UnplacedSegments="{Binding UnplacedSegments}"
+                                   ExcludedSegments="{Binding ExcludedSegments}"
                                    SelectedSegments="{Binding SelectedSegments, Mode=TwoWay}" />
               </Border>
 
@@ -812,6 +813,7 @@
                                      GridRows="{Binding ArrangeGridRows}"
                                      SnapToGrid="{Binding SnapToGrid}"
                                      GroupIds="{Binding SegmentGroupIds}"
+                                     ExcludedSegments="{Binding ExcludedSegments}"
                                      IsPlacing="{Binding IsPickingPoints}"
                                      PlacementGhost="{Binding PlacementGhost}"
                                      PathDraft="{Binding PathDraft}"

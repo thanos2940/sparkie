@@ -30,7 +30,8 @@ public sealed record PreviewLayer(
     bool Enabled,
     IReadOnlyList<int>? Leaders = null,
     RoomTransform? RoomTransform = null,
-    DevicePhysicalLayout? PhysicalLayout = null);
+    DevicePhysicalLayout? PhysicalLayout = null,
+    IReadOnlyList<int>? ExcludedSegments = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame

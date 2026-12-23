@@ -510,9 +510,18 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         get
         {
             var segments = SelectedDevice?.Model.SegmentCount ?? 0;
-            return PerimeterTotal == segments
+            var summary = PerimeterTotal == segments
                 ? $"Uses all {segments} segments."
                 : $"Uses {PerimeterTotal} segments; this light has {segments}.";
+            var gap = (int)(PerimeterBottomGap ?? 0);
+            if (gap > 0)
+            {
+                summary += gap == 1
+                    ? " 1 segment stays turned off behind the stand."
+                    : $" {gap} segments stay turned off behind the stand.";
+            }
+
+            return summary;
         }
     }
 
@@ -2176,6 +2185,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
             MappingSummary = string.Empty;
             HasMappingWarning = false;
             UnplacedSegments = [];
+            ExcludedSegments = [];
             return;
         }
 
@@ -2201,6 +2211,7 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         var excludedSet = device.Model.ExcludedSegments
             .Where(i => i >= 0 && i < count)
             .ToHashSet();
+        ExcludedSegments = excludedSet.Count > 0 ? [.. excludedSet.OrderBy(i => i)] : [];
 
         int[] unplaced = count == 1
             ? (resolvedZones.Any(z => z is not null) || excludedSet.Contains(0) ? [] : [0])

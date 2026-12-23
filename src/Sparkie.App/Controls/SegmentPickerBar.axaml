@@ -29,6 +29,9 @@
                   ToolTip.Tip="Pick the segments that have no screen area yet (dashed on the shape)"
                   Command="{Binding SelectUnplacedCommand}" />
         </Border>
+        <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding SelectExcludedText}" IsVisible="{Binding HasExcludedSegments}"
+                ToolTip.Tip="Pick the segments kept turned off (dark with a slash on the shape)"
+                Command="{Binding SelectExcludedCommand}" />
         <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}"
                       ItemTemplate="{StaticResource PartHeaderTemplate}">
           <ItemsControl.ItemsPanel>
@@ -57,6 +60,9 @@
           <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
           <Button Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
           <Button Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
+          <Button Padding="9,4" Content="{Binding SelectExcludedText}" IsVisible="{Binding HasExcludedSegments}"
+                  ToolTip.Tip="Pick the segments kept turned off (dark with a slash on the shape)"
+                  Command="{Binding SelectExcludedCommand}" />
         </StackPanel>
         <TextBox Grid.Column="1" Margin="10,0,6,0" Classes="segmentRange" Text="{Binding SegmentRangeText}"
                  PlaceholderText="Segment numbers, e.g. 1-6, 9" AutomationProperties.Name="Segment numbers" />

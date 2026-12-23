@@ -23,6 +23,8 @@ public sealed partial class ScreenPreview
     private const double RoomRotateHandlePad = RoomRotateHandleRadius + 1.0;
     private const double RoomHandleEdgePad = 2.0;
 
+    private static readonly Rgb ExcludedRoomDark = new(0x16, 0x19, 0x20);
+    private static readonly IPen ExcludedRoomPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x3B, 0x41, 0x4E)), 0.9);
     private static readonly IBrush RoomBackdropBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x13, 0x16, 0x1E), 0.78);
     private static readonly IPen RoomBackdropPen = new ImmutablePen(new ImmutableSolidColorBrush(Colors.White, 0.20), 1);
     private static readonly IPen RoomSelectedFramePen = new ImmutablePen(new ImmutableSolidColorBrush(PreviewDrawing.AccentColor), 1.75, new ImmutableDashStyle([4, 3], 0));
@@ -284,7 +286,7 @@ public sealed partial class ScreenPreview
             using (context.PushTransform(matrix))
             {
                 DrawRoomLightHousing(context, layout, localRect, segments, isHollow);
-                DrawRoomSegments(context, layout, segments, colors, count, walk);
+                DrawRoomSegments(context, layout, segments, colors, count, walk, layer.ExcludedSegments);
             }
         }
         else
@@ -293,7 +295,7 @@ public sealed partial class ScreenPreview
             using (context.PushOpacity(isHighlighted ? 0.42 : 1.0))
             using (context.PushTransform(matrix))
             {
-                DrawRoomSegments(context, layout, segments, colors, count, walk);
+                DrawRoomSegments(context, layout, segments, colors, count, walk, layer.ExcludedSegments);
             }
 
             // Only register non-overlapping perimeter segments for single-click light switching outside the monitor bounds.
@@ -402,8 +404,10 @@ public sealed partial class ScreenPreview
         RoomSegmentHit[] segments,
         IReadOnlyList<Rgb>? colors,
         int count,
-        int? walk)
+        int? walk,
+        IReadOnlyList<int>? excludedSegments)
     {
+        var excluded = excludedSegments is { Count: > 0 } ? new HashSet<int>(excludedSegments) : null;
         for (var i = 0; i < layout.Nodes.Count; i++)
         {
             var node = layout.Nodes[i];
@@ -418,6 +422,11 @@ public sealed partial class ScreenPreview
                 {
                     pen = WalkBlockPen;
                 }
+            }
+            else if (excluded?.Contains(node.VisualIndex) == true)
+            {
+                rgb = ExcludedRoomDark;
+                pen = ExcludedRoomPen;
             }
             else
             {

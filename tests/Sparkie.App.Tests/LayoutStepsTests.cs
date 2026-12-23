@@ -191,7 +191,7 @@ public sealed class LayoutStepsTests
         Assert.Equal(4, tv.Model.Runs.Count);
         Assert.Single(tv.Model.Groups);
         Assert.Equal(LayoutStep.Shape, layout.CurrentStep);
-        Assert.Contains("This replaces combined segments and custom screen areas.", ui.VisibleTexts());
+        Assert.Contains("This replaces combined segments, custom screen areas, and turned-off segments.", ui.VisibleTexts());
         Assert.Contains("Apply anyway", ui.VisibleTexts());
         ui.Screenshot("layout-step1-confirm");
 
@@ -1334,6 +1334,83 @@ public sealed class LayoutStepsTests
         layout.ToggleExcludeSelectionCommand.Execute(null);
         Assert.Empty(tv.Model.ExcludedSegments);
         Assert.Equal("Turn off selected", layout.ToggleExcludeButtonText);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ExcludedSegments_RenderDark_ExposePickerShortcut_ReportStandGap_AndPropagateToPreviewLayer()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.CurrentStep = LayoutStep.Shape;
+        UiHarness.Pump();
+
+        // Step 1: PerimeterTotalText reports stand-gap count for 0, 1, and >1 turned-off segments.
+        Assert.Equal(0m, layout.PerimeterBottomGap);
+        Assert.Equal("Uses all 15 segments.", layout.PerimeterTotalText);
+
+        layout.PerimeterBottomGap = 1m;
+        Assert.Equal("Uses all 15 segments. 1 segment stays turned off behind the stand.", layout.PerimeterTotalText);
+
+        layout.PerimeterBottomGap = 2m;
+        Assert.Equal("Uses all 15 segments. 2 segments stay turned off behind the stand.", layout.PerimeterTotalText);
+
+        // Apply stand gap = 2 so segments 12 and 13 become excluded.
+        layout.ApplyShapeAndContinueCommand.Execute(null);
+        layout.CurrentStep = LayoutStep.ScreenAreas;
+        UiHarness.Pump();
+
+        // PreviewLayer receives ExcludedSegments from MainViewModel.
+        var tvLayer = Assert.Single(ui.Main.Preview.Layers, l => l.Id == tv.Id);
+        Assert.Equal([12, 13], tvLayer.ExcludedSegments);
+
+        // Step 3 ShapeView binds ExcludedSegments, and SegmentPickerBar shows Turned off (2).
+        var shapeView = Assert.Single(ui.Window.GetVisualDescendants().OfType<DeviceShapeView>(), v => v.Name == "ShapeView");
+        Assert.Equal([12, 13], shapeView.ExcludedSegments);
+        Assert.Equal("Turned off (2)", layout.SelectExcludedText);
+        Assert.Contains("Turned off (2)", ui.VisibleTexts());
+        ui.Screenshot("layout-step3-excluded-dark");
+
+        // Clicking Turned off (2) selects every excluded segment.
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        Assert.Empty(layout.SelectedSegments);
+        layout.SelectExcludedCommand.Execute(null);
+        Assert.Equal([12, 13], layout.SelectedSegments);
+        Assert.True(layout.IsSelectionExcluded);
+        Assert.Equal("Turn on selected", layout.ToggleExcludeButtonText);
+
+        // Arrange mode binds ExcludedSegments on ArrangeView and shows Turned off (2) in compact SegmentPickerBar.
+        layout.StartArrangeCommand.Execute(null);
+        UiHarness.Pump();
+        var arrangeView = Assert.Single(ui.Window.GetVisualDescendants().OfType<DeviceShapeView>(), v => v.Name == "ArrangeView");
+        Assert.Equal([12, 13], arrangeView.ExcludedSegments);
+        Assert.Contains("Turned off (2)", ui.VisibleTexts());
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        layout.SelectExcludedCommand.Execute(null);
+        Assert.Equal([12, 13], layout.SelectedSegments);
+        ui.Screenshot("layout-arrange-excluded-dark");
+        layout.FinishArrangeCommand.Execute(null);
+        UiHarness.Pump();
+
+        // Room Placement mode renders excluded segments on the room canvas without errors.
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+        ui.Screenshot("layout-room-excluded-dark");
+        layout.IsRoomPlacementMode = false;
+        UiHarness.Pump();
+
+        // Re-enabling excluded segments hides the Turned off button and clears PreviewLayer.ExcludedSegments.
+        layout.SelectExcludedCommand.Execute(null);
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.HasExcludedSegments);
+        Assert.Empty(layout.ExcludedSegments);
+        Assert.DoesNotContain("Turned off", ui.VisibleTexts().FirstOrDefault(t => t.StartsWith("Turned off", StringComparison.Ordinal)) ?? string.Empty);
+        var updatedLayer = Assert.Single(ui.Main.Preview.Layers, l => l.Id == tv.Id);
+        Assert.Null(updatedLayer.ExcludedSegments);
         AssertNoBindingErrors(ui);
     }
 
