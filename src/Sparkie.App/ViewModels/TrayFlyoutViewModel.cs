@@ -60,6 +60,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 parts.Add($"{summary.SolidColorCount} on Solid");
             }
 
+            if (summary.GradientCount > 0)
+            {
+                parts.Add($"{summary.GradientCount} on Gradient");
+            }
+
             if (summary.SceneCount > 0)
             {
                 parts.Add($"{summary.SceneCount} on Scenes");

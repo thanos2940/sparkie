@@ -50,6 +50,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     {
         LightingMode.ScreenSync => "Screen sync",
         LightingMode.SolidColor => "Solid",
+        LightingMode.Gradient => "Gradient",
         LightingMode.Scene => LightingScenes.Find(EffectiveLighting.SceneId).Name,
         _ => "Screen sync",
     };

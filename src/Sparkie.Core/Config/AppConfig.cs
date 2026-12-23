@@ -299,6 +299,8 @@ public static class ConfigStore
         lighting.SceneSpeed = FiniteOr(lighting.SceneSpeed, 1.0, LightingSettings.MinSceneSpeed, LightingSettings.MaxSceneSpeed);
         lighting.SceneId = LightingScenes.Find(lighting.SceneId).Id;
         lighting.SceneDirectionDegrees = NormalizeDegrees(lighting.SceneDirectionDegrees);
+        lighting.GradientStops = LightingSettings.NormalizeGradientStops(lighting.GradientStops);
+        lighting.GradientAngleDegrees = NormalizeDegrees(lighting.GradientAngleDegrees);
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>

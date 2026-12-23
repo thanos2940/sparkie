@@ -49,6 +49,9 @@
                   <MenuItem Header="Solid colour"
                             Command="{Binding SetLightingModeCommand}"
                             CommandParameter="{x:Static lighting:LightingMode.SolidColor}" />
+                  <MenuItem Header="Gradient"
+                            Command="{Binding SetLightingModeCommand}"
+                            CommandParameter="{x:Static lighting:LightingMode.Gradient}" />
                   <MenuItem Header="Scene"
                             Command="{Binding SetLightingModeCommand}"
                             CommandParameter="{x:Static lighting:LightingMode.Scene}" />

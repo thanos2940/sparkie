@@ -31,22 +31,25 @@ public enum AppPage
 }
 
 /// <summary>Effective lighting mode distribution across enabled addressed devices (or global mode when none are active).</summary>
-public readonly record struct EffectiveLightingSummary(int ScreenSyncCount, int SolidColorCount, int SceneCount)
+public readonly record struct EffectiveLightingSummary(int ScreenSyncCount, int SolidColorCount, int SceneCount, int GradientCount = 0)
 {
-    public int AmbientCount => SolidColorCount + SceneCount;
+    public int AmbientCount => SolidColorCount + GradientCount + SceneCount;
 
-    public int TotalCount => ScreenSyncCount + SolidColorCount + SceneCount;
+    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount;
 
-    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && SceneCount == 0;
+    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0;
 
-    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && SceneCount == 0;
+    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0;
 
-    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0;
+    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0;
 
-    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformScene;
+    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0;
+
+    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene;
 
     public LightingMode? UniformMode => IsUniformScreenSync ? LightingMode.ScreenSync
         : IsUniformSolidColor ? LightingMode.SolidColor
+        : IsUniformGradient ? LightingMode.Gradient
         : IsUniformScene ? LightingMode.Scene
         : null;
 }
@@ -353,7 +356,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private EffectiveLightingSummary CountEffectiveModes()
     {
-        int sync = 0, solid = 0, scene = 0;
+        int sync = 0, solid = 0, gradient = 0, scene = 0;
         foreach (var device in Devices)
         {
             if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
@@ -366,6 +369,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 case LightingMode.SolidColor:
                     solid++;
                     break;
+                case LightingMode.Gradient:
+                    gradient++;
+                    break;
                 case LightingMode.Scene:
                     scene++;
                     break;
@@ -375,17 +381,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
         }
 
-        if (sync == 0 && solid == 0 && scene == 0)
+        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0)
         {
             return Host.Config.Lighting.Mode switch
             {
                 LightingMode.SolidColor => new EffectiveLightingSummary(0, 1, 0),
+                LightingMode.Gradient => new EffectiveLightingSummary(0, 0, 0, 1),
                 LightingMode.Scene => new EffectiveLightingSummary(0, 0, 1),
                 _ => new EffectiveLightingSummary(1, 0, 0),
             };
         }
 
-        return new EffectiveLightingSummary(sync, solid, scene);
+        return new EffectiveLightingSummary(sync, solid, scene, gradient);
     }
 
     public EffectiveLightingSummary EffectiveLightingSummary => CountEffectiveModes();
@@ -501,9 +508,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         : "Turn sync on to see your screen here.";
 
     /// <summary>Overlay explanation shown over Live preview when ambient lighting is driving all lights.</summary>
-    public string AmbientPreviewOverlayText => ActiveLightingMode == LightingMode.Scene
-        ? "Your lights are playing an ambient scene. Switch to live sync to follow your screen."
-        : "Your lights are showing a solid colour. Switch to live sync to follow your screen.";
+    public string AmbientPreviewOverlayText => ActiveLightingMode switch
+    {
+        LightingMode.Scene => "Your lights are playing an ambient scene. Switch to live sync to follow your screen.",
+        LightingMode.Gradient => "Your lights are showing a static gradient. Switch to live sync to follow your screen.",
+        _ => "Your lights are showing a solid colour. Switch to live sync to follow your screen.",
+    };
 
     /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
     public double ActiveBrightnessPercent
@@ -2796,6 +2806,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 active.All(d => d.EffectiveLighting.SolidColor == firstEffective.SolidColor))
             {
                 SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing {firstEffective.SolidColor.ToHex()}";
+            }
+            else if (allSameMode && firstEffective.Mode == LightingMode.Gradient)
+            {
+                SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing gradient";
             }
             else if (allSameMode && firstEffective.Mode == LightingMode.Scene &&
                      active.All(d => string.Equals(d.EffectiveLighting.SceneId, firstEffective.SceneId, StringComparison.OrdinalIgnoreCase)))
