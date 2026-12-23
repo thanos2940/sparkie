@@ -1208,6 +1208,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _glowBitmap?.Dispose();
         _glowBitmap = null;
         InvalidateGlowCache();
+        ClearRoomGeometryCache();
         _bitmapFrame = null;
     }
 
@@ -1231,6 +1232,11 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
         _blockHits.Clear();
         _roomHits.Clear();
+        if (_roomGeometryCache.Count > 0 && (!ShowLightsAround || layers is not { Count: > 0 }))
+        {
+            ClearRoomGeometryCache();
+        }
+
         if (ShowLightsAround && !IsRoomPlacementMode && layers is { Count: > 0 })
         {
             // Outside placement mode the lights hang behind the monitor, so they never cover the screen preview or its zones.
