@@ -120,12 +120,21 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private bool UsesScreenSyncBrightness => Main.EffectiveLightingSummary.ScreenSyncCount > 0;
 
-    /// <summary>Mode-aware global brightness: edits ColorSettings.Brightness when screen sync lights are active and global LightingSettings.Brightness in ambient-only modes.</summary>
+    /// <summary>True when enabled lights combine screen sync and ambient modes, requiring separate brightness sliders.</summary>
+    public bool ShowDualBrightnessSliders => Main.EffectiveLightingSummary is { ScreenSyncCount: > 0, AmbientCount: > 0 };
+
+    public string BrightnessLabel => ShowDualBrightnessSliders
+        ? "Live sync brightness"
+        : IsMixedMode && !UsesScreenSyncBrightness
+            ? "Ambient brightness"
+            : "Brightness";
+
+    /// <summary>Mode-aware primary brightness: edits ColorSettings.Brightness when screen sync lights are active and global LightingSettings.Brightness in ambient-only modes.</summary>
     public double BrightnessPercent
     {
         get => UsesScreenSyncBrightness
             ? Main.SettingsPage.BrightnessPercent
-            : Math.Round(Main.Host.Config.Lighting.Brightness * 100);
+            : AmbientBrightnessPercent;
         set
         {
             if (!double.IsFinite(value))
@@ -139,20 +148,35 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            AmbientBrightnessPercent = value;
+        }
+    }
+
+    /// <summary>Global ambient brightness (LightingSettings.Brightness). Persists changes without auto-starting when stopped.</summary>
+    public double AmbientBrightnessPercent
+    {
+        get => Math.Round(Main.Host.Config.Lighting.Brightness * 100);
+        set
+        {
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
             var clamped = Math.Clamp(Math.Round(value) / 100.0, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
             if (Math.Abs(Main.Host.Config.Lighting.Brightness - clamped) > 1e-6)
             {
                 Main.Host.Config.Lighting.Brightness = clamped;
                 OnPropertyChanged();
-                Main.AmbientPage.SyncFromGlobalLighting();
-                if (!Main.IsSyncing)
+                if (!UsesScreenSyncBrightness)
                 {
-                    Main.ConfigChanged();
-                    _ = Main.StartSyncAsync();
+                    OnPropertyChanged(nameof(BrightnessPercent));
                 }
-                else
+
+                Main.AmbientPage.SyncFromGlobalLighting();
+                Main.ConfigChanged();
+                if (Main.IsSyncing)
                 {
-                    Main.ConfigChanged();
                     Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
                 }
             }
@@ -191,11 +215,19 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _openWindow();
     }
 
-    /// <summary>Hides the flyout and opens the main window directly on the Ambient Scenes tab.</summary>
+    /// <summary>Hides the flyout and opens the main window directly on the requested Ambient tab (defaults to Scenes).</summary>
     [RelayCommand]
-    private void OpenAmbient()
+    private void OpenAmbient(LightingMode? mode = null)
     {
-        Main.AmbientPage.IsSceneMode = true;
+        if (mode == LightingMode.SolidColor)
+        {
+            Main.AmbientPage.IsSolidMode = true;
+        }
+        else
+        {
+            Main.AmbientPage.IsSceneMode = true;
+        }
+
         Main.CurrentPage = AppPage.Ambient;
         CloseRequested?.Invoke();
         _openWindow();
@@ -272,6 +304,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         else if (e.PropertyName == nameof(MainViewModel.ActiveBrightnessPercent))
         {
             OnPropertyChanged(nameof(BrightnessPercent));
+            OnPropertyChanged(nameof(AmbientBrightnessPercent));
         }
     }
 
@@ -286,10 +319,13 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
-            && !UsesScreenSyncBrightness)
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
         {
-            OnPropertyChanged(nameof(BrightnessPercent));
+            OnPropertyChanged(nameof(AmbientBrightnessPercent));
+            if (!UsesScreenSyncBrightness)
+            {
+                OnPropertyChanged(nameof(BrightnessPercent));
+            }
         }
 
         RefreshSelections();
@@ -304,7 +340,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
+        OnPropertyChanged(nameof(ShowDualBrightnessSliders));
+        OnPropertyChanged(nameof(BrightnessLabel));
         OnPropertyChanged(nameof(BrightnessPercent));
+        OnPropertyChanged(nameof(AmbientBrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
         RefreshSelections();
     }
