@@ -15,8 +15,18 @@ using Avalonia.Rendering;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.App.Controls;
+
+/// <summary>Snapshot of a light's configured ambient/sync mode for rendering its actual state in previews.</summary>
+public readonly record struct PreviewLightingState(
+    LightingMode Mode,
+    Rgb SolidColor,
+    string SceneId,
+    float Brightness,
+    bool SpatialScenes,
+    float DirectionDegrees);
 
 /// <summary>
 /// One light's zones on the screen and, while syncing, the colours being sent to them. <paramref name="Leaders"/>
@@ -31,6 +41,7 @@ public sealed record PreviewLayer(
     IReadOnlyList<int>? Leaders = null,
     RoomTransform? RoomTransform = null,
     DevicePhysicalLayout? PhysicalLayout = null,
+    PreviewLightingState? LightingState = null,
     IReadOnlyList<int>? ExcludedSegments = null);
 
 /// <summary>
@@ -1209,6 +1220,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _glowBitmap?.Dispose();
         _glowBitmap = null;
         InvalidateGlowCache();
+        ClearRoomGeometryCache();
         _bitmapFrame = null;
     }
 
@@ -1232,6 +1244,11 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
         _blockHits.Clear();
         _roomHits.Clear();
+        if (_roomGeometryCache.Count > 0 && (!ShowLightsAround || layers is not { Count: > 0 }))
+        {
+            ClearRoomGeometryCache();
+        }
+
         if (ShowLightsAround && !IsRoomPlacementMode && layers is { Count: > 0 })
         {
             // Outside placement mode the lights hang behind the monitor, so they never cover the screen preview or its zones.

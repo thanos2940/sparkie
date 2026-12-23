@@ -752,23 +752,40 @@ public sealed class LightsPageTests
         Assert.NotNull(readNamesRight);
         Assert.True(readNamesRight.Value.X <= flyoutContent.Bounds.Width + 1,
             $"Read names button right edge {readNamesRight.Value.X} overflowed flyout width {flyoutContent.Bounds.Width}.");
-        Assert.True(readNamesButton.IsEnabled);
+        Assert.False(page.CanFetchNames);
+        Assert.False(readNamesButton.IsEnabled);
+
+        // Whitespace-only input keeps Read names disabled and prevents Enter from calling the cloud client.
+        page.ApiKey = "   ";
+        apiKeyBox.Focus();
+        UiHarness.Pump();
+        Assert.False(page.CanFetchNames);
+        Assert.False(readNamesButton.IsEnabled);
+        ui.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        UiHarness.Pump();
+        Assert.False(page.IsFetchingNames);
+        Assert.Empty(ui.Cloud.Requests);
 
         page.ApiKey = "enter-test-key";
+        UiHarness.Pump();
+        Assert.True(page.CanFetchNames);
+        Assert.True(readNamesButton.IsEnabled);
         apiKeyBox.Focus();
         UiHarness.Pump();
         ui.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
         Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout), "Pressing Enter should start GetNamesCommand.");
         UiHarness.Pump();
         Assert.False(readNamesButton.IsEnabled);
+        Assert.Equal("enter-test-key", page.ApiKey);
         Assert.False(page.HasNamesBanner);
 
-        // Fail with 401: flyout stays open, Read names re-enables, inline error is shown, no top banner.
+        // Fail with 401: flyout stays open, ApiKey is preserved for retry, Read names re-enables, inline error is shown, no top banner.
         gate.SetResult((HttpStatusCode.Unauthorized, ""));
         Assert.True(await UiHarness.WaitUntilAsync(() => !page.IsFetchingNames, Timeout));
         UiHarness.Pump();
         Assert.True(flyout.IsOpen);
         Assert.True(page.ShowNameImport);
+        Assert.Equal("enter-test-key", page.ApiKey);
         Assert.True(readNamesButton.IsEnabled);
         Assert.True(page.HasNamesError);
         Assert.False(page.HasNamesBanner);
@@ -1020,19 +1037,22 @@ public sealed class LightsPageTests
         page.ApiKey = "inflight-secret-key";
         var fetchTask = page.GetNamesCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => page.IsFetchingNames, Timeout));
-        Assert.Equal(string.Empty, page.ApiKey);
+        Assert.Equal("inflight-secret-key", page.ApiKey);
         Assert.False(page.HasNamesBanner);
 
-        // Dismiss the flyout while the cloud request is still in flight.
+        // Dismiss the flyout while the cloud request is still in flight; closing clears ApiKey immediately.
         flyout.Hide();
         UiHarness.Pump();
 
         Assert.False(flyout.IsOpen);
         Assert.False(page.ShowNameImport);
+        Assert.Equal(string.Empty, page.ApiKey);
         Assert.True(page.HasNamesBanner);
 
         var banner = ui.Window.GetVisualDescendants().OfType<Border>()
-            .Single(b => b.Classes.Contains("notice") && b.IsEffectivelyVisible);
+            .Single(b => b.Classes.Contains("banner") && b.IsEffectivelyVisible);
+        var bannerAccent = banner.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Classes.Contains("bannerAccent"));
         var bannerText = banner.GetVisualDescendants().OfType<TextBlock>()
             .Single(t => t.Text == page.NamesStatus);
         var bannerProgress = banner.GetVisualDescendants().OfType<ProgressBar>().Single();
@@ -1040,7 +1060,10 @@ public sealed class LightsPageTests
         var tryAgainButton = banner.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Try again"));
 
         Assert.Equal(page.NamesStatus, bannerText.Text);
+        Assert.DoesNotContain("notice", banner.Classes);
+        Assert.DoesNotContain("error", banner.Classes);
         Assert.DoesNotContain("error", bannerText.Classes);
+        Assert.True(bannerAccent.IsEffectivelyVisible);
         Assert.True(bannerProgress.IsEffectivelyVisible);
         Assert.False(dismissButton.IsEffectivelyVisible);
         Assert.False(tryAgainButton.IsEffectivelyVisible);
@@ -1056,7 +1079,10 @@ public sealed class LightsPageTests
         Assert.True(page.HasNamesError);
         Assert.True(page.HasNamesBanner);
         Assert.True(banner.IsEffectivelyVisible);
-        Assert.Contains("error", bannerText.Classes);
+        Assert.Contains("banner", banner.Classes);
+        Assert.Contains("error", banner.Classes);
+        Assert.DoesNotContain("error", bannerText.Classes);
+        Assert.True(bannerAccent.IsEffectivelyVisible);
         Assert.False(bannerProgress.IsEffectivelyVisible);
         Assert.True(dismissButton.IsEffectivelyVisible);
         Assert.True(tryAgainButton.IsEffectivelyVisible);
@@ -1625,6 +1651,253 @@ public sealed class LightsPageTests
         Assert.Contains(expandedBleTexts, t => t.Contains("Maximum colour frames per second", StringComparison.Ordinal));
         ScrollDetailToEnd(ui);
         ui.Screenshot("lights-connection-ble-expanded");
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Lights_page_power_off_button_and_room_power_off_send_hardware_power_off_without_changing_TurnOffCommand()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var lanDevice = ui.Main.Devices[0];
+        ui.Main.LightsPage.SelectedDevice = lanDevice;
+        UiHarness.Pump();
+
+        // Detail header exposes a distinct "Power off" button bound to DeviceViewModel.PowerOffCommand.
+        var powerOffButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Power off");
+        Assert.Same(lanDevice.PowerOffCommand, powerOffButton.Command);
+        Assert.Equal($"Power off {lanDevice.Title}", ToolTip.GetTip(powerOffButton));
+
+        // Start sync, then stop via MainViewModel.TurnOffCommand -> must NOT send hardware power-off.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        Assert.False(ui.Main.IsSyncing);
+        Assert.DoesNotContain(false, ui.Light.TurnValues);
+
+        // Start sync again and invoke room power-off -> disables Desk lights and sends LAN + BLE hardware power-off.
+        var framesBefore = ui.Light.RazerFrames.Count;
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Light.RazerFrames.Count > framesBefore, Timeout));
+
+        var deskGroup = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
+        await deskGroup.PowerOffRoomCommand.ExecuteAsync(null);
+        Assert.False(ui.Main.Devices[0].Enabled);
+        Assert.False(ui.Main.Devices[1].Enabled);
+        Assert.True(ui.Main.Devices[2].Enabled);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Bluetooth.Frames.Any(f => f.SequenceEqual(GoveeBle.Power(false))),
+            Timeout));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task AddManually_and_AddDiscovered_clear_non_matching_filter_and_show_dismissible_notice()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        config.Devices[2].Room = "Bedroom";
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        // 1. AddManually while a non-matching filter is active (room-grouped list).
+        page.SearchQuery = "Bedroom";
+        UiHarness.Pump();
+        Assert.True(page.HasSearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+
+        page.AddManuallyCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("Bedroom", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.NotNull(page.SelectedDevice);
+        var manualLight = page.SelectedDevice!;
+        Assert.Equal("Light 4", manualLight.Name);
+        Assert.Equal(DevicesPageViewModel.ConnectionTab, page.SelectedDetailTab);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => ReferenceEquals(d, manualLight));
+
+        // Another projection refresh keeps the newly added light visible and selected.
+        page.RefreshProjection();
+        UiHarness.Pump();
+        Assert.Same(manualLight, page.SelectedDevice);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => ReferenceEquals(d, manualLight));
+
+        ui.Screenshot("lights-filter-cleared-notice");
+
+        // Dismiss button clears the notice.
+        page.DismissFilterClearedNoticeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.HasFilterClearedNotice);
+
+        // 2. AddDiscovered while a non-matching filter is active (flat list after clearing rooms).
+        foreach (var d in ui.Main.Devices)
+        {
+            d.Room = string.Empty;
+        }
+
+        page.SearchQuery = "Bedroom";
+        UiHarness.Pump();
+
+        var found = new DiscoveredDeviceViewModel(
+            TransportKind.Lan,
+            "192.168.1.99",
+            d => page.AddDiscoveredCommand.Execute(d))
+        {
+            DeviceId = "dev-lan-99",
+            Sku = "H6056",
+            Name = "Desk Bars New",
+        };
+        page.AddDiscoveredCommand.Execute(found);
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("Bedroom", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.NotNull(page.SelectedDevice);
+        var discoveredLight = page.SelectedDevice!;
+        Assert.Equal("192.168.1.99", discoveredLight.Address);
+        Assert.Equal("192.168.1.99", discoveredLight.Model.LanAddress);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, discoveredLight));
+
+        page.RefreshProjection();
+        UiHarness.Pump();
+        Assert.Same(discoveredLight, page.SelectedDevice);
+
+        // Entering a new search query automatically clears the notice.
+        page.SearchQuery = "Light";
+        UiHarness.Pump();
+        Assert.False(page.HasFilterClearedNotice);
+
+        // 3. Adding a light that already matches SearchQuery keeps SearchQuery intact and shows no notice.
+        page.AddManuallyCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal("Light", page.SearchQuery);
+        Assert.True(page.HasSearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, page.SelectedDevice));
+
+        var matchingDiscovered = new DiscoveredDeviceViewModel(
+            TransportKind.Ble,
+            "A4:C1:38:00:11:22",
+            d => page.AddDiscoveredCommand.Execute(d))
+        {
+            Sku = "H6008",
+            GoveeName = "Light Strip Matching",
+            Rssi = -55,
+        };
+        page.AddDiscoveredCommand.Execute(matchingDiscovered);
+        UiHarness.Pump();
+        Assert.Equal("Light", page.SearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.Equal("A4:C1:38:00:11:22", page.SelectedDevice!.Model.BleAddress);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, page.SelectedDevice));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Transport_switching_preserves_separate_addresses_and_validates_inline()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        ui.ShowPage(AppPage.Lights);
+
+        // Initial Wi-Fi light has its legacy Address seeded into LanAddress and no validation error.
+        Assert.True(bars.UseWifi);
+        Assert.Equal("127.0.0.1", bars.Address);
+        Assert.Equal("127.0.0.1", bars.Model.LanAddress);
+        Assert.Equal(string.Empty, bars.Model.BleAddress);
+        Assert.False(bars.HasAddressValidationError);
+
+        // Switching to Bluetooth replaces the Wi-Fi IP with an empty field (no BLE address stored yet) and shows inline guidance.
+        bars.UseBluetooth = true;
+        UiHarness.Pump();
+        Assert.True(bars.UseBluetooth);
+        Assert.Equal(string.Empty, bars.Address);
+        Assert.Equal(string.Empty, bars.Model.Address);
+        Assert.Equal("127.0.0.1", bars.Model.LanAddress);
+        Assert.True(bars.IsAddressEmpty);
+        Assert.True(bars.HasAddressValidationError);
+        Assert.Contains("Bluetooth address", bars.AddressValidationError, StringComparison.Ordinal);
+
+        // Typing an invalid Bluetooth address preserves in-progress text, shows error, and does not persist it.
+        bars.Address = "not-a-mac";
+        UiHarness.Pump();
+        Assert.Equal("not-a-mac", bars.Address);
+        Assert.Equal(string.Empty, bars.Model.Address);
+        Assert.Equal(string.Empty, bars.Model.BleAddress);
+        Assert.True(bars.IsAddressInvalid);
+        Assert.True(bars.HasAddressValidationError);
+        Assert.Contains("valid Bluetooth address", bars.AddressValidationError, StringComparison.Ordinal);
+        Assert.Contains(bars.AddressValidationError, ui.VisibleTexts());
+
+        ui.Screenshot("lights-connection-ble-invalid-address");
+
+        // Typing a valid Bluetooth address persists it and clears the inline error.
+        bars.Address = "A4:C1:38:12:34:56";
+        UiHarness.Pump();
+        Assert.Equal("A4:C1:38:12:34:56", bars.Model.BleAddress);
+        Assert.Equal("A4:C1:38:12:34:56", bars.Model.Address);
+        Assert.False(bars.HasAddressValidationError);
+
+        // Switching back to Wi-Fi restores the previously saved Wi-Fi IP without retyping.
+        bars.UseWifi = true;
+        UiHarness.Pump();
+        Assert.Equal("127.0.0.1", bars.Address);
+        Assert.Equal("127.0.0.1", bars.Model.Address);
+        Assert.Equal("A4:C1:38:12:34:56", bars.Model.BleAddress);
+        Assert.False(bars.HasAddressValidationError);
+
+        // Typing an invalid Wi-Fi IP preserves in-progress text, shows error, and keeps the persisted valid IP intact.
+        bars.Address = "192.168.1.";
+        UiHarness.Pump();
+        Assert.Equal("192.168.1.", bars.Address);
+        Assert.Equal("127.0.0.1", bars.Model.Address);
+        Assert.Equal("127.0.0.1", bars.Model.LanAddress);
+        Assert.True(bars.IsAddressInvalid);
+        Assert.True(bars.HasAddressValidationError);
+        Assert.Contains("valid Wi-Fi IP address", bars.AddressValidationError, StringComparison.Ordinal);
+        Assert.Contains(bars.AddressValidationError, ui.VisibleTexts());
+
+        ui.Screenshot("lights-connection-wifi-invalid-address");
+
+        // Inline validation never blocks switching tabs or removing the light.
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        UiHarness.Pump();
+        Assert.Equal(DevicesPageViewModel.OverviewTab, page.SelectedDetailTab);
+
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        UiHarness.Pump();
+        Assert.Equal("192.168.1.", bars.Address);
+
+        // Clearing the field updates the persisted slot to empty and shows empty guidance.
+        bars.Address = string.Empty;
+        UiHarness.Pump();
+        Assert.Equal(string.Empty, bars.Model.Address);
+        Assert.Equal(string.Empty, bars.Model.LanAddress);
+        Assert.True(bars.IsAddressEmpty);
+        Assert.True(bars.HasAddressValidationError);
+
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.DoesNotContain(bars, ui.Main.Devices);
         AssertNoBindingErrors(ui);
     }
 

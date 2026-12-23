@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using Sparkie.App.Services;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
+using Sparkie.Core.Config;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Updates;
 
@@ -40,7 +41,8 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            _host = AppHost.Create();
+            var resolution = ConfigStore.ResolveDirectory(desktop.Args, Environment.ProcessPath);
+            _host = AppHost.Create(AppHostOptions.FromResolution(resolution));
             _host.Platform.Startup?.Reconcile();
 
             // Left by the installer when an update started this Sparkie: say how it went, and carry on as the old one was.

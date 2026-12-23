@@ -139,6 +139,30 @@ public sealed record SimulatedLink
     /// <summary>When the light drops its connection. Each reconnect takes no simulated time, but 0.5 s or more of the test's.</summary>
     public double[] Drops { get; init; } = [];
 
+    /// <summary>Device's MaxFps setting (60 by default, 10 on the owner's H6008 bulbs).</summary>
+    public int MaxFps { get; init; } = 60;
+
+    /// <summary>
+    /// When set, models a bulb like H6008 (FW 1.00.59) that stalls and drops after ~15 s whenever it receives more
+    /// messages per second than this sustained ceiling.
+    /// </summary>
+    public double? OverloadRate { get; init; }
+
+    /// <summary>Milliseconds of sustained overload before the link goes silent and drops.</summary>
+    public double OverloadDropAfterMs { get; init; } = 15_000;
+
+    /// <summary>When set, the link stops answering every check during [From, To) ms (models silence before supervision timeout).</summary>
+    public (double From, double To)? SilenceWindow { get; init; }
+
+    /// <summary>Optional sustained throughput cap in messages/s when the firmware processes fewer than one message per event.</summary>
+    public double? MaxRate { get; init; }
+
+    /// <summary>Optional queue depth that triggers an overload disconnect, simulating a firmware buffer overflow.</summary>
+    public int? DropAtQueueDepth { get; init; }
+
+    /// <summary>Optional simulated time spent holding the connect gate on reconnects, in milliseconds.</summary>
+    public double ReconnectMs { get; init; }
+
     public bool IsBulb => Segments == 1;
 }
 
@@ -186,11 +210,15 @@ public sealed record LightReport(
     double LongestFreeze,
     double ColorError,
     int LongestQueue,
-    double ChecksPerSecond)
+    double ChecksPerSecond,
+    int Drops = 0,
+    int SilentColorWrites = 0,
+    int LateSilentColorWrites = 0)
 {
     public override string ToString() =>
         $"{Link.Segments,2} seg {MessagesPerSecond,5:0.0}/s delay {Delay50,3:0}/{Delay95,4:0}/{WorstDelay,5:0} settled {WorstDelaySettled,5:0} " +
-        $"freeze {LongestFreeze,4:0} error {ColorError,5:0.0} queue {LongestQueue,2} checks {ChecksPerSecond:0.0}/s";
+        $"freeze {LongestFreeze,4:0} error {ColorError,5:0.0} queue {LongestQueue,2} checks {ChecksPerSecond:0.0}/s" +
+        (Drops > 0 ? $" drops {Drops}" : string.Empty);
 }
 
 /// <summary>
@@ -236,7 +264,7 @@ public static class BleSimulation
         var connectHistory = new BleConnectHistory();
         var gateTaken = false;
 
-        var lights = Array.ConvertAll(scenario.Links, link => new Light(link, random));
+        var lights = Array.ConvertAll(scenario.Links, link => new Light(link, random, clock));
         var outputs = new BleLightOutput[lights.Length];
         for (var i = 0; i < lights.Length; i++)
         {
@@ -250,7 +278,7 @@ public static class BleSimulation
                 BleMode = bulb ? BleStreamMode.SingleColorAlt : BleStreamMode.Segments,
                 BleEncryption = BleEncryptionMode.Off,
                 BlePacketsPerSecond = messagesPerSecond,
-                MaxFps = 60,
+                MaxFps = lights[i].Link.MaxFps,
                 TurnOnWhenSyncStarts = false,
             };
             outputs[i] = new BleLightOutput(device, lights[i], log, connectGate) { TimeProvider = clock, ConnectHistory = connectHistory };
@@ -401,13 +429,15 @@ public static class BleSimulation
     }
 
     /// <summary>A light and the adapter's queue of messages for it.</summary>
-    private sealed class Light(SimulatedLink link, Random random) : BleLinkStubBase
+    private sealed class Light(SimulatedLink link, Random random, SimulatedClock clock) : BleLinkStubBase
     {
         private readonly Queue<(double SentAt, byte[] Message)> _queue = new();
         private readonly Queue<long> _replies = new();
         private readonly List<double> _delays = [];
         private readonly Rgb[] _shown = new Rgb[link.Segments];
         private double _now;
+        private double _lastStepAt;
+        private double _linkAllowance = 1;
         private double _nextEvent = random.NextDouble() * link.Interval(0);
         private long _event;
         private long _lastReply;
@@ -419,8 +449,19 @@ public static class BleSimulation
         private int _longestQueue;
         private int _checks;
         private int _drops;
+        private double _sessionStartedAt;
+        private int _sessionWrites;
+        private int _silentColorWrites;
+        private int _lateSilentColorWrites;
+        private int _totalDrops;
+        private int _connects;
+        private volatile bool _connecting;
 
         public SimulatedLink Link { get; } = link;
+
+        public int Drops => _totalDrops;
+
+        public int SilentColorWrites => _silentColorWrites;
 
         /// <summary>Messages the adapter may send for this light right now.</summary>
         public double Allowance { get; set; } = 2;
@@ -429,23 +470,80 @@ public static class BleSimulation
 
         public override double? ConnectionIntervalMs => Link.ReportedInterval(_now);
 
+        public override async Task ConnectAsync(CancellationToken ct)
+        {
+            if (_connects++ > 0 && Link.ReconnectMs > 0)
+            {
+                _connecting = true;
+                try
+                {
+                    using var timer = new WakeableTimer(clock);
+                    using var cancel = ct.UnsafeRegister(static t => ((WakeableTimer)t!).Wake(), timer);
+                    await timer.WaitAsync(TimeSpan.FromMilliseconds(Link.ReconnectMs)).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                }
+                finally
+                {
+                    _connecting = false;
+                }
+            }
+        }
+
         public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
             _queue.Enqueue((_now, data.ToArray()));
             _longestQueue = Math.Max(_longestQueue, _queue.Count);
+            _sessionWrites++;
+            if (Link.SilenceWindow is { } silence && _now >= silence.From && _now < silence.To
+                && !(data.Length >= 2 && data.Span[0] == GoveeBle.HeadQuery && data.Span[1] == GoveeBle.CmdKeepAlive))
+            {
+                _silentColorWrites++;
+                if (_now >= silence.From + 4_000)
+                {
+                    _lateSilentColorWrites++;
+                }
+            }
+
             return Task.CompletedTask;
         }
 
         /// <summary>Exchanges messages if a connection event is due.</summary>
         public void Step(double now, bool radioPaused)
         {
+            var delta = Math.Max(0, now - _lastStepAt);
+            _lastStepAt = now;
             _now = now;
-            if (_drops < Link.Drops.Length && now >= Link.Drops[_drops])
+            if (_connecting)
             {
-                _drops++;
-                _queue.Clear();
-                _replies.Clear();
-                RaiseDisconnected();
+                return;
+            }
+
+            if (Link.MaxRate is { } maxRate)
+            {
+                _linkAllowance = Math.Min(1.0, _linkAllowance + (maxRate * delta / 1000.0));
+            }
+
+            var overloaded = Link.OverloadRate is { } overloadRate
+                && now - _sessionStartedAt >= Link.OverloadDropAfterMs
+                && _sessionWrites * 1000.0 / (now - _sessionStartedAt) > overloadRate;
+            if (overloaded || (_drops < Link.Drops.Length && now >= Link.Drops[_drops]))
+            {
+                if (!overloaded)
+                {
+                    _drops++;
+                }
+
+                _sessionStartedAt = now;
+                _sessionWrites = 0;
+                TriggerDrop();
+                return;
+            }
+
+            if (Link.DropAtQueueDepth is { } limit && _queue.Count >= limit)
+            {
+                _sessionStartedAt = now;
+                _sessionWrites = 0;
+                TriggerDrop();
                 return;
             }
 
@@ -456,7 +554,8 @@ public static class BleSimulation
 
             _nextEvent += Link.Interval(now);
             _event++;
-            if ((radioPaused && Link.Pauses) || (Link.LostEvents > 0 && random.NextDouble() < Link.LostEvents))
+            var silent = Link.SilenceWindow is { } silence && now >= silence.From && now < silence.To;
+            if (silent || (radioPaused && Link.Pauses) || (Link.LostEvents > 0 && random.NextDouble() < Link.LostEvents))
             {
                 return;
             }
@@ -468,9 +567,14 @@ public static class BleSimulation
                 answers++;
             }
 
-            for (var n = 0; n < Link.MessagesPerEvent && _queue.Count > 0 && Allowance >= 1; n++)
+            for (var n = 0; n < Link.MessagesPerEvent && _queue.Count > 0 && Allowance >= 1 && (Link.MaxRate is null || _linkAllowance >= 1); n++)
             {
                 Allowance--;
+                if (Link.MaxRate is not null)
+                {
+                    _linkAllowance--;
+                }
+
                 var (sentAt, message) = _queue.Dequeue();
                 if (message[0] == GoveeBle.HeadQuery && message[1] == GoveeBle.CmdKeepAlive)
                 {
@@ -491,6 +595,14 @@ public static class BleSimulation
             {
                 RaiseNotification([GoveeBle.HeadQuery, GoveeBle.CmdKeepAlive, 1]);
             }
+        }
+
+        private void TriggerDrop()
+        {
+            _totalDrops++;
+            _queue.Clear();
+            _replies.Clear();
+            RaiseDisconnected();
         }
 
         public void Compare(Rgb[] target)
@@ -514,7 +626,10 @@ public static class BleSimulation
                 _longestFreeze,
                 _error / _compared,
                 _longestQueue,
-                _checks / seconds);
+                _checks / seconds,
+                _totalDrops,
+                _silentColorWrites,
+                _lateSilentColorWrites);
         }
 
         private void Show(byte[] message, double now, double delay)

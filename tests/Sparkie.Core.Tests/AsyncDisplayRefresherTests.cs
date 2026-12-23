@@ -298,6 +298,110 @@ public sealed class AsyncDisplayRefresherTests(ITestOutputHelper output)
         output.WriteLine($"Capture-thread display-query stalls over {totalFrames} frames: sync={syncStalls}, async={asyncHotPathStalls} (final value={refresher.Current}).");
     }
 
+    [Fact]
+    public async Task PublishNullResults_ClearsStaleHdrWhiteLevelOnNull_WhileRetainingValueOnException()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider();
+        var step = 0;
+        var completed = 0;
+
+        using var refresher = new AsyncDisplayRefresher<float?>(
+            initialValue: 6.0f,
+            interval: TimeSpan.FromSeconds(2),
+            query: () =>
+            {
+                var currentStep = Interlocked.Increment(ref step);
+                try
+                {
+                    return currentStep switch
+                    {
+                        1 => throw new InvalidOperationException("Transient display transition."),
+                        2 => null,
+                        _ => 2.5f,
+                    };
+                }
+                finally
+                {
+                    Interlocked.Increment(ref completed);
+                }
+            },
+            timeProvider: time,
+            publishNullResults: true);
+
+        // Exception still retains the prior cached white level (6.0f).
+        time.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(6.0f, refresher.GetValue());
+        await WaitUntilAsync(() => Volatile.Read(ref completed) == 1 && !refresher.IsRefreshing, ct);
+        Assert.Equal(6.0f, refresher.Current);
+
+        // Confirmed null result (e.g., switched to SDR or monitor with no white level) clears stale 6.0f.
+        time.Advance(TimeSpan.FromSeconds(2));
+        _ = refresher.GetValue();
+        await WaitUntilAsync(() => Volatile.Read(ref completed) == 2 && !refresher.IsRefreshing, ct);
+        Assert.Null(refresher.Current);
+        Assert.Null(refresher.GetValue());
+
+        // Subsequent valid HDR white level publishes normally.
+        time.Advance(TimeSpan.FromSeconds(2));
+        _ = refresher.GetValue();
+        await WaitUntilAsync(() => Volatile.Read(ref completed) == 3 && !refresher.IsRefreshing, ct);
+        Assert.Equal(2.5f, refresher.Current);
+    }
+
+    [Fact]
+    public async Task Reset_DuringInFlightQuery_DiscardsStaleMonitorResult_AndRequeriesImmediately()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider();
+        using var firstStarted = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        var monitorIndex = 1;
+        var invocations = 0;
+        var completed = 0;
+
+        using var refresher = new AsyncDisplayRefresher<float?>(
+            initialValue: 6.0f,
+            interval: TimeSpan.FromSeconds(2),
+            query: () =>
+            {
+                var call = Interlocked.Increment(ref invocations);
+                var activeMonitor = Volatile.Read(ref monitorIndex);
+                try
+                {
+                    if (call == 1)
+                    {
+                        firstStarted.Set();
+                        releaseFirst.Wait(GateTimeout, ct);
+                        return 6.0f; // Stale 480-nit HDR monitor A
+                    }
+
+                    return activeMonitor == 2 ? 2.0f : null; // New 160-nit HDR monitor B
+                }
+                finally
+                {
+                    Interlocked.Increment(ref completed);
+                }
+            },
+            triggerInitialRefresh: true,
+            timeProvider: time,
+            publishNullResults: true);
+
+        Assert.True(firstStarted.Wait(GateTimeout, ct), "First monitor query did not start.");
+
+        // Window moves to monitor B while monitor A's query is still running.
+        Volatile.Write(ref monitorIndex, 2);
+        refresher.Reset(value: null, triggerRefresh: true);
+        Assert.Null(refresher.Current);
+
+        // Release monitor A's stale query; its 6.0f result must be discarded and monitor B queried immediately.
+        releaseFirst.Set();
+        await WaitUntilAsync(() => Volatile.Read(ref completed) == 2 && !refresher.IsRefreshing, ct);
+
+        Assert.Equal(2, Volatile.Read(ref invocations));
+        Assert.Equal(2.0f, refresher.Current);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + GateTimeout;

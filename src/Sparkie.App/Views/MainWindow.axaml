@@ -19,6 +19,71 @@
     <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding ToggleSyncCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+D" Command="{Binding SyncPage.ToggleDetailsCommand}" />
   </Window.KeyBindings>
+  <Window.Resources>
+    <DataTemplate x:Key="QueuedBannerItemTemplate" x:DataType="vm:QueuedBannerItem">
+      <Border BorderBrush="{StaticResource CardBorderBrush}"
+              BorderThickness="0,1,0,0"
+              Padding="16,14">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+          <Border Classes="queuedNoticeAccent"
+                  Classes.info="{Binding IsInfo}"
+                  Classes.success="{Binding IsSuccess}"
+                  Classes.warning="{Binding IsWarning}"
+                  Classes.error="{Binding IsError}" />
+
+          <!-- Queued update notice -->
+          <StackPanel Grid.Column="1" Spacing="8" IsVisible="{Binding IsUpdateBanner}">
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock Classes="caption" Text="{Binding Caption}" TextWrapping="Wrap" />
+            </StackPanel>
+            <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgressPercent}" IsVisible="{Binding IsWaitingToInstall}" />
+            <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding ShowUpdateError}" TextWrapping="Wrap" />
+            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="6">
+              <Button Classes="accent queuedAction"
+                      Content="Restart &amp; update"
+                      IsVisible="{Binding CanInstallUpdates}"
+                      IsEnabled="{Binding !IsWaitingToInstall}"
+                      Command="{Binding Owner.InstallUpdateCommand}"
+                      ToolTip.Tip="Close Sparkie, put the new version in its place and open it again where you left off" />
+              <Button Classes="queuedAction"
+                      Content="What's new"
+                      IsVisible="{Binding HasReleaseNotes}"
+                      Command="{Binding Owner.OpenReleaseNotesCommand}"
+                      ToolTip.Tip="Read about this version on its release page" />
+              <Button Classes="queuedAction"
+                      Content="Later"
+                      Command="{Binding Owner.DismissNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+            </WrapPanel>
+          </StackPanel>
+
+          <!-- Queued runtime notice or update outcome -->
+          <StackPanel Grid.Column="1" Spacing="8" IsVisible="{Binding !IsUpdateBanner}">
+            <TextBlock Text="{Binding Message}" FontSize="13" TextWrapping="Wrap" />
+            <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding ShowUpdateError}" TextWrapping="Wrap" />
+            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="6">
+              <Button Classes="queuedAction"
+                      Content="{Binding RetryText}"
+                      IsVisible="{Binding CanRetry}"
+                      IsEnabled="{Binding !IsRetrying}"
+                      Command="{Binding Owner.RetryNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+              <Button Classes="queuedAction"
+                      Content="View log"
+                      IsVisible="{Binding ShowLogAction}"
+                      Command="{Binding Owner.ViewLogFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+              <Button Classes="queuedAction"
+                      Content="Dismiss"
+                      Command="{Binding Owner.DismissNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+            </WrapPanel>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+  </Window.Resources>
   <Window.DataTemplates>
     <DataTemplate DataType="vm:SyncPageViewModel"><views:SyncPage /></DataTemplate>
     <DataTemplate DataType="vm:AmbientPageViewModel"><views:AmbientPage /></DataTemplate>
@@ -108,9 +173,35 @@
                 <TextBlock Text="{Binding UpdateBannerTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
                 <TextBlock Classes="caption" Text="{Binding UpdateBannerCaption}" TextWrapping="Wrap" />
               </StackPanel>
-              <Border Grid.Column="1" Name="UpdateQueuedBadge" Classes="bannerQueueBadge" IsVisible="{Binding HasQueuedBanners}">
-                <TextBlock Text="{Binding QueuedBannersText}" />
-              </Border>
+              <Button Grid.Column="1"
+                      Name="UpdateQueuedBadge"
+                      Classes="bannerQueueBadge"
+                      IsVisible="{Binding HasQueuedBanners}"
+                      AutomationProperties.Name="{Binding QueuedBannersAutomationName}"
+                      ToolTip.Tip="Show queued notices">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding QueuedBannersText}" VerticalAlignment="Center" />
+                  <PathIcon Width="10" Height="10" VerticalAlignment="Center" Data="{StaticResource IconChevronDown}" />
+                </StackPanel>
+                <Button.Flyout>
+                  <Flyout Placement="BottomEdgeAlignedRight"
+                          VerticalOffset="6"
+                          FlyoutPresenterClasses="queuedNotices">
+                    <StackPanel>
+                      <Grid ColumnDefinitions="*,Auto" Margin="16,12">
+                        <TextBlock Text="Queued notices" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Classes="muted" Text="{Binding QueuedBannersWaitingText}" FontSize="11" VerticalAlignment="Center" />
+                      </Grid>
+                      <ScrollViewer MaxHeight="360"
+                                    HorizontalScrollBarVisibility="Disabled"
+                                    VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding QueuedBanners}"
+                                      ItemTemplate="{StaticResource QueuedBannerItemTemplate}" />
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
               <Button Grid.Column="2" Classes="accent" Content="Restart &amp; update" VerticalAlignment="Center"
                       IsVisible="{Binding CanInstallUpdates}" IsEnabled="{Binding !IsWaitingToInstall}"
                       Command="{Binding InstallUpdateCommand}"
@@ -127,9 +218,35 @@
           <StackPanel Grid.Column="1" Spacing="6" IsVisible="{Binding IsNoticeBannerActive}">
             <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
               <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
-              <Border Grid.Column="1" Name="NoticeQueuedBadge" Classes="bannerQueueBadge" IsVisible="{Binding HasQueuedBanners}">
-                <TextBlock Text="{Binding QueuedBannersText}" />
-              </Border>
+              <Button Grid.Column="1"
+                      Name="NoticeQueuedBadge"
+                      Classes="bannerQueueBadge"
+                      IsVisible="{Binding HasQueuedBanners}"
+                      AutomationProperties.Name="{Binding QueuedBannersAutomationName}"
+                      ToolTip.Tip="Show queued notices">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding QueuedBannersText}" VerticalAlignment="Center" />
+                  <PathIcon Width="10" Height="10" VerticalAlignment="Center" Data="{StaticResource IconChevronDown}" />
+                </StackPanel>
+                <Button.Flyout>
+                  <Flyout Placement="BottomEdgeAlignedRight"
+                          VerticalOffset="6"
+                          FlyoutPresenterClasses="queuedNotices">
+                    <StackPanel>
+                      <Grid ColumnDefinitions="*,Auto" Margin="16,12">
+                        <TextBlock Text="Queued notices" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Classes="muted" Text="{Binding QueuedBannersWaitingText}" FontSize="11" VerticalAlignment="Center" />
+                      </Grid>
+                      <ScrollViewer MaxHeight="360"
+                                    HorizontalScrollBarVisibility="Disabled"
+                                    VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding QueuedBanners}"
+                                      ItemTemplate="{StaticResource QueuedBannerItemTemplate}" />
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
               <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
                       IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
                       Command="{Binding RetryNoticeCommand}" />

@@ -24,12 +24,20 @@
                           VerticalAlignment="Center" />
           </Grid>
         </ToggleButton>
-        <Button Classes="cardIcon" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0"
-                IsVisible="{Binding #Root.ShowSettingsButton}"
-                Command="{Binding #Root.OpenSettingsCommand}" CommandParameter="{Binding}"
-                ToolTip.Tip="Light settings" AutomationProperties.Name="{Binding Title, StringFormat='Light settings for {0}'}">
-          <PathIcon Width="14" Height="14" Data="{StaticResource IconGear}" />
-        </Button>
+        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0">
+          <Button Classes="powerOffIcon"
+                  Command="{Binding PowerOffCommand}"
+                  ToolTip.Tip="{Binding PowerOffToolTip}"
+                  AutomationProperties.Name="{Binding PowerOffToolTip}">
+            <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
+          </Button>
+          <Button Classes="cardIcon"
+                  IsVisible="{Binding #Root.ShowSettingsButton}"
+                  Command="{Binding #Root.OpenSettingsCommand}" CommandParameter="{Binding}"
+                  ToolTip.Tip="Light settings" AutomationProperties.Name="{Binding Title, StringFormat='Light settings for {0}'}">
+            <PathIcon Width="14" Height="14" Data="{StaticResource IconGear}" />
+          </Button>
+        </StackPanel>
       </Panel>
 
       <Border Grid.Row="1" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0" Padding="16,8,16,4">
@@ -49,6 +57,9 @@
                   <MenuItem Header="Solid colour"
                             Command="{Binding SetLightingModeCommand}"
                             CommandParameter="{x:Static lighting:LightingMode.SolidColor}" />
+                  <MenuItem Header="Gradient"
+                            Command="{Binding SetLightingModeCommand}"
+                            CommandParameter="{x:Static lighting:LightingMode.Gradient}" />
                   <MenuItem Header="Scene"
                             Command="{Binding SetLightingModeCommand}"
                             CommandParameter="{x:Static lighting:LightingMode.Scene}" />

@@ -9,7 +9,7 @@
   <UserControl.Resources>
     <DataTemplate x:Key="TrayDeviceRowTemplate" x:DataType="vm:DeviceViewModel">
       <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
-        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" MinHeight="24">
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8" MinHeight="24">
           <Ellipse Width="8" Height="8" VerticalAlignment="Center"
                    Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
           <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -45,7 +45,13 @@
               </MenuFlyout>
             </Button.Flyout>
           </Button>
-          <ToggleSwitch Grid.Column="3" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
+          <Button Grid.Column="3" Classes="powerOffIcon compact" VerticalAlignment="Center"
+                  Command="{Binding PowerOffCommand}"
+                  ToolTip.Tip="{Binding PowerOffToolTip}"
+                  AutomationProperties.Name="{Binding PowerOffToolTip}">
+            <PathIcon Width="12" Height="12" Data="{StaticResource IconPower}" />
+          </Button>
+          <ToggleSwitch Grid.Column="4" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
                         ToolTip.Tip="Use or skip this light"
                         AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
         </Grid>
@@ -80,7 +86,7 @@
               Classes="flyoutSeparator"
               BorderThickness="0,0,0,1"
               Padding="0,0,0,10">
-        <StackPanel Spacing="14">
+        <StackPanel Spacing="10">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
             <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource SubtleFill2Brush}" VerticalAlignment="Center">
               <Image Source="/Assets/sparkie-256.png" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -92,14 +98,26 @@
             </StackPanel>
           </Grid>
 
-          <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
-                  Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                  ToolTip.Tip="{Binding PowerButtonToolTip}">
-            <StackPanel Orientation="Horizontal" Spacing="10">
-              <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
-              <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
+          <StackPanel Spacing="6">
+            <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
+                    Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                    ToolTip.Tip="{Binding PowerButtonToolTip}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />
+                <TextBlock Text="{Binding PowerButtonText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
+            <Button x:Name="PowerOffAllLightsButton" Classes="powerOffSecondary" HorizontalAlignment="Stretch"
+                    Command="{Binding PowerOffAllLightsCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                    AutomationProperties.Name="Power off all lights"
+                    ToolTip.Tip="Stop lighting and turn all lights physically off">
+              <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                <PathIcon Width="15" Height="15" Data="{StaticResource IconPower}" />
+                <TextBlock Text="Power off all lights" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
 
           <c:ColorStrip Height="14" Colors="{Binding Main.ScreenStripColors}"
                         ToolTip.Tip="What your lights are showing right now" />
@@ -156,23 +174,34 @@
           <c:SyncModeToggle DataContext="{Binding Main.SettingsPage}" GroupName="TraySyncArea" ShowDescriptions="False" />
         </Border>
 
-        <ItemsControl ItemsSource="{Binding QuickSwatches}" IsVisible="{Binding IsSolidColorMode}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <UniformGrid Columns="8" ColumnSpacing="6" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
-              <Button Classes="traySwatch" Classes.selected="{Binding IsSelected}"
-                      Command="{Binding SelectCommand}"
-                      ToolTip.Tip="{Binding Name}"
-                      AutomationProperties.Name="{Binding Name}">
-                <Border CornerRadius="5" Background="{Binding Brush}" />
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+        <StackPanel Spacing="8" IsVisible="{Binding IsSolidColorMode}">
+          <ItemsControl ItemsSource="{Binding QuickSwatches}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="8" ColumnSpacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:LightingSwatchItemViewModel">
+                <Button Classes="traySwatch" Classes.selected="{Binding IsSelected}"
+                        Command="{Binding SelectCommand}"
+                        ToolTip.Tip="{Binding Name}"
+                        AutomationProperties.Name="{Binding Name}">
+                  <Border CornerRadius="5" Background="{Binding Brush}" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="link" HorizontalAlignment="Right"
+                  Command="{Binding OpenAmbientCommand}"
+                  CommandParameter="{x:Static lighting:LightingMode.SolidColor}"
+                  ToolTip.Tip="Open the Ambient page for custom hex colours and white temperature">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="More colour controls" FontSize="12" VerticalAlignment="Center" />
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
 
         <StackPanel Spacing="8" IsVisible="{Binding IsSceneMode}">
           <ItemsControl ItemsSource="{Binding QuickScenes}">
@@ -193,6 +222,7 @@
           </ItemsControl>
           <Button Classes="link" HorizontalAlignment="Right"
                   Command="{Binding OpenAmbientCommand}"
+                  CommandParameter="{x:Static lighting:LightingMode.Scene}"
                   ToolTip.Tip="Open the Ambient page to adjust scene speed and lighting options">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <TextBlock Text="More scene controls" FontSize="12" VerticalAlignment="Center" />
@@ -202,16 +232,29 @@
         </StackPanel>
       </StackPanel>
 
-      <!-- Mode-aware brightness: screen sync colour brightness or ambient lighting brightness. -->
-      <StackPanel Spacing="2">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Classes="sliderName" Text="Brightness" />
-          <TextBlock Grid.Column="1" Classes="value"
-                     Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
-        </Grid>
-        <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
-                AutomationProperties.Name="Brightness"
-                ToolTip.Tip="{Binding BrightnessToolTip}" />
+      <!-- Mode-aware brightness: single slider in uniform or ambient-only mixed modes; stacked Live sync + Ambient sliders when both are active. -->
+      <StackPanel Spacing="10">
+        <StackPanel Spacing="2">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="sliderName" Text="{Binding BrightnessLabel}" />
+            <TextBlock Grid.Column="1" Classes="value"
+                       Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+          </Grid>
+          <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                  AutomationProperties.Name="{Binding BrightnessLabel}"
+                  ToolTip.Tip="{Binding BrightnessToolTip}" />
+        </StackPanel>
+
+        <StackPanel Spacing="2" IsVisible="{Binding ShowDualBrightnessSliders}">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="sliderName" Text="Ambient brightness" />
+            <TextBlock Grid.Column="1" Classes="value"
+                       Text="{Binding AmbientBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+          </Grid>
+          <Slider x:Name="AmbientBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding AmbientBrightnessPercent}"
+                  AutomationProperties.Name="Ambient brightness"
+                  ToolTip.Tip="How bright the ambient lighting is" />
+        </StackPanel>
       </StackPanel>
 
       <StackPanel Spacing="6">
@@ -242,7 +285,7 @@
               Grid.Row="2"
               Classes="flyoutSeparator"
               BorderThickness="0,1,0,0"
-              Padding="0,10,0,0">
+              Padding="0,8,0,0">
         <StackPanel Spacing="10">
           <!-- A downloaded update, for a Sparkie that lives in the tray and rarely shows its window. -->
           <Border Classes="notice" IsVisible="{Binding Main.IsUpdateReadyToInstall}">

@@ -100,6 +100,17 @@ public sealed partial class MainViewModel
     [ObservableProperty]
     public partial double DownloadProgressPercent { get; private set; }
 
+    partial void OnDownloadProgressPercentChanged(double value)
+    {
+        foreach (var item in QueuedBanners)
+        {
+            if (item.IsUpdateBanner)
+            {
+                item.DownloadProgressPercent = value;
+            }
+        }
+    }
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasUpdateStatus))]
     public partial string? UpdateStatusText { get; private set; }

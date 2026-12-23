@@ -28,8 +28,8 @@ public sealed class WindowsCaptureProvider(ILog log) : IScreenCaptureProvider
         CaptureSelectionPolicy.Create(
             settings,
             createDxgi: () => new DxgiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, log, settings.MonitorId),
-            createWgcDisplay: () => WgcScreenCapture.CreateForMonitor(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
-            createWgcWindow: () => WgcScreenCapture.CreateForWindow(settings),
+            createWgcDisplay: () => WgcScreenCapture.CreateForMonitor(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, log, settings.MonitorId),
+            createWgcWindow: () => WgcScreenCapture.CreateForWindow(settings, log),
             createGdi: () => new GdiScreenCapture(Monitors.Resolve(settings.MonitorId), settings.SampleWidth, settings.MonitorId),
             isTransientDxgiError: IsTransientDxgiError,
             fallbackLog: _fallbackLog,

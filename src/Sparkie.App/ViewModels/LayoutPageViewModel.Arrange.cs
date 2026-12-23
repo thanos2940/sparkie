@@ -535,7 +535,7 @@ public sealed partial class LayoutPageViewModel
         }
     }
 
-    /// <summary>Segments kept turned off (blackout) in Screen Sync and Ambient modes.</summary>
+    /// <summary>Segments turned off / blacked out on the selected light.</summary>
     public IReadOnlyList<int> ExcludedSegments
     {
         get => _excludedSegments;
@@ -553,7 +553,7 @@ public sealed partial class LayoutPageViewModel
 
     public string SelectExcludedText => $"Turned off ({_excludedSegments.Count})";
 
-    /// <summary>Selects all turned-off (blackout) segments so the user can inspect or re-enable them.</summary>
+    /// <summary>Selects all turned-off segments so they can be inspected or turned back on.</summary>
     [RelayCommand]
     private void SelectExcluded()
     {
