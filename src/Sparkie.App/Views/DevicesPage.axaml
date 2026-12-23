@@ -235,7 +235,7 @@
               </Button>
             </Grid>
 
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" IsVisible="{Binding HasFilteredDevices}">
               <TextBlock Classes="caption" VerticalAlignment="Center" Text="Order" />
               <Button Grid.Column="1"
                       Padding="8,5"
@@ -259,9 +259,6 @@
               </Button>
             </Grid>
           </StackPanel>
-
-          <TextBlock DockPanel.Dock="Top" Classes="caption" IsVisible="{Binding ShowNoMatches}" Margin="2,4,0,0"
-                     Text="No lights match your filter." />
 
           <ListBox Classes="lightRows" ItemsSource="{Binding FilteredDevices}" SelectedItem="{Binding SelectedDevice}"
                    IsVisible="{Binding ShowFlatList}"

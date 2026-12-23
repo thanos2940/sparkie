@@ -344,7 +344,6 @@
                                 Classes="bare"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
-                                Margin="0,2,-12,0"
                                 IsChecked="{Binding SpatialScenes}"
                                 AutomationProperties.Name="Spatial sync"
                                 ToolTip.Tip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />

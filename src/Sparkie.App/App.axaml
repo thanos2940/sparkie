@@ -261,12 +261,62 @@
       <Setter Property="Padding" Value="12,8" />
     </Style>
 
-    <!-- A bare on/off switch with no label: drop the empty content column Fluent keeps on the right so it lines up with the edge. -->
+    <!-- A bare on/off switch with no label: use a label-free template instead of a negative margin so the switch never bleeds past its container edge. -->
     <Style Selector="ToggleSwitch.bare">
       <Setter Property="OnContent" Value="" />
       <Setter Property="OffContent" Value="" />
       <Setter Property="MinWidth" Value="0" />
-      <Setter Property="Margin" Value="0,0,-12,0" />
+      <Setter Property="Template">
+        <ControlTemplate TargetType="ToggleSwitch">
+          <Grid Background="{TemplateBinding Background}"
+                RowDefinitions="6,Auto,6"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Center">
+            <Grid x:Name="SwitchAreaGrid"
+                  Grid.RowSpan="3"
+                  Background="{DynamicResource ToggleSwitchContainerBackground}"
+                  Margin="0,5"
+                  TemplatedControl.IsTemplateFocusTarget="True" />
+
+            <Border x:Name="OuterBorder"
+                    Grid.Row="1"
+                    Height="20"
+                    Width="40"
+                    CornerRadius="10"
+                    Background="{DynamicResource ToggleSwitchFillOff}"
+                    BorderBrush="{DynamicResource ToggleSwitchStrokeOff}"
+                    BorderThickness="{DynamicResource ToggleSwitchOuterBorderStrokeThickness}" />
+
+            <Border x:Name="SwitchKnobBounds"
+                    Grid.Row="1"
+                    Height="20"
+                    Width="40"
+                    CornerRadius="10"
+                    Background="{DynamicResource ToggleSwitchFillOn}"
+                    BorderBrush="{DynamicResource ToggleSwitchStrokeOn}"
+                    BorderThickness="{DynamicResource ToggleSwitchOnStrokeThickness}" />
+
+            <Canvas x:Name="PART_SwitchKnob"
+                    Grid.Row="1"
+                    HorizontalAlignment="Left"
+                    Width="20"
+                    Height="20">
+              <Grid x:Name="PART_MovingKnobs"
+                    Width="20"
+                    Height="20">
+                <Ellipse x:Name="SwitchKnobOn"
+                         Fill="{DynamicResource ToggleSwitchKnobFillOn}"
+                         Width="10"
+                         Height="10" />
+                <Ellipse x:Name="SwitchKnobOff"
+                         Fill="{DynamicResource ToggleSwitchKnobFillOff}"
+                         Width="10"
+                         Height="10" />
+              </Grid>
+            </Canvas>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
     </Style>
     <!-- Partial room switch: some lights in the room are on; amber tint and knob distinguish it from both off and all-on. -->
     <Style Selector="ToggleSwitch.bare.partial /template/ Border#OuterBorder">
