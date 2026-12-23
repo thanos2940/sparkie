@@ -1699,6 +1699,208 @@ public sealed class LightsPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task AddManually_and_AddDiscovered_clear_non_matching_filter_and_show_dismissible_notice()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        config.Devices[2].Room = "Bedroom";
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        // 1. AddManually while a non-matching filter is active (room-grouped list).
+        page.SearchQuery = "Bedroom";
+        UiHarness.Pump();
+        Assert.True(page.HasSearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+
+        page.AddManuallyCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("Bedroom", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.NotNull(page.SelectedDevice);
+        var manualLight = page.SelectedDevice!;
+        Assert.Equal("Light 4", manualLight.Name);
+        Assert.Equal(DevicesPageViewModel.ConnectionTab, page.SelectedDetailTab);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => ReferenceEquals(d, manualLight));
+
+        // Another projection refresh keeps the newly added light visible and selected.
+        page.RefreshProjection();
+        UiHarness.Pump();
+        Assert.Same(manualLight, page.SelectedDevice);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => ReferenceEquals(d, manualLight));
+
+        ui.Screenshot("lights-filter-cleared-notice");
+
+        // Dismiss button clears the notice.
+        page.DismissFilterClearedNoticeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(page.HasFilterClearedNotice);
+
+        // 2. AddDiscovered while a non-matching filter is active (flat list after clearing rooms).
+        foreach (var d in ui.Main.Devices)
+        {
+            d.Room = string.Empty;
+        }
+
+        page.SearchQuery = "Bedroom";
+        UiHarness.Pump();
+
+        var found = new DiscoveredDeviceViewModel(
+            TransportKind.Lan,
+            "192.168.1.99",
+            d => page.AddDiscoveredCommand.Execute(d))
+        {
+            DeviceId = "dev-lan-99",
+            Sku = "H6056",
+            Name = "Desk Bars New",
+        };
+        page.AddDiscoveredCommand.Execute(found);
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("Bedroom", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.NotNull(page.SelectedDevice);
+        var discoveredLight = page.SelectedDevice!;
+        Assert.Equal("192.168.1.99", discoveredLight.Address);
+        Assert.Equal("192.168.1.99", discoveredLight.Model.LanAddress);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, discoveredLight));
+
+        page.RefreshProjection();
+        UiHarness.Pump();
+        Assert.Same(discoveredLight, page.SelectedDevice);
+
+        // Entering a new search query automatically clears the notice.
+        page.SearchQuery = "Light";
+        UiHarness.Pump();
+        Assert.False(page.HasFilterClearedNotice);
+
+        // 3. Adding a light that already matches SearchQuery keeps SearchQuery intact and shows no notice.
+        page.AddManuallyCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal("Light", page.SearchQuery);
+        Assert.True(page.HasSearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, page.SelectedDevice));
+
+        var matchingDiscovered = new DiscoveredDeviceViewModel(
+            TransportKind.Ble,
+            "A4:C1:38:00:11:22",
+            d => page.AddDiscoveredCommand.Execute(d))
+        {
+            Sku = "H6008",
+            GoveeName = "Light Strip Matching",
+            Rssi = -55,
+        };
+        page.AddDiscoveredCommand.Execute(matchingDiscovered);
+        UiHarness.Pump();
+        Assert.Equal("Light", page.SearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.Equal("A4:C1:38:00:11:22", page.SelectedDevice!.Model.BleAddress);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, page.SelectedDevice));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Transport_switching_preserves_separate_addresses_and_validates_inline()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        var bars = ui.Main.Devices[0];
+        page.SelectedDevice = bars;
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        ui.ShowPage(AppPage.Lights);
+
+        // Initial Wi-Fi light has its legacy Address seeded into LanAddress and no validation error.
+        Assert.True(bars.UseWifi);
+        Assert.Equal("127.0.0.1", bars.Address);
+        Assert.Equal("127.0.0.1", bars.Model.LanAddress);
+        Assert.Equal(string.Empty, bars.Model.BleAddress);
+        Assert.False(bars.HasAddressValidationError);
+
+        // Switching to Bluetooth replaces the Wi-Fi IP with an empty field (no BLE address stored yet) and shows inline guidance.
+        bars.UseBluetooth = true;
+        UiHarness.Pump();
+        Assert.True(bars.UseBluetooth);
+        Assert.Equal(string.Empty, bars.Address);
+        Assert.Equal(string.Empty, bars.Model.Address);
+        Assert.Equal("127.0.0.1", bars.Model.LanAddress);
+        Assert.True(bars.IsAddressEmpty);
+        Assert.True(bars.HasAddressValidationError);
+        Assert.Contains("Bluetooth address", bars.AddressValidationError, StringComparison.Ordinal);
+
+        // Typing an invalid Bluetooth address preserves in-progress text, shows error, and does not persist it.
+        bars.Address = "not-a-mac";
+        UiHarness.Pump();
+        Assert.Equal("not-a-mac", bars.Address);
+        Assert.Equal(string.Empty, bars.Model.Address);
+        Assert.Equal(string.Empty, bars.Model.BleAddress);
+        Assert.True(bars.IsAddressInvalid);
+        Assert.True(bars.HasAddressValidationError);
+        Assert.Contains("valid Bluetooth address", bars.AddressValidationError, StringComparison.Ordinal);
+        Assert.Contains(bars.AddressValidationError, ui.VisibleTexts());
+
+        ui.Screenshot("lights-connection-ble-invalid-address");
+
+        // Typing a valid Bluetooth address persists it and clears the inline error.
+        bars.Address = "A4:C1:38:12:34:56";
+        UiHarness.Pump();
+        Assert.Equal("A4:C1:38:12:34:56", bars.Model.BleAddress);
+        Assert.Equal("A4:C1:38:12:34:56", bars.Model.Address);
+        Assert.False(bars.HasAddressValidationError);
+
+        // Switching back to Wi-Fi restores the previously saved Wi-Fi IP without retyping.
+        bars.UseWifi = true;
+        UiHarness.Pump();
+        Assert.Equal("127.0.0.1", bars.Address);
+        Assert.Equal("127.0.0.1", bars.Model.Address);
+        Assert.Equal("A4:C1:38:12:34:56", bars.Model.BleAddress);
+        Assert.False(bars.HasAddressValidationError);
+
+        // Typing an invalid Wi-Fi IP preserves in-progress text, shows error, and keeps the persisted valid IP intact.
+        bars.Address = "192.168.1.";
+        UiHarness.Pump();
+        Assert.Equal("192.168.1.", bars.Address);
+        Assert.Equal("127.0.0.1", bars.Model.Address);
+        Assert.Equal("127.0.0.1", bars.Model.LanAddress);
+        Assert.True(bars.IsAddressInvalid);
+        Assert.True(bars.HasAddressValidationError);
+        Assert.Contains("valid Wi-Fi IP address", bars.AddressValidationError, StringComparison.Ordinal);
+        Assert.Contains(bars.AddressValidationError, ui.VisibleTexts());
+
+        ui.Screenshot("lights-connection-wifi-invalid-address");
+
+        // Inline validation never blocks switching tabs or removing the light.
+        page.SelectedDetailTab = DevicesPageViewModel.OverviewTab;
+        UiHarness.Pump();
+        Assert.Equal(DevicesPageViewModel.OverviewTab, page.SelectedDetailTab);
+
+        page.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+        UiHarness.Pump();
+        Assert.Equal("192.168.1.", bars.Address);
+
+        // Clearing the field updates the persisted slot to empty and shows empty guidance.
+        bars.Address = string.Empty;
+        UiHarness.Pump();
+        Assert.Equal(string.Empty, bars.Model.Address);
+        Assert.Equal(string.Empty, bars.Model.LanAddress);
+        Assert.True(bars.IsAddressEmpty);
+        Assert.True(bars.HasAddressValidationError);
+
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.DoesNotContain(bars, ui.Main.Devices);
+        AssertNoBindingErrors(ui);
+    }
+
     private static void ScrollDetailToEnd(UiHarness ui)
     {
         var scroller = ui.Window.GetVisualDescendants().OfType<ScrollViewer>()

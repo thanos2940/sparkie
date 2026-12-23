@@ -1,7 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sparkie.Core.Ble;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
@@ -21,6 +23,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private bool _wasRunning;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
+    private string _addressInput;
 
     public DeviceViewModel(
         DeviceConfig model,
@@ -38,6 +41,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Func<DeviceViewModel, Task>? powerOff = null)
     {
         Model = model;
+        Model.NormalizeAddresses();
+        _addressInput = Model.Address;
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
         _powerOff = powerOff;
@@ -248,33 +253,124 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public Choice<TransportKind> Transport
     {
         get => Choices.Find(Choices.Transports, Model.Transport);
-        set => SetScoped(
-            Model.Transport,
-            value?.Value ?? Model.Transport,
-            v => Model.Transport = v,
-            DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom,
-            [nameof(IsLan), nameof(IsBle), nameof(TransportBadge), nameof(Subtitle), nameof(ChannelSummary), nameof(SupportsMultipleSegments), nameof(MaxSegmentCount), nameof(AddressHint), nameof(DetailsLine), nameof(DetailLine), nameof(ListMeta), nameof(UseWifi), nameof(UseBluetooth), nameof(ModeLabel), nameof(HasSignal)]);
+        set
+        {
+            var next = value?.Value ?? Model.Transport;
+            if (Model.Transport == next)
+            {
+                return;
+            }
+
+            var previousAddress = Model.Address;
+            Model.Transport = next;
+            var nextAddress = Model.GetTransportAddress(next);
+            Model.Address = nextAddress;
+            _addressInput = nextAddress;
+
+            if (!string.Equals(previousAddress, nextAddress, StringComparison.Ordinal))
+            {
+                SignalDbm = null;
+            }
+
+            OnPropertyChanged(nameof(Transport));
+            OnPropertyChanged(nameof(Address));
+            OnPropertyChanged(nameof(IsAddressEmpty));
+            OnPropertyChanged(nameof(IsAddressInvalid));
+            OnPropertyChanged(nameof(AddressValidationError));
+            OnPropertyChanged(nameof(HasAddressValidationError));
+            OnPropertyChanged(nameof(IsLan));
+            OnPropertyChanged(nameof(IsBle));
+            OnPropertyChanged(nameof(TransportBadge));
+            OnPropertyChanged(nameof(Subtitle));
+            OnPropertyChanged(nameof(ChannelSummary));
+            OnPropertyChanged(nameof(SupportsMultipleSegments));
+            OnPropertyChanged(nameof(MaxSegmentCount));
+            OnPropertyChanged(nameof(AddressHint));
+            OnPropertyChanged(nameof(DetailsLine));
+            OnPropertyChanged(nameof(DetailLine));
+            OnPropertyChanged(nameof(ListMeta));
+            OnPropertyChanged(nameof(UseWifi));
+            OnPropertyChanged(nameof(UseBluetooth));
+            OnPropertyChanged(nameof(ModeLabel));
+            OnPropertyChanged(nameof(HasSignal));
+            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom);
+        }
     }
 
     public string Address
     {
-        get => Model.Address;
+        get => _addressInput;
         set
         {
-            var before = Model.Address;
-            SetScoped(
-                Model.Address,
-                (value ?? string.Empty).Trim(),
-                v => Model.Address = v,
-                DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom,
-                [nameof(Subtitle), nameof(DetailLine)]);
-            if (!string.Equals(before, Model.Address, StringComparison.Ordinal))
+            var raw = value ?? string.Empty;
+            if (string.Equals(_addressInput, raw, StringComparison.Ordinal))
             {
-                // A signal measured at the old address says nothing about the new one.
-                SignalDbm = null;
+                return;
+            }
+
+            _addressInput = raw;
+            OnPropertyChanged(nameof(Address));
+            OnPropertyChanged(nameof(IsAddressEmpty));
+            OnPropertyChanged(nameof(IsAddressInvalid));
+            OnPropertyChanged(nameof(AddressValidationError));
+            OnPropertyChanged(nameof(HasAddressValidationError));
+
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0 || IsValidAddress(Model.Transport, trimmed))
+            {
+                var before = Model.Address;
+                if (!string.Equals(before, trimmed, StringComparison.Ordinal))
+                {
+                    Model.SetTransportAddress(Model.Transport, trimmed);
+                    OnPropertyChanged(nameof(Subtitle));
+                    OnPropertyChanged(nameof(DetailLine));
+                    // A signal measured at the old address says nothing about the new one.
+                    SignalDbm = null;
+                    _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom);
+                }
             }
         }
     }
+
+    public static bool IsValidAddress(TransportKind transport, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return transport == TransportKind.Lan
+            ? IPAddress.TryParse(text.Trim(), out _)
+            : BleAddress.TryParse(text, out _);
+    }
+
+    public bool IsAddressEmpty => string.IsNullOrWhiteSpace(_addressInput);
+
+    public bool IsAddressInvalid => !IsAddressEmpty && !IsValidAddress(Model.Transport, _addressInput);
+
+    public string AddressValidationError
+    {
+        get
+        {
+            if (IsAddressEmpty)
+            {
+                return IsLan
+                    ? "Enter a Wi-Fi IP address, e.g. 192.168.1.42."
+                    : "Enter a Bluetooth address, e.g. A4:C1:38:12:34:56.";
+            }
+
+            if (IsAddressInvalid)
+            {
+                return IsLan
+                    ? "Enter a valid Wi-Fi IP address, e.g. 192.168.1.42."
+                    : "Enter a valid Bluetooth address, e.g. A4:C1:38:12:34:56.";
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public bool HasAddressValidationError => !string.IsNullOrEmpty(AddressValidationError);
 
     public decimal? SegmentCount
     {
@@ -719,6 +815,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
     /// <summary>Re-reads every property (after the model was changed in code, e.g. model defaults applied).</summary>
     public void Refresh()
     {
+        Model.NormalizeAddresses();
+        _addressInput = Model.Address;
         _physicalLayout = null;
         _visualToHardware = null;
         OnPropertyChanged(string.Empty);

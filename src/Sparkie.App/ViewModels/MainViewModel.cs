@@ -2321,7 +2321,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 if (model.Address.Trim() != address)
                 {
                     Host.Log.Info(Source, $"{device.Title} moved from {model.Address} to {address}; address updated.");
-                    model.Address = address;
+                    model.SetTransportAddress(TransportKind.Lan, address);
                     device.Refresh();
                     OnDeviceChanged(device, DeviceChangeScope.All);
                 }

@@ -965,4 +965,78 @@ public class ConfigTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void LegacyConfig_WithOnlyAddress_SeedsActiveTransportSlotAndRoundTripsBothSlots()
+    {
+        const string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "devices": [
+                {
+                  "id": "lan-1",
+                  "name": "Desk Bars",
+                  "transport": "Lan",
+                  "address": "192.168.1.42"
+                },
+                {
+                  "id": "ble-1",
+                  "name": "Bed Lamp",
+                  "transport": "Ble",
+                  "address": "A4:C1:38:12:34:56"
+                }
+              ]
+            }
+            """;
+
+        var path = Path.Combine(Path.GetTempPath(), $"sparkie-legacy-config-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, legacyJson);
+            var loaded = ConfigStore.Load(path, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(2, loaded.Devices.Count);
+
+            var lan = loaded.Devices[0];
+            Assert.Equal("192.168.1.42", lan.Address);
+            Assert.Equal("192.168.1.42", lan.LanAddress);
+            Assert.Equal(string.Empty, lan.BleAddress);
+
+            var ble = loaded.Devices[1];
+            Assert.Equal("A4:C1:38:12:34:56", ble.Address);
+            Assert.Equal(string.Empty, ble.LanAddress);
+            Assert.Equal("A4:C1:38:12:34:56", ble.BleAddress);
+
+            // Saving and reloading preserves both transport slots and keeps Address synchronized with the active transport.
+            lan.SetTransportAddress(TransportKind.Ble, "A4:C1:38:AA:BB:CC");
+            lan.Transport = TransportKind.Ble;
+            lan.Address = lan.GetTransportAddress(TransportKind.Ble);
+
+            ConfigStore.Save(loaded, path);
+            var reloaded = ConfigStore.Load(path, out problem);
+            Assert.Null(problem);
+            var reloadedLan = reloaded.Devices[0];
+            Assert.Equal(TransportKind.Ble, reloadedLan.Transport);
+            Assert.Equal("A4:C1:38:AA:BB:CC", reloadedLan.Address);
+            Assert.Equal("192.168.1.42", reloadedLan.LanAddress);
+            Assert.Equal("A4:C1:38:AA:BB:CC", reloadedLan.BleAddress);
+
+            // Switching to a transport with an empty slot keeps Address empty while preserving the other transport's slot.
+            reloadedLan.SetTransportAddress(TransportKind.Ble, string.Empty);
+            ConfigStore.Save(reloaded, path);
+            var reloadedEmptyBle = ConfigStore.Load(path, out problem).Devices[0];
+            Assert.Null(problem);
+            Assert.Equal(TransportKind.Ble, reloadedEmptyBle.Transport);
+            Assert.Equal(string.Empty, reloadedEmptyBle.Address);
+            Assert.Equal(string.Empty, reloadedEmptyBle.BleAddress);
+            Assert.Equal("192.168.1.42", reloadedEmptyBle.LanAddress);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
 }

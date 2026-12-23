@@ -2002,7 +2002,7 @@ public sealed class SyncEngine : IAsyncDisposable
         public string AcceptAddress(string address)
         {
             var moved = _endpointDevice.Clone();
-            moved.Address = address;
+            moved.SetTransportAddress(moved.Transport, address);
             _movedKey = LightOutputFactory.ConnectionKey(moved);
             foreach (var key in LightOutputFactory.EndpointKeys(moved))
             {
