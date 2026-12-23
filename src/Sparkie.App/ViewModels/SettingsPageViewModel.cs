@@ -763,6 +763,19 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: false);
 
+    internal void RefreshWindowsIfIdle()
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || _windowRefreshInFlight)
+            {
+                return;
+            }
+        }
+
+        RequestWindowRefresh(autoSelectFirstIfUnset: false);
+    }
+
     public void Dispose()
     {
         lock (_windowRefreshLock)

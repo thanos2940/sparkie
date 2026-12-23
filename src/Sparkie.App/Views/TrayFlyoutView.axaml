@@ -86,7 +86,7 @@
               Classes="flyoutSeparator"
               BorderThickness="0,0,0,1"
               Padding="0,0,0,10">
-        <StackPanel Spacing="14">
+        <StackPanel Spacing="10">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
             <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource SubtleFill2Brush}" VerticalAlignment="Center">
               <Image Source="/Assets/sparkie-256.png" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -98,7 +98,7 @@
             </StackPanel>
           </Grid>
 
-          <StackPanel Spacing="8">
+          <StackPanel Spacing="6">
             <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
                     Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
                     ToolTip.Tip="{Binding PowerButtonToolTip}">
@@ -285,7 +285,7 @@
               Grid.Row="2"
               Classes="flyoutSeparator"
               BorderThickness="0,1,0,0"
-              Padding="0,10,0,0">
+              Padding="0,8,0,0">
         <StackPanel Spacing="10">
           <!-- A downloaded update, for a Sparkie that lives in the tray and rarely shows its window. -->
           <Border Classes="notice" IsVisible="{Binding Main.IsUpdateReadyToInstall}">

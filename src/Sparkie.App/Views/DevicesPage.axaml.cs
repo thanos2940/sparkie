@@ -26,7 +26,10 @@ public partial class DevicesPage : UserControl
     }
 
     private void OnPageSizeChanged(object? sender, SizeChangedEventArgs e) =>
-        Classes.Set("compactCalibration", e.NewSize.Height > 0 && e.NewSize.Height < 700);
+        Classes.Set(
+            "compactCalibration",
+            (e.NewSize.Height > 0 && e.NewSize.Height < 700)
+            || (e.NewSize.Width > 0 && e.NewSize.Width < 1080));
 
     public DevicesPageViewModel? ViewModel => DataContext as DevicesPageViewModel;
 

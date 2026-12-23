@@ -300,21 +300,31 @@ public sealed class WindowCaptureSettingsUiTests
         provider.Monitors.Add(new MonitorDescriptor(@"\\.\DISPLAY2", "Display 2", 2560, 1440, false));
         provider.AddWindow(new WindowDescriptor(105, "Baldur's Gate 3", "bg3.exe", 2560, 1440));
 
-        // Navigating to Settings automatically refreshes both monitors and windows.
+        // Navigating to Settings in Display mode refreshes monitors without scanning windows.
         ui.ShowPage(AppPage.Settings);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.Windows.Any(w => w.Value?.Handle == 105), AsyncTimeout));
         Assert.Contains(ui.Main.SettingsPage.Monitors, m => m.Value == @"\\.\DISPLAY2");
+        Assert.Equal(0, provider.GetWindowsCalls);
+
+        // Switching to Window mode scans asynchronously and discovers 105.
+        ui.Main.SettingsPage.IsWindowTarget = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.Windows.Any(w => w.Value?.Handle == 105), AsyncTimeout));
         Assert.Contains(ui.Main.SettingsPage.Windows, w => w.Value?.Handle == 105);
 
-        // Switch to Window mode, leave to Lights, open another window, then return to Sync -> auto-refreshes windows.
-        ui.Main.SettingsPage.IsWindowTarget = true;
-        UiHarness.Pump();
+        // Leave to Lights, open another window, then return to Settings -> auto-refreshes windows.
         ui.ShowPage(AppPage.Lights);
         provider.AddWindow(new WindowDescriptor(106, "Firefox — 4K HDR", "firefox.exe", 1920, 1080));
 
-        ui.ShowPage(AppPage.Sync);
+        ui.ShowPage(AppPage.Settings);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.Windows.Any(w => w.Value?.Handle == 106), AsyncTimeout));
         Assert.Contains(ui.Main.SettingsPage.Windows, w => w.Value?.Handle == 106);
+
+        // Leave to Lights, open another window, then return to Sync -> auto-refreshes windows.
+        ui.ShowPage(AppPage.Lights);
+        provider.AddWindow(new WindowDescriptor(107, "OBS Studio", "obs64.exe", 1920, 1080));
+
+        ui.ShowPage(AppPage.Sync);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.Windows.Any(w => w.Value?.Handle == 107), AsyncTimeout));
+        Assert.Contains(ui.Main.SettingsPage.Windows, w => w.Value?.Handle == 107);
         Assert.Empty(ui.BindingErrors);
     }
 

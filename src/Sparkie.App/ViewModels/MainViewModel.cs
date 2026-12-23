@@ -301,11 +301,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         else if (newValue == AppPage.Settings)
         {
             SettingsPage.RefreshMonitors();
-            SettingsPage.RefreshWindows();
+            if (SettingsPage.IsWindowTarget)
+            {
+                SettingsPage.RefreshWindowsIfIdle();
+            }
         }
         else if (newValue == AppPage.Sync && SettingsPage.IsWindowTarget)
         {
-            SettingsPage.RefreshWindows();
+            SettingsPage.RefreshWindowsIfIdle();
         }
 
         UpdatePreviewDemand();
