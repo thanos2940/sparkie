@@ -124,10 +124,10 @@
                            Text="{Binding RoomTransformSummary}" />
               </Grid>
               <WrapPanel IsVisible="{Binding IsRoomPlacementMode}">
-                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Sync all lights"
+                <Button Margin="0,0,6,4" Classes="accent" Padding="10,4" Content="Match all zones"
                         IsEnabled="{Binding CanSyncAllLights}"
                         Command="{Binding SyncAllLightsCommand}"
-                        ToolTip.Tip="Project room-placed segment positions onto screen sampling zones for all placed lights (one undo step)" />
+                        ToolTip.Tip="Project every placed light's room position onto screen sampling zones (one undo step)" />
                 <Button Margin="0,0,6,4" Padding="9,4" Content="Flip H"
                         Classes.accent="{Binding IsRoomFlippedX}"
                         IsEnabled="{Binding CanFlipRoomTransform}"
@@ -138,10 +138,10 @@
                         IsEnabled="{Binding CanFlipRoomTransform}"
                         Command="{Binding FlipRoomVerticalCommand}"
                         ToolTip.Tip="Mirror this light vertically in room space" />
-                <Button Margin="0,0,6,4" Padding="9,4" Content="Sync this light"
+                <Button Margin="0,0,6,4" Padding="9,4" Content="Match zones"
                         IsEnabled="{Binding CanSyncZonesFromPosition}"
                         Command="{Binding SyncZonesFromPositionCommand}"
-                        ToolTip.Tip="Project this light's placed segment positions onto screen sampling zones" />
+                        ToolTip.Tip="Project this light's placed room position onto screen sampling zones" />
                 <Button Margin="0,0,10,4" Padding="9,4" Content="Reset position"
                         IsEnabled="{Binding HasRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
