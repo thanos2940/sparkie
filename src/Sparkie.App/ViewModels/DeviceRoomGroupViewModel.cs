@@ -22,6 +22,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
         bool isFiltered = false,
+        int? totalRoomCount = null,
         Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
     {
         Key = key;
@@ -32,6 +33,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         _setBrightness = setBrightness;
         _powerOff = powerOff;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
+        TotalRoomCount = Math.Max(totalRoomCount ?? Devices.Count, Devices.Count);
         _lastBrightnessPercent = BrightnessPercent;
     }
 
@@ -45,6 +47,9 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     /// <summary>True when this group represents search-filtered lights rather than the full room.</summary>
     public bool IsFiltered { get; }
+
+    /// <summary>Total number of lights in this room before search filtering.</summary>
+    public int TotalRoomCount { get; }
 
     public ObservableCollection<DeviceViewModel> Devices { get; }
 
@@ -128,6 +133,11 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         get
         {
             var total = Devices.Count;
+            if (IsFiltered && TotalRoomCount > total)
+            {
+                return $"{total} of {TotalRoomCount} lights";
+            }
+
             var enabled = EnabledCount;
             if (total == 0)
             {

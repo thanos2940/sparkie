@@ -6,14 +6,32 @@ internal readonly record struct RoomGroupSpec(
     string Key,
     string Name,
     bool IsUngrouped,
-    IReadOnlyList<DeviceViewModel> Devices);
+    IReadOnlyList<DeviceViewModel> Devices,
+    int? TotalRoomCount = null)
+{
+    internal int EffectiveTotalRoomCount => Math.Max(TotalRoomCount ?? Devices.Count, Devices.Count);
+}
 
 /// <summary>Shared room group builder, diff matcher, and in-place state refresher for flat/grouped device projections.</summary>
 internal static class RoomGroupSync
 {
     internal static string NormalizeRoomKey(string? room) => (room ?? string.Empty).Trim();
 
-    internal static List<RoomGroupSpec> BuildGroups(IEnumerable<DeviceViewModel> devices)
+    internal static Dictionary<string, int> CountByRoom(IEnumerable<DeviceViewModel> devices)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var device in devices)
+        {
+            var key = NormalizeRoomKey(device.Room);
+            counts[key] = counts.TryGetValue(key, out var count) ? count + 1 : 1;
+        }
+
+        return counts;
+    }
+
+    internal static List<RoomGroupSpec> BuildGroups(
+        IEnumerable<DeviceViewModel> devices,
+        IReadOnlyDictionary<string, int>? totalRoomCounts = null)
     {
         var byKey = new Dictionary<string, (string Name, List<DeviceViewModel> Devices)>(StringComparer.OrdinalIgnoreCase);
         var ungrouped = new List<DeviceViewModel>();
@@ -37,12 +55,18 @@ internal static class RoomGroupSync
 
         var result = byKey.Values
             .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new RoomGroupSpec(g.Name, g.Name, IsUngrouped: false, g.Devices))
+            .Select(g => new RoomGroupSpec(
+                g.Name,
+                g.Name,
+                IsUngrouped: false,
+                g.Devices,
+                totalRoomCounts is not null && totalRoomCounts.TryGetValue(g.Name, out var total) ? total : null))
             .ToList();
 
         if (ungrouped.Count > 0)
         {
-            result.Add(new RoomGroupSpec(string.Empty, DeviceRoomGroupViewModel.UngroupedName, IsUngrouped: true, ungrouped));
+            int? ungroupedTotal = totalRoomCounts is not null && totalRoomCounts.TryGetValue(string.Empty, out var total) ? total : null;
+            result.Add(new RoomGroupSpec(string.Empty, DeviceRoomGroupViewModel.UngroupedName, IsUngrouped: true, ungrouped, ungroupedTotal));
         }
 
         return result;
@@ -63,6 +87,7 @@ internal static class RoomGroupSync
                 !string.Equals(currentGroup.Name, targetGroup.Name, StringComparison.Ordinal) ||
                 currentGroup.IsUngrouped != targetGroup.IsUngrouped ||
                 currentGroup.IsFiltered != isFiltered ||
+                currentGroup.TotalRoomCount != targetGroup.EffectiveTotalRoomCount ||
                 currentGroup.Devices.Count != targetGroup.Devices.Count)
             {
                 return false;
@@ -121,7 +146,16 @@ internal static class RoomGroupSync
         target.Clear();
         foreach (var spec in desired)
         {
-            target.Add(new DeviceRoomGroupViewModel(spec.Key, spec.Name, spec.IsUngrouped, spec.Devices, setEnabled, setBrightness, isFiltered, powerOff));
+            target.Add(new DeviceRoomGroupViewModel(
+                spec.Key,
+                spec.Name,
+                spec.IsUngrouped,
+                spec.Devices,
+                setEnabled,
+                setBrightness,
+                isFiltered,
+                spec.EffectiveTotalRoomCount,
+                powerOff));
         }
 
         return true;
@@ -133,6 +167,7 @@ internal static class RoomGroupSync
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
         bool isFiltered = false,
+        IReadOnlyDictionary<string, int>? totalRoomCounts = null,
         Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
-        => Sync(target, BuildGroups(devices), setEnabled, setBrightness, isFiltered, powerOff);
+        => Sync(target, BuildGroups(devices, totalRoomCounts), setEnabled, setBrightness, isFiltered, powerOff);
 }

@@ -224,4 +224,68 @@ public sealed class RoomGroupSyncTests
         Assert.True(deskA.Enabled);
         Assert.True(deskB.Enabled);
     }
+
+    [Fact]
+    public void Sync_filtered_with_total_room_counts_formats_subset_summary_and_rebuilds_when_total_changes()
+    {
+        var deskA = MakeDevice("desk-a", "Desk", enabled: true);
+        var deskB = MakeDevice("desk-b", "Desk", enabled: true);
+        var ungroupedA = MakeDevice("lamp-a", "", enabled: true);
+        var ungroupedB = MakeDevice("lamp-b", "", enabled: true);
+        var target = new ObservableCollection<DeviceRoomGroupViewModel>();
+        Action<DeviceRoomGroupViewModel, bool> setEnabled = static (_, _) => { };
+
+        var allCounts = RoomGroupSync.CountByRoom([deskA, deskB, ungroupedA, ungroupedB]);
+        Assert.Equal(2, allCounts["Desk"]);
+        Assert.Equal(2, allCounts["desk"]);
+        Assert.Equal(2, allCounts[string.Empty]);
+
+        // Filtered subset: 1 of 2 lights in Desk and 1 of 2 lights in Ungrouped.
+        var rebuilt = RoomGroupSync.Sync(target, [deskA, ungroupedA], setEnabled, isFiltered: true, totalRoomCounts: allCounts);
+        Assert.True(rebuilt);
+        Assert.Equal(2, target.Count);
+
+        var deskGroup = target[0];
+        var ungroupedGroup = target[1];
+        Assert.True(deskGroup.IsFiltered);
+        Assert.Equal(2, deskGroup.TotalRoomCount);
+        Assert.Equal("1 of 2 lights", deskGroup.CountSummary);
+        Assert.Equal("1/1", deskGroup.CompactCount);
+        Assert.Equal(2, ungroupedGroup.TotalRoomCount);
+        Assert.Equal("1 of 2 lights", ungroupedGroup.CountSummary);
+
+        // Even when the single matched light is off, filtered subset summary stays "1 of 2 lights".
+        deskA.SetEnabledSilent(false);
+        Assert.False(RoomGroupSync.Sync(target, [deskA, ungroupedA], setEnabled, isFiltered: true, totalRoomCounts: allCounts));
+        Assert.Equal("1 of 2 lights", deskGroup.CountSummary);
+
+        // When unfiltered room total drops from 2 to 1 (e.g. deskB removed), Matches returns false and Sync rebuilds.
+        var updatedCounts = RoomGroupSync.CountByRoom([deskA, ungroupedA, ungroupedB]);
+        var desiredSpecs = RoomGroupSync.BuildGroups([deskA, ungroupedA], updatedCounts);
+        Assert.False(RoomGroupSync.Matches(target, desiredSpecs, isFiltered: true));
+
+        var rebuiltAfterTotalChange = RoomGroupSync.Sync(target, [deskA, ungroupedA], setEnabled, isFiltered: true, totalRoomCounts: updatedCounts);
+        Assert.True(rebuiltAfterTotalChange);
+        Assert.NotSame(deskGroup, target[0]);
+        Assert.Equal(1, target[0].TotalRoomCount);
+        Assert.Equal("0 of 1 on", target[0].CountSummary);
+
+        // When all lights in a room match the filter, standard formatting is retained.
+        deskA.SetEnabledSilent(true);
+        RoomGroupSync.Sync(target, [deskA, deskB], setEnabled, isFiltered: true, totalRoomCounts: allCounts);
+        var fullMatchGroup = Assert.Single(target);
+        Assert.Equal(2, fullMatchGroup.TotalRoomCount);
+        Assert.Equal("2 lights", fullMatchGroup.CountSummary);
+
+        deskB.SetEnabledSilent(false);
+        RoomGroupSync.RefreshStates(target);
+        Assert.Equal("1 of 2 on", fullMatchGroup.CountSummary);
+
+        // Unfiltered Sync without totalRoomCounts defaults TotalRoomCount to Devices.Count.
+        RoomGroupSync.Sync(target, [deskA, deskB], setEnabled);
+        var unfilteredGroup = Assert.Single(target);
+        Assert.False(unfilteredGroup.IsFiltered);
+        Assert.Equal(2, unfilteredGroup.TotalRoomCount);
+        Assert.Equal("1 of 2 on", unfilteredGroup.CountSummary);
+    }
 }
