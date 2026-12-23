@@ -81,21 +81,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     internal static readonly TimeSpan UiExceptionCooldown = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan GateDrainTimeout = TimeSpan.FromMilliseconds(500);
 
-    private enum NoticeKind
-    {
-        None,
-        ConfigSave,
-        UiException,
-        UpdateInProgress,
-        UpdateOutcomeFailed,
-        LanListen,
-        ConfigLoad,
-        UpdateOutcomeRetryable,
-        UpdateAvailable,
-        UpdateOutcomeInstalled,
-        General,
-    }
-
     private readonly DispatcherTimer _applyTimer;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _testStatusTimer;
@@ -616,8 +601,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public string QueuedBannersText => _queuedBannerCount > 0 ? $"+{_queuedBannerCount} more" : string.Empty;
 
+    public string QueuedBannersWaitingText => _queuedBannerCount == 1 ? "1 waiting" : $"{_queuedBannerCount} waiting";
+
+    public string QueuedBannersAutomationName => _queuedBannerCount == 1
+        ? "Show 1 queued notice"
+        : $"Show {_queuedBannerCount} queued notices";
+
+    /// <summary>Ordered lower-priority active notices waiting behind the top banner.</summary>
+    public ObservableCollection<QueuedBannerItem> QueuedBanners { get; } = [];
+
     /// <summary>True when the active warning supports a direct Retry action (config save failure, contested UDP 4002, or failed/retryable update outcome).</summary>
-    public bool CanRetryNotice => _activeNoticeKind switch
+    public bool CanRetryNotice => CanRetryNoticeKind(_activeNoticeKind);
+
+    /// <summary>Label for the banner's retry button.</summary>
+    public string NoticeRetryText => GetNoticeRetryText(_activeNoticeKind);
+
+    /// <summary>True when the active notice is an update outcome and there is an update error to show inline.</summary>
+    public bool ShowNoticeUpdateError => ShowsNoticeUpdateError(_activeNoticeKind);
+
+    /// <summary>True while a banner retry action is running in the background.</summary>
+    [ObservableProperty]
+    public partial bool IsRetryingNotice { get; private set; }
+
+    partial void OnIsRetryingNoticeChanged(bool value)
+    {
+        foreach (var item in QueuedBanners)
+        {
+            item.IsRetrying = value;
+        }
+    }
+
+    /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
+    public bool ShowNoticeLogAction => ShowsLogAction(_activeNoticeKind);
+
+    private bool CanRetryNoticeKind(NoticeKind kind) => kind switch
     {
         NoticeKind.ConfigSave => true,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
@@ -625,26 +642,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _ => false,
     };
 
-    /// <summary>Label for the banner's retry button.</summary>
-    public string NoticeRetryText => _activeNoticeKind switch
+    private static string GetNoticeRetryText(NoticeKind kind) => kind switch
     {
         NoticeKind.LanListen => "Retry now",
         NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => "Retry update",
         _ => "Retry",
     };
 
-    /// <summary>True when the active notice is an update outcome and there is an update error to show inline.</summary>
-    public bool ShowNoticeUpdateError =>
-        HasUpdateError && _activeNoticeKind is NoticeKind.UpdateOutcomeFailed
+    private bool ShowsNoticeUpdateError(NoticeKind kind) =>
+        HasUpdateError && kind is NoticeKind.UpdateOutcomeFailed
             or NoticeKind.UpdateOutcomeRetryable
             or NoticeKind.UpdateOutcomeInstalled;
 
-    /// <summary>True while a banner retry action is running in the background.</summary>
-    [ObservableProperty]
-    public partial bool IsRetryingNotice { get; private set; }
-
-    /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
-    public bool ShowNoticeLogAction => _activeNoticeKind is NoticeKind.ConfigSave
+    private static bool ShowsLogAction(NoticeKind kind) => kind is NoticeKind.ConfigSave
         or NoticeKind.UiException
         or NoticeKind.UpdateOutcomeFailed
         or NoticeKind.LanListen
@@ -857,9 +867,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     [RelayCommand]
-    private void DismissNotice()
+    private void DismissNotice() => DismissNoticeKind(_activeNoticeKind);
+
+    [RelayCommand]
+    private void DismissNoticeKind(NoticeKind kind)
     {
-        switch (_activeNoticeKind)
+        switch (kind)
         {
             case NoticeKind.ConfigSave:
                 _configSaveDismissed = true;
@@ -885,6 +898,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.General:
                 _generalNotice = null;
                 break;
+            default:
+                return;
         }
 
         RefreshNotice();
@@ -894,14 +909,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private void ViewLogFromNotice() => CurrentPage = AppPage.Log;
 
     [RelayCommand]
-    private async Task RetryNoticeAsync()
+    private void ViewLogFromNoticeKind(NoticeKind kind)
     {
-        if (IsRetryingNotice || _disposed)
+        if (kind != NoticeKind.None)
+        {
+            CurrentPage = AppPage.Log;
+        }
+    }
+
+    [RelayCommand]
+    private Task RetryNoticeAsync() => RetryNoticeKindAsync(_activeNoticeKind);
+
+    [RelayCommand]
+    private async Task RetryNoticeKindAsync(NoticeKind kind)
+    {
+        if (IsRetryingNotice || _disposed || !CanRetryNoticeKind(kind))
         {
             return;
         }
 
-        var kind = _activeNoticeKind;
         if (kind == NoticeKind.ConfigSave)
         {
             IsRetryingNotice = true;
@@ -914,7 +940,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 IsRetryingNotice = false;
             }
         }
-        else if (kind == NoticeKind.LanListen && CanRetryNotice)
+        else if (kind == NoticeKind.LanListen)
         {
             IsRetryingNotice = true;
             try
@@ -930,7 +956,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 IsRetryingNotice = false;
             }
         }
-        else if (kind is NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable && CanRetryNotice)
+        else if (kind is NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable)
         {
             IsRetryingNotice = true;
             try
@@ -2431,76 +2457,68 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void RefreshNotice()
     {
-        var activeKind = NoticeKind.None;
-        var activeSeverity = BannerSeverity.Info;
-        string? activeText = null;
-        var activeCount = 0;
-
-        void Consider(NoticeKind candidateKind, BannerSeverity candidateSeverity, string? candidateText)
-        {
-            activeCount++;
-            if (activeKind == NoticeKind.None)
-            {
-                activeKind = candidateKind;
-                activeSeverity = candidateSeverity;
-                activeText = candidateText;
-            }
-        }
+        var candidates = new List<(NoticeKind Kind, BannerSeverity Severity, string? Text)>(capacity: 4);
 
         if (!_configSaveDismissed && !string.IsNullOrEmpty(_configSaveWarning))
         {
-            Consider(NoticeKind.ConfigSave, BannerSeverity.Error, _configSaveWarning);
+            candidates.Add((NoticeKind.ConfigSave, BannerSeverity.Error, _configSaveWarning));
         }
 
         if (!_uiExceptionDismissed && !string.IsNullOrEmpty(_uiExceptionWarning))
         {
-            Consider(NoticeKind.UiException, BannerSeverity.Error, _uiExceptionWarning);
+            candidates.Add((NoticeKind.UiException, BannerSeverity.Error, _uiExceptionWarning));
         }
 
         if (ShowUpdateBanner && IsWaitingToInstall)
         {
-            Consider(NoticeKind.UpdateInProgress, BannerSeverity.Info, null);
+            candidates.Add((NoticeKind.UpdateInProgress, BannerSeverity.Info, null));
         }
 
         if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Failed } failedOutcome)
         {
-            Consider(NoticeKind.UpdateOutcomeFailed, BannerSeverity.Error, FormatUpdateOutcomeMessage(failedOutcome));
+            candidates.Add((NoticeKind.UpdateOutcomeFailed, BannerSeverity.Error, FormatUpdateOutcomeMessage(failedOutcome)));
         }
 
         if (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning))
         {
-            Consider(NoticeKind.LanListen, BannerSeverity.Warning, _lanWarning);
+            candidates.Add((NoticeKind.LanListen, BannerSeverity.Warning, _lanWarning));
         }
 
         if (!_configLoadDismissed && !string.IsNullOrEmpty(_configLoadWarning))
         {
-            Consider(NoticeKind.ConfigLoad, BannerSeverity.Warning, _configLoadWarning);
+            candidates.Add((NoticeKind.ConfigLoad, BannerSeverity.Warning, _configLoadWarning));
         }
 
         if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Cancelled or UpdateInstallStatus.NeedsPermission } retryableOutcome)
         {
-            Consider(NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome));
+            candidates.Add((NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome)));
         }
 
         if (ShowUpdateBanner && !IsWaitingToInstall)
         {
             var updateSeverity = HasUpdateError ? BannerSeverity.Error : BannerSeverity.Info;
-            Consider(NoticeKind.UpdateAvailable, updateSeverity, null);
+            candidates.Add((NoticeKind.UpdateAvailable, updateSeverity, null));
         }
 
         if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Installed } installedOutcome)
         {
-            Consider(NoticeKind.UpdateOutcomeInstalled, BannerSeverity.Success, FormatUpdateOutcomeMessage(installedOutcome));
+            candidates.Add((NoticeKind.UpdateOutcomeInstalled, BannerSeverity.Success, FormatUpdateOutcomeMessage(installedOutcome)));
         }
 
         if (!string.IsNullOrEmpty(_generalNotice))
         {
-            Consider(NoticeKind.General, BannerSeverity.Info, _generalNotice);
+            candidates.Add((NoticeKind.General, BannerSeverity.Info, _generalNotice));
         }
+
+        var activeKind = candidates.Count > 0 ? candidates[0].Kind : NoticeKind.None;
+        var activeSeverity = candidates.Count > 0 ? candidates[0].Severity : BannerSeverity.Info;
+        var activeText = candidates.Count > 0 ? candidates[0].Text : null;
+
+        SyncQueuedBanners(candidates);
 
         var kindChanged = _activeNoticeKind != activeKind;
         var severityChanged = _bannerSeverity != activeSeverity;
-        var queuedCount = Math.Max(0, activeCount - 1);
+        var queuedCount = Math.Max(0, candidates.Count - 1);
         var queuedChanged = _queuedBannerCount != queuedCount;
 
         _activeNoticeKind = activeKind;
@@ -2535,6 +2553,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(QueuedBannerCount));
             OnPropertyChanged(nameof(HasQueuedBanners));
             OnPropertyChanged(nameof(QueuedBannersText));
+            OnPropertyChanged(nameof(QueuedBannersWaitingText));
+            OnPropertyChanged(nameof(QueuedBannersAutomationName));
         }
 
         if (kindChanged || textChanged)
@@ -2542,6 +2562,90 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(CanRetryNotice));
             OnPropertyChanged(nameof(NoticeRetryText));
             OnPropertyChanged(nameof(ShowNoticeLogAction));
+        }
+    }
+
+    private void SyncQueuedBanners(List<(NoticeKind Kind, BannerSeverity Severity, string? Text)> candidates)
+    {
+        var queuedTargetCount = Math.Max(0, candidates.Count - 1);
+        if (queuedTargetCount == 0)
+        {
+            if (QueuedBanners.Count > 0)
+            {
+                QueuedBanners.Clear();
+            }
+
+            return;
+        }
+
+        // Remove any existing queued items that are no longer in the queued tail.
+        for (var i = QueuedBanners.Count - 1; i >= 0; i--)
+        {
+            var existingKind = QueuedBanners[i].Kind;
+            var stillQueued = false;
+            for (var c = 1; c < candidates.Count; c++)
+            {
+                if (candidates[c].Kind == existingKind)
+                {
+                    stillQueued = true;
+                    break;
+                }
+            }
+
+            if (!stillQueued)
+            {
+                QueuedBanners.RemoveAt(i);
+            }
+        }
+
+        // Align order and update properties in place so open flyout items do not churn.
+        for (var c = 1; c < candidates.Count; c++)
+        {
+            var targetIndex = c - 1;
+            var (kind, severity, text) = candidates[c];
+
+            var existingIndex = -1;
+            for (var i = targetIndex; i < QueuedBanners.Count; i++)
+            {
+                if (QueuedBanners[i].Kind == kind)
+                {
+                    existingIndex = i;
+                    break;
+                }
+            }
+
+            QueuedBannerItem item;
+            if (existingIndex >= 0)
+            {
+                item = QueuedBanners[existingIndex];
+                if (existingIndex != targetIndex)
+                {
+                    QueuedBanners.Move(existingIndex, targetIndex);
+                }
+            }
+            else
+            {
+                item = new QueuedBannerItem(this, kind);
+                QueuedBanners.Insert(targetIndex, item);
+            }
+
+            var isUpdate = kind is NoticeKind.UpdateInProgress or NoticeKind.UpdateAvailable;
+            var showUpdateError = isUpdate ? HasUpdateError : ShowsNoticeUpdateError(kind);
+            item.Update(
+                severity: severity,
+                title: isUpdate ? UpdateBannerTitle : string.Empty,
+                caption: isUpdate ? UpdateBannerCaption : string.Empty,
+                message: text ?? string.Empty,
+                canInstallUpdates: isUpdate && CanInstallUpdates,
+                isWaitingToInstall: isUpdate && IsWaitingToInstall,
+                hasReleaseNotes: isUpdate && HasReleaseNotes,
+                downloadProgressPercent: isUpdate ? DownloadProgressPercent : 0,
+                updateError: showUpdateError ? UpdateError : null,
+                showUpdateError: showUpdateError,
+                canRetry: !isUpdate && CanRetryNoticeKind(kind),
+                retryText: !isUpdate ? GetNoticeRetryText(kind) : string.Empty,
+                isRetrying: IsRetryingNotice,
+                showLogAction: !isUpdate && ShowsLogAction(kind));
         }
     }
 

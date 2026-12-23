@@ -436,16 +436,33 @@
     <Style Selector="Border.banner.error Border.bannerAccent">
       <Setter Property="Background" Value="{StaticResource BannerErrorAccentBrush}" />
     </Style>
-    <Style Selector="Border.bannerQueueBadge">
-      <Setter Property="Background" Value="#26FFFFFF" />
-      <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Padding" Value="8,2" />
+    <Style Selector="Button.bannerQueueBadge">
+      <Setter Property="Background" Value="#20FFFFFF" />
+      <Setter Property="BorderBrush" Value="#36FFFFFF" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="28" />
       <Setter Property="VerticalAlignment" Value="Center" />
-    </Style>
-    <Style Selector="Border.bannerQueueBadge > TextBlock">
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.bannerQueueBadge:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2EFFFFFF" />
+      <Setter Property="BorderBrush" Value="#4DFFFFFF" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.bannerQueueBadge:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3BFFFFFF" />
+      <Setter Property="BorderBrush" Value="#66FFFFFF" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.bannerQueueBadge:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
     </Style>
     <Style Selector="Border.callout">
       <Setter Property="Background" Value="{StaticResource CalloutBrush}" />
@@ -463,6 +480,39 @@
       <Setter Property="MinWidth" Value="360" />
       <Setter Property="MaxWidth" Value="360" />
       <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="FlyoutPresenter.queuedNotices">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="380" />
+      <Setter Property="MaxWidth" Value="400" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent">
+      <Setter Property="Width" Value="3" />
+      <Setter Property="CornerRadius" Value="2" />
+      <Setter Property="Background" Value="{StaticResource BannerInfoAccentBrush}" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.info">
+      <Setter Property="Background" Value="{StaticResource BannerInfoAccentBrush}" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.success">
+      <Setter Property="Background" Value="{StaticResource BannerSuccessAccentBrush}" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.warning">
+      <Setter Property="Background" Value="{StaticResource BannerWarningAccentBrush}" />
+    </Style>
+    <Style Selector="Border.queuedNoticeAccent.error">
+      <Setter Property="Background" Value="{StaticResource BannerErrorAccentBrush}" />
+    </Style>
+    <Style Selector="Button.queuedAction">
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="12" />
     </Style>
     <Style Selector="Border.badge">
       <Setter Property="Background" Value="#232733" />
