@@ -35,6 +35,7 @@ public sealed class BleTopSpeedTests
     [Theory]
     [InlineData(40, 3)]
     [InlineData(12, 3)]
+    [InlineData(6, 3)]
     [InlineData(2, 2)]
     public void The_lowest_speed_is_3_or_the_setting(double setting, double lowest)
     {

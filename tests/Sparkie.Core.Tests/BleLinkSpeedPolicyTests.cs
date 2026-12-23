@@ -71,16 +71,32 @@ public sealed class BleLinkSpeedPolicyTests
     }
 
     [Fact]
-    public void A_light_that_was_stopped_on_purpose_stops_counting_at_once()
+    public void Intentional_close_drops_the_light_count_immediately_without_retention()
     {
         _policy.Found(_first, 1);
         _policy.Found(_second, 2);
         _policy.Found(_third, 3);
-        var stopped = TimeSpan.FromMinutes(1);
+        var stopped = TimeSpan.FromMinutes(10);
 
-        Assert.False(_policy.Closed(_second, stopped, keepCounting: false));
-        Assert.False(_policy.Closed(_third, stopped, keepCounting: false));
+        Assert.False(_policy.Closed(_second, stopped, intentional: true));
+        Assert.False(_policy.Closed(_third, stopped, intentional: true));
 
         Assert.Equal(1, _policy.CountLights(stopped));
+        Assert.True(_policy.CountLights(stopped) <= BleLinkSpeedPolicy.MaxFastLights);
+    }
+
+    [Fact]
+    public void Unexpected_drop_retains_two_minute_window_while_intentional_close_clears_immediately()
+    {
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 2);
+        _policy.Found(_third, 3);
+        var t = TimeSpan.FromMinutes(5);
+
+        Assert.True(_policy.Closed(_second, t, intentional: false));
+        Assert.False(_policy.Closed(_third, t, intentional: true));
+
+        Assert.Equal(2, _policy.CountLights(t + BleLinkSpeedPolicy.CountAfterLoss - TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, _policy.CountLights(t + BleLinkSpeedPolicy.CountAfterLoss));
     }
 }

@@ -60,6 +60,10 @@ public sealed class BleLightOutput : LightOutputBase
     /// <summary>The light answered no AA 01 during its latest connection.</summary>
     private bool _neverAnswers;
 
+    /// <summary>Last proven safe rate and its reported connection interval, preserved across reconnects.</summary>
+    private double? _rememberedRate;
+    private double? _rememberedIntervalMs;
+
     /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
     public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
         : base(device, log)
@@ -142,6 +146,7 @@ public sealed class BleLightOutput : LightOutputBase
         // Every wait of the running session goes through this timer; a lost link or a stop wakes it.
         using var timer = new WakeableTimer(TimeProvider);
         using var wakeOnEnd = sessionCts.Token.UnsafeRegister(static t => ((WakeableTimer)t!).Wake(), timer);
+        using var markIntentionalOnCancel = ct.UnsafeRegister(static l => ((IBleLink)l!).MarkIntentionalClose(), link);
 
         void ThrowIfEnded()
         {
@@ -183,9 +188,11 @@ public sealed class BleLightOutput : LightOutputBase
             var nextSlot = Now();
 
             // Decides how fast this light gets messages, from how long it takes to answer AA 01.
+            var initialSetting = _topSpeed.At(TimeProvider.GetElapsedTime(0), EffectiveSetting(Device));
+            var initialRate = RememberedRateFor(link.ConnectionIntervalMs);
             var flow = new BleFlowController(
                 nextSlot,
-                EffectiveSetting(Device),
+                initialSetting,
                 link.ConnectionIntervalMs,
                 new BleFlowTimes
                 {
@@ -196,7 +203,8 @@ public sealed class BleLightOutput : LightOutputBase
                     Lost = EchoFenceMaxWait,
                 },
                 _neverAnswers,
-                message => Log.Debug(Source, message));
+                message => Log.Debug(Source, message),
+                initialRate);
             var replies = new ReplyTracker();
             var stats = new BleSessionStats(nextSlot);
 
@@ -584,6 +592,8 @@ public sealed class BleLightOutput : LightOutputBase
                     _waitingForFrame = null;
                     link.Notification -= OnStreamingNotification;
                     _neverAnswers = flow.NeverAnswers;
+                    _rememberedRate = flow.FullRate;
+                    _rememberedIntervalMs = link.ConnectionIntervalMs;
                     if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
                     {
                         try
@@ -637,6 +647,10 @@ public sealed class BleLightOutput : LightOutputBase
         finally
         {
             link.Disconnected -= OnDisconnected;
+            if (ct.IsCancellationRequested)
+            {
+                link.MarkIntentionalClose();
+            }
         }
     }
 
@@ -648,6 +662,18 @@ public sealed class BleLightOutput : LightOutputBase
         device.BleMode == BleStreamMode.Segments
             ? device.BlePacketsPerSecond
             : Math.Min(device.BlePacketsPerSecond, Math.Clamp(device.MaxFps, 1, 60) + 1);
+
+    private double? RememberedRateFor(double? intervalMs)
+    {
+        if (_rememberedRate is not { } rate)
+        {
+            return null;
+        }
+
+        var previous = _rememberedIntervalMs is > 0 ? _rememberedIntervalMs.Value : 0;
+        var current = intervalMs is > 0 ? intervalMs.Value : 0;
+        return Math.Abs(current - previous) <= 0.5 ? rate : null;
+    }
 
     /// <param name="rateShare">Share of the light's messages-per-second setting that it gets right now.</param>
     private static void ApplyCongestionTolerance(SegmentScheduler scheduler, double rateShare)

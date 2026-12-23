@@ -9,9 +9,21 @@ public sealed class BleFlowControllerTests
     [Theory]
     [InlineData(null, 40)]
     [InlineData(15.0, 40)]
-    [InlineData(60.0, 22.2)]
+    [InlineData(60.0, 16.7)]
     public void It_starts_with_what_the_connection_interval_allows(double? interval, double rate) =>
         Assert.Equal(rate, new Sender(interval: interval).Rate, 1);
+
+    [Theory]
+    [InlineData(3.5, 3.5)]
+    [InlineData(10.0, 10.0)]
+    [InlineData(30.0, 16.7)]
+    [InlineData(1.0, 3.0)]
+    public void A_seeded_initial_rate_is_respected_within_bounds(double seeded, double expected)
+    {
+        var sender = new Sender(setting: 40, interval: 60, initialRate: seeded);
+        Assert.Equal(expected, sender.Rate, 1);
+        Assert.Equal(expected, sender.Flow.FullRate, 1);
+    }
 
     [Fact]
     public void Quick_answers_raise_the_rate_step_by_step_up_to_the_setting()
@@ -215,7 +227,7 @@ public sealed class BleFlowControllerTests
         sender.Interval = 60;
         sender.AnswerTime = 120;
         sender.Run(50);
-        Assert.InRange(sender.Rate, 22, 25);
+        Assert.InRange(sender.Rate, 16.5, 18.5);
 
         // An answer to a check from before may still be quick. It is forgotten after a while.
         sender.Run(25_000);
@@ -489,11 +501,11 @@ public sealed class BleFlowControllerTests
         private double _stallUntil;
         private bool _waiting;
 
-        public Sender(double setting = 40, double? interval = null, bool neverAnswers = false)
+        public Sender(double setting = 40, double? interval = null, bool neverAnswers = false, double? initialRate = null)
         {
             Setting = setting;
             Interval = interval;
-            Flow = new BleFlowController(TimeSpan.Zero, setting, interval, neverAnswers: neverAnswers, trace: line => _log.Add((Now, line)));
+            Flow = new BleFlowController(TimeSpan.Zero, setting, interval, neverAnswers: neverAnswers, trace: line => _log.Add((Now, line)), initialRate: initialRate);
         }
 
         public BleFlowController Flow { get; }

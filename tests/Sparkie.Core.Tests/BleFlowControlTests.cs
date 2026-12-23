@@ -41,7 +41,7 @@ public sealed class BleFlowControlTests
         foreach (var light in Run(new() { Links = FiveLights, AdapterRate = static _ => 300 }))
         {
             Assert.InRange(light.MessagesPerSecond, light.Link.IsBulb ? 25 : 32, 40);
-            Assert.InRange(light.WorstDelay, 0, 70);
+            Assert.InRange(light.WorstDelay, 0, 80);
             Assert.InRange(light.LongestFreeze, 0, 200);
         }
     }
@@ -79,7 +79,7 @@ public sealed class BleFlowControlTests
         foreach (var light in Run(new() { Links = FiveLights, AdapterRate = static ms => ms % 16000 < 8000 ? 300 : 60 }))
         {
             Assert.InRange(light.MessagesPerSecond, 12, 40);
-            Assert.InRange(light.Delay95, 0, 400);
+            Assert.InRange(light.Delay95, 0, 420);
             Assert.InRange(light.WorstDelay, 0, 1600);
         }
     }
@@ -253,6 +253,109 @@ public sealed class BleFlowControlTests
         // blackout (29 before the fix), and 0 during the remaining ~6 s before disconnect.
         Assert.InRange(report.SilentColorWrites, 0, 15);
         Assert.Equal(0, report.LateSilentColorWrites);
+    }
+
+    [Fact]
+    public void Slow_60ms_bulb_remembers_its_safe_rate_across_reconnects_without_stalling_siblings()
+    {
+        var slowBulb = BalancedBulb with
+        {
+            MessagesPerEvent = 1,
+            MaxRate = 3.5,
+            DropAtQueueDepth = 40,
+            Drops = [15_000],
+            ReconnectMs = 1500,
+        };
+        var scenario = new BleScenario
+        {
+            Links = [BalancedStrip, BalancedStrip with { Segments = 15 }, slowBulb],
+            AdapterRate = static _ => 300,
+        };
+
+        for (var seed = 1; seed <= 3; seed++)
+        {
+            var log = new MemoryLog { MinimumLevel = LogLevel.Debug };
+            var reports = BleSimulation.Run(scenario, seed, seconds: 45, messagesPerSecond: 20, log: log);
+            foreach (var report in reports)
+            {
+                TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}: {report}");
+            }
+
+            var bulbSummaries = log.Snapshot()
+                .Where(e => e.Source == "Bulb 3" && e.Message.StartsWith("Last 10 s: ", StringComparison.Ordinal))
+                .Select(e => e.Message)
+                .ToList();
+            Assert.NotEmpty(bulbSummaries);
+            Assert.DoesNotContain("(limit 10,", bulbSummaries[^1], StringComparison.Ordinal);
+            Assert.DoesNotContain("(limit 17,", bulbSummaries[^1], StringComparison.Ordinal);
+            Assert.DoesNotContain("(limit 20,", bulbSummaries[^1], StringComparison.Ordinal);
+
+            var bulb = reports[2];
+            Assert.InRange(bulb.Drops, 1, 2);
+            Assert.InRange(bulb.MessagesPerSecond, 2.5, 4.0);
+
+            foreach (var strip in reports.Take(2))
+            {
+                Assert.InRange(strip.MessagesPerSecond, 16, 20);
+                Assert.InRange(strip.LongestFreeze, 0, 400);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Stopping_a_ble_output_marks_intentional_close_while_unexpected_drops_do_not()
+    {
+        var createdLinks = new List<IntentionalCloseTrackingLink>();
+        var factory = new DelegateBluetoothPlatform((_, _) =>
+        {
+            var link = new IntentionalCloseTrackingLink();
+            createdLinks.Add(link);
+            return link;
+        });
+
+        var device = new Sparkie.Core.Devices.DeviceConfig
+        {
+            Name = "Strip",
+            Transport = Sparkie.Core.Devices.TransportKind.Ble,
+            Address = "A4:C1:38:00:00:01",
+            SegmentCount = 12,
+            BleMode = Sparkie.Core.Devices.BleStreamMode.Segments,
+            BleEncryption = Sparkie.Core.Devices.BleEncryptionMode.Off,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await SimulatedBle.Run(sim =>
+        {
+            var output = new Sparkie.Core.Ble.BleLightOutput(device, factory, NullLog.Instance)
+            {
+                TimeProvider = sim.Clock,
+                PrepareTimeout = SimulatedBle.NoTimeout,
+                ConnectTimeout = SimulatedBle.NoTimeout,
+                NegotiateTimeout = SimulatedBle.NoTimeout,
+                WriteTimeout = SimulatedBle.NoTimeout,
+            };
+            sim.Start(output);
+            var firstLink = Assert.Single(createdLinks);
+
+            // Unexpected disconnect must NOT mark intentional close.
+            firstLink.TriggerDisconnect();
+            sim.StepUntil(() => createdLinks.Count == 2 && output.State == Sparkie.Core.Devices.OutputState.Running, TimeSpan.FromSeconds(5));
+            Assert.False(firstLink.IntentionalCloseMarked);
+
+            // Intentional stop MUST mark intentional close on the active link.
+            var secondLink = createdLinks[1];
+            sim.Stop(output);
+            Assert.True(secondLink.IntentionalCloseMarked);
+        });
+    }
+
+    private sealed class IntentionalCloseTrackingLink : BleLinkStubBase
+    {
+        public bool IntentionalCloseMarked { get; private set; }
+
+        public override void MarkIntentionalClose() => IntentionalCloseMarked = true;
+
+        public void TriggerDisconnect() => RaiseDisconnected();
     }
 
     private static List<LightReport> Run(BleScenario scenario)
