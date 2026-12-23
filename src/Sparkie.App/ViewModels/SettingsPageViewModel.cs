@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -27,7 +28,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private bool _disposed;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
+    private readonly IReadOnlyList<Choice<CaptureBackendKind>> _allSupportedBackends;
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
+    private CaptureBackendKind _savedDisplayBackend;
+    private bool _isUpdatingTargetKind;
     private ColorSettings? _colorResetSnapshot;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
@@ -37,7 +41,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         StartupProblem = main.Host.Platform.Startup?.StartupProblem;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
-        Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
+        _allSupportedBackends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
+        _savedDisplayBackend = Capture.Backend;
+        Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
         SeedWindows();
@@ -79,7 +85,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public MainViewModel Main => _main;
 
-    public IReadOnlyList<Choice<CaptureBackendKind>> Backends { get; }
+    public ObservableCollection<Choice<CaptureBackendKind>> Backends { get; }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Exposed as an instance property for Avalonia compiled bindings.")]
     public IReadOnlyList<Choice<int>> SampleWidths => Choices.SampleWidths;
@@ -102,20 +108,48 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            Capture.TargetKind = value;
-            if (value == CaptureTargetKind.Window)
+            _isUpdatingTargetKind = true;
+            try
             {
-                RequestWindowRefresh(autoSelectFirstIfUnset: true);
+                Capture.TargetKind = value;
+
+                if (value == CaptureTargetKind.Window)
+                {
+                    _savedDisplayBackend = Capture.Backend;
+                    if (!IsWindowSupportedBackend(Capture.Backend) &&
+                        _allSupportedBackends.Any(b => b.Value == CaptureBackendKind.WindowsGraphicsCapture))
+                    {
+                        Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+                        OnPropertyChanged(nameof(Backend));
+                    }
+
+                    SyncBackendsCollection(BuildBackendsForTarget(value));
+                    RequestWindowRefresh(autoSelectFirstIfUnset: true);
+                }
+                else
+                {
+                    CancelPendingWindowRefresh();
+                    SyncBackendsCollection(BuildBackendsForTarget(value));
+                    Capture.Backend = _savedDisplayBackend;
+                    OnPropertyChanged(nameof(Backend));
+                }
+
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsDisplayTarget));
+                OnPropertyChanged(nameof(IsWindowTarget));
+                OnPropertyChanged(nameof(Backend));
+                OnPropertyChanged(nameof(IsTestPattern));
+                OnPropertyChanged(nameof(CanExitTestPattern));
+                OnPropertyChanged(nameof(ShowWindowEmptyState));
+                OnPropertyChanged(nameof(CaptureMethodCaption));
+                OnPropertyChanged(nameof(HasCaptureMethodCaption));
+                OnPropertyChanged(nameof(Window));
             }
-            else
+            finally
             {
-                CancelPendingWindowRefresh();
+                _isUpdatingTargetKind = false;
             }
 
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(IsDisplayTarget));
-            OnPropertyChanged(nameof(IsWindowTarget));
-            OnPropertyChanged(nameof(Window));
             OnModelChanged();
         }
     }
@@ -150,6 +184,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public bool HasWindows { get; private set; }
 
+    public bool ShowWindowEmptyState => IsWindowTarget && !HasWindows;
+
+    public string CaptureMethodCaption => IsTestPattern
+        ? "Using test pattern"
+        : IsWindowTarget
+            ? "Using Windows Graphics Capture"
+            : string.Empty;
+
+    public bool HasCaptureMethodCaption => !string.IsNullOrEmpty(CaptureMethodCaption);
+
     public Choice<WindowDescriptor?> Window
     {
         get => _syncingWindows ? null! : FindSelectedWindowChoice();
@@ -181,7 +225,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         get => Choices.Find(Backends, Capture.Backend);
         set
         {
-            var next = value?.Value ?? Capture.Backend;
+            if (value is null || _isUpdatingTargetKind)
+            {
+                return;
+            }
+
+            var next = value.Value;
             if (!IsTestPatternBackend(next))
             {
                 _lastLiveBackend = next;
@@ -191,7 +240,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 _lastLiveBackend = Capture.Backend;
             }
 
-            Set(Capture.Backend, next, v => Capture.Backend = v, [nameof(IsTestPattern), nameof(CanExitTestPattern)]);
+            if (TargetKind == CaptureTargetKind.Display)
+            {
+                _savedDisplayBackend = next;
+            }
+
+            Set(
+                Capture.Backend,
+                next,
+                v => Capture.Backend = v,
+                [nameof(IsTestPattern), nameof(CanExitTestPattern), nameof(CaptureMethodCaption), nameof(HasCaptureMethodCaption)]);
         }
     }
 
@@ -207,6 +265,39 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     private static bool IsTestPatternBackend(CaptureBackendKind kind) =>
         kind is CaptureBackendKind.TestEdges or CaptureBackendKind.TestRainbow;
+
+    private static bool IsWindowSupportedBackend(CaptureBackendKind kind) =>
+        kind is CaptureBackendKind.WindowsGraphicsCapture or CaptureBackendKind.TestRainbow or CaptureBackendKind.TestEdges;
+
+    private IReadOnlyList<Choice<CaptureBackendKind>> BuildBackendsForTarget(CaptureTargetKind targetKind)
+    {
+        if (targetKind != CaptureTargetKind.Window)
+        {
+            return _allSupportedBackends;
+        }
+
+        var windowBackends = _allSupportedBackends.Where(b => IsWindowSupportedBackend(b.Value)).ToList();
+        return windowBackends.Count > 0 ? windowBackends : _allSupportedBackends;
+    }
+
+    private void SyncBackendsCollection(IReadOnlyList<Choice<CaptureBackendKind>> desired)
+    {
+        for (var i = Backends.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(Backends[i]))
+            {
+                Backends.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (i >= Backends.Count || !Equals(Backends[i], desired[i]))
+            {
+                Backends.Insert(i, desired[i]);
+            }
+        }
+    }
 
     public double TargetFps
     {
@@ -597,9 +688,35 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         var target = !IsTestPatternBackend(_lastLiveBackend) && Backends.Any(b => b.Value == _lastLiveBackend)
             ? _lastLiveBackend
-            : CaptureBackendKind.Auto;
+            : FirstLiveBackend?.Value ?? CaptureBackendKind.Auto;
         _lastLiveBackend = target;
-        Set(Capture.Backend, target, v => Capture.Backend = v, [nameof(IsTestPattern)], nameof(Backend));
+        if (TargetKind == CaptureTargetKind.Display)
+        {
+            _savedDisplayBackend = target;
+        }
+
+        Set(
+            Capture.Backend,
+            target,
+            v => Capture.Backend = v,
+            [nameof(IsTestPattern), nameof(CanExitTestPattern), nameof(CaptureMethodCaption), nameof(HasCaptureMethodCaption)],
+            nameof(Backend));
+    }
+
+    [RelayCommand]
+    private void SwitchToDisplay() => TargetKind = CaptureTargetKind.Display;
+
+    [RelayCommand]
+    private void RefreshActiveTarget()
+    {
+        if (IsWindowTarget)
+        {
+            RefreshWindows();
+        }
+        else
+        {
+            RefreshMonitors();
+        }
     }
 
     private void SetColor<T>(T current, T value, Action<T> assign, string[]? alsoChanged = null, [CallerMemberName] string? property = null)
@@ -625,7 +742,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void RefreshMonitors()
+    public void RefreshMonitors()
     {
         var monitors = new List<Choice<string?>> { new(null, "Main display") };
         try
@@ -644,7 +761,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: false);
+    public void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: false);
 
     public void Dispose()
     {
@@ -862,6 +979,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
 
         Windows = choices;
+        OnPropertyChanged(nameof(Windows));
+        OnPropertyChanged(nameof(HasWindows));
+        OnPropertyChanged(nameof(ShowWindowEmptyState));
+        OnPropertyChanged(nameof(Window));
     }
 
     private Choice<WindowDescriptor?> FindSelectedWindowChoice()

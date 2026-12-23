@@ -45,6 +45,16 @@
               <ToggleSwitch IsChecked="{Binding LetterboxDetection}" OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
             </StackPanel>
           </Grid>
+          <Border Name="SettingsWindowEmptyState" Classes="notice" IsVisible="{Binding ShowWindowEmptyState}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
+                         Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
+              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
+                      Command="{Binding RefreshWindowsCommand}" />
+              <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
+                      Command="{Binding SwitchToDisplayCommand}" />
+            </Grid>
+          </Border>
           <Grid ColumnDefinitions="150,*,52">
             <TextBlock Text="Frames per second" VerticalAlignment="Center" />
             <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" AutomationProperties.Name="Frames per second" />
@@ -74,6 +84,9 @@
                             AutomationProperties.Name="Sampling resolution" />
                 </StackPanel>
               </Grid>
+              <TextBlock Classes="caption"
+                         IsVisible="{Binding IsWindowTarget}"
+                         Text="Window mode always uses Windows Graphics Capture. Display capture methods apply only in Display mode and stay saved for when you switch back." />
               <TextBlock Classes="caption" Text="Windows Graphics Capture samples individual windows and rotated monitors on the graphics card with low CPU use. Protected video (some streaming apps) shows as black in any screen capture; turning off hardware acceleration in the browser often helps." />
             </StackPanel>
           </Expander>
