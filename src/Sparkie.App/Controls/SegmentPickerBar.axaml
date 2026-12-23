@@ -29,6 +29,11 @@
                   ToolTip.Tip="Pick the segments that have no screen area yet (dashed on the shape)"
                   Command="{Binding SelectUnplacedCommand}" />
         </Border>
+        <Border IsVisible="{Binding #Root.ShowUnplacedButton}">
+          <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding SelectExcludedText}" IsVisible="{Binding HasExcludedSegments}"
+                  ToolTip.Tip="Pick the segments that are turned off (hatched on the shape)"
+                  Command="{Binding SelectExcludedCommand}" />
+        </Border>
         <ItemsControl ItemsSource="{Binding PartHeaders}" IsVisible="{Binding HasMultiplePartHeaders}"
                       ItemTemplate="{StaticResource PartHeaderTemplate}">
           <ItemsControl.ItemsPanel>

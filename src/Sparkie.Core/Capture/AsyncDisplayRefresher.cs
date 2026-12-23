@@ -16,9 +16,12 @@ internal sealed class AsyncDisplayRefresher<T> : IDisposable
     private readonly TimeSpan _interval;
     private readonly Func<T> _query;
     private readonly TimeProvider? _timeProvider;
+    private readonly bool _publishNullResults;
     private readonly object _publishLock = new();
     private Box _current;
     private long _lastRefreshTimestamp;
+    private long _generation;
+    private bool _refreshPending;
     private int _inFlight;
     private int _disposed;
 
@@ -27,7 +30,8 @@ internal sealed class AsyncDisplayRefresher<T> : IDisposable
         TimeSpan interval,
         Func<T> query,
         bool triggerInitialRefresh = false,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        bool publishNullResults = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(interval, TimeSpan.Zero);
         ArgumentNullException.ThrowIfNull(query);
@@ -35,6 +39,7 @@ internal sealed class AsyncDisplayRefresher<T> : IDisposable
         _interval = interval;
         _query = query;
         _timeProvider = timeProvider;
+        _publishNullResults = publishNullResults;
         _current = new Box(initialValue);
         _lastRefreshTimestamp = GetTimestamp();
 
@@ -88,29 +93,79 @@ internal sealed class AsyncDisplayRefresher<T> : IDisposable
         ThreadPool.UnsafeQueueUserWorkItem(static state => state.RunRefresh(), this, preferLocal: false);
     }
 
+    /// <summary>
+    /// Immediately replaces the cached value, invalidates any in-flight refresh result from a prior generation,
+    /// and optionally schedules an immediate background refresh.
+    /// </summary>
+    public void Reset(T value, bool triggerRefresh = false)
+    {
+        var shouldQueue = false;
+        lock (_publishLock)
+        {
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            _generation++;
+            Volatile.Write(ref _current, new Box(value));
+            Volatile.Write(ref _lastRefreshTimestamp, GetTimestamp());
+
+            if (triggerRefresh)
+            {
+                if (Interlocked.CompareExchange(ref _inFlight, 1, 0) == 0)
+                {
+                    shouldQueue = true;
+                }
+                else
+                {
+                    _refreshPending = true;
+                }
+            }
+            else
+            {
+                _refreshPending = false;
+            }
+        }
+
+        if (shouldQueue)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.RunRefresh(), this, preferLocal: false);
+        }
+    }
+
     public void Dispose()
     {
         lock (_publishLock)
         {
             Volatile.Write(ref _disposed, 1);
+            _refreshPending = false;
         }
     }
 
     private void RunRefresh()
     {
+        var requeue = false;
         try
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            long generation;
+            lock (_publishLock)
             {
-                return;
+                if (_disposed != 0)
+                {
+                    return;
+                }
+
+                generation = _generation;
+                _refreshPending = false;
             }
 
             var next = _query();
-            if (next is not null)
+            if (_publishNullResults || next is not null)
             {
                 lock (_publishLock)
                 {
-                    if (_disposed == 0)
+                    if (_disposed == 0 && _generation == generation)
                     {
                         Volatile.Write(ref _current, new Box(next));
                     }
@@ -123,8 +178,24 @@ internal sealed class AsyncDisplayRefresher<T> : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _lastRefreshTimestamp, GetTimestamp());
-            Volatile.Write(ref _inFlight, 0);
+            lock (_publishLock)
+            {
+                Volatile.Write(ref _lastRefreshTimestamp, GetTimestamp());
+                if (_disposed == 0 && _refreshPending)
+                {
+                    _refreshPending = false;
+                    requeue = true;
+                }
+                else
+                {
+                    Volatile.Write(ref _inFlight, 0);
+                }
+            }
+        }
+
+        if (requeue)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.RunRefresh(), this, preferLocal: false);
         }
     }
 

@@ -734,6 +734,144 @@ public sealed class LanTransportTests : IDisposable
     }
 
     [Fact]
+    public async Task LearnDeviceId_RejectsMismatchedSkuAndLogsWarning()
+    {
+        using var log = new MemoryLog();
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            Sku = "H6008",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+        };
+        await using var output = new LanLightOutput(device, _client, log);
+        output.Start();
+
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => log.Snapshot().Any(e => e.Level == LogLevel.Warning && e.Message.Contains("127.0.0.1", StringComparison.Ordinal)),
+                5_000),
+            "expected SKU mismatch warning to be logged");
+
+        var warning = Assert.Single(
+            log.Snapshot(),
+            e => e.Level == LogLevel.Warning && e.Message.Contains("127.0.0.1", StringComparison.Ordinal));
+        Assert.Contains("H6008", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("H6056", warning.Message, StringComparison.Ordinal);
+        Assert.Null(output.LearnedDeviceId);
+    }
+
+    [Fact]
+    public async Task LearnDeviceId_AcceptsCaseInsensitiveAndTrimmedSku()
+    {
+        var replyPort = FreeUdpPort();
+        const string expectedId = "11:22:33:44:55:66:77:88";
+        using var light = new FakeGoveeLanDevice(replyPort, sku: " H6056 ", deviceId: expectedId);
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            Sku = "  h6056  ",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+        };
+        await using var output = new LanLightOutput(device, client, NullLog.Instance);
+        output.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => output.LearnedDeviceId is not null, 5_000), "expected device id to be learned");
+        Assert.Equal(expectedId, output.LearnedDeviceId);
+    }
+
+    [Fact]
+    public async Task LearnDeviceId_AllowsEmptyConfiguredOrProbedSku()
+    {
+        // Empty configured Device.Sku falls back to learning from a light that reports a SKU.
+        var deviceWithoutSku = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            Sku = "",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+        };
+        await using (var output = new LanLightOutput(deviceWithoutSku, _client, NullLog.Instance))
+        {
+            output.Start();
+            Assert.True(SpinWait.SpinUntil(() => output.LearnedDeviceId is not null, 5_000), "expected learning when configured SKU is empty");
+            Assert.Equal(FakeGoveeLanDevice.DefaultDeviceId, output.LearnedDeviceId);
+        }
+
+        // Blank (whitespace-only) probed info.Sku passes GoveeLanClient's loopback filter and falls back to learning even when Device.Sku is configured.
+        var replyPort = FreeUdpPort();
+        const string expectedId = "22:33:44:55:66:77:88:99";
+        using var lightWithBlankSku = new FakeGoveeLanDevice(replyPort, sku: "   ", deviceId: expectedId);
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = lightWithBlankSku.CommandPort,
+            ScanPort = lightWithBlankSku.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+        var deviceWithSku = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            Sku = "H6056",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+        };
+        await using (var output = new LanLightOutput(deviceWithSku, client, NullLog.Instance))
+        {
+            output.Start();
+            Assert.True(SpinWait.SpinUntil(() => output.LearnedDeviceId is not null, 5_000), "expected learning when probed SKU is empty");
+            Assert.Equal(expectedId, output.LearnedDeviceId);
+        }
+    }
+
+    [Fact]
+    public async Task LearnDeviceId_IgnoresWhitespaceDeviceId()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = FreeUdpPort();
+        using var light = new FakeGoveeLanDevice(replyPort, sku: "H6056", deviceId: "   ");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        });
+        var discovered = new TaskCompletionSource<LanDeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.DeviceDiscovered += info => discovered.TrySetResult(info);
+
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            Sku = "H6056",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+        };
+        await using var output = new LanLightOutput(device, client, NullLog.Instance);
+        output.Start();
+
+        await discovered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await Task.Delay(100, ct);
+        Assert.Null(output.LearnedDeviceId);
+    }
+
+    [Fact]
     public void SegmentScheduler_HasDirtySegments_IgnoresRefreshInterval()
     {
         var scheduler = new SegmentScheduler(4) { RefreshSeconds = 1.0 };

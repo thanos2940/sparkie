@@ -85,6 +85,9 @@ public sealed class LanLightOutput : LightOutputBase
     /// <summary>Where colours are being sent; differs from the configured address once the light was found elsewhere.</summary>
     internal IPAddress? CurrentAddress => _address;
 
+    /// <summary>The device id learned by probing the configured IP when no id was configured.</summary>
+    internal string? LearnedDeviceId => _learnedDeviceId;
+
     internal TimeSpan RazerKeepAliveInterval { get; init; } = RazerKeepAlive;
 
     internal TimeSpan SlowKeepAliveInterval { get; init; } = SlowKeepAlive;
@@ -456,17 +459,19 @@ public sealed class LanLightOutput : LightOutputBase
                             continue;
                         }
 
-                        if (lastSentKelvin > 0 && lastSentBrightness != 100)
+                        var restoreBrightness = lastSentKelvin > 0 && lastSentBrightness != 100;
+                        await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
+                        CountPackets();
+
+                        if (restoreBrightness)
                         {
                             await _lan.SendAsync(ip, GoveeLan.Brightness(100), ct).ConfigureAwait(false);
                             CountPackets();
                         }
 
-                        await _lan.SendAsync(ip, GoveeLan.ColorWc(color), ct).ConfigureAwait(false);
                         lastSent = [color];
                         lastSentKelvin = 0;
                         lastSentBrightness = 0;
-                        CountPackets();
                     }
                 }
                 else
@@ -522,7 +527,22 @@ public sealed class LanLightOutput : LightOutputBase
                 // Hands the light back to whatever it was showing before.
                 await SwitchRazerAsync(ip, on: false, CancellationToken.None).ConfigureAwait(false);
             }
+
+            if (PowerOffOnStop)
+            {
+                await _lan.SendAsync(ip, GoveeLan.Turn(false), CancellationToken.None).ConfigureAwait(false);
+                MarkSessionPoweredOff();
+            }
         }
+    }
+
+    protected override Task PowerOffIdleAsync(CancellationToken ct) =>
+        PowerOffDeviceAsync(Device, _lan, ct, _address);
+
+    internal static async Task PowerOffDeviceAsync(DeviceConfig device, GoveeLanClient lan, CancellationToken ct, IPAddress? knownAddress = null)
+    {
+        var ip = knownAddress ?? ParseAddress(device.Address);
+        await lan.SendAsync(ip, GoveeLan.Turn(false), ct).ConfigureAwait(false);
     }
 
     private static IPAddress ParseAddress(string address) =>
@@ -576,10 +596,22 @@ public sealed class LanLightOutput : LightOutputBase
     {
         try
         {
-            if (await _lan.ProbeAsync(ip, TimeSpan.FromSeconds(2), ct).ConfigureAwait(false) is { DeviceId.Length: > 0 } info)
+            var info = await _lan.ProbeAsync(ip, TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            if (info is null || string.IsNullOrWhiteSpace(info.DeviceId))
             {
-                _learnedDeviceId = info.DeviceId;
+                return;
             }
+
+            var expectedSku = string.IsNullOrWhiteSpace(Device.Sku) ? string.Empty : Device.Sku.Trim();
+            var probedSku = string.IsNullOrWhiteSpace(info.Sku) ? string.Empty : info.Sku.Trim();
+            if (expectedSku.Length > 0 && probedSku.Length > 0 &&
+                !string.Equals(expectedSku, probedSku, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Warn(Source, $"Ignoring device id from {ip}: expected SKU {expectedSku} but light reported {probedSku}.");
+                return;
+            }
+
+            _learnedDeviceId = info.DeviceId.Trim();
         }
         catch (OperationCanceledException)
         {

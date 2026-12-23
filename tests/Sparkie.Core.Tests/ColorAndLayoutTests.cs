@@ -729,6 +729,57 @@ public class SegmentGroupTests
     }
 
     [Fact]
+    public void Leaders_WithExcludedMask_DetachesExcludedAndElectsFirstActiveLeader()
+    {
+        // Range group [0..3] with excluded leader 0 -> 0 detached, 1..3 led by 1.
+        var rangeGroups = new[] { new SegmentGroup { Start = 0, Count = 4 } };
+        var excludedLeader = SegmentGroups.Leaders(4, rangeGroups, [true, false, false, false]);
+        Assert.NotNull(excludedLeader);
+        Assert.Equal([0, 1, 1, 1], excludedLeader);
+
+        // Two-argument overload remains unmasked for Layout UI previews.
+        var unmasked = SegmentGroups.Leaders(4, rangeGroups);
+        Assert.NotNull(unmasked);
+        Assert.Equal([0, 0, 0, 0], unmasked);
+
+        // Range group [0..3] with excluded interior members [1, 2] -> 0 and 3 remain grouped under 0.
+        var excludedMiddle = SegmentGroups.Leaders(4, rangeGroups, [false, true, true, false]);
+        Assert.NotNull(excludedMiddle);
+        Assert.Equal([0, 1, 2, 0], excludedMiddle);
+
+        // Member group {0, 2, 5} with excluded leader 0 -> 0 detached, 2 and 5 led by 2.
+        var memberGroups = new[] { new SegmentGroup { Members = [0, 2, 5] } };
+        var excludedMemberLeader = SegmentGroups.Leaders(6, memberGroups, [true, false, false, false, false, false]);
+        Assert.NotNull(excludedMemberLeader);
+        Assert.Equal([0, 1, 2, 3, 4, 2], excludedMemberLeader);
+
+        // Overlapping range groups with exclusions keep each active stretch grouped under its first active member.
+        var overlapping = new[] { new SegmentGroup { Start = 0, Count = 8 }, new SegmentGroup { Start = 3, Count = 2 } };
+        var excludedOverlap = SegmentGroups.Leaders(8, overlapping, [true, false, false, false, false, true, false, false]);
+        Assert.NotNull(excludedOverlap);
+        Assert.Equal([0, 1, 1, 3, 3, 5, 6, 6], excludedOverlap);
+
+        // Null or empty mask matches the unmasked overload.
+        var nullMask = SegmentGroups.Leaders(4, rangeGroups, null);
+        Assert.NotNull(nullMask);
+        Assert.Equal([0, 0, 0, 0], nullMask);
+        var emptyMask = SegmentGroups.Leaders(4, rangeGroups, []);
+        Assert.NotNull(emptyMask);
+        Assert.Equal([0, 0, 0, 0], emptyMask);
+    }
+
+    [Fact]
+    public void Leaders_WithExcludedMask_ReturnsNull_WhenNoGroupHasTwoActiveMembers()
+    {
+        var rangeGroups = new[] { new SegmentGroup { Start = 0, Count = 4 } };
+        Assert.Null(SegmentGroups.Leaders(4, rangeGroups, [true, true, true, false]));
+        Assert.Null(SegmentGroups.Leaders(4, rangeGroups, [true, true, true, true]));
+
+        var memberGroups = new[] { new SegmentGroup { Members = [0, 3] } };
+        Assert.Null(SegmentGroups.Leaders(4, memberGroups, [true, false, false, false]));
+    }
+
+    [Fact]
     public void Combine_ReplacesGroupsItOverlaps_AndKeepsThemInOrder()
     {
         var groups = new List<SegmentGroup> { new() { Start = 6, Count = 2 }, new() { Start = 0, Count = 3 } };

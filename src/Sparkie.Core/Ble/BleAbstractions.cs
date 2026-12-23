@@ -38,6 +38,9 @@ public interface IBleLink : IAsyncDisposable
     /// <summary>Marks any platform-cached GATT services for this link as stale so the next attempt discovers them over the air.</summary>
     void InvalidateCachedServices() { }
 
+    /// <summary>Marks the link as intentionally stopped so platform connection policies can release it immediately.</summary>
+    void MarkIntentionalClose() { }
+
     /// <summary>
     /// Reads the protocol-version characteristic (2b12). Returns <see langword="null"/> only when the light does not
     /// expose characteristic 2b12; throws <see cref="IOException"/> if reading the characteristic fails.

@@ -302,18 +302,22 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Same(monitorStrip, page.SelectedDevice);
         Assert.Single(page.FilteredRoomGroups[0].Devices);
 
-        // Non-matching filter shows empty state
+        // Non-matching filter hides the Order toolbar and duplicate left-pane caption, showing only the right-pane empty state.
         page.SearchQuery = "does-not-exist";
         UiHarness.Pump();
         Assert.True(page.ShowNoMatches);
-        Assert.Contains("No lights match your filter.", ui.VisibleTexts());
+        var noMatchTexts = ui.VisibleTexts().ToList();
+        Assert.DoesNotContain("No lights match your filter.", noMatchTexts);
+        Assert.DoesNotContain("Order", noMatchTexts);
+        Assert.Contains("No matching lights", noMatchTexts);
 
-        // Clearing search restores all lights
+        // Clearing search restores all lights and the Order toolbar.
         page.ClearSearchCommand.Execute(null);
         UiHarness.Pump();
         Assert.False(page.HasSearchQuery);
         Assert.False(page.ShowNoMatches);
         Assert.Equal(3, page.FilteredRoomGroups.Count);
+        Assert.Contains("Order", ui.VisibleTexts());
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -413,7 +417,8 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Null(page.SelectedDevice);
         Assert.Null(page.Editor);
         var visibleTexts = ui.VisibleTexts().ToList();
-        Assert.Contains("No lights match your filter.", visibleTexts);
+        Assert.DoesNotContain("No lights match your filter.", visibleTexts);
+        Assert.DoesNotContain("Order", visibleTexts);
         Assert.Contains("No matching lights", visibleTexts);
         Assert.DoesNotContain("Remove this light", visibleTexts);
         Assert.DoesNotContain("Select a light", visibleTexts);
@@ -584,9 +589,13 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.False(page.ShowSelectPrompt);
 
         var texts = ui.VisibleTexts().ToList();
-        Assert.Contains("No lights match your filter.", texts);
+        Assert.DoesNotContain("No lights match your filter.", texts);
+        Assert.DoesNotContain("Order", texts);
         Assert.Contains("No matching lights", texts);
         Assert.DoesNotContain("Select a light", texts);
+        Assert.DoesNotContain(
+            ui.Window.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) is "Move light up" or "Move light down");
         ui.Screenshot("lights-filter-no-matches");
 
         var clearButton = ui.Window.GetVisualDescendants().OfType<Button>()
@@ -598,6 +607,7 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.False(page.ShowNoMatches);
         Assert.NotNull(page.SelectedDevice);
         Assert.NotNull(page.Editor);
+        Assert.Contains("Order", ui.VisibleTexts());
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -729,6 +739,8 @@ public sealed class RoomGroupingAndOrderingTests
         var page = ui.Main.LightsPage;
         var unfilteredDesk = page.FilteredRoomGroups.Single(g => g.Name == "Desk");
         Assert.False(unfilteredDesk.IsFiltered);
+        Assert.Equal(2, unfilteredDesk.TotalRoomCount);
+        Assert.Equal("2 lights", unfilteredDesk.CountSummary);
         Assert.Equal("Turn off all lights in Desk", unfilteredDesk.ToggleToolTip);
         Assert.Equal("Toggle all lights in Desk", unfilteredDesk.ToggleAutomationName);
 
@@ -738,6 +750,9 @@ public sealed class RoomGroupingAndOrderingTests
 
         var filteredDesk = Assert.Single(page.FilteredRoomGroups);
         Assert.True(filteredDesk.IsFiltered);
+        Assert.Equal(2, filteredDesk.TotalRoomCount);
+        Assert.Equal("1 of 2 lights", filteredDesk.CountSummary);
+        Assert.Contains("1 of 2 lights", ui.VisibleTexts());
         Assert.Same(monitorStrip, Assert.Single(filteredDesk.Devices));
         Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
         Assert.Equal("Toggle matching lights in Desk", filteredDesk.ToggleAutomationName);
@@ -773,13 +788,19 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Equal(1, saveTransitions);
         Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
 
-        // Clearing the filter restores unfiltered scope and labels.
+        // Clearing the filter restores unfiltered scope, totals, and labels.
         page.ClearSearchCommand.Execute(null);
         UiHarness.Pump();
         var restoredDesk = page.FilteredRoomGroups.Single(g => g.Name == "Desk");
         Assert.False(restoredDesk.IsFiltered);
+        Assert.Equal(2, restoredDesk.TotalRoomCount);
+        Assert.Equal("2 lights", restoredDesk.CountSummary);
         Assert.Equal("Turn off all lights in Desk", restoredDesk.ToggleToolTip);
         Assert.Equal("Toggle all lights in Desk", restoredDesk.ToggleAutomationName);
+
+        monitorStrip.Enabled = false;
+        UiHarness.Pump();
+        Assert.Equal("1 of 2 on", restoredDesk.CountSummary);
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -1363,11 +1384,106 @@ public sealed class RoomGroupingAndOrderingTests
                     $"Narrow card width {cardRect.Width:F1} exceeds window width {narrowWindow.Width:F1}");
             }
 
+            // Room switches stay inside header and list bounds with no negative right margin or scrollbar overlap at 340px.
+            foreach (var header in narrowList.GetVisualDescendants().OfType<RoomGroupHeader>())
+            {
+                var headerRect = WindowRect(narrowWindow, header);
+                var toggle = Assert.Single(header.GetVisualDescendants().OfType<ToggleSwitch>());
+                var toggleRect = WindowRect(narrowWindow, toggle);
+                Assert.True(toggle.Margin.Right >= 0, $"Room switch has negative right margin {toggle.Margin}");
+                Assert.True(toggleRect.Right <= headerRect.Right + 0.5 && toggleRect.Right <= listRect.Right + 0.5,
+                    $"Narrow room switch {toggleRect} overflows header {headerRect} / list {listRect}");
+            }
+
             UiHarness.Screenshot(narrowWindow, "rooms-light-cards-narrow-340");
         }
         finally
         {
             narrowWindow.Close();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Bare_toggle_switches_have_no_negative_margin_and_fit_within_containers_across_all_views()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Desk";
+        ui.Main.Devices[1].Room = "Desk";
+        ui.Main.Devices[2].Room = "Wall";
+        ui.Main.Devices[3].Room = "Wall";
+        ui.Main.Devices[1].Enabled = false;
+        UiHarness.Pump();
+
+        static void AssertBareToggleBounds(Window window, Control container, ToggleSwitch toggle, string context)
+        {
+            Assert.True(toggle.Margin.Right >= 0, $"{context}: negative right margin {toggle.Margin}");
+            Assert.True(toggle.Bounds.Width <= 40.5, $"{context}: bare toggle width {toggle.Bounds.Width:F1} exceeds 40px");
+            var containerRect = WindowRect(window, container);
+            var toggleRect = WindowRect(window, toggle);
+            Assert.True(toggleRect.Left >= containerRect.Left - 0.5 && toggleRect.Right <= containerRect.Right + 0.5,
+                $"{context}: toggle {toggleRect} overflows container {containerRect}");
+        }
+
+        // 1. SyncPage: RoomGroupHeader and LightCardControl switches
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        foreach (var header in ui.Window.GetVisualDescendants().OfType<RoomGroupHeader>())
+        {
+            var toggle = Assert.Single(header.GetVisualDescendants().OfType<ToggleSwitch>());
+            AssertBareToggleBounds(ui.Window, header, toggle, "SyncPage RoomGroupHeader");
+        }
+
+        foreach (var card in ui.Window.GetVisualDescendants().OfType<LightCardControl>())
+        {
+            var toggle = Assert.Single(card.GetVisualDescendants().OfType<ToggleSwitch>());
+            AssertBareToggleBounds(ui.Window, card, toggle, "SyncPage LightCardControl");
+        }
+
+        // 2. DevicesPage: RoomGroupHeader switches
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+        foreach (var header in ui.Window.GetVisualDescendants().OfType<RoomGroupHeader>().Where(h => h.IsEffectivelyVisible))
+        {
+            var toggle = Assert.Single(header.GetVisualDescendants().OfType<ToggleSwitch>());
+            AssertBareToggleBounds(ui.Window, header, toggle, "DevicesPage RoomGroupHeader");
+        }
+
+        // 3. AmbientPage: SpatialScenesToggle (in Scene mode) and RoomGroupHeader switches
+        await ui.Main.SetLightingModeAsync(LightingMode.Scene, startIfStopped: false);
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+        var spatialToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "SpatialScenesToggle");
+        var spatialTile = spatialToggle.GetVisualAncestors().OfType<Border>().First();
+        AssertBareToggleBounds(ui.Window, spatialTile, spatialToggle, "AmbientPage SpatialScenesToggle");
+        ui.Screenshot("ambient-spatial-toggle");
+
+        // 4. TrayFlyoutView: RoomGroupHeader and per-device switches
+        var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
+        var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
+        var flyoutWindow = new Window { Width = 380, SizeToContent = SizeToContent.Height, Content = flyoutView };
+        flyoutWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            foreach (var header in flyoutView.GetVisualDescendants().OfType<RoomGroupHeader>())
+            {
+                var toggle = Assert.Single(header.GetVisualDescendants().OfType<ToggleSwitch>());
+                AssertBareToggleBounds(flyoutWindow, header, toggle, "TrayFlyoutView RoomGroupHeader");
+            }
+
+            foreach (var toggle in flyoutView.GetVisualDescendants().OfType<ToggleSwitch>().Where(t => t.Classes.Contains("bare")))
+            {
+                var parentGrid = toggle.GetVisualAncestors().OfType<Grid>().First();
+                AssertBareToggleBounds(flyoutWindow, parentGrid, toggle, "TrayFlyoutView ToggleSwitch.bare");
+            }
+        }
+        finally
+        {
+            flyoutWindow.Close();
+            flyoutVm.Dispose();
         }
 
         Assert.Empty(ui.BindingErrors);

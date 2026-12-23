@@ -218,6 +218,66 @@ public sealed class WindowsInteropStructTests
         }
     }
 
+    [Fact]
+    public async Task MipDownscaler_resets_stale_hdr_white_level_when_leaving_hdr_or_monitor_returns_null()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider();
+        float? currentMonitorWhite = 6.0f; // 480 nits on HDR monitor A
+        var completedCount = 0;
+
+        var downscaler = (D3D11MipDownscaler)RuntimeHelpers.GetUninitializedObject(typeof(D3D11MipDownscaler));
+        downscaler.InitializeSdrWhiteTracking(
+            hdrOutput: true,
+            querySdrWhiteLevel: () =>
+            {
+                try
+                {
+                    return currentMonitorWhite;
+                }
+                finally
+                {
+                    Interlocked.Increment(ref completedCount);
+                }
+            },
+            timeProvider: time);
+
+        try
+        {
+            await WaitUntilAsync(() => Volatile.Read(ref completedCount) == 1 && !downscaler.SdrWhiteRefresher!.IsRefreshing, ct);
+            Assert.True(downscaler.RefreshSdrWhite());
+            Assert.Equal(6.0f, downscaler.SdrWhite);
+
+            // Moving to a monitor whose DisplayConfig.TryGetSdrWhiteLevel returns null must fall back to DefaultSdrWhite.
+            currentMonitorWhite = null;
+            Assert.True(downscaler.ResetSdrWhite(triggerRefresh: true));
+            Assert.Equal(ScRgb.DefaultSdrWhite, downscaler.SdrWhite);
+
+            await WaitUntilAsync(() => Volatile.Read(ref completedCount) == 2 && !downscaler.SdrWhiteRefresher!.IsRefreshing, ct);
+            Assert.False(downscaler.RefreshSdrWhite());
+            Assert.Equal(ScRgb.DefaultSdrWhite, downscaler.SdrWhite);
+
+            // Setting another HDR level then receiving null on periodic refresh also clears the stale level.
+            currentMonitorWhite = 5.0f;
+            time.Advance(TimeSpan.FromSeconds(3));
+            downscaler.RefreshSdrWhite();
+            await WaitUntilAsync(() => Volatile.Read(ref completedCount) == 3 && !downscaler.SdrWhiteRefresher!.IsRefreshing, ct);
+            Assert.True(downscaler.RefreshSdrWhite());
+            Assert.Equal(5.0f, downscaler.SdrWhite);
+
+            currentMonitorWhite = null;
+            time.Advance(TimeSpan.FromSeconds(3));
+            downscaler.RefreshSdrWhite();
+            await WaitUntilAsync(() => Volatile.Read(ref completedCount) == 4 && !downscaler.SdrWhiteRefresher!.IsRefreshing, ct);
+            Assert.True(downscaler.RefreshSdrWhite());
+            Assert.Equal(ScRgb.DefaultSdrWhite, downscaler.SdrWhite);
+        }
+        finally
+        {
+            downscaler.SdrWhiteRefresher?.Dispose();
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);

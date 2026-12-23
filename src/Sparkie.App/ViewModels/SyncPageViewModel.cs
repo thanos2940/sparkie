@@ -21,7 +21,15 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
     public string SyncAllConfirmationText => Main.FormatOverrideClearMessage("Switching all lights to live sync");
 
     [RelayCommand]
-    private void ToggleDetails() => ShowDetails = !ShowDetails;
+    private void ToggleDetails()
+    {
+        if (Main.CurrentPage != AppPage.Sync)
+        {
+            return;
+        }
+
+        ShowDetails = !ShowDetails;
+    }
 
     [RelayCommand]
     private Task RequestSyncAllAsync()
