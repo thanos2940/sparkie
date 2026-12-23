@@ -153,6 +153,18 @@
         </Grid>
       </Border>
 
+      <!-- Inline undo bar after clearing per-light overrides -->
+      <Border Name="ClearedOverridesUndoBar" Classes="banner info" IsVisible="{Binding IsOverrideUndoVisible}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding OverrideUndoText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="UndoClearedOverridesButton" Classes="accent" Content="Undo" VerticalAlignment="Center"
+                  Command="{Binding UndoClearedOverridesCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+          <Button Grid.Column="3" Name="DismissClearedOverridesButton" Content="Dismiss" VerticalAlignment="Center"
+                  Command="{Binding DismissOverrideUndoCommand}" />
+        </Grid>
+      </Border>
+
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
         <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12" MaxWidth="780" Margin="0,0,16,8">

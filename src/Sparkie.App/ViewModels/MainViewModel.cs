@@ -780,14 +780,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
 
     /// <summary>Updates the active lighting mode, applies it to the running engine if active, and refreshes all views.</summary>
-    public Task SetLightingModeAsync(LightingMode mode, bool startIfStopped = false)
+    public Task SetLightingModeAsync(LightingMode mode, bool startIfStopped = false, bool clearOverrides = true)
     {
         if (_disposed)
         {
             return Task.CompletedTask;
         }
 
-        var cleared = ClearAllLightingOverrides(notify: false);
+        var cleared = clearOverrides && ClearAllLightingOverrides(notify: false);
         var modeChanged = cleared || Host.Config.Lighting.Mode != mode;
         if (!modeChanged && !startIfStopped)
         {
