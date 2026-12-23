@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
 using Vortice.Direct3D;
@@ -46,6 +45,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly string? _windowProcessName;
     private readonly string? _windowTitle;
     private readonly TargetMonitorWatcher? _targetMonitorWatcher;
+    private readonly AsyncWindowReattachPoller? _windowReattachPoller;
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
     private readonly IDirect3DDevice _winrtDevice;
@@ -63,7 +63,6 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private Direct3D11CaptureFramePool? _framePool;
     private GraphicsCaptureSession? _session;
     private volatile bool _itemClosed;
-    private long _lastReattachCheck;
     private string _description;
     private bool _disposed;
 
@@ -114,7 +113,13 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 ResolveSdrWhiteLevel,
                 _hdrOutput);
 
-            if (!_isWindowTarget && !string.IsNullOrEmpty(monitorDeviceName))
+            if (_isWindowTarget)
+            {
+                _windowReattachPoller = new AsyncWindowReattachPoller(
+                    ReattachCheckInterval,
+                    () => WindowsEnumerator.FindMatchingWindow(0, _windowProcessName, _windowTitle));
+            }
+            else if (!string.IsNullOrEmpty(monitorDeviceName))
             {
                 _targetMonitorWatcher = new TargetMonitorWatcher(
                     monitorId,
@@ -196,7 +201,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         if (matched is null)
         {
             capture.Notice = WaitingForWindowNotice;
-            capture._lastReattachCheck = Stopwatch.GetTimestamp();
+            capture._windowReattachPoller?.Reset();
             return capture;
         }
 
@@ -211,7 +216,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             // Window may have closed or minimized between enumeration and session creation.
             capture._targetHwnd = IntPtr.Zero;
             capture.Notice = WaitingForWindowNotice;
-            capture._lastReattachCheck = Stopwatch.GetTimestamp();
+            capture._windowReattachPoller?.Reset();
             return capture;
         }
     }
@@ -232,7 +237,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 {
                     StopSession();
                     Notice = ClosedNotice;
-                    _lastReattachCheck = Stopwatch.GetTimestamp();
+                    _windowReattachPoller?.Reset();
                 }
 
                 TryReattachWindow();
@@ -273,7 +278,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             {
                 StopSession();
                 Notice = ClosedNotice;
-                _lastReattachCheck = Stopwatch.GetTimestamp();
+                _windowReattachPoller?.Reset();
             }
 
             return null;
@@ -426,13 +431,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private void TryReattachWindow()
     {
-        if (Stopwatch.GetElapsedTime(_lastReattachCheck) < ReattachCheckInterval)
-        {
-            return;
-        }
-
-        _lastReattachCheck = Stopwatch.GetTimestamp();
-        var matched = WindowsEnumerator.FindMatchingWindow(0, _windowProcessName, _windowTitle);
+        var matched = _windowReattachPoller?.Poll();
         if (matched is null)
         {
             return;
@@ -506,6 +505,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private void DisposeResources()
     {
         _targetMonitorWatcher?.Dispose();
+        _windowReattachPoller?.Dispose();
         StopSession();
         _frameSignal.Dispose();
         _downscaler?.Dispose();

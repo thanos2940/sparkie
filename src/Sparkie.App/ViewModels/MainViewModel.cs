@@ -1900,6 +1900,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         LayoutPage.Dispose();
         LightsPage.Dispose();
         LogPage.Dispose();
+        SettingsPage.Dispose();
         var calOutput = _calibrationOutput;
         _calibrationOutput = null;
         _calibrationKey = null;

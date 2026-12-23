@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Runtime.CompilerServices;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.App.Services;
@@ -12,10 +13,18 @@ using Sparkie.Core.Logging;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>Capture, colour and startup settings.</summary>
-public sealed partial class SettingsPageViewModel : ViewModelBase
+public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 {
     private readonly MainViewModel _main;
     private readonly Func<string, ShellLaunchResult>? _openFolder;
+    private readonly object _windowRefreshLock = new();
+    private CancellationTokenSource? _windowRefreshCts;
+    private int _windowRefreshGeneration;
+    private bool _windowRefreshInFlight;
+    private bool _windowRefreshPending;
+    private bool _autoSelectFirstWindowOnRefresh;
+    private bool _syncingWindows;
+    private bool _disposed;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
@@ -31,7 +40,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         Backends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
-        RefreshWindows();
+        SeedWindows();
+        if (Capture.TargetKind == CaptureTargetKind.Window)
+        {
+            RequestWindowRefresh(autoSelectFirstIfUnset: false);
+        }
     }
 
     [ObservableProperty]
@@ -74,15 +87,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             Capture.TargetKind = value;
             if (value == CaptureTargetKind.Window)
             {
-                RefreshWindows();
-                if (Capture.WindowHandle == 0 &&
-                    string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
-                    Windows.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
-                {
-                    Capture.WindowHandle = firstWindow.Handle;
-                    Capture.WindowProcessName = firstWindow.ProcessName;
-                    Capture.WindowTitle = firstWindow.Title;
-                }
+                RequestWindowRefresh(autoSelectFirstIfUnset: true);
+            }
+            else
+            {
+                CancelPendingWindowRefresh();
             }
 
             OnPropertyChanged();
@@ -125,7 +134,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public Choice<WindowDescriptor?> Window
     {
-        get => FindSelectedWindowChoice();
+        get => _syncingWindows ? null! : FindSelectedWindowChoice();
         set
         {
             var selected = value?.Value;
@@ -596,19 +605,202 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void RefreshWindows()
+    private void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: false);
+
+    public void Dispose()
     {
-        var choices = new List<Choice<WindowDescriptor?>>();
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _windowRefreshGeneration++;
+            _windowRefreshPending = false;
+            _autoSelectFirstWindowOnRefresh = false;
+            _windowRefreshCts?.Cancel();
+            _windowRefreshCts?.Dispose();
+            _windowRefreshCts = null;
+        }
+    }
+
+    private void SeedWindows() => ApplyWindowChoices([]);
+
+    private void RequestWindowRefresh(bool autoSelectFirstIfUnset)
+    {
+        int generation;
+        CancellationToken token;
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _autoSelectFirstWindowOnRefresh |= autoSelectFirstIfUnset;
+            if (_windowRefreshInFlight)
+            {
+                _windowRefreshPending = true;
+                return;
+            }
+
+            _windowRefreshInFlight = true;
+            _windowRefreshPending = false;
+            generation = ++_windowRefreshGeneration;
+            _windowRefreshCts?.Cancel();
+            _windowRefreshCts?.Dispose();
+            _windowRefreshCts = new CancellationTokenSource();
+            token = _windowRefreshCts.Token;
+        }
+
+        _ = RefreshWindowsAsync(generation, token);
+    }
+
+    private void CancelPendingWindowRefresh()
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _windowRefreshGeneration++;
+            _windowRefreshPending = false;
+            _autoSelectFirstWindowOnRefresh = false;
+            _windowRefreshCts?.Cancel();
+            _windowRefreshCts?.Dispose();
+            _windowRefreshCts = null;
+        }
+    }
+
+    private async Task RefreshWindowsAsync(int generation, CancellationToken token)
+    {
         try
         {
-            foreach (var window in _main.Host.Platform.Capture.GetWindows())
+            while (true)
             {
-                choices.Add(new Choice<WindowDescriptor?>(window, window.Label));
+                var discovered = await Task.Run(FetchWindowsSafe, CancellationToken.None).ConfigureAwait(false);
+
+                var shouldPost = false;
+                var capturedGeneration = generation;
+                lock (_windowRefreshLock)
+                {
+                    if (_disposed)
+                    {
+                        _windowRefreshInFlight = false;
+                        return;
+                    }
+
+                    if (_windowRefreshPending)
+                    {
+                        _windowRefreshPending = false;
+                        generation = ++_windowRefreshGeneration;
+                        _windowRefreshCts?.Cancel();
+                        _windowRefreshCts?.Dispose();
+                        _windowRefreshCts = new CancellationTokenSource();
+                        token = _windowRefreshCts.Token;
+                        continue;
+                    }
+
+                    if (!token.IsCancellationRequested && generation == _windowRefreshGeneration)
+                    {
+                        shouldPost = true;
+                    }
+
+                    _windowRefreshInFlight = false;
+                }
+
+                if (shouldPost)
+                {
+                    Dispatcher.UIThread.Post(() => ApplyRefreshedWindows(discovered, capturedGeneration));
+                }
+
+                return;
             }
+        }
+        catch
+        {
+            lock (_windowRefreshLock)
+            {
+                _windowRefreshInFlight = false;
+            }
+
+            throw;
+        }
+    }
+
+    private IReadOnlyList<WindowDescriptor> FetchWindowsSafe()
+    {
+        try
+        {
+            return _main.Host.Platform.Capture.GetWindows();
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             _main.Host.Log.Warn("Capture", "Couldn't list windows", ex);
+            return [];
+        }
+    }
+
+    private void ApplyRefreshedWindows(IReadOnlyList<WindowDescriptor> discovered, int generation)
+    {
+        bool autoSelectFirst;
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || generation != _windowRefreshGeneration)
+            {
+                return;
+            }
+
+            autoSelectFirst = _autoSelectFirstWindowOnRefresh;
+            _autoSelectFirstWindowOnRefresh = false;
+        }
+
+        ApplyWindowChoices(discovered);
+
+        var modelChanged = false;
+        if (autoSelectFirst &&
+            Capture.TargetKind == CaptureTargetKind.Window &&
+            Capture.WindowHandle == 0 &&
+            string.IsNullOrWhiteSpace(Capture.WindowTitle) &&
+            Windows.FirstOrDefault(w => w.Value is not null)?.Value is { } firstWindow)
+        {
+            Capture.WindowHandle = firstWindow.Handle;
+            Capture.WindowProcessName = firstWindow.ProcessName;
+            Capture.WindowTitle = firstWindow.Title;
+            modelChanged = true;
+        }
+
+        // Replacing ItemsSource causes Avalonia's ComboBox to clear SelectedItem to null;
+        // notify null first so the TwoWay binding always pushes the resolved choice back.
+        _syncingWindows = true;
+        try
+        {
+            OnPropertyChanged(nameof(Windows));
+            OnPropertyChanged(nameof(HasWindows));
+            OnPropertyChanged(nameof(Window));
+        }
+        finally
+        {
+            _syncingWindows = false;
+        }
+
+        OnPropertyChanged(nameof(Window));
+        if (modelChanged)
+        {
+            OnModelChanged();
+        }
+    }
+
+    private void ApplyWindowChoices(IReadOnlyList<WindowDescriptor> discovered)
+    {
+        var choices = new List<Choice<WindowDescriptor?>>(discovered.Count + 1);
+        foreach (var window in discovered)
+        {
+            choices.Add(new Choice<WindowDescriptor?>(window, window.Label));
         }
 
         if ((Capture.WindowHandle != 0 || !string.IsNullOrWhiteSpace(Capture.WindowTitle)) &&
@@ -631,9 +823,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         }
 
         Windows = choices;
-        OnPropertyChanged(nameof(Windows));
-        OnPropertyChanged(nameof(HasWindows));
-        OnPropertyChanged(nameof(Window));
     }
 
     private Choice<WindowDescriptor?> FindSelectedWindowChoice()
