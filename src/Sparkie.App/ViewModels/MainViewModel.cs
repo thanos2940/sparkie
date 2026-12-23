@@ -2818,6 +2818,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         OnPropertyChanged(nameof(LightingMode));
+        if (!IsSyncing)
+        {
+            RebuildLayers();
+        }
+
         AmbientPage?.NotifyState();
     }
 
@@ -2847,6 +2852,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     ? state.VisualColors
                     : null;
 
+                var incomingLighting = CreatePreviewLightingState(device.EffectiveLighting);
                 if (existing.Id != device.Id ||
                     existing.Name != device.Title ||
                     existing.Enabled != device.Enabled ||
@@ -2854,6 +2860,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     !ReferenceEquals(existing.Leaders, placed.Leaders) ||
                     existing.RoomTransform != RoomTransform.FromDevice(device.Model) ||
                     !ReferenceEquals(existing.PhysicalLayout, placed.PhysicalLayout) ||
+                    existing.LightingState != incomingLighting ||
                     !ColorsMatchForZones(existing.Colors, incomingColors, placed.Zones.Length))
                 {
                     unchanged = false;
@@ -2887,11 +2894,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 device.Enabled,
                 placed.Leaders,
                 RoomTransform.FromDevice(device.Model),
-                placed.PhysicalLayout));
+                placed.PhysicalLayout,
+                CreatePreviewLightingState(device.EffectiveLighting)));
         }
 
         Preview.Layers = layers;
     }
+
+    private static PreviewLightingState CreatePreviewLightingState(LightingSettings lighting) => new(
+        lighting.Mode,
+        lighting.SolidColor,
+        LightingScenes.Find(lighting.SceneId).Id,
+        (float)Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness),
+        lighting.SpatialScenes,
+        (float)lighting.SceneDirectionDegrees);
 
     private LogDiagnosticSnapshot CreateLogDiagnostics()
     {

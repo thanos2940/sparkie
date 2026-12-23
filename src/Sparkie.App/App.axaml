@@ -432,6 +432,17 @@
     <Style Selector="Border.badge.ble > TextBlock">
       <Setter Property="Foreground" Value="{StaticResource BleTextBrush}" />
     </Style>
+    <Style Selector="Border.badge.mixed">
+      <Setter Property="Background" Value="#26FFA94D" />
+      <Setter Property="BorderBrush" Value="#4DFFA94D" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="8,2" />
+    </Style>
+    <Style Selector="Border.badge.mixed > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="FontWeight" Value="Medium" />
+    </Style>
 
     <Style Selector="Border.chip">
       <Setter Property="Background" Value="#1F232C" />

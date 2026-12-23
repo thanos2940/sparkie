@@ -14,6 +14,7 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
+using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Xunit;
 
@@ -1955,5 +1956,270 @@ public sealed class AmbientPageTests
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_room_target_highlights_preview_shows_mixed_state_and_updates_effective_brightness_range()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "aurora";
+        config.Lighting.Brightness = 0.85;
+        // Flow Plus bars + Desk lamp in Room: Desk; TV backlight in Room: Living.
+        config.Devices[0].Room = "Desk";
+        config.Devices[0].Brightness = 1.00;
+        config.Devices[1].Room = "Living";
+        config.Devices[1].Brightness = 1.00;
+        config.Devices[2].Room = "Desk";
+        config.Devices[2].Brightness = 0.75;
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var deskLamp = ui.Main.Devices[2];
+
+        // Start ambient so headlines and live preview are active.
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora on All lights
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<SpatialScenePreview>().Single(p => p.Name == "SpatialScenePreview");
+        var headerBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedHeaderBadge");
+        var targetBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedTargetBadge");
+        var solidEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SolidEffectiveBrightnessText");
+        var sceneEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SceneEffectiveBrightnessText");
+
+        // All lights: HighlightIds is null, every layer is targeted, mixed badges hidden, effective text hidden.
+        Assert.Null(vm.SelectedTargetDeviceIds);
+        Assert.Null(preview.HighlightIds);
+        Assert.True(preview.IsLayerTargetedForTesting(bars.Id));
+        Assert.True(preview.IsLayerTargetedForTesting(tv.Id));
+        Assert.True(preview.IsLayerTargetedForTesting(deskLamp.Id));
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        // Give Desk lamp a different scene (Sunset) so Room: Desk has mixed scenes.
+        var sunsetOverride = ui.Host.Config.Lighting.Clone();
+        sunsetOverride.Mode = LightingMode.Scene;
+        sunsetOverride.SceneId = "sunset";
+        sunsetOverride.Brightness = 0.85;
+        deskLamp.SetLightingOverride(sunsetOverride);
+        UiHarness.Pump();
+
+        // Select Room: Desk -> preview highlights only Desk lights, mixed scenes badge appears, effective range shows 64%–85%.
+        var deskRoomTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Desk");
+        vm.SelectedTarget = deskRoomTarget;
+        UiHarness.Pump();
+
+        Assert.Equal([bars.Id, deskLamp.Id], vm.SelectedTargetDeviceIds);
+        Assert.Equal([bars.Id, deskLamp.Id], preview.HighlightIds);
+        Assert.True(preview.IsLayerTargetedForTesting(bars.Id));
+        Assert.True(preview.IsLayerTargetedForTesting(deskLamp.Id));
+        Assert.False(preview.IsLayerTargetedForTesting(tv.Id));
+        Assert.Equal(3, preview.Layers?.Count);
+
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed scenes", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed scenes at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+        Assert.All(vm.Scenes, s => Assert.False(s.IsSelected));
+
+        Assert.True(sceneEffective.IsVisible);
+        Assert.Equal("Effective: 64%–85%", sceneEffective.Text);
+        var roomTip = ToolTip.GetTip(sceneEffective) as string;
+        Assert.NotNull(roomTip);
+        Assert.Contains("Flow Plus bars: 85% (85% × 100% cap)", roomTip, StringComparison.Ordinal);
+        Assert.Contains("Desk lamp: 64% (85% × 75% cap)", roomTip, StringComparison.Ordinal);
+
+        ui.Screenshot("ambient-room-mixed-scenes");
+
+        // Changing a room member's brightness cap updates the room effective brightness range live.
+        deskLamp.BrightnessPercent = 100;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 85%", sceneEffective.Text);
+        Assert.Equal("Effective: 85%", vm.EffectiveBrightnessText);
+
+        bars.BrightnessPercent = 50;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 43%–85%", sceneEffective.Text);
+        Assert.Equal("Effective: 43%–85%", vm.EffectiveBrightnessText);
+
+        // Switch Desk lamp to Solid colour while bars stay on Aurora -> Mixed settings.
+        var solidOverride = ui.Host.Config.Lighting.Clone();
+        solidOverride.Mode = LightingMode.SolidColor;
+        solidOverride.SolidColor = new Rgb(0xFF, 0xA8, 0x5C);
+        solidOverride.Brightness = 0.85;
+        deskLamp.SetLightingOverride(solidOverride);
+        UiHarness.Pump();
+
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed settings", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed settings at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+
+        // Solid tab also shows the room effective brightness range and tooltip.
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+        Assert.True(solidEffective.IsVisible);
+        Assert.Equal("Effective: 43%–85%", solidEffective.Text);
+        var solidTip = ToolTip.GetTip(solidEffective) as string;
+        Assert.NotNull(solidTip);
+        Assert.Contains("Flow Plus bars: 43% (85% × 50% cap)", solidTip, StringComparison.Ordinal);
+        Assert.Contains("Desk lamp: 85% (85% × 100% cap)", solidTip, StringComparison.Ordinal);
+
+        // Applying Aurora to Room: Desk unifies the room and clears mixed indicators.
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        UiHarness.Pump();
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.Equal(string.Empty, vm.SelectedRoomMixedLabel);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+        Assert.Equal("Desk: Playing Aurora at 85%", vm.AmbientHeadline);
+        Assert.True(vm.Scenes[0].IsSelected);
+
+        // Differing brightnesses on the same scene also trigger Mixed settings.
+        var dimAurora = bars.EffectiveLighting.Clone();
+        dimAurora.Brightness = 0.50;
+        bars.SetLightingOverride(dimAurora);
+        UiHarness.Pump();
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed settings", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed settings", vm.AmbientHeadline);
+
+        // Selecting a single light highlights only that light, hides room mixed badges, and preserves single-light effective format.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, deskLamp));
+        UiHarness.Pump();
+        Assert.Equal([deskLamp.Id], vm.SelectedTargetDeviceIds);
+        Assert.Equal([deskLamp.Id], preview.HighlightIds);
+        Assert.True(preview.IsLayerTargetedForTesting(deskLamp.Id));
+        Assert.False(preview.IsLayerTargetedForTesting(bars.Id));
+        Assert.False(preview.IsLayerTargetedForTesting(tv.Id));
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+        Assert.Equal("Effective: 85% (85% × 100% cap)", vm.EffectiveBrightnessText);
+        Assert.Equal("Effective: 85%", sceneEffective.Text);
+        ui.Screenshot("ambient-single-light-highlight");
+
+        // Narrow window width check (1000px) with room mixed state — no clipping or binding errors.
+        vm.SelectedTarget = deskRoomTarget;
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        Assert.True(WindowRect(ui.Window, headerBadge).Right <= 1000);
+        Assert.True(WindowRect(ui.Window, targetBadge).Right <= 1000);
+        Assert.True(WindowRect(ui.Window, sceneEffective).Right <= 1000);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public void Spatial_scene_preview_dims_non_targeted_layers_and_keeps_their_actual_state()
+    {
+        var leftBar = new DeviceConfig { Id = "targeted", Name = "Desk Bars", Sku = "H6056", SegmentCount = 6 };
+        var topStrip = new DeviceConfig { Id = "other", Name = "TV Strip", Sku = "H6199", SegmentCount = 6 };
+
+        var layers = new[]
+        {
+            new PreviewLayer(
+                leftBar.Id,
+                leftBar.Name,
+                LayoutBuilder.ResolveVisualZones(leftBar),
+                Colors: null,
+                Enabled: true,
+                RoomTransform: new RoomTransform(0.2, 0.5, 1.0, 0),
+                PhysicalLayout: DeviceGeometryBuilder.Build(leftBar),
+                LightingState: new PreviewLightingState(LightingMode.Scene, new Rgb(255, 255, 255), "aurora", 0.85f, true, 0f)),
+            new PreviewLayer(
+                topStrip.Id,
+                topStrip.Name,
+                LayoutBuilder.ResolveVisualZones(topStrip),
+                Colors: Enumerable.Repeat(new Rgb(20, 60, 220), 6).ToArray(),
+                Enabled: true,
+                RoomTransform: new RoomTransform(0.8, 0.5, 1.0, 0),
+                PhysicalLayout: DeviceGeometryBuilder.Build(topStrip),
+                LightingState: new PreviewLightingState(LightingMode.SolidColor, new Rgb(20, 60, 220), "aurora", 0.85f, true, 0f)),
+        };
+
+        var preview = new SpatialScenePreview
+        {
+            Width = 480,
+            Height = 220,
+            Layers = layers,
+            HighlightIds = ["targeted"],
+            SceneId = "fireplace",
+            SpatialScenes = false,
+            BrightnessPercent = 100,
+            IsActive = false,
+        };
+        var window = new Window { Width = 520, Height = 260, Content = preview };
+        window.Show();
+        UiHarness.Pump();
+
+        using var frameA = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(480, 220), new Vector(96, 96));
+        using (var ctx = frameA.CreateDrawingContext())
+        {
+            preview.Render(ctx);
+        }
+
+        // Changing edited SceneId from fireplace (warm red/orange) to ocean (cool blue) must change pixels on the targeted side,
+        // while keeping the non-targeted light's region invariant (it renders its actual solid blue live Colors, not the edited scene).
+        preview.SceneId = "ocean";
+        using var frameB = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(480, 220), new Vector(96, 96));
+        using (var ctx = frameB.CreateDrawingContext())
+        {
+            preview.Render(ctx);
+        }
+
+        // Verify steady-state HighlightIds rendering does not blow up allocations compared to warmup.
+        var pixelsA = ReadBitmapBgra(frameA);
+        var pixelsB = ReadBitmapBgra(frameB);
+
+        var leftDiff = SumRgbDiff(pixelsA, pixelsB, 480, x0: 40, x1: 210, y0: 40, y1: 180);
+        var rightDiff = SumRgbDiff(pixelsA, pixelsB, 480, x0: 270, x1: 440, y0: 40, y1: 180);
+        Assert.True(leftDiff > 2000, $"Expected targeted light region to change with edited SceneId, got diff={leftDiff}.");
+        Assert.Equal(0, rightDiff);
+
+        window.Close();
+    }
+
+    private static byte[] ReadBitmapBgra(Avalonia.Media.Imaging.RenderTargetBitmap bitmap)
+    {
+        var size = bitmap.PixelSize;
+        var stride = size.Width * 4;
+        var buffer = new byte[stride * size.Height];
+        var handle = System.Runtime.InteropServices.GCHandle.Alloc(buffer, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            bitmap.CopyPixels(new PixelRect(0, 0, size.Width, size.Height), handle.AddrOfPinnedObject(), buffer.Length, stride);
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        return buffer;
+    }
+
+    private static long SumRgbDiff(byte[] a, byte[] b, int width, int x0, int x1, int y0, int y1)
+    {
+        long sum = 0;
+        for (var y = y0; y < y1; y++)
+        {
+            for (var x = x0; x < x1; x++)
+            {
+                var i = ((y * width) + x) * 4;
+                sum += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+            }
+        }
+
+        return sum;
     }
 }

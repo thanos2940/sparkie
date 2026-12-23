@@ -15,8 +15,18 @@ using Avalonia.Rendering;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
+using Sparkie.Core.Lighting;
 
 namespace Sparkie.App.Controls;
+
+/// <summary>Snapshot of a light's configured ambient/sync mode for rendering its actual state in previews.</summary>
+public readonly record struct PreviewLightingState(
+    LightingMode Mode,
+    Rgb SolidColor,
+    string SceneId,
+    float Brightness,
+    bool SpatialScenes,
+    float DirectionDegrees);
 
 /// <summary>
 /// One light's zones on the screen and, while syncing, the colours being sent to them. <paramref name="Leaders"/>
@@ -30,7 +40,8 @@ public sealed record PreviewLayer(
     bool Enabled,
     IReadOnlyList<int>? Leaders = null,
     RoomTransform? RoomTransform = null,
-    DevicePhysicalLayout? PhysicalLayout = null);
+    DevicePhysicalLayout? PhysicalLayout = null,
+    PreviewLightingState? LightingState = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame
