@@ -276,11 +276,65 @@
             <Button Margin="0,0,8,6" Content="Export settings…" Command="{Binding ExportSettingsCommand}" />
             <Button Margin="0,0,8,6" Content="Import settings…" Command="{Binding ImportSettingsCommand}" />
           </WrapPanel>
+          <Border x:Name="ImportConfirmBanner"
+                  Classes="notice"
+                  IsVisible="{Binding HasPendingImport}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+              <StackPanel Spacing="4">
+                <TextBlock x:Name="ImportConfirmTitleText"
+                           FontWeight="SemiBold"
+                           Text="{Binding PendingImportTitle}"
+                           TextWrapping="Wrap" />
+                <StackPanel Spacing="2">
+                  <TextBlock x:Name="ImportConfirmCurrentText"
+                             Classes="caption"
+                             Text="{Binding PendingImportCurrentSummary}"
+                             TextWrapping="Wrap" />
+                  <TextBlock x:Name="ImportConfirmIncomingText"
+                             Classes="caption"
+                             Text="{Binding PendingImportIncomingSummary}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <TextBlock Classes="caption"
+                           Margin="0,2,0,0"
+                           Text="Your current setup will be saved to a timestamped backup and can be undone in one click."
+                           TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="ConfirmImportButton"
+                        Classes="accent"
+                        Content="Replace settings"
+                        Command="{Binding ConfirmImportCommand}" />
+                <Button x:Name="CancelImportButton"
+                        Content="Cancel"
+                        Command="{Binding CancelImportCommand}" />
+              </StackPanel>
+            </Grid>
+          </Border>
+          <Border x:Name="ImportUndoBanner"
+                  Classes="notice"
+                  IsVisible="{Binding ShowImportUndoBanner}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <TextBlock x:Name="ImportUndoStatusText"
+                         Classes="caption"
+                         VerticalAlignment="Center"
+                         Text="{Binding ConfigTransferStatus}"
+                         TextWrapping="Wrap" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="UndoImportButton"
+                        Content="Undo import"
+                        Command="{Binding UndoImportCommand}" />
+                <Button x:Name="DismissImportUndoButton"
+                        Content="Dismiss"
+                        Command="{Binding DismissImportUndoCommand}" />
+              </StackPanel>
+            </Grid>
+          </Border>
           <TextBlock x:Name="ConfigTransferStatusText"
                      Classes="caption"
                      Text="{Binding ConfigTransferStatus}"
                      TextWrapping="Wrap"
-                     IsVisible="{Binding HasConfigTransferStatus}" />
+                     IsVisible="{Binding ShowPlainConfigTransferStatus}" />
           <TextBlock x:Name="ConfigTransferErrorText"
                      Classes="caption error"
                      Text="{Binding ConfigTransferError}"
