@@ -691,7 +691,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         get => TargetLighting.GradientSpatial;
         set
         {
-            if (TargetLighting.GradientSpatial != value)
+            if (AnyTargetDiffers(l => l.GradientSpatial != value))
             {
                 var (lightings, affectedDevices) = GetOrCreateEditableTargets();
                 foreach (var editable in lightings)
@@ -701,6 +701,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(GradientSpatialModeText));
+                NotifyRoomStateChanged();
+                OnPropertyChanged(nameof(AmbientHeadline));
                 NotifyOverridePropertiesChanged();
                 NotifyAffectedDevices(affectedDevices);
                 _main.ConfigChanged();
@@ -735,7 +737,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 normalized = 0.0;
             }
 
-            if (Math.Abs(TargetLighting.GradientAngleDegrees - normalized) > 1e-6)
+            if (AnyTargetDiffers(l => Math.Abs(l.GradientAngleDegrees - normalized) > 1e-6))
             {
                 var (lightings, affectedDevices) = GetOrCreateEditableTargets();
                 foreach (var editable in lightings)
@@ -745,6 +747,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(GradientAngleText));
+                NotifyRoomStateChanged();
+                OnPropertyChanged(nameof(AmbientHeadline));
                 NotifyOverridePropertiesChanged();
                 NotifyAffectedDevices(affectedDevices);
                 _main.ConfigChanged();

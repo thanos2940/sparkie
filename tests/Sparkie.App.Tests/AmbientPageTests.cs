@@ -2568,6 +2568,181 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_room_gradient_angle_unifies_mixed_room_even_when_representative_matches()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Gradient;
+        config.Lighting.Brightness = 0.85;
+        config.Lighting.GradientSpatial = true;
+        config.Lighting.GradientAngleDegrees = 90;
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Living";
+        config.Devices[2].Room = "Desk";
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var deskLamp = ui.Main.Devices[2];
+
+        vm.IsGradientMode = true;
+        UiHarness.Pump();
+        vm.GradientPresets[0].SelectCommand.Execute(null); // Sunset Glow (3 stops)
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        vm.GradientAngleDegrees = 90;
+        UiHarness.Pump();
+
+        // Diverge Desk lamp's gradient angle while keeping bars (representative) at 90°.
+        var deskOverride = ui.Host.Config.Lighting.Clone();
+        deskOverride.GradientAngleDegrees = 180;
+        deskLamp.SetLightingOverride(deskOverride);
+        UiHarness.Pump();
+
+        var deskRoomTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Desk");
+        vm.SelectedTarget = deskRoomTarget;
+        UiHarness.Pump();
+
+        var headerBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedHeaderBadge");
+        var targetBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedTargetBadge");
+
+        Assert.Equal(90, vm.GradientAngleDegrees);
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed settings", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed settings at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+
+        // Re-applying the representative's angle (90°) must still unify Desk lamp and clear mixed badges/headline.
+        vm.GradientAngleDegrees = 90;
+        UiHarness.Pump();
+
+        Assert.Equal(90, bars.EffectiveLighting.GradientAngleDegrees);
+        Assert.Equal(90, deskLamp.EffectiveLighting.GradientAngleDegrees);
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.Equal(string.Empty, vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Showing 3-stop gradient at 85%", vm.AmbientHeadline);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+
+        // Setting a new angle on a mixed room also clears mixed badges and updates headline immediately.
+        var divergedAgain = deskLamp.EffectiveLighting.Clone();
+        divergedAgain.GradientAngleDegrees = 270;
+        deskLamp.SetLightingOverride(divergedAgain);
+        UiHarness.Pump();
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.True(headerBadge.IsVisible);
+
+        vm.GradientAngleDegrees = 45;
+        UiHarness.Pump();
+
+        Assert.Equal(45, bars.EffectiveLighting.GradientAngleDegrees);
+        Assert.Equal(45, deskLamp.EffectiveLighting.GradientAngleDegrees);
+        Assert.Equal("45°", vm.GradientAngleText);
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.Equal("Desk: Showing 3-stop gradient at 85%", vm.AmbientHeadline);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_room_gradient_spatial_unifies_mixed_room_even_when_representative_matches()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Gradient;
+        config.Lighting.Brightness = 0.85;
+        config.Lighting.GradientSpatial = true;
+        config.Lighting.GradientAngleDegrees = 90;
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Living";
+        config.Devices[2].Room = "Desk";
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var deskLamp = ui.Main.Devices[2];
+
+        vm.IsGradientMode = true;
+        UiHarness.Pump();
+        vm.GradientPresets[0].SelectCommand.Execute(null); // Sunset Glow (3 stops)
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        // Case 1: Representative (bars) has GradientSpatial = true; Desk lamp has GradientSpatial = false.
+        var perDeviceOverride = ui.Host.Config.Lighting.Clone();
+        perDeviceOverride.GradientSpatial = false;
+        deskLamp.SetLightingOverride(perDeviceOverride);
+        UiHarness.Pump();
+
+        var deskRoomTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Desk");
+        vm.SelectedTarget = deskRoomTarget;
+        UiHarness.Pump();
+
+        var headerBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedHeaderBadge");
+        var targetBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "RoomMixedTargetBadge");
+
+        Assert.True(vm.GradientSpatial);
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Mixed settings", vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Mixed settings at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+
+        // Re-applying GradientSpatial = true must unify Desk lamp and clear mixed indicators.
+        vm.GradientSpatial = true;
+        UiHarness.Pump();
+
+        Assert.True(bars.EffectiveLighting.GradientSpatial);
+        Assert.True(deskLamp.EffectiveLighting.GradientSpatial);
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.Equal(string.Empty, vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Showing 3-stop gradient at 85%", vm.AmbientHeadline);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+
+        // Case 2: Representative (bars) has GradientSpatial = false with a different stored angle than Desk lamp (GradientSpatial = true).
+        var barsPerDevice = bars.EffectiveLighting.Clone();
+        barsPerDevice.GradientSpatial = false;
+        barsPerDevice.GradientAngleDegrees = 45;
+        bars.SetLightingOverride(barsPerDevice);
+
+        var lampSpatial = deskLamp.EffectiveLighting.Clone();
+        lampSpatial.GradientSpatial = true;
+        lampSpatial.GradientAngleDegrees = 225;
+        deskLamp.SetLightingOverride(lampSpatial);
+        UiHarness.Pump();
+
+        Assert.False(vm.GradientSpatial);
+        Assert.True(vm.IsSelectedRoomMixed);
+        Assert.Equal("Desk: Mixed settings at 85%", vm.AmbientHeadline);
+        Assert.True(headerBadge.IsVisible);
+        Assert.True(targetBadge.IsVisible);
+
+        // Re-applying GradientSpatial = false unifies both lights to per-device mode and clears mixed state even though stored angles differ.
+        vm.GradientSpatial = false;
+        UiHarness.Pump();
+
+        Assert.False(bars.EffectiveLighting.GradientSpatial);
+        Assert.False(deskLamp.EffectiveLighting.GradientSpatial);
+        Assert.Equal("Per device", vm.GradientSpatialModeText);
+        Assert.False(vm.IsSelectedRoomMixed);
+        Assert.Equal(string.Empty, vm.SelectedRoomMixedLabel);
+        Assert.Equal("Desk: Showing 3-stop gradient at 85%", vm.AmbientHeadline);
+        Assert.False(headerBadge.IsVisible);
+        Assert.False(targetBadge.IsVisible);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_reset_all_and_ambient_all_show_inline_undo_bar_and_restore_overrides()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
