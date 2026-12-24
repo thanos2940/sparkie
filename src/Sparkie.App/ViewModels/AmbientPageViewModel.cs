@@ -1979,6 +1979,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
         else
         {
+            OnPropertyChanged(nameof(BrightnessPercent));
             NotifyOverridePropertiesChanged();
             NotifyRoomStateChanged();
             NotifyEffectiveBrightnessChanged();

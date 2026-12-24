@@ -1842,7 +1842,7 @@ public sealed class TrayFlyoutTests
             {
                 Mode = LightingMode.SolidColor,
                 SolidColor = new Rgb(255, 180, 90),
-                Brightness = 0.60,
+                Brightness = 0.40,
             });
             UiHarness.Pump();
 
@@ -1857,13 +1857,13 @@ public sealed class TrayFlyoutTests
             Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
             Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(ambientSlider));
             Assert.Equal(85, primarySlider.Value);
-            Assert.Equal(60, ambientSlider.Value);
+            Assert.Equal(40, ambientSlider.Value);
 
             var visibleTexts = UiHarness.VisibleTexts(view).ToList();
             Assert.Contains("Live sync brightness", visibleTexts);
             Assert.Contains("Ambient brightness", visibleTexts);
             Assert.Contains("85%", visibleTexts);
-            Assert.Contains("60%", visibleTexts);
+            Assert.Contains("40%", visibleTexts);
 
             UiHarness.Screenshot(window, "tray-flyout-mixed-dual-brightness");
 
@@ -1872,25 +1872,39 @@ public sealed class TrayFlyoutTests
             UiHarness.Pump();
             Assert.Equal(0.72, ui.Host.Config.Color.Brightness, 3);
             Assert.Equal(0.60, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.40, ui.Main.Devices[2].Model.LightingOverride!.Brightness, 3);
             Assert.Equal(72, vm.BrightnessPercent);
+            Assert.Equal(40, vm.AmbientBrightnessPercent);
+
+            // Setting Ambient brightness to match global LightingSettings.Brightness still updates a differing override.
+            ambientSlider.Value = 60;
+            UiHarness.Pump();
+            Assert.Equal(0.60, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.60, ui.Main.Devices[2].Model.LightingOverride!.Brightness, 3);
             Assert.Equal(60, vm.AmbientBrightnessPercent);
 
-            // Dragging Ambient brightness updates LightingSettings.Brightness, notifies AmbientPage, and leaves ColorSettings.Brightness unchanged.
+            // Dragging Ambient brightness updates both global LightingSettings.Brightness and the overridden light,
+            // notifies AmbientPage even when targeting the overridden light, and leaves ColorSettings.Brightness unchanged.
+            ui.Main.AmbientPage.SelectedTarget = ui.Main.AmbientPage.Targets.Single(t => ReferenceEquals(t.Device, ui.Main.Devices[2]));
+            UiHarness.Pump();
+
             var ambientNotified = new List<string?>();
             ui.Main.AmbientPage.PropertyChanged += (_, e) => ambientNotified.Add(e.PropertyName);
             ambientSlider.Value = 35;
             UiHarness.Pump();
 
             Assert.Equal(0.35, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.35, ui.Main.Devices[2].Model.LightingOverride!.Brightness, 3);
             Assert.Equal(0.72, ui.Host.Config.Color.Brightness, 3);
             Assert.Equal(35, ui.Main.AmbientPage.BrightnessPercent);
             Assert.Contains(nameof(AmbientPageViewModel.BrightnessPercent), ambientNotified);
             Assert.Equal(35, vm.AmbientBrightnessPercent);
             Assert.Equal(72, vm.BrightnessPercent);
 
-            // External AmbientPage brightness update propagates to the tray's Ambient brightness slider in mixed mode.
+            // External AmbientPage brightness update targeting the overridden light propagates to the tray's Ambient brightness slider.
             ui.Main.AmbientPage.BrightnessPercent = 50;
             UiHarness.Pump();
+            Assert.Equal(0.50, ui.Main.Devices[2].Model.LightingOverride!.Brightness, 3);
             Assert.Equal(50, vm.AmbientBrightnessPercent);
             Assert.Equal(50, ambientSlider.Value);
             Assert.Equal(72, primarySlider.Value);
@@ -1911,17 +1925,44 @@ public sealed class TrayFlyoutTests
         config.Lighting.Mode = LightingMode.SolidColor;
         config.Color.Brightness = 0.88;
         config.Lighting.Brightness = 0.65;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "disabled-ambient",
+            Name = "Disabled Lamp",
+            Enabled = false,
+            Address = "192.168.1.90",
+            LightingOverride = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 255, 255),
+                Brightness = 0.10,
+            },
+        });
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "blank-address-ambient",
+            Name = "Unconfigured Lamp",
+            Enabled = true,
+            Address = "",
+            LightingOverride = new LightingSettings
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "aurora",
+                Brightness = 0.95,
+            },
+        });
 
         await using var ui = UiHarness.Create(config);
         var (window, view, vm) = ShowFlyout(ui);
         try
         {
-            // Override one light to Scene while the other two remain on Solid -> mixed mode with zero screen sync lights.
+            // Override one light to Scene at 35% while the other two active lights remain on Solid at 65%
+            // -> mixed mode with zero screen sync lights and mean ambient brightness of (65 + 65 + 35) / 3 = 55%.
             ui.Main.Devices[2].SetLightingOverride(new LightingSettings
             {
                 Mode = LightingMode.Scene,
                 SceneId = "aurora",
-                Brightness = 0.65,
+                Brightness = 0.35,
             });
             UiHarness.Pump();
 
@@ -1935,12 +1976,17 @@ public sealed class TrayFlyoutTests
             Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(primarySlider));
             Assert.True(primarySlider.IsEffectivelyVisible);
             Assert.False(ambientSlider.IsEffectivelyVisible);
+            Assert.Equal(55, vm.BrightnessPercent);
+            Assert.Equal(55, primarySlider.Value);
             Assert.Contains("Ambient brightness", UiHarness.VisibleTexts(view));
             Assert.DoesNotContain("Live sync brightness", UiHarness.VisibleTexts(view));
 
             primarySlider.Value = 44;
             UiHarness.Pump();
             Assert.Equal(0.44, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.44, ui.Main.Devices[2].Model.LightingOverride!.Brightness, 3);
+            Assert.Equal(0.10, ui.Main.Devices[3].Model.LightingOverride!.Brightness, 3);
+            Assert.Equal(0.95, ui.Main.Devices[4].Model.LightingOverride!.Brightness, 3);
             Assert.Equal(0.88, ui.Host.Config.Color.Brightness, 3);
             Assert.False(ui.Main.IsSyncing);
 
@@ -1958,6 +2004,13 @@ public sealed class TrayFlyoutTests
         var config = UiTests.DemoConfig();
         config.Color.Brightness = 0.80;
         config.Lighting.Brightness = 0.80;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "disabled-lamp",
+            Name = "Disabled Lamp",
+            Enabled = false,
+            Address = "192.168.1.99",
+        });
 
         await using var ui = UiHarness.Create(config);
         var (window, view, vm) = ShowFlyout(ui);
@@ -1993,18 +2046,31 @@ public sealed class TrayFlyoutTests
             Assert.Equal(0.45, ui.Host.Config.Lighting.Brightness, 3);
             Assert.Equal(45, ui.Main.AmbientPage.BrightnessPercent);
 
-            // 4. Mixed mode (stopped) — both sliders keep lights off and persist.
+            // 4. Mixed mode (stopped) — both sliders keep lights off and persist,
+            // updating active ambient overrides while leaving ScreenSync overrides and disabled lights untouched.
             vm.IsScreenSyncMode = true;
             UiHarness.Pump();
+            ui.Main.Devices[0].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.ScreenSync,
+                Brightness = 0.77,
+            });
             ui.Main.Devices[2].SetLightingOverride(new LightingSettings
             {
                 Mode = LightingMode.SolidColor,
                 SolidColor = new Rgb(255, 180, 90),
-                Brightness = 0.45,
+                Brightness = 0.60,
+            });
+            ui.Main.Devices[3].SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(120, 180, 255),
+                Brightness = 0.90,
             });
             UiHarness.Pump();
             Assert.True(vm.ShowDualBrightnessSliders);
             Assert.False(ui.Main.IsSyncing);
+            Assert.Equal(60, vm.AmbientBrightnessPercent);
 
             primarySlider.Value = 68;
             ambientSlider.Value = 25;
@@ -2012,6 +2078,9 @@ public sealed class TrayFlyoutTests
             Assert.False(ui.Main.IsSyncing);
             Assert.Equal(0.68, ui.Host.Config.Color.Brightness, 3);
             Assert.Equal(0.25, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(0.77, ui.Main.Devices[0].Model.LightingOverride!.Brightness, 3);
+            Assert.Equal(0.25, ui.Main.Devices[2].Model.LightingOverride!.Brightness, 3);
+            Assert.Equal(0.90, ui.Main.Devices[3].Model.LightingOverride!.Brightness, 3);
             Assert.Equal(25, ui.Main.AmbientPage.BrightnessPercent);
 
             ui.Main.FlushSave();
@@ -2019,6 +2088,9 @@ public sealed class TrayFlyoutTests
             Assert.Null(problem);
             Assert.Equal(0.68, saved.Color.Brightness, 3);
             Assert.Equal(0.25, saved.Lighting.Brightness, 3);
+            Assert.Equal(0.77, saved.Devices[0].LightingOverride!.Brightness, 3);
+            Assert.Equal(0.25, saved.Devices[2].LightingOverride!.Brightness, 3);
+            Assert.Equal(0.90, saved.Devices[3].LightingOverride!.Brightness, 3);
 
             AssertNoBindingErrors(ui);
         }

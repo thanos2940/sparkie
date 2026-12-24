@@ -157,10 +157,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Global ambient brightness (LightingSettings.Brightness). Persists changes without auto-starting when stopped.</summary>
+    /// <summary>Effective ambient brightness across active ambient lights. Updates global LightingSettings.Brightness and active ambient LightingOverride.Brightness, persisting without auto-starting when stopped.</summary>
     public double AmbientBrightnessPercent
     {
-        get => Math.Round(Main.Host.Config.Lighting.Brightness * 100);
+        get
+        {
+            var sum = 0.0;
+            var count = 0;
+            foreach (var device in GetActiveAmbientDevices())
+            {
+                sum += device.EffectiveLighting.Brightness * 100;
+                count++;
+            }
+
+            return count > 0
+                ? Math.Round(sum / count)
+                : Math.Round(Main.Host.Config.Lighting.Brightness * 100);
+        }
         set
         {
             if (!double.IsFinite(value))
@@ -169,24 +182,56 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             }
 
             var clamped = Math.Clamp(Math.Round(value) / 100.0, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
+            var changed = false;
+
             if (Math.Abs(Main.Host.Config.Lighting.Brightness - clamped) > 1e-6)
             {
                 Main.Host.Config.Lighting.Brightness = clamped;
-                OnPropertyChanged();
-                if (!UsesScreenSyncBrightness)
-                {
-                    OnPropertyChanged(nameof(BrightnessPercent));
-                }
+                changed = true;
+            }
 
-                Main.AmbientPage.SyncFromGlobalLighting();
-                Main.ConfigChanged();
-                if (Main.IsSyncing)
+            List<DeviceViewModel>? updatedOverrides = null;
+            foreach (var device in GetActiveAmbientDevices())
+            {
+                if (device.Model.LightingOverride is { } lightingOverride
+                    && Math.Abs(lightingOverride.Brightness - clamped) > 1e-6)
                 {
-                    Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
+                    lightingOverride.Brightness = clamped;
+                    (updatedOverrides ??= []).Add(device);
+                    changed = true;
                 }
+            }
+
+            if (!changed)
+            {
+                return;
+            }
+
+            if (updatedOverrides is not null)
+            {
+                foreach (var device in updatedOverrides)
+                {
+                    device.NotifyLightingModeChanged();
+                }
+            }
+
+            OnPropertyChanged();
+            if (!UsesScreenSyncBrightness)
+            {
+                OnPropertyChanged(nameof(BrightnessPercent));
+            }
+
+            Main.AmbientPage.SyncFromGlobalLighting();
+            Main.ConfigChanged();
+            if (Main.IsSyncing)
+            {
+                Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
             }
         }
     }
+
+    private IEnumerable<DeviceViewModel> GetActiveAmbientDevices() =>
+        Main.Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address) && d.IsAmbientEffective);
 
     public string BrightnessToolTip => UsesScreenSyncBrightness
         ? "How bright the synced colours are"
