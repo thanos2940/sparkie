@@ -1139,9 +1139,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _colorResetSnapshot = null;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
+        _savedDisplayBackend = Capture.Backend;
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+
+        _isUpdatingTargetKind = true;
+        try
+        {
+            SyncBackendsCollection(BuildBackendsForTarget(Capture.TargetKind));
+        }
+        finally
+        {
+            _isUpdatingTargetKind = false;
+        }
+
         RefreshMonitors();
-        RefreshWindows();
+        CancelPendingWindowRefresh();
+        SeedWindows();
+        if (Capture.TargetKind == CaptureTargetKind.Window)
+        {
+            RequestWindowRefresh(autoSelectFirstIfUnset: false);
+        }
+
         OnPropertyChanged(string.Empty);
     }
 
