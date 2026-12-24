@@ -2307,6 +2307,111 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_gradient_spatial_preview_drags_compass_snaps_cardinals_stays_static_and_reflows()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsGradientMode = true;
+        UiHarness.Pump();
+
+        vm.GradientPresets[0].SelectCommand.Execute(null); // Sunset Glow
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<SpatialScenePreview>().Single(p => p.Name == "GradientSpatialPreview");
+        var angleSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GradientAngleSlider");
+        var controlsPanel = ui.Window.GetVisualDescendants().OfType<StackPanel>().Single(p => p.Name == "GradientControlsPanel");
+        var tiles = controlsPanel.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("sceneControlTile")).ToList();
+
+        Assert.True(preview.IsEffectivelyVisible);
+        Assert.Equal("Spatial gradient preview", AutomationProperties.GetName(preview));
+        Assert.Equal(3, tiles.Count);
+        Assert.False(preview.IsAnimationRunningForTesting);
+
+        // Dragging the compass handle to 45° updates ViewModel, readout, slider, and live config.
+        var center = preview.CompassCenterForTesting;
+        var radius = preview.CompassRadiusForTesting;
+        Assert.True(radius >= 20, $"Expected visible compass radius, got {radius}.");
+
+        var startWin = preview.TranslatePoint(preview.ArrowTipForTesting, ui.Window)!.Value;
+        var diagOffset = radius * Math.Sqrt(0.5);
+        var target45Win = preview.TranslatePoint(new Point(center.X + diagOffset, center.Y + diagOffset), ui.Window)!.Value;
+
+        ui.Window.MouseDown(startWin, MouseButton.Left);
+        UiHarness.Pump();
+        ui.Window.MouseMove(target45Win);
+        UiHarness.Pump();
+        ui.Window.MouseUp(target45Win, MouseButton.Left);
+        UiHarness.Pump();
+
+        Assert.InRange(vm.GradientAngleDegrees, 43.0, 47.0);
+        Assert.Equal($"{vm.GradientAngleDegrees:0}°", vm.GradientAngleText);
+        Assert.Equal(vm.GradientAngleDegrees, angleSlider.Value, 3);
+        Assert.Equal(vm.GradientAngleDegrees, ui.Host.Config.Lighting.GradientAngleDegrees, 3);
+        Assert.False(preview.IsAnimationRunningForTesting);
+
+        // Clicking cardinal markers snaps cleanly to 90°, 180°, 270°, and 0°.
+        Click(ui.Window, preview, new Point(center.X, center.Y + radius));
+        Assert.Equal(90.0, vm.GradientAngleDegrees);
+        Assert.Equal("90° ↓", vm.GradientAngleText);
+        Assert.Equal(90.0, angleSlider.Value, 3);
+
+        Click(ui.Window, preview, new Point(center.X - radius, center.Y));
+        Assert.Equal(180.0, vm.GradientAngleDegrees);
+        Assert.Equal("180° ←", vm.GradientAngleText);
+
+        Click(ui.Window, preview, new Point(center.X, center.Y - radius));
+        Assert.Equal(270.0, vm.GradientAngleDegrees);
+        Assert.Equal("270° ↑", vm.GradientAngleText);
+
+        Click(ui.Window, preview, new Point(center.X + radius, center.Y));
+        Assert.Equal(0.0, vm.GradientAngleDegrees);
+        Assert.Equal("0° →", vm.GradientAngleText);
+
+        // Wide (1280px): preview sits beside the controls stack without clipping.
+        var widePreviewRect = WindowRect(ui.Window, preview);
+        var wideControlsRect = WindowRect(ui.Window, controlsPanel);
+        Assert.True(widePreviewRect.Right <= wideControlsRect.Left + 1,
+            $"Expected gradient preview ({widePreviewRect}) beside controls ({wideControlsRect}) at 1280px.");
+        Assert.All(tiles, t => Assert.True(WindowRect(ui.Window, t).Right <= 1280, $"Control tile clipped at 1280px: {WindowRect(ui.Window, t)}"));
+
+        // Toggling Spatial sync off switches to Per device, disables angle slider, and ignores canvas drags.
+        vm.GradientSpatial = false;
+        UiHarness.Pump();
+        Assert.False(angleSlider.IsEnabled);
+        Assert.False(preview.IsAnimationRunningForTesting);
+        ui.Screenshot("ambient-gradient-per-device");
+
+        Click(ui.Window, preview, new Point(center.X, center.Y + radius));
+        Assert.Equal(0.0, vm.GradientAngleDegrees);
+
+        // Narrow (1000px): preview stacks cleanly above controls with unclipped tiles.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+
+        var narrowPreviewRect = WindowRect(ui.Window, preview);
+        var narrowControlsRect = WindowRect(ui.Window, controlsPanel);
+        Assert.True(narrowPreviewRect.Bottom <= narrowControlsRect.Top + 1,
+            $"Expected gradient preview ({narrowPreviewRect}) stacked above controls ({narrowControlsRect}) at 1000px.");
+        Assert.True(narrowPreviewRect.Right <= 1000, $"Gradient preview clipped at 1000px: {narrowPreviewRect}");
+        Assert.All(tiles, t => Assert.True(WindowRect(ui.Window, t).Right <= 1000, $"Control tile clipped at 1000px: {WindowRect(ui.Window, t)}"));
+
+        // Stopping live sync populates Preview.Layers with Gradient LightingState so non-targeted previews retain stops.
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+        Assert.All(ui.Main.Preview.Layers, layer =>
+        {
+            Assert.NotNull(layer.LightingState);
+            Assert.Equal(LightingMode.Gradient, layer.LightingState!.Value.Mode);
+            Assert.Equal(3, layer.LightingState.Value.GradientStops.Length);
+            Assert.False(layer.LightingState.Value.GradientSpatial);
+        });
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_shared_swatches_scenes_and_tab_switches_preserve_per_light_overrides()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -16,6 +17,7 @@ using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
+using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
 namespace Sparkie.App.Controls;
 
@@ -26,7 +28,73 @@ public readonly record struct PreviewLightingState(
     string SceneId,
     float Brightness,
     bool SpatialScenes,
-    float DirectionDegrees);
+    float DirectionDegrees,
+    ImmutableArray<CoreGradientStop> GradientStops = default,
+    bool GradientSpatial = true,
+    float GradientAngleDegrees = 0f)
+{
+    public bool Equals(PreviewLightingState other) =>
+        Mode == other.Mode
+        && SolidColor == other.SolidColor
+        && string.Equals(SceneId, other.SceneId, StringComparison.Ordinal)
+        && Brightness.Equals(other.Brightness)
+        && SpatialScenes == other.SpatialScenes
+        && DirectionDegrees.Equals(other.DirectionDegrees)
+        && GradientSpatial == other.GradientSpatial
+        && GradientAngleDegrees.Equals(other.GradientAngleDegrees)
+        && GradientStopsEqual(GradientStops, other.GradientStops);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Mode);
+        hash.Add(SolidColor);
+        hash.Add(SceneId, StringComparer.Ordinal);
+        hash.Add(Brightness);
+        hash.Add(SpatialScenes);
+        hash.Add(DirectionDegrees);
+        hash.Add(GradientSpatial);
+        hash.Add(GradientAngleDegrees);
+
+        if (GradientStops.IsDefaultOrEmpty)
+        {
+            hash.Add(0);
+        }
+        else
+        {
+            hash.Add(GradientStops.Length);
+            for (var i = 0; i < GradientStops.Length; i++)
+            {
+                hash.Add(GradientStops[i]);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
+
+    private static bool GradientStopsEqual(ImmutableArray<CoreGradientStop> left, ImmutableArray<CoreGradientStop> right)
+    {
+        if (left.IsDefaultOrEmpty)
+        {
+            return right.IsDefaultOrEmpty;
+        }
+
+        if (right.IsDefaultOrEmpty || left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (left[i] != right[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
 
 /// <summary>
 /// One light's zones on the screen and, while syncing, the colours being sent to them. <paramref name="Leaders"/>
