@@ -1601,9 +1601,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public void SelectGradientPreset(LightingGradientPreset preset)
     {
         _activeAmbientTab = LightingMode.Gradient;
-        var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
         var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-        var modeChanged = cleared || lightings.Any(l => l.Mode != LightingMode.Gradient);
+        var modeChanged = lightings.Any(l => l.Mode != LightingMode.Gradient);
         var normalized = LightingSettings.NormalizeGradientStops([.. preset.Stops]);
         foreach (var editable in lightings)
         {

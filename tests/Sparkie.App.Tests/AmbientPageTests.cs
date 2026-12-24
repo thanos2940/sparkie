@@ -2385,14 +2385,32 @@ public sealed class AmbientPageTests
         Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
         Assert.True(vm.ShowResetAllOverrides);
 
-        // 5. Switching back to Solid colour tab while active
+        // 5. Selecting a gradient preset while targeting All lights preserves Desk lamp's override
+        var sunsetPreset = vm.GradientPresets[0]; // Sunset Glow
+        var expectedStops = LightingSettings.NormalizeGradientStops([.. sunsetPreset.Model.Stops]);
+        sunsetPreset.SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(expectedStops, ui.Host.Config.Lighting.GradientStops);
+        Assert.True(sunsetPreset.IsSelected);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.Null(tv.Model.LightingOverride);
+        Assert.True(vm.ShowResetAllOverrides);
+        Assert.Equal("Reset all (1)", vm.ResetAllOverridesText);
+
+        // 6. Switching back to Solid colour tab while active
         vm.IsSolidMode = true;
         UiHarness.Pump();
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.True(desk.HasLightingOverride);
         Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride!.SolidColor);
 
-        // 6. Switching tabs while stopped in ambient mode also preserves overrides
+        // 7. Switching tabs while stopped in ambient mode also preserves overrides
         await ui.Main.StopSyncAsync();
         UiHarness.Pump();
         vm.IsSceneMode = true;
@@ -2400,6 +2418,66 @@ public sealed class AmbientPageTests
         Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
         Assert.True(desk.HasLightingOverride);
         Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride!.SolidColor);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_gradient_preset_in_mixed_mode_preserves_per_light_override()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        // Start ScreenSync on All lights, then give Desk lamp an ambient SolidColor override (mixed mode).
+        await ui.Main.StartSyncAsync();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+        var warmWhite = vm.WhiteSwatches[1]; // Warm White 2700K
+        warmWhite.SelectCommand.Execute(null);
+        vm.BrightnessPercent = 65;
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+
+        // Return to All lights and select a gradient preset: shared lights switch from ScreenSync to Gradient while Desk lamp keeps its override.
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.True(vm.ShowResetAllOverrides);
+
+        var auroraPreset = vm.GradientPresets[1]; // Aurora Mist
+        var expectedStops = LightingSettings.NormalizeGradientStops([.. auroraPreset.Model.Stops]);
+        auroraPreset.SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientOnlyActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(expectedStops, ui.Host.Config.Lighting.GradientStops);
+        Assert.True(auroraPreset.IsSelected);
+        Assert.Equal(LightingMode.Gradient, bars.EffectiveLightingMode);
+        Assert.Equal(LightingMode.Gradient, tv.EffectiveLightingMode);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.Null(tv.Model.LightingOverride);
+
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.True(vm.ShowResetAllOverrides);
+        Assert.Equal("Reset all (1)", vm.ResetAllOverridesText);
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
