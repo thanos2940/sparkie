@@ -249,6 +249,149 @@ public sealed class WindowCaptureSettingsUiTests
     }
 
     [AvaloniaFact]
+    public async Task SettingsPage_PersistsDisplayBackendAcrossWindowModeRestart()
+    {
+        foreach (var expectedDisplayBackend in new[]
+                 {
+                     CaptureBackendKind.Auto,
+                     CaptureBackendKind.DesktopDuplication,
+                     CaptureBackendKind.Gdi,
+                     CaptureBackendKind.WindowsGraphicsCapture,
+                 })
+        {
+            var initialProvider = new FakeWgcCaptureProvider();
+            var initialConfig = new AppConfig();
+            initialConfig.Capture.Backend = expectedDisplayBackend;
+            initialConfig.Capture.TargetKind = CaptureTargetKind.Display;
+
+            string persistedJson;
+            await using (var firstSession = UiHarness.Create(initialConfig, captureProvider: initialProvider))
+            {
+                firstSession.ShowPage(AppPage.Settings);
+                var settings = firstSession.Main.SettingsPage;
+
+                settings.IsWindowTarget = true;
+                Assert.True(await UiHarness.WaitUntilAsync(() => settings.Windows.Any(w => w.Value?.Handle == 101), AsyncTimeout));
+                UiHarness.Pump();
+
+                Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, firstSession.Host.Config.Capture.Backend);
+                Assert.Equal(expectedDisplayBackend, firstSession.Host.Config.Capture.DisplayBackend);
+
+                persistedJson = ConfigStore.Serialize(firstSession.Host.Config);
+                Assert.Empty(firstSession.BindingErrors);
+            }
+
+            // Simulate a restart in Window mode from the serialized config.
+            var restartedConfig = ConfigStore.Deserialize(persistedJson);
+            ConfigStore.Normalize(restartedConfig);
+
+            var restartedProvider = new FakeWgcCaptureProvider();
+            await using var secondSession = UiHarness.Create(restartedConfig, captureProvider: restartedProvider);
+            secondSession.ShowPage(AppPage.Settings);
+
+            var restartedSettings = secondSession.Main.SettingsPage;
+            Assert.True(restartedSettings.IsWindowTarget);
+            Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, restartedSettings.Backend.Value);
+            Assert.Equal(expectedDisplayBackend, secondSession.Host.Config.Capture.DisplayBackend);
+
+            restartedSettings.IsDisplayTarget = true;
+            UiHarness.Pump();
+
+            Assert.True(restartedSettings.IsDisplayTarget);
+            Assert.Equal(expectedDisplayBackend, restartedSettings.Backend.Value);
+            Assert.Equal(expectedDisplayBackend, secondSession.Host.Config.Capture.Backend);
+            Assert.Equal(expectedDisplayBackend, secondSession.Host.Config.Capture.DisplayBackend);
+            Assert.Empty(secondSession.BindingErrors);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_LegacyWindowModeRestart_FallsBackToAutoOnReturnToDisplay()
+    {
+        var provider = new FakeWgcCaptureProvider();
+        var legacyConfig = new AppConfig();
+        legacyConfig.Capture.TargetKind = CaptureTargetKind.Window;
+        legacyConfig.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        legacyConfig.Capture.DisplayBackend = null;
+
+        await using var ui = UiHarness.Create(legacyConfig, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        Assert.True(settings.IsWindowTarget);
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.True(settings.IsDisplayTarget);
+        Assert.Equal(CaptureBackendKind.Auto, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.Auto, ui.Host.Config.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.Auto, ui.Host.Config.Capture.DisplayBackend);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_WindowModeRestart_WithUnsupportedDisplayBackend_FallsBackToFirstSupportedBackend()
+    {
+        var provider = new PortableCaptureProvider();
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Window;
+        config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        config.Capture.DisplayBackend = CaptureBackendKind.DesktopDuplication;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.Equal(CaptureBackendKind.TestRainbow, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.TestRainbow, ui.Host.Config.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.TestRainbow, ui.Host.Config.Capture.DisplayBackend);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_ReloadFromConfig_RestoresPersistedDisplayBackendAndSyncsBackends()
+    {
+        var provider = new FakeWgcCaptureProvider();
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+        config.Capture.Backend = CaptureBackendKind.Auto;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.ShowAdvancedCapture = true;
+        UiHarness.Pump();
+
+        // Simulate importing/reloading a Window-mode config with a persisted DesktopDuplication DisplayBackend.
+        ui.Host.Config.Capture.TargetKind = CaptureTargetKind.Window;
+        ui.Host.Config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        ui.Host.Config.Capture.DisplayBackend = CaptureBackendKind.DesktopDuplication;
+        settings.ReloadFromConfig();
+        UiHarness.Pump();
+
+        Assert.True(settings.IsWindowTarget);
+        Assert.Equal(
+            [CaptureBackendKind.WindowsGraphicsCapture, CaptureBackendKind.TestRainbow, CaptureBackendKind.TestEdges],
+            settings.Backends.Select(b => b.Value).ToArray());
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.Contains(settings.Backends, b => b.Value == CaptureBackendKind.DesktopDuplication);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, ui.Host.Config.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, ui.Host.Config.Capture.DisplayBackend);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task SettingsPage_WindowModeStartup_LoadsWindowsAsynchronouslyOffUiThread()
     {
         var ct = TestContext.Current.CancellationToken;
