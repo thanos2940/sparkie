@@ -34,7 +34,7 @@ public sealed class TrayFlyoutTests
             foreach (var expected in new[]
                      {
                          "Sparkie", "Off · your lights are back to normal", "Sync off",
-                         "Live sync", "Solid", "Scenes", "Part", "All", "Brightness", "Lights",
+                         "Live sync", "Solid", "Gradient", "Scenes", "Part", "All", "Brightness", "Lights",
                          "Open Sparkie", "Quit",
                      })
             {
@@ -279,10 +279,12 @@ public sealed class TrayFlyoutTests
 
             var modeButtons = view.GetVisualDescendants().OfType<RadioButton>()
                 .Where(r => r.GroupName == "TrayLightingMode").ToList();
-            Assert.Equal(3, modeButtons.Count);
+            Assert.Equal(4, modeButtons.Count);
             var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
             var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
+            var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
             var scenesBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
+            Assert.NotNull(gradientBtn);
             var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
 
             Assert.True(liveSyncBtn.IsChecked);
@@ -2150,6 +2152,211 @@ public sealed class TrayFlyoutTests
             Assert.False(lanDevice.Enabled);
             Assert.True(ui.Main.IsSyncing);
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Gradient_mode_shows_six_preset_cards_applies_presets_clears_overrides_and_opens_ambient_gradient_tab()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Gradient;
+        config.Lighting.GradientStops = [.. LightingGradients.Presets[0].Stops];
+        config.Lighting.Brightness = 0.85;
+
+        await using var ui = UiHarness.Create(config);
+        ui.Main.CurrentPage = AppPage.Sync;
+        ui.Main.IsWindowVisible = false;
+
+        var opened = 0;
+        var vm = new TrayFlyoutViewModel(ui.Main, () => opened++, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+        try
+        {
+            flyout.Show();
+            UiHarness.Pump();
+
+            // Uniform Gradient mode highlights Gradient in the 4-column switcher and displays all six preset cards.
+            Assert.True(vm.IsGradientMode);
+            Assert.False(vm.IsScreenSyncMode);
+            Assert.False(vm.IsSolidColorMode);
+            Assert.False(vm.IsSceneMode);
+            Assert.Equal("Ambient off", vm.PowerButtonText);
+
+            var modeButtons = flyout.GetVisualDescendants().OfType<RadioButton>()
+                .Where(r => r.GroupName == "TrayLightingMode").ToList();
+            Assert.Equal(4, modeButtons.Count);
+            var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
+            Assert.True(gradientBtn.IsChecked);
+
+            Assert.Equal(LightingGradients.Presets.Count, vm.QuickGradientPresets.Count);
+            Assert.Equal(6, vm.QuickGradientPresets.Count);
+
+            var cards = flyout.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("trayGradientCard") && b.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(6, cards.Count);
+
+            var visibleTexts = UiHarness.VisibleTexts(flyout).ToList();
+            foreach (var preset in LightingGradients.Presets)
+            {
+                Assert.Contains(preset.Name, visibleTexts);
+                var card = cards.Single(c => c.DataContext is GradientPresetItemViewModel item && item.Id == preset.Id);
+                var bar = card.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(b => b.Background is Avalonia.Media.LinearGradientBrush);
+                Assert.NotNull(bar);
+            }
+
+            // Sunset Glow (first preset) is initially highlighted.
+            var sunsetCard = cards.Single(c => c.DataContext is GradientPresetItemViewModel { Id: "sunset-glow" });
+            Assert.Contains("selected", sunsetCard.Classes);
+            Assert.Single(cards, c => c.Classes.Contains("selected"));
+
+            // Brightness slider targets Lighting.Brightness in Gradient mode.
+            var slider = flyout.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
+            Assert.Equal(85, slider.Value);
+            slider.Value = 72;
+            UiHarness.Pump();
+            Assert.Equal(0.72, ui.Host.Config.Lighting.Brightness, 3);
+
+            // Clicking Sunset Glow starts lighting, updates the live colour strip, and keeps PreviewFrames off.
+            var sunsetVm = vm.QuickGradientPresets.Single(p => p.Id == "sunset-glow");
+            sunsetVm.SelectCommand.Execute(null);
+            Assert.True(
+                await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing
+                    && ui.Main.IsAmbientActive
+                    && ui.Main.ScreenStripColors.Count > 0, Timeout),
+                $"TrayHeadline: {ui.Main.TrayHeadline}, strip: {ui.Main.ScreenStripColors.Count}");
+            UiHarness.Pump();
+            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+            UiHarness.Screenshot(flyout, "tray-flyout-gradient");
+
+            // Add a per-light SolidColor override, then pick Aurora Mist -> clears overrides and updates stops.
+            var desk = ui.Main.Devices[2];
+            desk.SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.80,
+            });
+            UiHarness.Pump();
+            Assert.True(vm.IsMixedMode);
+            Assert.Contains("2 on Gradient", vm.MixedModeSummaryText);
+            Assert.Contains("1 on Solid", vm.MixedModeSummaryText);
+
+            var auroraPreset = LightingGradients.Presets.Single(p => p.Id == "aurora-mist");
+            var auroraVm = vm.QuickGradientPresets.Single(p => p.Id == "aurora-mist");
+            auroraVm.SelectCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.False(vm.IsMixedMode);
+            Assert.False(ui.Main.HasAnyLightingOverrides);
+            Assert.True(vm.IsGradientMode);
+            Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+            var savedStops = LightingSettings.NormalizeGradientStops(ui.Host.Config.Lighting.GradientStops);
+            Assert.Equal(auroraPreset.Stops.Length, savedStops.Count);
+            for (var i = 0; i < auroraPreset.Stops.Length; i++)
+            {
+                Assert.Equal(auroraPreset.Stops[i].Color, savedStops[i].Color);
+                Assert.Equal(auroraPreset.Stops[i].Position, savedStops[i].Position, 3);
+            }
+
+            var auroraCard = cards.Single(c => c.DataContext is GradientPresetItemViewModel { Id: "aurora-mist" });
+            Assert.Contains("selected", auroraCard.Classes);
+            Assert.DoesNotContain("selected", sunsetCard.Classes);
+            Assert.False(ui.Host.Engine.PreviewFrames);
+
+            // Clicking "More gradient controls" hides the flyout and opens Ambient page on the Gradient tab.
+            await ui.Main.StopSyncAsync();
+            ui.Main.CurrentPage = AppPage.Sync;
+            UiHarness.Pump();
+            var moreGradientBtn = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("link") && b.IsEffectivelyVisible && UiHarness.VisibleTexts(b).Contains("More gradient controls"));
+            Assert.Same(vm.OpenAmbientCommand, moreGradientBtn.Command);
+            Assert.Equal(LightingMode.Gradient, moreGradientBtn.CommandParameter);
+
+            // Switch AmbientPage to Solid first so we prove OpenAmbientCommand actively selects the Gradient tab.
+            ui.Main.AmbientPage.IsSolidMode = true;
+            UiHarness.Pump();
+            Assert.False(ui.Main.AmbientPage.IsGradientMode);
+
+            moreGradientBtn.Command!.Execute(moreGradientBtn.CommandParameter);
+            UiHarness.Pump();
+
+            Assert.Equal(1, opened);
+            Assert.False(flyout.IsVisible);
+            Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+            Assert.True(ui.Main.AmbientPage.IsGradientMode);
+            Assert.False(ui.Main.AmbientPage.IsSolidMode);
+            Assert.False(ui.Main.AmbientPage.IsSceneMode);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_override_menu_includes_Gradient_in_order_and_mode_switcher_labels_fit_without_clipping()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            // All four mode switcher buttons stay on a single row inside the 380px flyout with unclipped labels.
+            var modeButtons = view.GetVisualDescendants().OfType<RadioButton>()
+                .Where(r => r.GroupName == "TrayLightingMode")
+                .ToList();
+            Assert.Equal(4, modeButtons.Count);
+            var firstBounds = modeButtons[0].Bounds;
+            foreach (var button in modeButtons)
+            {
+                Assert.Equal(firstBounds.Height, button.Bounds.Height, 1);
+                var label = button.GetVisualDescendants().OfType<TextBlock>().Single();
+                Assert.True(
+                    label.DesiredSize.Width <= button.Bounds.Width,
+                    $"Mode label '{label.Text}' desired width {label.DesiredSize.Width:F1} exceeds button width {button.Bounds.Width:F1}");
+            }
+
+            // Override Desk Lamp so its override badge & MenuFlyout are visible, then inspect menu items.
+            var desk = ui.Main.Devices[2];
+            desk.SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.80,
+            });
+            UiHarness.Pump();
+
+            var badgeButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("overrideBadge") && b.IsEffectivelyVisible);
+            var menuFlyout = Assert.IsType<MenuFlyout>(badgeButton.Flyout);
+            menuFlyout.ShowAt(badgeButton);
+            UiHarness.Pump();
+            var modeHeaders = menuFlyout.Items.OfType<MenuItem>()
+                .Take(4)
+                .Select(m => m.Header?.ToString())
+                .ToArray();
+            Assert.Equal(new[] { "Screen sync", "Solid colour", "Gradient", "Scene" }, modeHeaders);
+
+            var gradientItem = menuFlyout.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "Gradient"));
+            Assert.Equal(LightingMode.Gradient, gradientItem.CommandParameter);
+            gradientItem.Command!.Execute(gradientItem.CommandParameter);
+            menuFlyout.Hide();
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Gradient, desk.EffectiveLightingMode);
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal("Gradient", desk.LightingModeBadge);
+            Assert.Contains("1 on Gradient", vm.MixedModeSummaryText);
             AssertNoBindingErrors(ui);
         }
         finally

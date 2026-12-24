@@ -35,6 +35,9 @@
                 <MenuItem Header="Solid colour"
                           Command="{Binding SetLightingModeCommand}"
                           CommandParameter="{x:Static lighting:LightingMode.SolidColor}" />
+                <MenuItem Header="Gradient"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.Gradient}" />
                 <MenuItem Header="Scene"
                           Command="{Binding SetLightingModeCommand}"
                           CommandParameter="{x:Static lighting:LightingMode.Scene}" />
@@ -134,31 +137,38 @@
 
       <!-- Lighting mode switcher + mode-specific quick controls. -->
       <StackPanel Spacing="8">
-        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
-          <RadioButton Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="6">
+          <RadioButton Classes="segment" GroupName="TrayLightingMode" Padding="4,7" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsScreenSyncMode}"
                        AutomationProperties.Name="Live sync"
                        ToolTip.Tip="Follow colours from your screen in real time">
-            <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" TextWrapping="NoWrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
-          <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+          <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="4,7" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidColorMode}"
                        AutomationProperties.Name="Solid"
                        ToolTip.Tip="Set every light to one steady colour or white warmth">
-            <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" TextWrapping="NoWrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
-          <RadioButton Grid.Column="2" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+          <RadioButton Grid.Column="2" Classes="segment" GroupName="TrayLightingMode" Padding="4,7" CornerRadius="8"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsGradientMode}"
+                       AutomationProperties.Name="Gradient"
+                       ToolTip.Tip="Blend a multi-colour static gradient across your lights">
+            <TextBlock Text="Gradient" FontSize="12" FontWeight="SemiBold" TextWrapping="NoWrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </RadioButton>
+          <RadioButton Grid.Column="3" Classes="segment" GroupName="TrayLightingMode" Padding="4,7" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSceneMode}"
                        AutomationProperties.Name="Scenes"
                        ToolTip.Tip="Play an animated ambient scene across your lights">
-            <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" TextWrapping="NoWrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
         </Grid>
 
-        <!-- Contextual controls: mixed summary strip, Part/All in ScreenSync, quick swatches in Solid, scene pills in Scenes. -->
+        <!-- Contextual controls: mixed summary strip, Part/All in ScreenSync, quick swatches in Solid, preset cards in Gradient, scene pills in Scenes. -->
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding IsMixedMode}">
           <TextBlock Classes="caption" Text="{Binding MixedModeSummaryText}" VerticalAlignment="Center"
                      TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
@@ -198,6 +208,39 @@
                   ToolTip.Tip="Open the Ambient page for custom hex colours and white temperature">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <TextBlock Text="More colour controls" FontSize="12" VerticalAlignment="Center" />
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <StackPanel Spacing="8" IsVisible="{Binding IsGradientMode}">
+          <ItemsControl ItemsSource="{Binding QuickGradientPresets}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="2" ColumnSpacing="6" RowSpacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:GradientPresetItemViewModel">
+                <Button Classes="trayGradientCard" Classes.selected="{Binding IsSelected}"
+                        Command="{Binding SelectCommand}"
+                        ToolTip.Tip="{Binding Name}"
+                        AutomationProperties.Name="{Binding Name}">
+                  <StackPanel Spacing="6">
+                    <Border Height="8" CornerRadius="4" Background="{Binding PreviewBrush}" />
+                    <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="Medium"
+                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                  </StackPanel>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="link" HorizontalAlignment="Right"
+                  Command="{Binding OpenAmbientCommand}"
+                  CommandParameter="{x:Static lighting:LightingMode.Gradient}"
+                  ToolTip.Tip="Open the Ambient page to edit gradient stops and flow direction">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="More gradient controls" FontSize="12" VerticalAlignment="Center" />
               <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
             </StackPanel>
           </Button>

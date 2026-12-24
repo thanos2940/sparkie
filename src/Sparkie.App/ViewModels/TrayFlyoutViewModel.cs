@@ -7,7 +7,7 @@ using Sparkie.Core.Lighting;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>The quick controls that open from the tray icon: mode-preserving power, lighting mode switcher,
-/// contextual controls (Part/All, swatches, or scenes), mode-aware brightness, each light's switch and a
+/// contextual controls (Part/All, swatches, gradient presets, or scenes), mode-aware brightness, each light's switch and a
 /// downloaded update. Opening the main window and quitting are handed back to the app, which owns the window and the
 /// full clean-up.</summary>
 public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
@@ -23,6 +23,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit = quit;
 
         QuickSwatches = BuildQuickSwatches(SelectGlobalSwatch);
+        QuickGradientPresets = [.. LightingGradients.Presets.Select(preset => new GradientPresetItemViewModel(preset, SelectGlobalGradientPreset))];
         QuickScenes = [.. LightingScenes.All.Select(scene => new LightingSceneItemViewModel(scene, SelectGlobalScene))];
         RefreshSelections();
 
@@ -35,6 +36,9 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     /// <summary>Tray-owned quick white and colour swatches shown in Solid mode (always target global lighting).</summary>
     public IReadOnlyList<LightingSwatchItemViewModel> QuickSwatches { get; }
+
+    /// <summary>Tray-owned gradient presets shown in Gradient mode (always target global lighting).</summary>
+    public IReadOnlyList<GradientPresetItemViewModel> QuickGradientPresets { get; }
 
     /// <summary>Tray-owned scene presets shown in Scenes mode (always target global lighting).</summary>
     public IReadOnlyList<LightingSceneItemViewModel> QuickScenes { get; }
@@ -49,7 +53,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         get
         {
             var summary = Main.EffectiveLightingSummary;
-            var parts = new List<string>(3);
+            var parts = new List<string>(4);
             if (summary.ScreenSyncCount > 0)
             {
                 parts.Add($"{summary.ScreenSyncCount} on Live sync");
@@ -94,6 +98,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             if (value)
             {
                 SetLightingMode(LightingMode.SolidColor);
+            }
+        }
+    }
+
+    public bool IsGradientMode
+    {
+        get => Main.EffectiveLightingSummary.IsUniformGradient;
+        set
+        {
+            if (value)
+            {
+                SetLightingMode(LightingMode.Gradient);
             }
         }
     }
@@ -232,6 +248,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             Main.AmbientPage.IsSolidMode = true;
         }
+        else if (mode == LightingMode.Gradient)
+        {
+            Main.AmbientPage.IsGradientMode = true;
+        }
         else
         {
             Main.AmbientPage.IsSceneMode = true;
@@ -264,6 +284,16 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         lighting.Mode = LightingMode.SolidColor;
         lighting.SolidColor = swatch.Color;
         lighting.SolidKelvin = swatch.Kelvin;
+        ApplyGlobalAmbientEdit(modeChanged);
+    }
+
+    private void SelectGlobalGradientPreset(LightingGradientPreset preset)
+    {
+        var cleared = Main.ClearAllLightingOverrides(notify: false);
+        var lighting = Main.Host.Config.Lighting;
+        var modeChanged = cleared || lighting.Mode != LightingMode.Gradient;
+        lighting.Mode = LightingMode.Gradient;
+        lighting.GradientStops = [.. LightingSettings.NormalizeGradientStops([.. preset.Stops])];
         ApplyGlobalAmbientEdit(modeChanged);
     }
 
@@ -346,6 +376,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MixedModeSummaryText));
         OnPropertyChanged(nameof(IsScreenSyncMode));
         OnPropertyChanged(nameof(IsSolidColorMode));
+        OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
@@ -381,6 +412,20 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 : swatch.Rgb == solidColor;
         }
 
+        IReadOnlyList<GradientStop>? activeGradientStops = LightingSettings.NormalizeGradientStops(Main.Host.Config.Lighting.GradientStops);
+        if (IsGradientMode && active.Count > 0)
+        {
+            var firstStops = LightingSettings.NormalizeGradientStops(active[0].EffectiveLighting.GradientStops);
+            activeGradientStops = active.All(d => GradientStopsEqual(LightingSettings.NormalizeGradientStops(d.EffectiveLighting.GradientStops), firstStops))
+                ? firstStops
+                : null;
+        }
+
+        foreach (var preset in QuickGradientPresets)
+        {
+            preset.IsSelected = activeGradientStops is not null && GradientStopsEqual(activeGradientStops, preset.Model.Stops);
+        }
+
         var sceneId = LightingScenes.Find(Main.Host.Config.Lighting.SceneId).Id;
         if (IsSceneMode && active.Count > 0)
         {
@@ -408,6 +453,24 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         Main.PropertyChanged -= OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged -= OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
+    }
+
+    private static bool GradientStopsEqual(IReadOnlyList<GradientStop> a, IReadOnlyList<GradientStop> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Color != b[i].Color || Math.Abs(a[i].Position - b[i].Position) > 1e-3)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static List<LightingSwatchItemViewModel> BuildQuickSwatches(Action<LightingSwatch> select)
