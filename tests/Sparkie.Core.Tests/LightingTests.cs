@@ -3652,4 +3652,73 @@ public class LightingTests
         Assert.True(engine.LightingProcessLinearCount > countAfterSettle);
         await engine.StopAsync();
     }
+
+    [Fact]
+    public void LightingGradients_SampleSrgbBatch_MatchesSingleSampleByteForByte()
+    {
+        List<(string Name, GradientStop[] Stops)> cases =
+        [
+            ("empty", []),
+            ("single", [new(0.42, new Rgb(120, 210, 60))]),
+            ("two-stop", [new(0.0, new Rgb(255, 0, 0)), new(1.0, new Rgb(0, 0, 255))]),
+            (
+                "eight-stop",
+                [
+                    new(0.00, new Rgb(255, 20, 20)),
+                    new(0.14, new Rgb(255, 160, 0)),
+                    new(0.28, new Rgb(240, 230, 30)),
+                    new(0.42, new Rgb(30, 210, 80)),
+                    new(0.57, new Rgb(0, 190, 220)),
+                    new(0.71, new Rgb(40, 90, 255)),
+                    new(0.85, new Rgb(160, 40, 240)),
+                    new(1.00, new Rgb(255, 40, 150)),
+                ]
+            ),
+            (
+                "unsorted",
+                [
+                    new(0.85, new Rgb(30, 144, 255)),
+                    new(0.10, new Rgb(255, 99, 71)),
+                    new(0.50, new Rgb(60, 179, 113)),
+                    new(0.30, new Rgb(238, 130, 238)),
+                ]
+            ),
+            (
+                "non-finite",
+                [
+                    new(double.NaN, new Rgb(255, 80, 40)),
+                    new(double.PositiveInfinity, new Rgb(40, 200, 120)),
+                    new(double.NegativeInfinity, new Rgb(60, 90, 255)),
+                ]
+            ),
+        ];
+
+        foreach (var preset in LightingGradients.Presets)
+        {
+            cases.Add((preset.Id, preset.Stops));
+        }
+
+        Span<Rgb> batch33 = stackalloc Rgb[33];
+        Span<Rgb> singleDst = stackalloc Rgb[1];
+
+        foreach (var (name, stops) in cases)
+        {
+            LightingGradients.SampleSrgb(stops, Span<Rgb>.Empty);
+
+            LightingGradients.SampleSrgb(stops, singleDst);
+            var expectedMid = LightingGradients.SampleSrgb(stops, 0.5);
+            Assert.True(
+                singleDst[0] == expectedMid,
+                $"Single-element batch mismatch for '{name}': got {singleDst[0]}, expected {expectedMid}.");
+
+            LightingGradients.SampleSrgb(stops, batch33);
+            for (var i = 0; i < batch33.Length; i++)
+            {
+                var expected = LightingGradients.SampleSrgb(stops, i / 32.0);
+                Assert.True(
+                    batch33[i] == expected,
+                    $"Batch mismatch for '{name}' at index {i}: got {batch33[i]}, expected {expected}.");
+            }
+        }
+    }
 }
