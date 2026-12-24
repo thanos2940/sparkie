@@ -23,6 +23,86 @@ public sealed class BleFlowControllerTests
         var sender = new Sender(setting: 40, interval: 60, initialRate: seeded);
         Assert.Equal(expected, sender.Rate, 1);
         Assert.Equal(expected, sender.Flow.FullRate, 1);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+    }
+
+    [Fact]
+    public void A_remembered_rate_with_matching_interval_applies_immediately()
+    {
+        var sender = new Sender(setting: 20, interval: 60.3, initialRate: 3.5, initialRateIntervalMs: 60.0);
+        Assert.Equal(3.5, sender.Rate, 1);
+        Assert.Equal(3.5, sender.Flow.FullRate, 1);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+    }
+
+    [Fact]
+    public void A_remembered_rate_waits_for_a_transient_15ms_interval_to_settle_to_60ms()
+    {
+        var sender = new Sender(setting: 20, interval: 15, initialRate: 3.5, initialRateIntervalMs: 60);
+        Assert.Equal(20, sender.Rate, 1);
+        Assert.True(sender.Flow.HasPendingRememberedRate);
+
+        sender.Run(1200);
+        Assert.True(sender.Flow.HasPendingRememberedRate);
+
+        sender.Interval = 60;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(3.5, sender.Rate, 1);
+        Assert.Equal(3.5, sender.Flow.FullRate, 1);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+    }
+
+    [Fact]
+    public void A_deferred_remembered_rate_is_clamped_to_current_setting_and_interval_cap()
+    {
+        var sender = new Sender(setting: 20, interval: 15, initialRate: 12.0, initialRateIntervalMs: 60);
+        sender.Run(1000);
+
+        // User or BleTopSpeed lowered the setting before the interval settled to 60 ms.
+        sender.Setting = 8;
+        sender.Interval = 60;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(8.0, sender.Rate, 1);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+    }
+
+    [Fact]
+    public void A_deferred_remembered_rate_is_consumed_once()
+    {
+        var sender = new Sender(setting: 20, interval: 15, initialRate: 10.0, initialRateIntervalMs: 60);
+        sender.Run(500);
+
+        // First transition to 60 ms consumes the pending hint.
+        sender.Interval = 60;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(10.0, sender.Rate, 1);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+
+        // Switching back to 15 ms and raising the rate, then returning to 60 ms still within 5 s
+        // must not re-apply the already consumed 10/s hint.
+        sender.Interval = 15;
+        sender.Run(2500);
+        Assert.True(sender.Now < 5000);
+        Assert.True(sender.Rate > 11.0);
+
+        var rateBeforeSecond60 = sender.Rate;
+        sender.Interval = 60;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(Math.Min(rateBeforeSecond60, 1000.0 / 60.0), sender.Rate, 1);
+    }
+
+    [Fact]
+    public void A_deferred_remembered_rate_expires_after_five_seconds()
+    {
+        var sender = new Sender(setting: 20, interval: 15, initialRate: 3.5, initialRateIntervalMs: 60);
+        Assert.True(sender.Flow.HasPendingRememberedRate);
+
+        sender.Run(5100);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+
+        sender.Interval = 60;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(1000.0 / 60.0, sender.Rate, 1);
     }
 
     [Fact]
@@ -501,11 +581,11 @@ public sealed class BleFlowControllerTests
         private double _stallUntil;
         private bool _waiting;
 
-        public Sender(double setting = 40, double? interval = null, bool neverAnswers = false, double? initialRate = null)
+        public Sender(double setting = 40, double? interval = null, bool neverAnswers = false, double? initialRate = null, double? initialRateIntervalMs = null)
         {
             Setting = setting;
             Interval = interval;
-            Flow = new BleFlowController(TimeSpan.Zero, setting, interval, neverAnswers: neverAnswers, trace: line => _log.Add((Now, line)), initialRate: initialRate);
+            Flow = new BleFlowController(TimeSpan.Zero, setting, interval, neverAnswers: neverAnswers, trace: line => _log.Add((Now, line)), initialRate: initialRate, initialRateIntervalMs: initialRateIntervalMs);
         }
 
         public BleFlowController Flow { get; }

@@ -107,6 +107,9 @@ internal sealed class BleFlowController
     /// <summary>Missing answers that make a light unreliable, if they are also a tenth of all.</summary>
     private const int MostMissing = 5;
 
+    /// <summary>How long after session start a remembered rate waits for Windows' transient connect interval to settle.</summary>
+    private const double PendingRememberedRateWindowMs = 5_000;
+
     private readonly Lock _gate = new();
     private readonly BleFlowTimes _times;
     private readonly Action<string>? _trace;
@@ -116,6 +119,9 @@ internal sealed class BleFlowController
     private double _reportedInterval;
     private double _rate;
     private double _proven;
+    private double? _pendingRememberedRate;
+    private double _pendingRememberedInterval;
+    private double _pendingRememberedExpiresAt;
     private double _fastest = double.PositiveInfinity;
     private double _fastestBefore = double.PositiveInfinity;
     private double _fastestSince;
@@ -157,7 +163,8 @@ internal sealed class BleFlowController
     /// <param name="intervalMs">The connection interval Windows reports, if known.</param>
     /// <param name="neverAnswers"><see cref="NeverAnswers"/> of the light's previous connection.</param>
     /// <param name="trace">Gets a line for the debug log whenever something notable happens.</param>
-    /// <param name="initialRate">Optional remembered safe rate from a prior session at the same connection interval.</param>
+    /// <param name="initialRate">Optional remembered safe rate from a prior session.</param>
+    /// <param name="initialRateIntervalMs">Optional connection interval (ms) at which <paramref name="initialRate"/> was learnt.</param>
     public BleFlowController(
         TimeSpan now,
         double setting,
@@ -165,7 +172,8 @@ internal sealed class BleFlowController
         BleFlowTimes? times = null,
         bool neverAnswers = false,
         Action<string>? trace = null,
-        double? initialRate = null)
+        double? initialRate = null,
+        double? initialRateIntervalMs = null)
     {
         _times = times ?? new BleFlowTimes();
         _reliability = neverAnswers ? Reliability.NoAnswer : Reliability.Unknown;
@@ -173,9 +181,28 @@ internal sealed class BleFlowController
         _setting = Math.Clamp(setting, 1, 200);
         _reportedInterval = intervalMs is > 0 ? intervalMs.Value : 0;
         var cap = Math.Min(_setting, IntervalCap);
-        _rate = _proven = initialRate is > 0 ? Math.Clamp(initialRate.Value, LowestRate, cap) : cap;
         _lastCheckAt = now.TotalMilliseconds;
         _lastTested = _lastAnswer = new Mark(_lastCheckAt, 0);
+
+        if (initialRate is > 0)
+        {
+            var expectedInterval = initialRateIntervalMs is > 0 ? initialRateIntervalMs.Value : 0;
+            if (initialRateIntervalMs is null || Math.Abs(_reportedInterval - expectedInterval) <= 0.5)
+            {
+                _rate = _proven = Math.Clamp(initialRate.Value, LowestRate, cap);
+            }
+            else
+            {
+                _rate = _proven = cap;
+                _pendingRememberedRate = initialRate.Value;
+                _pendingRememberedInterval = expectedInterval;
+                _pendingRememberedExpiresAt = _lastCheckAt + PendingRememberedRateWindowMs;
+            }
+        }
+        else
+        {
+            _rate = _proven = cap;
+        }
     }
 
     /// <summary>How the light answers AA 01.</summary>
@@ -241,6 +268,18 @@ internal sealed class BleFlowController
             lock (_gate)
             {
                 return _rate;
+            }
+        }
+    }
+
+    /// <summary>A remembered rate from the prior session is still waiting for the connection interval to settle.</summary>
+    public bool HasPendingRememberedRate
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pendingRememberedRate.HasValue;
             }
         }
     }
@@ -409,13 +448,27 @@ internal sealed class BleFlowController
             _proven = Math.Min(setting, unlimited ? _rate : _proven);
         }
 
+        if (_pendingRememberedRate.HasValue && now >= _pendingRememberedExpiresAt)
+        {
+            _pendingRememberedRate = null;
+        }
+
         var interval = intervalMs is > 0 ? intervalMs.Value : 0;
         if (Math.Abs(interval - _reportedInterval) > 0.5)
         {
             // What was learnt belongs to the old connection interval.
             _reportedInterval = interval;
             _fastest = _fastestBefore = double.PositiveInfinity;
-            _rate = _proven = Math.Min(_rate, IntervalCap);
+            if (_pendingRememberedRate is { } remembered && Math.Abs(interval - _pendingRememberedInterval) <= 0.5)
+            {
+                _rate = _proven = Math.Clamp(remembered, LowestRate, Math.Min(_setting, IntervalCap));
+                _pendingRememberedRate = null;
+            }
+            else
+            {
+                _rate = _proven = Math.Min(_rate, IntervalCap);
+            }
+
             _raiseAt = now;
             _retryMs = FirstRetryMs;
             _lastLimit = 0;
