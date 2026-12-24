@@ -889,7 +889,7 @@ public sealed class BleLightOutput : LightOutputBase
     }
 
     protected override Task PowerOffIdleAsync(CancellationToken ct) =>
-        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ConnectHistory, ct);
+        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ConnectHistory, ct, TimeProvider);
 
     /// <summary>
     /// Opens a short-lived BLE link (acquiring <paramref name="connectGate"/> for GATT connect), negotiates
@@ -901,7 +901,8 @@ public sealed class BleLightOutput : LightOutputBase
         ILog log,
         SemaphoreSlim? connectGate,
         BleConnectHistory? connectHistory,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeProvider? timeProvider = null)
     {
         var address = device.Address.Trim();
         if (address.Length == 0)
@@ -909,18 +910,18 @@ public sealed class BleLightOutput : LightOutputBase
             return;
         }
 
+        var clock = timeProvider ?? TimeProvider.System;
         await using var link = links.Create(address, device.EffectiveSegmentCount > 1);
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnDisconnected() => lost.TrySetResult();
         link.Disconnected += OnDisconnected;
         try
         {
-            using (var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            using (var prepareTimeout = new PhaseTimeout(PowerOffPrepareTimeout, clock, ct))
             {
-                prepareCts.CancelAfter(PowerOffPrepareTimeout);
                 try
                 {
-                    await link.PrepareAsync(prepareCts.Token).ConfigureAwait(false);
+                    await link.PrepareAsync(prepareTimeout.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
@@ -937,11 +938,10 @@ public sealed class BleLightOutput : LightOutputBase
 
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connectCts.CancelAfter(PowerOffConnectTimeout);
+                using var connectTimeout = new PhaseTimeout(PowerOffConnectTimeout, clock, ct);
                 try
                 {
-                    await link.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+                    await link.ConnectAsync(connectTimeout.Token).ConfigureAwait(false);
                     if (connectHistory is not null)
                     {
                         connectHistory.LastFailed = false;
@@ -971,12 +971,11 @@ public sealed class BleLightOutput : LightOutputBase
             }
 
             GoveeBleSession? session;
-            using (var negotiateCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            using (var negotiateTimeout = new PhaseTimeout(PowerOffNegotiateTimeout, clock, ct))
             {
-                negotiateCts.CancelAfter(PowerOffNegotiateTimeout);
                 try
                 {
-                    (session, _) = await NegotiateSessionAsync(device, link, lost.Task, log, device.Name, null, negotiateCts.Token).ConfigureAwait(false);
+                    (session, _) = await NegotiateSessionAsync(device, link, lost.Task, log, device.Name, null, negotiateTimeout.Token, clock).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
@@ -985,27 +984,54 @@ public sealed class BleLightOutput : LightOutputBase
             }
 
             using var ownedSession = session;
-            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            writeCts.CancelAfter(PowerOffWriteTimeout);
-            if (session is null)
+            using var writeTimeout = new PhaseTimeout(PowerOffWriteTimeout, clock, ct);
+            try
             {
-                await link.WriteAsync(PowerOffFrame, writeCts.Token).ConfigureAwait(false);
+                if (session is null)
+                {
+                    await link.WriteAsync(PowerOffFrame, writeTimeout.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    var sealedBuffer = new byte[session.SealedLength(PowerOffFrame.Length)];
+                    session.Seal(PowerOffFrame, sealedBuffer);
+                    await link.WriteAsync(sealedBuffer, writeTimeout.Token).ConfigureAwait(false);
+                }
             }
-            else
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                var sealedBuffer = new byte[session.SealedLength(PowerOffFrame.Length)];
-                session.Seal(PowerOffFrame, sealedBuffer);
-                await link.WriteAsync(sealedBuffer, writeCts.Token).ConfigureAwait(false);
+                throw new TimeoutException($"Writing power-off command to {device.Name} timed out.");
             }
         }
         finally
         {
             link.Disconnected -= OnDisconnected;
+            link.MarkIntentionalClose();
+        }
+    }
+
+    private sealed class PhaseTimeout : IDisposable
+    {
+        private readonly CancellationTokenSource _cts;
+        private readonly CancellationTokenRegistration _registration;
+
+        public PhaseTimeout(TimeSpan timeout, TimeProvider timeProvider, CancellationToken ct)
+        {
+            _cts = new CancellationTokenSource(timeout, timeProvider);
+            _registration = ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _cts);
+        }
+
+        public CancellationToken Token => _cts.Token;
+
+        public void Dispose()
+        {
+            _registration.Dispose();
+            _cts.Dispose();
         }
     }
 
     private Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct) =>
-        NegotiateSessionAsync(Device, link, lost, Log, Source, status => SetState(OutputState.Connecting, status), ct);
+        NegotiateSessionAsync(Device, link, lost, Log, Source, status => SetState(OutputState.Connecting, status), ct, TimeProvider);
 
     private static async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateSessionAsync(
         DeviceConfig device,
@@ -1014,8 +1040,10 @@ public sealed class BleLightOutput : LightOutputBase
         ILog log,
         string source,
         Action<string>? setConnectingStatus,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeProvider? timeProvider = null)
     {
+        var clock = timeProvider ?? TimeProvider.System;
         bool encrypt;
         switch (device.BleEncryption)
         {
@@ -1077,7 +1105,7 @@ public sealed class BleLightOutput : LightOutputBase
                 var iv = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvLength);
                 var txIvKey = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvKeyLength);
                 await link.WriteAsync(GoveeBleCrypto.BuildHandshakeRequest(iv, txIvKey, tagLength), ct).ConfigureAwait(false);
-                var replyWait = reply.Task.WaitAsync(HandshakeTimeout, ct);
+                var replyWait = reply.Task.WaitAsync(HandshakeTimeout, clock, ct);
                 if (await Task.WhenAny(replyWait, lost).ConfigureAwait(false) == lost)
                 {
                     throw new IOException("Bluetooth connection lost during encryption handshake");
