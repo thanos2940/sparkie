@@ -515,6 +515,229 @@ public sealed class WindowCaptureSettingsUiTests
         Assert.Equal(1, provider.GetWindowsCalls);
     }
 
+    [AvaloniaFact]
+    public async Task SwitchingToWindow_HidesEmptyBannerAndShowsScanningFeedback_UntilEmptyScanCompletes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scanStarted = new ManualResetEventSlim(false);
+        using var releaseScan = new ManualResetEventSlim(false);
+
+        var provider = new FakeWgcCaptureProvider();
+        provider.ClearWindows();
+        provider.OnGetWindows = () =>
+        {
+            scanStarted.Set();
+            releaseScan.Wait(AsyncTimeout, ct);
+        };
+
+        var config = UiTests.DemoConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Sync);
+
+        var settings = ui.Main.SettingsPage;
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.False(settings.IsActiveTargetRefreshing);
+        Assert.Equal("Refresh", settings.ActiveRefreshButtonText);
+        Assert.Equal("Refresh", settings.WindowRefreshButtonText);
+        Assert.Equal(0, provider.GetWindowsCalls);
+
+        // Switch to Window mode while scan is blocked: empty banner must stay hidden and buttons show "Scanning...".
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(scanStarted.Wait(AsyncTimeout, ct), "Window scan did not start.");
+
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.True(settings.IsActiveTargetRefreshing);
+        Assert.False(settings.HasWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Scanning...", settings.ActiveRefreshButtonText);
+        Assert.Equal("Scanning...", settings.WindowRefreshButtonText);
+
+        var syncEmptyBanner = ui.Window.GetVisualDescendants().OfType<Border>()
+            .First(b => string.Equals(b.Name, "SyncWindowEmptyState", StringComparison.Ordinal));
+        var syncRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => string.Equals(b.Name, "SyncCaptureRefreshButton", StringComparison.Ordinal));
+        Assert.False(syncEmptyBanner.IsVisible);
+        Assert.False(syncRefreshButton.IsEnabled);
+        Assert.Contains(syncRefreshButton.GetVisualDescendants().OfType<TextBlock>(), tb => tb.Text == "Scanning...");
+
+        ui.Screenshot("live-sync-window-scanning");
+
+        // Verify SettingsPage mirrors the same scanning state without showing the empty banner.
+        ui.ShowPage(AppPage.Settings);
+        var settingsEmptyBanner = ui.Window.GetVisualDescendants().OfType<Border>()
+            .First(b => string.Equals(b.Name, "SettingsWindowEmptyState", StringComparison.Ordinal));
+        var settingsRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => string.Equals(b.Name, "SettingsWindowRefreshButton", StringComparison.Ordinal));
+        Assert.False(settingsEmptyBanner.IsVisible);
+        Assert.False(settingsRefreshButton.IsEnabled);
+        Assert.Equal("Scanning...", settingsRefreshButton.Content);
+
+        ui.Screenshot("settings-window-scanning");
+
+        // Complete the empty scan: empty banner now appears and refresh buttons return to "Refresh".
+        releaseScan.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows, AsyncTimeout),
+            "Timed out waiting for window scan to finish.");
+
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.False(settings.IsActiveTargetRefreshing);
+        Assert.False(settings.HasWindows);
+        Assert.True(settings.ShowWindowEmptyState);
+        Assert.Equal("Refresh", settings.ActiveRefreshButtonText);
+        Assert.Equal("Refresh", settings.WindowRefreshButtonText);
+        Assert.True(settingsEmptyBanner.IsVisible);
+        Assert.True(settingsRefreshButton.IsEnabled);
+        Assert.Equal("Refresh", settingsRefreshButton.Content);
+
+        ui.ShowPage(AppPage.Sync);
+        syncEmptyBanner = ui.Window.GetVisualDescendants().OfType<Border>()
+            .First(b => string.Equals(b.Name, "SyncWindowEmptyState", StringComparison.Ordinal));
+        syncRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => string.Equals(b.Name, "SyncCaptureRefreshButton", StringComparison.Ordinal));
+        Assert.True(syncEmptyBanner.IsVisible);
+        Assert.True(syncRefreshButton.IsEnabled);
+        Assert.Contains(syncRefreshButton.GetVisualDescendants().OfType<TextBlock>(), tb => tb.Text == "Refresh");
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SwitchingBackToDisplayDuringScan_ResetsRefreshingStateAndButtonFeedback()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scanStarted = new ManualResetEventSlim(false);
+        using var releaseScan = new ManualResetEventSlim(false);
+        using var scanFinished = new ManualResetEventSlim(false);
+
+        var provider = new FakeWgcCaptureProvider
+        {
+            OnGetWindows = () =>
+            {
+                scanStarted.Set();
+                releaseScan.Wait(AsyncTimeout, ct);
+                scanFinished.Set();
+            },
+        };
+
+        var config = UiTests.DemoConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Sync);
+
+        var settings = ui.Main.SettingsPage;
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(scanStarted.Wait(AsyncTimeout, ct), "Window scan did not start.");
+
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.True(settings.IsActiveTargetRefreshing);
+        Assert.False(settings.ShowWindowEmptyState);
+
+        // Switch back to Display before scan completes: scanning state resets immediately.
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.False(settings.IsActiveTargetRefreshing);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Refresh", settings.ActiveRefreshButtonText);
+        Assert.Equal("Refresh", settings.WindowRefreshButtonText);
+
+        var syncRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => string.Equals(b.Name, "SyncCaptureRefreshButton", StringComparison.Ordinal));
+        Assert.True(syncRefreshButton.IsEnabled);
+        Assert.Contains(syncRefreshButton.GetVisualDescendants().OfType<TextBlock>(), tb => tb.Text == "Refresh");
+
+        releaseScan.Set();
+        Assert.True(scanFinished.Wait(AsyncTimeout, ct), "Window scan did not finish.");
+        await Task.Delay(50, ct);
+        UiHarness.Pump();
+
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task RapidDisplayWindowToggleDuringInFlightScan_KeepsRefreshingTrueUntilQueuedRerunFinishes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var firstStarted = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        using var secondStarted = new ManualResetEventSlim(false);
+        using var releaseSecond = new ManualResetEventSlim(false);
+
+        var callNumber = 0;
+        var provider = new FakeWgcCaptureProvider();
+        provider.OnGetWindows = () =>
+        {
+            var call = Interlocked.Increment(ref callNumber);
+            if (call == 1)
+            {
+                firstStarted.Set();
+                releaseFirst.Wait(AsyncTimeout, ct);
+            }
+            else if (call == 2)
+            {
+                secondStarted.Set();
+                releaseSecond.Wait(AsyncTimeout, ct);
+            }
+        };
+
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+
+        // Display -> Window (scan #1 starts).
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(firstStarted.Wait(AsyncTimeout, ct), "First window scan did not start.");
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+
+        // Window -> Display (cancels scan #1).
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+        Assert.False(settings.IsRefreshingWindows);
+
+        // Display -> Window while scan #1 is still blocked (queues scan #2).
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.True(settings.IsActiveTargetRefreshing);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Scanning...", settings.WindowRefreshButtonText);
+
+        // Finish scan #1; scan #2 starts immediately and IsRefreshingWindows must stay true.
+        releaseFirst.Set();
+        Assert.True(secondStarted.Wait(AsyncTimeout, ct), "Queued second window scan did not start.");
+        UiHarness.Pump();
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+
+        // Finish scan #2; windows populate and IsRefreshingWindows clears without flashing the empty banner.
+        releaseSecond.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasWindows, AsyncTimeout),
+            "Timed out waiting for queued window scan to finish.");
+
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.False(settings.IsActiveTargetRefreshing);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Refresh", settings.ActiveRefreshButtonText);
+        Assert.Equal("Refresh", settings.WindowRefreshButtonText);
+        Assert.Equal(2, provider.GetWindowsCalls);
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;

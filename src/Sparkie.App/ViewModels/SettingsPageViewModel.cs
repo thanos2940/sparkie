@@ -141,6 +141,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsTestPattern));
                 OnPropertyChanged(nameof(CanExitTestPattern));
                 OnPropertyChanged(nameof(ShowWindowEmptyState));
+                OnPropertyChanged(nameof(IsActiveTargetRefreshing));
+                OnPropertyChanged(nameof(ActiveRefreshButtonText));
                 OnPropertyChanged(nameof(CaptureMethodCaption));
                 OnPropertyChanged(nameof(HasCaptureMethodCaption));
                 OnPropertyChanged(nameof(Window));
@@ -180,11 +182,24 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
     }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowWindowEmptyState))]
+    [NotifyPropertyChangedFor(nameof(IsActiveTargetRefreshing))]
+    [NotifyPropertyChangedFor(nameof(ActiveRefreshButtonText))]
+    [NotifyPropertyChangedFor(nameof(WindowRefreshButtonText))]
+    public partial bool IsRefreshingWindows { get; private set; }
+
     public IReadOnlyList<Choice<WindowDescriptor?>> Windows { get; private set; } = [];
 
     public bool HasWindows { get; private set; }
 
-    public bool ShowWindowEmptyState => IsWindowTarget && !HasWindows;
+    public bool ShowWindowEmptyState => IsWindowTarget && !HasWindows && !IsRefreshingWindows;
+
+    public bool IsActiveTargetRefreshing => IsWindowTarget && IsRefreshingWindows;
+
+    public string ActiveRefreshButtonText => IsActiveTargetRefreshing ? "Scanning..." : "Refresh";
+
+    public string WindowRefreshButtonText => IsRefreshingWindows ? "Scanning..." : "Refresh";
 
     public string CaptureMethodCaption => IsTestPattern
         ? "Using test pattern"
@@ -801,6 +816,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         int generation;
         CancellationToken token;
+        bool queuedPending;
         lock (_windowRefreshLock)
         {
             if (_disposed)
@@ -812,19 +828,28 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             if (_windowRefreshInFlight)
             {
                 _windowRefreshPending = true;
-                return;
+                queuedPending = true;
+                generation = 0;
+                token = CancellationToken.None;
             }
-
-            _windowRefreshInFlight = true;
-            _windowRefreshPending = false;
-            generation = ++_windowRefreshGeneration;
-            _windowRefreshCts?.Cancel();
-            _windowRefreshCts?.Dispose();
-            _windowRefreshCts = new CancellationTokenSource();
-            token = _windowRefreshCts.Token;
+            else
+            {
+                queuedPending = false;
+                _windowRefreshInFlight = true;
+                _windowRefreshPending = false;
+                generation = ++_windowRefreshGeneration;
+                _windowRefreshCts?.Cancel();
+                _windowRefreshCts?.Dispose();
+                _windowRefreshCts = new CancellationTokenSource();
+                token = _windowRefreshCts.Token;
+            }
         }
 
-        _ = RefreshWindowsAsync(generation, token);
+        IsRefreshingWindows = true;
+        if (!queuedPending)
+        {
+            _ = RefreshWindowsAsync(generation, token);
+        }
     }
 
     private void CancelPendingWindowRefresh()
@@ -843,6 +868,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _windowRefreshCts?.Dispose();
             _windowRefreshCts = null;
         }
+
+        IsRefreshingWindows = false;
     }
 
     private async Task RefreshWindowsAsync(int generation, CancellationToken token)
@@ -886,18 +913,44 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 {
                     Dispatcher.UIThread.Post(() => ApplyRefreshedWindows(discovered, capturedGeneration));
                 }
+                else
+                {
+                    Dispatcher.UIThread.Post(ClearRefreshingWindowsIfIdle);
+                }
 
                 return;
             }
         }
         catch
         {
+            bool shouldPostClear;
             lock (_windowRefreshLock)
             {
                 _windowRefreshInFlight = false;
+                _windowRefreshPending = false;
+                shouldPostClear = !_disposed;
+            }
+
+            if (shouldPostClear)
+            {
+                Dispatcher.UIThread.Post(ClearRefreshingWindowsIfIdle);
             }
 
             throw;
+        }
+    }
+
+    private void ClearRefreshingWindowsIfIdle()
+    {
+        bool shouldClear;
+        lock (_windowRefreshLock)
+        {
+            shouldClear = !_disposed && !_windowRefreshInFlight && !_windowRefreshPending;
+        }
+
+        if (shouldClear)
+        {
+            IsRefreshingWindows = false;
         }
     }
 
@@ -929,6 +982,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
 
         ApplyWindowChoices(discovered);
+
+        bool stillRefreshing;
+        lock (_windowRefreshLock)
+        {
+            stillRefreshing = !_disposed && (_windowRefreshInFlight || _windowRefreshPending || generation != _windowRefreshGeneration);
+        }
+
+        if (!stillRefreshing)
+        {
+            IsRefreshingWindows = false;
+        }
 
         var modelChanged = false;
         if (autoSelectFirst &&

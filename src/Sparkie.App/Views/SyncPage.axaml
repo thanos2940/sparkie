@@ -108,10 +108,11 @@
             </Grid>
             <Button Grid.Column="3" Name="SyncCaptureRefreshButton" VerticalAlignment="Center" Padding="10,6"
                     Command="{Binding Main.SettingsPage.RefreshActiveTargetCommand}"
+                    IsEnabled="{Binding !Main.SettingsPage.IsActiveTargetRefreshing}"
                     ToolTip.Tip="Refresh available displays or open windows">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Width="13" Height="13" Data="{StaticResource IconRefresh}" />
-                <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Main.SettingsPage.ActiveRefreshButtonText}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
             <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">

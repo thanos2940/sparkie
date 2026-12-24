@@ -38,7 +38,11 @@
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Windows}" SelectedItem="{Binding Window}"
                           IsEnabled="{Binding HasWindows}" AutomationProperties.Name="Window" />
-                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshWindowsCommand}" />
+                <Button Grid.Column="1" Margin="8,0,0,0"
+                        Name="SettingsWindowRefreshButton"
+                        Content="{Binding WindowRefreshButtonText}"
+                        IsEnabled="{Binding !IsRefreshingWindows}"
+                        Command="{Binding RefreshWindowsCommand}" />
               </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
