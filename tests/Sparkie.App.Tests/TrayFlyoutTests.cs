@@ -2157,6 +2157,123 @@ public sealed class TrayFlyoutTests
             window.Close();
         }
     }
+
+    [AvaloniaFact]
+    public async Task Power_off_all_lights_stops_active_tests_and_calibrations_before_hardware_power_off()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, _, vm) = ShowFlyout(ui);
+        try
+        {
+            var lanDevice = ui.Main.Devices[0];
+            var bleDevice = ui.Main.Devices[1];
+
+            int LanPowerOffCount() => ui.Light.TurnValues.Count(v => !v);
+            int BlePowerOffCount() => ui.Bluetooth.Frames.Count(f => f.SequenceEqual(Sparkie.Core.Protocol.GoveeBle.Power(false)));
+
+            // 1. Standalone LAN test pattern.
+            await ui.Main.RunTestAsync(lanDevice, TestPattern.Rainbow);
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+            Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+            var lanOffBefore = LanPowerOffCount();
+            var bleOffBefore = BlePowerOffCount();
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.Null(ui.Main.TestingDevice);
+            Assert.Null(ui.Host.Tests.Output);
+            Assert.Null(ui.Host.Tests.DeviceId);
+            Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+            // 2. Standalone BLE test pattern.
+            var bleWritesBefore = ui.Bluetooth.Writes;
+            await ui.Main.RunTestAsync(bleDevice, TestPattern.Red);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+            Assert.Equal(bleDevice.Id, ui.Host.Tests.DeviceId);
+
+            lanOffBefore = LanPowerOffCount();
+            bleOffBefore = BlePowerOffCount();
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.Null(ui.Main.TestingDevice);
+            Assert.Null(ui.Host.Tests.Output);
+            Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+            // 3. Segment finder on LAN light.
+            ui.ShowPage(AppPage.Lights);
+            ui.Main.LightsPage.SelectedDevice = lanDevice;
+            UiHarness.Pump();
+            await ui.Main.LightsPage.FindSegmentCountCommand.ExecuteAsync(null);
+            Assert.NotNull(ui.Main.LightsPage.SegmentFinder);
+            Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+            lanOffBefore = LanPowerOffCount();
+            bleOffBefore = BlePowerOffCount();
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.Null(ui.Main.LightsPage.SegmentFinder);
+            Assert.Null(ui.Main.TestingDevice);
+            Assert.Null(ui.Host.Tests.Output);
+            Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+            // 4. Segment calibration on LAN light.
+            ui.ShowPage(AppPage.Layout);
+            ui.Main.LayoutPage.SelectedDevice = lanDevice;
+            UiHarness.Pump();
+            await ui.Main.LayoutPage.StartSegmentCalibrationCommand.ExecuteAsync(null);
+            Assert.NotNull(ui.Main.LayoutPage.SegmentCalibration);
+            Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+            lanOffBefore = LanPowerOffCount();
+            bleOffBefore = BlePowerOffCount();
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.Null(ui.Main.LayoutPage.SegmentCalibration);
+            Assert.Null(ui.Main.TestingDevice);
+            Assert.Null(ui.Host.Tests.Output);
+            Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+            // 5. Guided calibration on BLE light.
+            ui.ShowPage(AppPage.Lights);
+            ui.Main.LightsPage.SelectedDevice = bleDevice;
+            UiHarness.Pump();
+            bleWritesBefore = ui.Bluetooth.Writes;
+            await ui.Main.LightsPage.StartCalibrationCommand.ExecuteAsync(null);
+            Assert.NotNull(ui.Main.LightsPage.Calibration);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+
+            lanOffBefore = LanPowerOffCount();
+            bleOffBefore = BlePowerOffCount();
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.Null(ui.Main.LightsPage.Calibration);
+            Assert.Null(ui.Main.TestingDevice);
+            Assert.Null(ui.Host.Tests.Output);
+            Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+            // 6. Active sync test pattern clears cleanly without interrupting sync power-off.
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            await ui.Main.RunTestAsync(lanDevice, TestPattern.Red);
+            Assert.Same(lanDevice, ui.Main.TestingDevice);
+            Assert.Equal(TestPattern.Red, ui.Main.ActiveTestPattern);
+
+            lanOffBefore = LanPowerOffCount();
+            bleOffBefore = BlePowerOffCount();
+            await vm.PowerOffAllLightsCommand.ExecuteAsync(null);
+            Assert.False(ui.Main.IsSyncing);
+            Assert.Null(ui.Main.TestingDevice);
+            Assert.Null(ui.Main.ActiveTestPattern);
+            Assert.True(lanDevice.Enabled);
+            Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+            Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 }
 
 internal static class TrayFlyoutWindowTestExtensions
