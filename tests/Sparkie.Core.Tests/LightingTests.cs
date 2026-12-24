@@ -3504,6 +3504,18 @@ public class LightingTests
                 Assert.True(normalized[i].Position >= normalized[i - 1].Position);
             }
         }
+
+        // Public GradientStopsMatch compares normalized stops regardless of input order or null defaults.
+        Assert.True(LightingSettings.GradientStopsMatch(null, LightingSettings.CreateDefaultGradientStops()));
+        Assert.True(LightingSettings.GradientStopsMatch(
+            [new GradientStop(1.0, new Rgb(40, 50, 160)), new GradientStop(0.0, new Rgb(255, 100, 50))],
+            [new GradientStop(0.0, new Rgb(255, 100, 50)), new GradientStop(1.0, new Rgb(40, 50, 160))]));
+        Assert.False(LightingSettings.GradientStopsMatch(
+            [new GradientStop(0.0, new Rgb(255, 100, 50)), new GradientStop(1.0, new Rgb(40, 50, 160))],
+            [new GradientStop(0.0, new Rgb(255, 100, 50)), new GradientStop(0.9, new Rgb(40, 50, 160))]));
+        Assert.False(LightingSettings.GradientStopsMatch(
+            [new GradientStop(0.0, new Rgb(255, 100, 50)), new GradientStop(1.0, new Rgb(40, 50, 160))],
+            [new GradientStop(0.0, new Rgb(255, 100, 50)), new GradientStop(1.0, new Rgb(40, 50, 161))]));
     }
 
     [Fact]
