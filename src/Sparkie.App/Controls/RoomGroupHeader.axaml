@@ -45,10 +45,26 @@
       <Setter Property="Width" Value="12" />
       <Setter Property="Height" Value="12" />
     </Style>
+    <Style Selector="c|RoomGroupHeader.compact.narrow Grid.roomHeader">
+      <Setter Property="RowSpacing" Value="4" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact.narrow DockPanel.roomHeaderLabels">
+      <Setter Property="Grid.ColumnSpan" Value="4" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact.narrow Grid.inlineBrightnessRow">
+      <Setter Property="Grid.Row" Value="1" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact.narrow Button.roomPowerOff">
+      <Setter Property="Grid.Row" Value="1" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact.narrow ToggleSwitch.bare">
+      <Setter Property="Grid.Row" Value="1" />
+    </Style>
   </UserControl.Styles>
-  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto,Auto">
+  <Grid Classes="roomHeader" RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto,Auto,Auto">
     <DockPanel Classes="roomHeaderLabels" HorizontalAlignment="Left" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
+      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}"
+                 ToolTip.Tip="{Binding CountSummary}" VerticalAlignment="Center" />
       <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
     </DockPanel>
     <Grid Grid.Column="1" Classes="inlineBrightnessRow" ColumnDefinitions="Auto,Auto" ColumnSpacing="6"

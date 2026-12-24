@@ -752,7 +752,8 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.True(filteredDesk.IsFiltered);
         Assert.Equal(2, filteredDesk.TotalRoomCount);
         Assert.Equal("1 of 2 lights", filteredDesk.CountSummary);
-        Assert.Contains("1 of 2 lights", ui.VisibleTexts());
+        Assert.Equal("1/1", filteredDesk.CompactCount);
+        Assert.Contains("1/1", ui.VisibleTexts());
         Assert.Same(monitorStrip, Assert.Single(filteredDesk.Devices));
         Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
         Assert.Equal("Toggle matching lights in Desk", filteredDesk.ToggleAutomationName);
@@ -1485,6 +1486,145 @@ public sealed class RoomGroupingAndOrderingTests
             flyoutWindow.Close();
             flyoutVm.Dispose();
         }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task DevicesPage_narrow_room_headers_use_compact_count_and_stack_controls_for_readable_room_names()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Living Room Entertainment Wall";
+        ui.Main.Devices[1].Room = "Living Room Entertainment Wall";
+        ui.Main.Devices[2].Room = "Home Office Studio Backdrop";
+        ui.Main.Devices[3].Room = "Home Office Studio Backdrop";
+        ui.Main.Devices[1].Enabled = false;
+
+        static void AssertHeaderBoundsAndLayout(Window window, RoomGroupHeader header, bool expectNarrow, string context)
+        {
+            var group = Assert.IsType<DeviceRoomGroupViewModel>(header.DataContext);
+            Assert.Contains("compact", header.Classes);
+            Assert.Equal(expectNarrow, header.Classes.Contains("narrow"));
+            Assert.Equal(group.CompactCount, header.CountText);
+
+            var labels = header.GetVisualDescendants().OfType<DockPanel>()
+                .Single(d => d.Classes.Contains("roomHeaderLabels"));
+            var nameBlock = header.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Classes.Contains("roomHeaderName"));
+            var countBlock = labels.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Classes.Contains("caption"));
+            var brightnessRow = header.GetVisualDescendants().OfType<Grid>()
+                .Single(g => g.Classes.Contains("inlineBrightnessRow"));
+            var powerOff = header.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("roomPowerOff"));
+            var toggle = Assert.Single(header.GetVisualDescendants().OfType<ToggleSwitch>());
+
+            Assert.Equal(group.CompactCount, countBlock.Text);
+            Assert.Equal(group.CountSummary, ToolTip.GetTip(countBlock));
+
+            var headerRect = WindowRect(window, header);
+            var labelsRect = WindowRect(window, labels);
+            var nameRect = WindowRect(window, nameBlock);
+            var brightnessRect = WindowRect(window, brightnessRow);
+            var powerRect = WindowRect(window, powerOff);
+            var toggleRect = WindowRect(window, toggle);
+
+            if (expectNarrow)
+            {
+                Assert.True(headerRect.Width < 330, $"{context}: expected narrow width < 330, got {headerRect.Width:F1}");
+                if (group.Name.Length >= 20)
+                {
+                    Assert.True(nameRect.Width >= 150, $"{context} ({group.Name}): room name width {nameRect.Width:F1} is too cramped");
+                }
+            }
+            else
+            {
+                Assert.True(headerRect.Width >= 330, $"{context}: expected wide width >= 330, got {headerRect.Width:F1}");
+            }
+
+            foreach (var (label, rect) in new[]
+                     {
+                         ("labels", labelsRect),
+                         ("brightness", brightnessRect),
+                         ("powerOff", powerRect),
+                         ("toggle", toggleRect),
+                     })
+            {
+                Assert.True(
+                    rect.Left >= headerRect.Left - 0.5
+                    && rect.Right <= headerRect.Right + 0.5
+                    && rect.Top >= headerRect.Top - 0.5
+                    && rect.Bottom <= headerRect.Bottom + 0.5,
+                    $"{context}: {label} {rect} overflows header {headerRect}");
+            }
+
+            if (expectNarrow)
+            {
+                Assert.True(brightnessRect.Top >= labelsRect.Bottom - 0.5,
+                    $"{context}: brightness {brightnessRect} overlaps row 0 labels {labelsRect}");
+                Assert.True(powerRect.Top >= labelsRect.Bottom - 0.5,
+                    $"{context}: powerOff {powerRect} overlaps row 0 labels {labelsRect}");
+                Assert.True(toggleRect.Top >= labelsRect.Bottom - 0.5,
+                    $"{context}: toggle {toggleRect} overlaps row 0 labels {labelsRect}");
+            }
+            else
+            {
+                Assert.True(toggleRect.Top < labelsRect.Bottom,
+                    $"{context}: expected single-row header at wide width, toggle {toggleRect} vs labels {labelsRect}");
+            }
+        }
+
+        // 1. Narrow DevicesPage (hits MinWidth="300" master column): two-row compact headers with readable room names.
+        var narrowPage = new DevicesPage { DataContext = ui.Main.LightsPage };
+        var narrowWindow = new Window { Width = 800, Height = 760, Content = narrowPage };
+        narrowWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            var narrowHeaders = narrowPage.GetVisualDescendants().OfType<RoomGroupHeader>()
+                .Where(h => h.IsEffectivelyVisible)
+                .ToList();
+            Assert.Equal(3, narrowHeaders.Count);
+            foreach (var header in narrowHeaders)
+            {
+                AssertHeaderBoundsAndLayout(narrowWindow, header, expectNarrow: true, "DevicesPage narrow unfiltered");
+            }
+
+            UiHarness.Screenshot(narrowWindow, "devices-narrow-room-headers-300col");
+
+            // 2. Active search filter: keeps CompactCount ("0/1") while tooltip preserves CountSummary ("1 of 2 lights").
+            ui.Main.LightsPage.SearchQuery = "Monitor";
+            UiHarness.Pump();
+
+            var filteredHeader = Assert.Single(
+                narrowPage.GetVisualDescendants().OfType<RoomGroupHeader>(),
+                h => h.IsEffectivelyVisible);
+            Assert.Equal("0/1", filteredHeader.CountText);
+            AssertHeaderBoundsAndLayout(narrowWindow, filteredHeader, expectNarrow: true, "DevicesPage narrow filtered");
+
+            UiHarness.Screenshot(narrowWindow, "devices-narrow-room-headers-filtered-300col");
+        }
+        finally
+        {
+            ui.Main.LightsPage.SearchQuery = string.Empty;
+            narrowWindow.Close();
+        }
+
+        // 3. Wide window (1280px): compact headers stay single-row without .narrow.
+        ui.Window.Width = 1280;
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        var wideHeaders = ui.Window.GetVisualDescendants().OfType<RoomGroupHeader>()
+            .Where(h => h.IsEffectivelyVisible)
+            .ToList();
+        Assert.Equal(3, wideHeaders.Count);
+        foreach (var header in wideHeaders)
+        {
+            AssertHeaderBoundsAndLayout(ui.Window, header, expectNarrow: false, "DevicesPage wide");
+        }
+
+        ui.Screenshot("devices-wide-room-headers-1280");
 
         Assert.Empty(ui.BindingErrors);
     }
