@@ -71,6 +71,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         _main = main;
         SelectedDeviceVisualToHardware = [];
+        SelectedDeviceExcludedSegments = [];
         RoomSuggestions = [];
         RemovedDeviceBannerText = string.Empty;
         FilterClearedNoticeText = string.Empty;
@@ -399,6 +400,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial int[] SelectedDeviceVisualToHardware { get; private set; }
+
+    [ObservableProperty]
+    public partial IReadOnlyList<int> SelectedDeviceExcludedSegments { get; private set; }
 
     public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
 
@@ -1269,12 +1273,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             SelectedDeviceLayout = null;
             SelectedDeviceVisualToHardware = [];
+            SelectedDeviceExcludedSegments = [];
             return;
         }
 
         var layout = DeviceGeometryBuilder.Build(device.Model);
         SelectedDeviceLayout = layout;
         SelectedDeviceVisualToHardware = device.Model.Calibration.ResolveVisualToHardware(layout);
+        SelectedDeviceExcludedSegments = device.ExcludedSegments;
     }
 
     public void Dispose()

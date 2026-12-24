@@ -13,7 +13,8 @@
                              IsHitTestVisible="False" Width="64" Height="48"
                              Layout="{Binding PhysicalLayout}"
                              Colors="{Binding VisualColors}"
-                             VisualToHardware="{Binding VisualToHardware}" />
+                             VisualToHardware="{Binding VisualToHardware}"
+                             ExcludedSegments="{Binding ExcludedSegments}" />
           <Ellipse Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-3,-3"
                    Stroke="{StaticResource CardBrush}" StrokeThickness="2"
                    Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
@@ -361,7 +362,8 @@
                           <c:DeviceShapeView Interactive="False" ShowLabels="False" ShowFirstSegmentMarker="True"
                                              Layout="{Binding Page.SelectedDeviceLayout}"
                                              Colors="{Binding Page.SelectedDeviceVisualColors}"
-                                             VisualToHardware="{Binding Page.SelectedDeviceVisualToHardware}" />
+                                             VisualToHardware="{Binding Page.SelectedDeviceVisualToHardware}"
+                                             ExcludedSegments="{Binding Page.SelectedDeviceExcludedSegments}" />
                         </Border>
                         <TextBlock Classes="caption calibrationCompactHide" Text="Segment 1 is outlined in white" HorizontalAlignment="Center" />
                       </StackPanel>

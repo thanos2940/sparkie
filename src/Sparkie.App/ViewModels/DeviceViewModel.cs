@@ -23,6 +23,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private bool _wasRunning;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
+    private int[]? _excludedSegments;
     private string _addressInput;
 
     public DeviceViewModel(
@@ -663,13 +664,18 @@ public sealed partial class DeviceViewModel : ViewModelBase
     /// <summary>Visual (physical) segment index to hardware segment index, from the light's orientation calibration.</summary>
     public IReadOnlyList<int> VisualToHardware => _visualToHardware ??= Model.Calibration.ResolveVisualToHardware(PhysicalLayout);
 
+    /// <summary>Visual segment indices turned off / excluded from sync output.</summary>
+    public IReadOnlyList<int> ExcludedSegments => _excludedSegments ??= Model.ExcludedSegments.Count > 0 ? [.. Model.ExcludedSegments] : [];
+
     /// <summary>Forgets the cached shape after the model, segment count or calibration changed.</summary>
     public void InvalidateGeometry()
     {
         _physicalLayout = null;
         _visualToHardware = null;
+        _excludedSegments = null;
         OnPropertyChanged(nameof(PhysicalLayout));
         OnPropertyChanged(nameof(VisualToHardware));
+        OnPropertyChanged(nameof(ExcludedSegments));
     }
 
     private static string ShortLabel(string label)
@@ -819,6 +825,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _addressInput = Model.Address;
         _physicalLayout = null;
         _visualToHardware = null;
+        _excludedSegments = null;
         OnPropertyChanged(string.Empty);
     }
 

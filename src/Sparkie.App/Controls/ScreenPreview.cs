@@ -42,7 +42,8 @@ public sealed record PreviewLayer(
     RoomTransform? RoomTransform = null,
     DevicePhysicalLayout? PhysicalLayout = null,
     PreviewLightingState? LightingState = null,
-    IReadOnlyList<int>? ExcludedSegments = null);
+    IReadOnlyList<int>? ExcludedSegments = null,
+    IReadOnlyList<RectN?>? PlacementZones = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame
@@ -235,6 +236,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
+    private bool[] _excludedMask = [];
     // Which edge each zone of a light sits along, worked out once per zone list (a light's zones only change when its
     // layout does, and the stage redraws them with every preview frame).
     private static readonly ConditionalWeakTable<IReadOnlyList<RectN?>, int[]> ZoneEdges = new();
@@ -1548,7 +1550,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var zones = layers[li].Zones;
+            var zones = layers[li].PlacementZones ?? layers[li].Zones;
             var mask = 0;
             var detached = 0;
             for (var i = 0; i < zones.Count; i++)
@@ -1614,11 +1616,12 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
     private void DrawLightAround(DrawingContext context, PreviewLayer layer, LayerLanes lanes, Rect screen, Rect content, bool isHighlighted)
     {
-        var zones = layer.Zones;
+        var zones = layer.PlacementZones ?? layer.Zones;
         var colors = layer.Colors;
         var count = zones.Count;
         var walk = isHighlighted && HighlightSegment is int w && (uint)w < (uint)count ? HighlightSegment : null;
         var selected = isHighlighted ? MarkSelected(count) : null;
+        var excluded = walk is null ? MarkExcluded(count, layer.ExcludedSegments) : null;
         var slots = Math.Min(lanes.DetachedCount, MaxDetachedSquares);
         var detachedIndex = 0;
         var lastSlot = -1;
@@ -1656,22 +1659,31 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            Rgb rgb;
-            IPen? pen = null;
-            if (walk is int lit)
+            if (excluded is not null && excluded[i])
             {
-                rgb = i == lit ? (i == 0 ? WalkFirst : Rgb.White) : WalkDark;
-                if (i == lit)
-                {
-                    pen = WalkBlockPen;
-                }
+                context.DrawRectangle(PreviewDrawing.ExcludedFillBrush, PreviewDrawing.ExcludedOutlinePen, block, 2, 2);
+                PreviewDrawing.DrawExcludedHatch(context, block, isCircle: false);
             }
             else
             {
-                rgb = colors is not null && i < colors.Count ? colors[i] : PlaceholderColor(i, count);
+                Rgb rgb;
+                IPen? pen = null;
+                if (walk is int lit)
+                {
+                    rgb = i == lit ? (i == 0 ? WalkFirst : Rgb.White) : WalkDark;
+                    if (i == lit)
+                    {
+                        pen = WalkBlockPen;
+                    }
+                }
+                else
+                {
+                    rgb = colors is not null && i < colors.Count ? colors[i] : PlaceholderColor(i, count);
+                }
+
+                context.DrawRectangle(_brushes.Get(rgb), pen, block, 2, 2);
             }
 
-            context.DrawRectangle(_brushes.Get(rgb), pen, block, 2, 2);
             _blockHits.Add((layer.Id, i, block));
             if (selected is not null && selected[i])
             {
@@ -1689,6 +1701,34 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             context.DrawRectangle(FirstBlockPen, first.Inflate(1.5), 3);
             DrawFirstBadge(context, first);
         }
+    }
+
+    /// <summary>Marks the excluded visual segments in a reused buffer (null when none are excluded).</summary>
+    private bool[]? MarkExcluded(int count, IReadOnlyList<int>? excluded)
+    {
+        if (excluded is not { Count: > 0 } || count == 0)
+        {
+            return null;
+        }
+
+        if (_excludedMask.Length < count)
+        {
+            _excludedMask = new bool[count];
+        }
+        else
+        {
+            Array.Clear(_excludedMask, 0, count);
+        }
+
+        for (var i = 0; i < excluded.Count; i++)
+        {
+            if ((uint)excluded[i] < (uint)count)
+            {
+                _excludedMask[excluded[i]] = true;
+            }
+        }
+
+        return _excludedMask;
     }
 
     /// <summary>Marks the selected visual segments in a reused buffer (null when nothing is selected).</summary>
