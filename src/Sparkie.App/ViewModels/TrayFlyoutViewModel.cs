@@ -254,7 +254,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     }
 
     private void SetLightingMode(LightingMode mode) =>
-        _ = Main.SetLightingModeAsync(mode, startIfStopped: false);
+        _ = Main.SetLightingModeAsync(mode, startIfStopped: false, clearOverrides: true);
 
     private void SelectGlobalSwatch(LightingSwatch swatch)
     {
