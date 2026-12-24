@@ -1136,13 +1136,35 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public void ReloadFromConfig()
     {
-        _colorResetSnapshot = null;
-        _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
-        _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
-        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
-        RefreshMonitors();
-        RefreshWindows();
-        OnPropertyChanged(string.Empty);
+        _isUpdatingTargetKind = true;
+        try
+        {
+            _colorResetSnapshot = null;
+            _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
+            _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
+            _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+            _savedDisplayBackend = Capture.TargetKind == CaptureTargetKind.Display
+                ? Capture.Backend
+                : CaptureBackendKind.Auto;
+            SyncBackendsCollection(BuildBackendsForTarget(Capture.TargetKind));
+            RefreshMonitors();
+            if (Capture.TargetKind == CaptureTargetKind.Window)
+            {
+                SeedWindows();
+                RefreshWindows();
+            }
+            else
+            {
+                CancelPendingWindowRefresh();
+                SeedWindows();
+            }
+
+            OnPropertyChanged(string.Empty);
+        }
+        finally
+        {
+            _isUpdatingTargetKind = false;
+        }
     }
 
     protected override void OnModelChanged()

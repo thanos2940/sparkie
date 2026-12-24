@@ -31,7 +31,8 @@ public sealed class UiHarness : IAsyncDisposable
         TimeSpan? listenRetryInterval,
         IStartupRegistration? startup,
         IScreenCaptureProvider? captureProvider,
-        ConfigDirectorySource configSource)
+        ConfigDirectorySource configSource,
+        string? configResolutionWarning)
     {
         Logger.Sink = _sink;
         Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
@@ -65,6 +66,7 @@ public sealed class UiHarness : IAsyncDisposable
             ConfigPath = ConfigPath,
             LogPath = null,
             ConfigSource = configSource,
+            ConfigResolutionWarning = configResolutionWarning,
             LanOptions = new GoveeLanOptions
             {
                 CommandPort = Light.CommandPort,
@@ -114,8 +116,9 @@ public sealed class UiHarness : IAsyncDisposable
         TimeSpan? listenRetryInterval = null,
         IStartupRegistration? startup = null,
         IScreenCaptureProvider? captureProvider = null,
-        ConfigDirectorySource configSource = ConfigDirectorySource.Default) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource);
+        ConfigDirectorySource configSource = ConfigDirectorySource.Default,
+        string? configResolutionWarning = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, configResolutionWarning);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

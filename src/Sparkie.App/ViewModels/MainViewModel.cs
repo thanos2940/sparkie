@@ -2041,7 +2041,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             var device = Host.Config.Devices[i];
             device.SortOrder = i;
-            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting));
+            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d)));
         }
 
         SyncRoomGroups();
@@ -2056,6 +2056,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
         OnPropertyChanged(nameof(LightingMode));
         NotifySyncStateChanged();
+
+        _configLoadWarning = null;
+        _configLoadDismissed = false;
+        RefreshNotice();
 
         if (IsSyncing && !_stopPending && !_disposed)
         {
