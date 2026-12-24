@@ -101,6 +101,21 @@
           <Image Source="/Assets/sparkie-256.png" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
 
+        <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,12,0,0">
+          <Border Height="1" Margin="14,0" Background="{StaticResource LineBrush}" />
+          <Button Name="NavPowerOffAllButton"
+                  Classes="navUtility"
+                  Command="{Binding PowerOffAllLightsCommand}"
+                  IsEnabled="{Binding CanPowerOffAllLights}"
+                  AutomationProperties.Name="Power off all lights"
+                  ToolTip.Tip="{Binding PowerOffAllToolTip}">
+            <StackPanel Spacing="4" HorizontalAlignment="Center">
+              <PathIcon Width="18" Height="18" HorizontalAlignment="Center" Data="{StaticResource IconPower}" />
+              <TextBlock Text="Power off all" FontSize="11" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
         <ListBox Classes="nav" SelectedIndex="{Binding CurrentPageIndex}" AutomationProperties.Name="Navigation">
           <ListBoxItem AutomationProperties.Name="Sync" ToolTip.Tip="Live sync: turn sync on or off and adjust it (Ctrl+1)">
             <Panel>

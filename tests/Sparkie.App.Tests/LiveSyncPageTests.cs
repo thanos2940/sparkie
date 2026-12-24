@@ -293,7 +293,7 @@ public sealed class LiveSyncPageTests
 
         var texts = ui.VisibleTexts().ToList();
         Assert.Contains("Switch to sync", texts);
-        Assert.Contains("Turn off", texts);
+        Assert.Contains("Stop lighting", texts);
         Assert.Contains("Ambient lighting is active", texts);
         Assert.Contains(ui.Main.AmbientPreviewOverlayText, texts);
         Assert.Contains("Switch to live sync", texts);
@@ -301,7 +301,7 @@ public sealed class LiveSyncPageTests
 
         var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
         Assert.DoesNotContain("on", power.Classes);
-        var turnOff = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Turn off"));
+        var turnOff = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Stop lighting"));
         Assert.True(turnOff.IsVisible);
         Assert.Same(ui.Main.TurnOffCommand, turnOff.Command);
 

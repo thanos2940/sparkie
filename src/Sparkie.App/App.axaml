@@ -947,6 +947,9 @@
     <Style Selector="Border.lightCardFrame.disabled">
       <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
     </Style>
+    <Style Selector="Border.lightCardFrame.error">
+      <Setter Property="BorderBrush" Value="#66F87171" />
+    </Style>
     <Style Selector="ToggleButton.lightCard">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="Transparent" />
@@ -1097,6 +1100,11 @@
       <Setter Property="Width" Value="24" />
       <Setter Property="Height" Value="24" />
       <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="Button.powerOffIcon.error">
+      <Setter Property="Background" Value="#2B2125" />
+      <Setter Property="BorderBrush" Value="#80F87171" />
+      <Setter Property="Foreground" Value="#F87171" />
     </Style>
     <Style Selector="Button.powerOffIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#2B2125" />
@@ -1484,6 +1492,40 @@
     <Style Selector="ListBox.nav ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Pinned bottom utility button in the left navigation rail (e.g. Power off all). -->
+    <Style Selector="Button.navUtility">
+      <Setter Property="Width" Value="68" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="4,8" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.navUtility:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2B2125" />
+      <Setter Property="BorderBrush" Value="#80F87171" />
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+    <Style Selector="Button.navUtility:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3A2328" />
+      <Setter Property="BorderBrush" Value="#F87171" />
+      <Setter Property="Foreground" Value="#FCA5A5" />
+    </Style>
+    <Style Selector="Button.navUtility:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.navUtility:disabled">
+      <Setter Property="Opacity" Value="0.45" />
     </Style>
 
     <Style Selector="ListBox.log">

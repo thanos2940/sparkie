@@ -380,6 +380,7 @@
                           </Button>
                           <Button Classes="testOption"
                                   Margin="0,0,12,8" Command="{Binding Device.PowerOffCommand}"
+                                  IsEnabled="{Binding Device.CanPowerOff}"
                                   AutomationProperties.Name="Power off"
                                   ToolTip.Tip="{Binding Device.PowerOffToolTip}">
                             <StackPanel Orientation="Horizontal" Spacing="8">

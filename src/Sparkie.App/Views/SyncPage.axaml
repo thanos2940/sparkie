@@ -31,11 +31,11 @@
                 Command="{Binding RequestSyncAllCommand}" IsEnabled="{Binding !Main.IsBusy}"
                 Content="Sync all"
                 ToolTip.Tip="Switch all lights to live screen sync and clear per-light overrides" />
-        <Button Grid.Column="3" VerticalAlignment="Center" Margin="0,0,10,0"
+        <Button Grid.Column="3" Name="StopLightingButton" VerticalAlignment="Center" Margin="0,0,10,0"
                 IsVisible="{Binding Main.IsAmbientOnlyActive}"
                 Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                Content="Turn off"
-                ToolTip.Tip="Turn all lights off and return them to normal" />
+                Content="Stop lighting"
+                ToolTip.Tip="Stop ambient lighting and return lights to their normal mode" />
         <c:SyncPowerButton Grid.Column="4" DataContext="{Binding Main}" VerticalAlignment="Center" />
       </Grid>
 

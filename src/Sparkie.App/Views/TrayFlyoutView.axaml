@@ -46,7 +46,9 @@
             </Button.Flyout>
           </Button>
           <Button Grid.Column="3" Classes="powerOffIcon compact" VerticalAlignment="Center"
+                  Classes.error="{Binding HasPowerOffError}"
                   Command="{Binding PowerOffCommand}"
+                  IsEnabled="{Binding CanPowerOff}"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
             <PathIcon Width="12" Height="12" Data="{StaticResource IconPower}" />
@@ -109,9 +111,9 @@
             </Button>
 
             <Button x:Name="PowerOffAllLightsButton" Classes="powerOffSecondary" HorizontalAlignment="Stretch"
-                    Command="{Binding PowerOffAllLightsCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                    Command="{Binding PowerOffAllLightsCommand}" IsEnabled="{Binding Main.CanPowerOffAllLights}"
                     AutomationProperties.Name="Power off all lights"
-                    ToolTip.Tip="Stop lighting and turn all lights physically off">
+                    ToolTip.Tip="{Binding Main.PowerOffAllToolTip}">
               <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                 <PathIcon Width="15" Height="15" Data="{StaticResource IconPower}" />
                 <TextBlock Text="Power off all lights" VerticalAlignment="Center" />
