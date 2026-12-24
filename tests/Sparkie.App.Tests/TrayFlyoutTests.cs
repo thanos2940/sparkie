@@ -2157,6 +2157,74 @@ public sealed class TrayFlyoutTests
             window.Close();
         }
     }
+
+    [AvaloniaFact]
+    public async Task Dragging_tray_ambient_brightness_debounces_engine_updates_skips_layer_rebuilds_and_updates_ambient_page()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, _, vm) = ShowFlyout(ui);
+        try
+        {
+            ui.Main.AmbientPage.ColorSwatches[2].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+            await Task.Delay(120);
+            UiHarness.Pump();
+
+            var ambientBrightnessNotifications = 0;
+            ui.Main.AmbientPage.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
+                {
+                    ambientBrightnessNotifications++;
+                }
+            };
+
+            var layersBefore = ui.Main.Preview.Layers;
+            var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+            for (var pct = 21; pct <= 80; pct++)
+            {
+                vm.AmbientBrightnessPercent = pct;
+            }
+
+            Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+            Assert.Same(layersBefore, ui.Main.Preview.Layers);
+            Assert.Equal(80.0, ui.Main.AmbientPage.BrightnessPercent);
+            Assert.Equal(0.80, ui.Host.Config.Lighting.Brightness, 3);
+            Assert.Equal(60, ambientBrightnessNotifications);
+            Assert.True(ui.Main.HasPendingSave);
+
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+            Assert.Equal(engineUpdatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+            // When stopped: drag skips synchronous layer rebuilds and engine updates, then rebuilds static preview once after debounce.
+            await ui.Main.StopSyncAsync();
+            await Task.Delay(120);
+            UiHarness.Pump();
+
+            var layersStoppedBefore = ui.Main.Preview.Layers;
+            var engineUpdatesStopped = ui.Host.Engine.ConfigUpdateCount;
+
+            for (var pct = 75; pct >= 35; pct--)
+            {
+                vm.AmbientBrightnessPercent = pct;
+            }
+
+            Assert.Equal(engineUpdatesStopped, ui.Host.Engine.ConfigUpdateCount);
+            Assert.Same(layersStoppedBefore, ui.Main.Preview.Layers);
+            Assert.Equal(35.0, ui.Main.AmbientPage.BrightnessPercent);
+
+            Assert.True(await UiHarness.WaitUntilAsync(() => !ReferenceEquals(layersStoppedBefore, ui.Main.Preview.Layers), Timeout));
+            Assert.Equal(engineUpdatesStopped, ui.Host.Engine.ConfigUpdateCount);
+            Assert.NotNull(ui.Main.Preview.Layers[0].LightingState);
+            Assert.Equal(0.35f, ui.Main.Preview.Layers[0].LightingState!.Value.Brightness, 3);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 }
 
 internal static class TrayFlyoutWindowTestExtensions

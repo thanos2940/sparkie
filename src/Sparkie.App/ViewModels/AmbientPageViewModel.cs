@@ -735,23 +735,75 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 normalized = 0.0;
             }
 
-            if (Math.Abs(TargetLighting.GradientAngleDegrees - normalized) > 1e-6)
+            if (AnyTargetDiffers(l => Math.Abs(l.GradientAngleDegrees - normalized) > 1e-6))
             {
-                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-                foreach (var editable in lightings)
+                if (_selectedTarget.Device is { } device)
                 {
-                    editable.GradientAngleDegrees = normalized;
+                    ClearOverrideUndoSnapshot();
+                    var createdOverride = device.Model.LightingOverride is null;
+                    if (createdOverride)
+                    {
+                        device.Model.LightingOverride = _main.Host.Config.Lighting.Clone();
+                    }
+
+                    device.Model.LightingOverride!.GradientAngleDegrees = normalized;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(GradientAngleText));
+                    if (createdOverride)
+                    {
+                        NotifyOverridePropertiesChanged();
+                        device.NotifyLightingModeChanged();
+                    }
+                }
+                else if (_selectedTarget.RoomKey is { } roomKey)
+                {
+                    var matchedAny = false;
+                    var createdAnyOverride = false;
+                    foreach (var roomDevice in _main.Devices)
+                    {
+                        if (!string.Equals(MainViewModel.NormalizeRoomKey(roomDevice.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        if (!matchedAny)
+                        {
+                            matchedAny = true;
+                            ClearOverrideUndoSnapshot();
+                        }
+
+                        var createdOverride = roomDevice.Model.LightingOverride is null;
+                        if (createdOverride)
+                        {
+                            roomDevice.Model.LightingOverride = _main.Host.Config.Lighting.Clone();
+                            createdAnyOverride = true;
+                        }
+
+                        roomDevice.Model.LightingOverride!.GradientAngleDegrees = normalized;
+                    }
+
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(GradientAngleText));
+                    if (createdAnyOverride)
+                    {
+                        NotifyOverridePropertiesChanged();
+                        foreach (var roomDevice in _main.Devices)
+                        {
+                            if (string.Equals(MainViewModel.NormalizeRoomKey(roomDevice.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                roomDevice.NotifyLightingModeChanged();
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    _main.Host.Config.Lighting.GradientAngleDegrees = normalized;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(GradientAngleText));
                 }
 
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(GradientAngleText));
-                NotifyOverridePropertiesChanged();
-                NotifyAffectedDevices(affectedDevices);
-                _main.ConfigChanged();
-                if (_main.IsSyncing)
-                {
-                    _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-                }
+                _main.ConfigChanged(rebuildLayers: false);
             }
         }
     }
@@ -1776,11 +1828,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
         else
         {
-            _main.ConfigChanged();
-            if (_main.IsSyncing)
-            {
-                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-            }
+            _main.ConfigChanged(rebuildLayers: false);
         }
     }
 
@@ -1969,6 +2017,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(ResetAllOverridesText));
         OnPropertyChanged(nameof(ShowAmbientAllButton));
         OnPropertyChanged(nameof(AmbientAllConfirmationText));
+    }
+
+    public void NotifyGlobalBrightnessChanged()
+    {
+        OnPropertyChanged(nameof(BrightnessPercent));
+        NotifyEffectiveBrightnessChanged();
+        NotifyRoomStateChanged();
+        OnPropertyChanged(nameof(AmbientHeadline));
     }
 
     public void SyncFromGlobalLighting()
