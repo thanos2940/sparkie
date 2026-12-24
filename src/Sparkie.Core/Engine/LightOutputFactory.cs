@@ -40,7 +40,7 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
         {
             TransportKind.Lan => LanLightOutput.PowerOffDeviceAsync(device, Lan, ct),
             _ when Bluetooth is null => Task.CompletedTask,
-            _ => BleLightOutput.PowerOffDeviceAsync(device, Bluetooth.Links, log, BluetoothConnectGate, _connectHistory, ct),
+            _ => BleLightOutput.PowerOffDeviceAsync(device, Bluetooth.Links, log, BluetoothConnectGate, ct),
         };
     }
 

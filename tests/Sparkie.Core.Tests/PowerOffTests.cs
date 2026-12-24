@@ -147,6 +147,77 @@ public sealed class PowerOffTests : IDisposable
     }
 
     [Fact]
+    public async Task BleLightOutput_PowerOffDeviceAsync_marks_intentional_close_before_dispose_on_success_and_failure()
+    {
+        var device = new DeviceConfig { Name = "Strip", Address = "A4:C1:38:11:22:33", Transport = TransportKind.Ble };
+
+        var successLink = new RecordingPowerOffBleLink();
+        await BleLightOutput.PowerOffDeviceAsync(device, successLink, NullLog.Instance, null, TestContext.Current.CancellationToken);
+        Assert.True(successLink.IntentionalCloseMarked);
+        Assert.True(successLink.MarkedBeforeDispose);
+
+        var failedLink = new RecordingPowerOffBleLink { ConnectException = new IOException("Offline") };
+        await Assert.ThrowsAsync<IOException>(() =>
+            BleLightOutput.PowerOffDeviceAsync(device, failedLink, NullLog.Instance, null, TestContext.Current.CancellationToken));
+        Assert.True(failedLink.IntentionalCloseMarked);
+        Assert.True(failedLink.MarkedBeforeDispose);
+
+        var prepareFailedLink = new RecordingPowerOffBleLink { PrepareException = new IOException("Discovery failed") };
+        await Assert.ThrowsAsync<IOException>(() =>
+            BleLightOutput.PowerOffDeviceAsync(device, prepareFailedLink, NullLog.Instance, null, TestContext.Current.CancellationToken));
+        Assert.True(prepareFailedLink.IntentionalCloseMarked);
+        Assert.True(prepareFailedLink.MarkedBeforeDispose);
+
+        var timedOutLink = new RecordingPowerOffBleLink { ConnectException = new OperationCanceledException("Timed out") };
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            BleLightOutput.PowerOffDeviceAsync(device, timedOutLink, NullLog.Instance, null, TestContext.Current.CancellationToken));
+        Assert.True(timedOutLink.IntentionalCloseMarked);
+        Assert.True(timedOutLink.MarkedBeforeDispose);
+    }
+
+    [Fact]
+    public async Task LightOutputFactory_PowerOffAsync_marks_intentional_close_and_does_not_mutate_shared_connect_history()
+    {
+        var currentLink = new RecordingPowerOffBleLink { ConnectException = new IOException("Offline") };
+        var platform = new DelegateBluetoothPlatform((_, _) => currentLink);
+        var factory = new LightOutputFactory(_client, platform, NullLog.Instance);
+
+        var activeDevice = new DeviceConfig { Name = "Active", Address = "A4:C1:38:11:22:33", Transport = TransportKind.Ble };
+        var offlineDevice = new DeviceConfig { Name = "Offline", Address = "A4:C1:38:11:22:44", Transport = TransportKind.Ble };
+        await using var activeOutput = Assert.IsType<BleLightOutput>(factory.Create(activeDevice));
+        Assert.False(activeOutput.ConnectHistory.LastFailed);
+
+        // Offline power-off connect failure must mark intentional close and leave shared history clean.
+        await Assert.ThrowsAsync<IOException>(() => factory.PowerOffAsync(offlineDevice, TestContext.Current.CancellationToken));
+        Assert.True(currentLink.IntentionalCloseMarked);
+        Assert.True(currentLink.MarkedBeforeDispose);
+        Assert.False(activeOutput.ConnectHistory.LastFailed);
+
+        // Offline power-off timeout must also mark intentional close and leave shared history clean.
+        currentLink = new RecordingPowerOffBleLink { ConnectException = new OperationCanceledException("Timed out") };
+        await Assert.ThrowsAsync<TimeoutException>(() => factory.PowerOffAsync(offlineDevice, TestContext.Current.CancellationToken));
+        Assert.True(currentLink.IntentionalCloseMarked);
+        Assert.True(currentLink.MarkedBeforeDispose);
+        Assert.False(activeOutput.ConnectHistory.LastFailed);
+
+        // A successful one-shot power-off must not clear LastFailed set by an active sync session.
+        activeOutput.ConnectHistory.LastFailed = true;
+        currentLink = new RecordingPowerOffBleLink();
+        await factory.PowerOffAsync(offlineDevice, TestContext.Current.CancellationToken);
+        Assert.True(currentLink.IntentionalCloseMarked);
+        Assert.True(currentLink.MarkedBeforeDispose);
+        Assert.True(activeOutput.ConnectHistory.LastFailed);
+
+        // Idle BleLightOutput.PowerOffAsync (PowerOffIdleAsync) also preserves ConnectHistory and marks intentional close.
+        currentLink = new RecordingPowerOffBleLink { ConnectException = new IOException("Offline") };
+        activeOutput.ConnectHistory.LastFailed = false;
+        await Assert.ThrowsAsync<IOException>(() => activeOutput.PowerOffAsync(TestContext.Current.CancellationToken));
+        Assert.True(currentLink.IntentionalCloseMarked);
+        Assert.True(currentLink.MarkedBeforeDispose);
+        Assert.False(activeOutput.ConnectHistory.LastFailed);
+    }
+
+    [Fact]
     public async Task SyncEngine_StopAndPowerOffAsync_powers_off_active_outputs_while_StopAsync_does_not()
     {
         var lanDevice = new DeviceConfig { Id = "lan-1", Name = "Desk Strip", Address = "127.0.0.1", Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, RazerStartDelayMs = 0, Enabled = true };
@@ -203,5 +274,30 @@ public sealed class PowerOffTests : IDisposable
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         return ((IPEndPoint)socket.LocalEndPoint!).Port;
+    }
+
+    private sealed class RecordingPowerOffBleLink : BleLinkStubBase
+    {
+        public Exception? PrepareException { get; init; }
+
+        public Exception? ConnectException { get; init; }
+
+        public bool IntentionalCloseMarked { get; private set; }
+
+        public bool MarkedBeforeDispose { get; private set; }
+
+        public override Task PrepareAsync(CancellationToken ct) =>
+            PrepareException is { } ex ? Task.FromException(ex) : Task.CompletedTask;
+
+        public override Task ConnectAsync(CancellationToken ct) =>
+            ConnectException is { } ex ? Task.FromException(ex) : Task.CompletedTask;
+
+        public override void MarkIntentionalClose() => IntentionalCloseMarked = true;
+
+        public override ValueTask DisposeAsync()
+        {
+            MarkedBeforeDispose = IntentionalCloseMarked;
+            return base.DisposeAsync();
+        }
     }
 }

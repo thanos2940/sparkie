@@ -889,7 +889,7 @@ public sealed class BleLightOutput : LightOutputBase
     }
 
     protected override Task PowerOffIdleAsync(CancellationToken ct) =>
-        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ConnectHistory, ct);
+        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ct);
 
     /// <summary>
     /// Opens a short-lived BLE link (acquiring <paramref name="connectGate"/> for GATT connect), negotiates
@@ -900,7 +900,6 @@ public sealed class BleLightOutput : LightOutputBase
         IBleLinkFactory links,
         ILog log,
         SemaphoreSlim? connectGate,
-        BleConnectHistory? connectHistory,
         CancellationToken ct)
     {
         var address = device.Address.Trim();
@@ -939,28 +938,12 @@ public sealed class BleLightOutput : LightOutputBase
             {
                 using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 connectCts.CancelAfter(PowerOffConnectTimeout);
-                try
-                {
-                    await link.ConnectAsync(connectCts.Token).ConfigureAwait(false);
-                    if (connectHistory is not null)
-                    {
-                        connectHistory.LastFailed = false;
-                    }
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    link.InvalidateCachedServices();
-                    throw new TimeoutException($"Connecting to {device.Name} timed out while powering off.");
-                }
+                await link.ConnectAsync(connectCts.Token).ConfigureAwait(false);
             }
-            catch (Exception) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                if (connectHistory is not null)
-                {
-                    connectHistory.LastFailed = true;
-                }
-
-                throw;
+                link.InvalidateCachedServices();
+                throw new TimeoutException($"Connecting to {device.Name} timed out while powering off.");
             }
             finally
             {
@@ -1001,6 +984,7 @@ public sealed class BleLightOutput : LightOutputBase
         finally
         {
             link.Disconnected -= OnDisconnected;
+            link.MarkIntentionalClose();
         }
     }
 
