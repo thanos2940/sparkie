@@ -67,7 +67,8 @@
   </UserControl.Styles>
   <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto,Auto" RowDefinitions="Auto,Auto">
     <DockPanel Classes="roomHeaderLabels" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
+      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}"
+                 ToolTip.Tip="{Binding CountSummary}" VerticalAlignment="Center" />
       <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
                  VerticalAlignment="Center" ToolTip.Tip="{Binding Name}" />
     </DockPanel>

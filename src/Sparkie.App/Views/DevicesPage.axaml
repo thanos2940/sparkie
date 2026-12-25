@@ -326,7 +326,7 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:DeviceRoomGroupViewModel">
                 <StackPanel Spacing="6" Margin="0,0,0,12">
-                  <c:RoomGroupHeader Classes="compact" Margin="2,2,2,0" CountText="{Binding CountSummary}" />
+                  <c:RoomGroupHeader Classes="compact" Margin="2,2,2,0" CountText="{Binding CompactCount}" />
                   <ItemsControl ItemsSource="{Binding Devices}">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:DeviceViewModel">
