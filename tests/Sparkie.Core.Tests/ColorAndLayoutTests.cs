@@ -862,6 +862,57 @@ public class SegmentGroupTests
     }
 
     [Fact]
+    public void ExcludedSegments_ResolvePlacementZones_RetainsExcludedGeometry_WhileResolveVisualZonesKeepsThemNull()
+    {
+        var customArea = new RectN(0.2, 0.2, 0.5, 0.5);
+        var device = new DeviceConfig
+        {
+            SegmentCount = 5,
+            // Segment 4 is genuinely unplaced (no run or region override covers it).
+            Runs = [new SegmentRun { Start = 0, Count = 4, Edge = EdgePreset.Top }],
+            SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 1, Area = customArea }],
+            ExcludedSegments = [1, 3],
+        };
+
+        var samplingZones = LayoutBuilder.ResolveVisualZones(device);
+        var placementZones = LayoutBuilder.ResolvePlacementZones(device);
+
+        Assert.Equal(5, samplingZones.Length);
+        Assert.Equal(5, placementZones.Length);
+
+        // Active segments match in both sampling and placement views.
+        Assert.NotNull(samplingZones[0]);
+        Assert.Equal(samplingZones[0], placementZones[0]);
+        Assert.NotNull(samplingZones[2]);
+        Assert.Equal(samplingZones[2], placementZones[2]);
+
+        // Excluded segments stay null for sampling, but retain placement rectangles (including region overrides).
+        Assert.Null(samplingZones[1]);
+        Assert.Equal(customArea, placementZones[1]);
+        Assert.Null(samplingZones[3]);
+        Assert.NotNull(placementZones[3]);
+
+        // Genuinely unplaced segment stays null in both.
+        Assert.Null(samplingZones[4]);
+        Assert.Null(placementZones[4]);
+
+        // Single-segment device with segment 0 excluded: null for sampling, full-screen rect for placement.
+        var single = new DeviceConfig
+        {
+            SegmentCount = 1,
+            Runs = [new SegmentRun { Start = 0, Count = 1, Edge = EdgePreset.FullScreen }],
+            ExcludedSegments = [0],
+        };
+        Assert.Null(Assert.Single(LayoutBuilder.ResolveVisualZones(single)));
+        Assert.Equal(RectN.Full, Assert.Single(LayoutBuilder.ResolvePlacementZones(single)));
+
+        // Single-segment override is preserved in placement zones even when excluded.
+        single.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = customArea }];
+        Assert.Null(Assert.Single(LayoutBuilder.ResolveVisualZones(single)));
+        Assert.Equal(customArea, Assert.Single(LayoutBuilder.ResolvePlacementZones(single)));
+    }
+
+    [Fact]
     public void PerimeterBottomGapSegments_ReturnsCenteredBottomIndices_AndHandlesEdgeCases()
     {
         var cwRuns = LayoutBuilder.Perimeter(left: 3, top: 5, right: 3, bottom: 4, StartCorner.BottomLeft, clockwise: true);

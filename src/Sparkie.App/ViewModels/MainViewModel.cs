@@ -96,7 +96,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
     private readonly Action<string?> _configSaveResult;
-    private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments)> _zones = [];
+    private readonly Dictionary<string, (RectN?[] Zones, RectN?[]? PlacementZones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
     private readonly Dictionary<string, DeviceSnapshot> _snapshotDevices = [];
     private readonly HashSet<DeviceViewModel> _deviceLookup = new(ReferenceEqualityComparer.Instance);
@@ -3862,6 +3862,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     existing.Name != device.Title ||
                     existing.Enabled != device.Enabled ||
                     !ReferenceEquals(existing.Zones, placed.Zones) ||
+                    !ReferenceEquals(existing.PlacementZones, placed.PlacementZones) ||
                     !ReferenceEquals(existing.Leaders, placed.Leaders) ||
                     existing.RoomTransform != RoomTransform.FromDevice(device.Model) ||
                     !ReferenceEquals(existing.PhysicalLayout, placed.PhysicalLayout) ||
@@ -3909,7 +3910,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 RoomTransform.FromDevice(device.Model),
                 placed.PhysicalLayout,
                 CreatePreviewLightingState(device.EffectiveLighting),
-                placed.ExcludedSegments));
+                placed.ExcludedSegments,
+                placed.PlacementZones));
         }
 
         Preview.Layers = layers;
@@ -3934,14 +3936,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return new LogDiagnosticSnapshot(version, os, captureDetail, Devices.Count);
     }
 
-    private (RectN?[] Zones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments) GetOrResolveZones(DeviceViewModel device)
+    private (RectN?[] Zones, RectN?[]? PlacementZones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments) GetOrResolveZones(DeviceViewModel device)
     {
         if (!_zones.TryGetValue(device.Id, out var placed))
         {
             var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
             var physicalLayout = DeviceGeometryBuilder.Build(device.Model);
             var excluded = device.Model.ExcludedSegments.Count > 0 ? device.Model.ExcludedSegments.ToArray() : null;
-            placed = (resolvedZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups), physicalLayout, excluded);
+            var placementZones = excluded is not null ? LayoutBuilder.ResolvePlacementZones(device.Model) : null;
+            placed = (resolvedZones, placementZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups), physicalLayout, excluded);
             _zones[device.Id] = placed;
         }
 
