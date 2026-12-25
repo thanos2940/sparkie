@@ -1859,7 +1859,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ConfigChanged();
     }
 
-    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for every light in the given room in one batch.</summary>
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for the enabled lights in the given room in one batch.</summary>
     public void SetRoomBrightness(string roomKey, double brightnessPercent)
     {
         var normalizedKey = NormalizeRoomKey(roomKey);
@@ -1868,7 +1868,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             brightnessPercent);
     }
 
-    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for the specified lights in one batch.</summary>
+    /// <summary>Updates <see cref="DeviceViewModel.BrightnessPercent"/> for the enabled lights among the specified devices in one batch.</summary>
     public void SetDevicesBrightness(IEnumerable<DeviceViewModel> devices, double brightnessPercent)
     {
         ArgumentNullException.ThrowIfNull(devices);
@@ -1881,7 +1881,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         var changed = false;
         foreach (var device in devices)
         {
-            if (Devices.Contains(device) && device.SetBrightnessSilent(brightness))
+            if (device.Enabled && Devices.Contains(device) && device.SetBrightnessSilent(brightness))
             {
                 changed = true;
             }

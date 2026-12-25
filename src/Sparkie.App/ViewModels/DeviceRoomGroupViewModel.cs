@@ -77,7 +77,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     /// <summary>
     /// Rounded mean brightness (0–100) of enabled lights in this room, or all lights when none are enabled.
-    /// Setting updates every light in the room in one batch.
+    /// Setting updates enabled lights in the room in one batch.
     /// </summary>
     public double BrightnessPercent
     {
@@ -126,7 +126,9 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         }
     }
 
-    public string BrightnessToolTip => $"Brightness for {Scope} lights in {Name}";
+    public string BrightnessToolTip => IsFiltered
+        ? $"Light cap for matching enabled lights in {Name}"
+        : $"Light cap for enabled lights in {Name}";
 
     public string CountSummary
     {
