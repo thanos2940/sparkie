@@ -102,6 +102,7 @@ public partial class TrayFlyoutWindow : Window
         if (_viewModel is not null)
         {
             _viewModel.Main.IsTrayFlyoutVisible = false;
+            _viewModel.SetActive(false);
         }
     }
 
@@ -110,6 +111,7 @@ public partial class TrayFlyoutWindow : Window
         if (_viewModel is not null)
         {
             _viewModel.CloseRequested -= HideFlyout;
+            _viewModel.SetActive(false);
         }
 
         _viewModel = DataContext as TrayFlyoutViewModel;
@@ -117,6 +119,7 @@ public partial class TrayFlyoutWindow : Window
         {
             _viewModel.CloseRequested += HideFlyout;
             _viewModel.Main.IsTrayFlyoutVisible = IsVisible;
+            _viewModel.SetActive(IsVisible);
         }
 
         base.OnDataContextChanged(e);
@@ -127,7 +130,9 @@ public partial class TrayFlyoutWindow : Window
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty && _viewModel is not null)
         {
-            _viewModel.Main.IsTrayFlyoutVisible = change.GetNewValue<bool>();
+            var visible = change.GetNewValue<bool>();
+            _viewModel.Main.IsTrayFlyoutVisible = visible;
+            _viewModel.SetActive(visible);
         }
     }
 
@@ -160,6 +165,7 @@ public partial class TrayFlyoutWindow : Window
         {
             _viewModel.CloseRequested -= HideFlyout;
             _viewModel.Main.IsTrayFlyoutVisible = false;
+            _viewModel.SetActive(false);
         }
 
         base.OnClosed(e);

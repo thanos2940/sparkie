@@ -2,7 +2,9 @@ using System.ComponentModel;
 using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
@@ -31,6 +33,14 @@ public partial class LayoutPage : UserControl
         if (_layout is not null)
         {
             _layout.PropertyChanged += OnLayoutPropertyChanged;
+        }
+    }
+
+    private void OnLiveLinkToggleClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton toggle && _layout is { } layout && toggle.IsChecked != layout.IsLiveLinkZones)
+        {
+            toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, layout.IsLiveLinkZones);
         }
     }
 
@@ -66,6 +76,11 @@ public partial class LayoutPage : UserControl
                 Key.Y => layout.RedoCommand,
                 _ => null,
             };
+        }
+
+        if (modifiers == KeyModifiers.None && e.Key == Key.Escape && layout.NeedsSyncZonesConfirm)
+        {
+            return layout.CancelSyncZonesCommand;
         }
 
         if (layout.IsRoomPlacementMode && !IsTextInputSource(e.Source) && modifiers is KeyModifiers.None or KeyModifiers.Shift)

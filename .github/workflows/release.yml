@@ -38,8 +38,12 @@ jobs:
           "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      # Built first: "dotnet test" alone starts the Core tests while it still compiles the app, on the same few cores.
+      - name: Build
+        run: dotnet build Sparkie.sln -c Release -p:Version=${{ steps.ver.outputs.version }} -p:TreatWarningsAsErrors=true
+
       - name: Test
-        run: dotnet test Sparkie.sln -c Release -p:Version=${{ steps.ver.outputs.version }} --blame-hang-timeout 2m
+        run: dotnet test Sparkie.sln -c Release --no-build --blame-hang-timeout 3m
 
       - name: Publish Sparkie.exe
         run: dotnet publish src/Sparkie.App -c Release -r win-x64 -p:Version=${{ steps.ver.outputs.version }} -o publish

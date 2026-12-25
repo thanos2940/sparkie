@@ -1676,6 +1676,189 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         output.WriteLine($"Six-light 60-frame Process/Submit allocation: {allocSubmitAfter - allocSubmitBefore} B total (0 B/frame); unchanged SnapshotDevices: {allocAfterUnchanged - allocBeforeUnchanged} B.");
     }
 
+    [Fact]
+    public void FrameSampler_LazyWeightedTable_AvoidsAllocationAndSignificantlySpeedsUpZeroChromaLoad()
+    {
+        var frameA = Frames.Build(320, 180, (x, y) => new Rgb((byte)(x * 255 / 319), (byte)(y * 255 / 179), (byte)((x + y) % 256)));
+        var frameB = Frames.Build(320, 180, (x, y) => new Rgb((byte)(255 - (x * 255 / 319)), (byte)((x * 3 + y) % 256), (byte)(y * 255 / 179)));
+
+        var lazySampler = new FrameSampler();
+        var weightedSampler = new FrameSampler();
+
+        // Warmup buffers and JIT.
+        for (var i = 0; i < 5; i++)
+        {
+            var f = (i & 1) == 0 ? frameA : frameB;
+            lazySampler.Load(f);
+            _ = lazySampler.SumLinear(RectN.Full, chromaWeight: 0f);
+            weightedSampler.Load(f);
+            _ = weightedSampler.SumLinear(RectN.Full, chromaWeight: 0.5f);
+        }
+
+        Assert.False(lazySampler.IsWeightedTableBuilt);
+        Assert.Equal(0, lazySampler.WeightedTableCapacity);
+        Assert.True(weightedSampler.IsWeightedTableBuilt);
+        Assert.True(weightedSampler.WeightedTableCapacity > 0);
+
+        // Steady-state Load + SumLinear(..., chromaWeight: 0f) allocates 0 bytes.
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 20; i++)
+        {
+            lazySampler.Load((i & 1) == 0 ? frameA : frameB);
+            _ = lazySampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        }
+
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfter - allocBefore);
+
+        // Measure thread CPU time (immune to CI runner preemption) with enough iterations to span Windows quanta.
+        var batch = 200;
+        TimeSpan weightedCpu;
+        while (true)
+        {
+            var start = ThreadCpuTime.Now;
+            for (var i = 0; i < batch; i++)
+            {
+                weightedSampler.Load((i & 1) == 0 ? frameA : frameB);
+                _ = weightedSampler.SumLinear(RectN.Full, chromaWeight: 0.5f);
+            }
+
+            weightedCpu = ThreadCpuTime.Now - start;
+            if (weightedCpu >= TimeSpan.FromMilliseconds(200) || batch >= 6400)
+            {
+                break;
+            }
+
+            batch *= 2;
+        }
+
+        var lazyStart = ThreadCpuTime.Now;
+        for (var i = 0; i < batch; i++)
+        {
+            lazySampler.Load((i & 1) == 0 ? frameA : frameB);
+            _ = lazySampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        }
+
+        var lazyCpu = ThreadCpuTime.Now - lazyStart;
+        output.WriteLine($"FrameSampler 320x180 ({batch} frames): lazy (chromaWeight=0) = {lazyCpu.TotalMilliseconds:F1} ms vs weighted (chromaWeight=0.5) = {weightedCpu.TotalMilliseconds:F1} ms");
+        Assert.True(
+            lazyCpu < weightedCpu * 0.75,
+            $"Expected lazy Load (chromaWeight=0, {lazyCpu.TotalMilliseconds:F1} ms) to be significantly faster than building weighted SAT ({weightedCpu.TotalMilliseconds:F1} ms).");
+    }
+
+    [Fact]
+    public async Task SyncEngine_StillFrame_SkipsRedundantScreenAverageAndAllModeSatLookups()
+    {
+        var capture = new ControllableStillCapture(new Rgb(200, 80, 40));
+        var provider = new FakeScreenCaptureProvider(_ => capture);
+        await using var engine = new SyncEngine(provider, device => new ZeroAllocTestOutput(device), NullLog.Instance);
+
+        var config = new AppConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        config.Capture.TargetFps = 60;
+        config.Color.SyncMode = SyncMode.All;
+        config.Color.ChromaWeight = 0.25f;
+        config.Color.SmoothingMs = 0;
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "dev1",
+            Name = "Strip",
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:10:00:91",
+            SegmentCount = 12,
+            TurnOnWhenSyncStarts = false,
+            Runs = [new SegmentRun { Start = 0, Count = 12, Edge = EdgePreset.FullScreen }],
+        });
+
+        engine.Start(config);
+
+        // Wait until frame 1 is processed and loop has iterated many times on the same still frame.
+        Assert.True(SpinWait.SpinUntil(() => engine.ScreenAverageComputeCount >= 1 && engine.AllModeLinearComputeCount >= 1, 5000));
+        var loopsAfterFirst = engine.LoopIterationCount;
+        Assert.True(SpinWait.SpinUntil(() => engine.LoopIterationCount >= loopsAfterFirst + 15, 5000));
+
+        // Duplicate/still frames must reuse cached screenAverage and allModeLinear without recomputing SAT / Math.Pow.
+        Assert.Equal(1, engine.ScreenAverageComputeCount);
+        Assert.Equal(1, engine.AllModeLinearComputeCount);
+
+        // Changing ChromaWeight on the same still frame invalidates only allModeLinear (not screenAverage).
+        var updatedChroma = config.Clone();
+        updatedChroma.Color.ChromaWeight = 0.75f;
+        engine.UpdateConfig(updatedChroma);
+
+        Assert.True(SpinWait.SpinUntil(() => engine.AllModeLinearComputeCount >= 2, 5000));
+        var loopsAfterChroma = engine.LoopIterationCount;
+        Assert.True(SpinWait.SpinUntil(() => engine.LoopIterationCount >= loopsAfterChroma + 10, 5000));
+        Assert.Equal(1, engine.ScreenAverageComputeCount);
+        Assert.Equal(2, engine.AllModeLinearComputeCount);
+
+        // A brand-new frame must invalidate both cached screenAverage and allModeLinear once.
+        capture.AdvanceFrame(new Rgb(40, 180, 220));
+        Assert.True(SpinWait.SpinUntil(() => engine.ScreenAverageComputeCount >= 2 && engine.AllModeLinearComputeCount >= 3, 5000));
+        var loopsAfterSecond = engine.LoopIterationCount;
+        Assert.True(SpinWait.SpinUntil(() => engine.LoopIterationCount >= loopsAfterSecond + 10, 5000));
+        Assert.Equal(2, engine.ScreenAverageComputeCount);
+        Assert.Equal(3, engine.AllModeLinearComputeCount);
+
+        await engine.StopAsync();
+    }
+
+    private sealed class ControllableStillCapture : IScreenCapture
+    {
+        private readonly Lock _lock = new();
+        private byte[] _pixels;
+        private long _sequence = 1;
+        private long _delivered;
+
+        public ControllableStillCapture(Rgb initial)
+        {
+            _pixels = BuildBgra(160, 90, initial);
+        }
+
+        public string Description => "Fake still screen";
+
+        public void AdvanceFrame(Rgb color)
+        {
+            lock (_lock)
+            {
+                _pixels = BuildBgra(160, 90, color);
+                _sequence++;
+            }
+        }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs)
+        {
+            lock (_lock)
+            {
+                if (_sequence == _delivered)
+                {
+                    return null;
+                }
+
+                _delivered = _sequence;
+                return new ScreenFrame(160, 90, _pixels, _sequence);
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private static byte[] BuildBgra(int width, int height, Rgb color)
+        {
+            var data = new byte[width * height * 4];
+            for (var i = 0; i < data.Length; i += 4)
+            {
+                data[i] = color.B;
+                data[i + 1] = color.G;
+                data[i + 2] = color.R;
+                data[i + 3] = 255;
+            }
+
+            return data;
+        }
+    }
+
     private sealed class ZeroAllocTestOutput(DeviceConfig device) : ILightOutput
     {
         private Rgb[] _pending = new Rgb[device.EffectiveSegmentCount];

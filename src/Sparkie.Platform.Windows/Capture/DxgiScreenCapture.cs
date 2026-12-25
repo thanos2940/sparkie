@@ -100,7 +100,9 @@ internal sealed class DxgiScreenCapture : IScreenCapture
 
     public string? Notice { get; private set; }
 
-    public ScreenFrame? CaptureFrame(int timeoutMs)
+    public ScreenFrame? CaptureFrame(int timeoutMs) => CaptureFrame(timeoutMs, settled: false);
+
+    public ScreenFrame? CaptureFrame(int timeoutMs, bool settled)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _targetMonitorWatcher.ThrowIfTargetChanged();
@@ -110,11 +112,11 @@ internal sealed class DxgiScreenCapture : IScreenCapture
             _log.Debug("Capture", summary);
         }
 
-        var queued = _downscaler.HasFreeSlot && TryAcquireAndQueueFrame(timeoutMs);
+        var queued = _downscaler.HasFreeSlot && TryAcquireAndQueueFrame(timeoutMs, settled);
         return _readback.Read(queued, timeoutMs, _tryReadback);
     }
 
-    private bool TryAcquireAndQueueFrame(int timeoutMs)
+    private bool TryAcquireAndQueueFrame(int timeoutMs, bool settled)
     {
         var budgetMs = Math.Max(0, timeoutMs);
         var startTimestamp = Stopwatch.GetTimestamp();
@@ -143,12 +145,11 @@ internal sealed class DxgiScreenCapture : IScreenCapture
                 // LastPresentTime == 0 means only the mouse moved; the desktop image is unchanged.
                 if (info.LastPresentTime == 0 && (_hasFrame || _downscaler.HasInFlight))
                 {
-                    if (_downscaler.HasInFlight)
-                    {
-                        return false;
-                    }
-
-                    if (Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds < budgetMs)
+                    if (DxgiCapturePolicy.ShouldRetryCursorOnlyFrame(
+                        _downscaler.HasInFlight,
+                        settled,
+                        Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+                        budgetMs))
                     {
                         continue;
                     }
