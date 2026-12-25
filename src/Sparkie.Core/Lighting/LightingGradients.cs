@@ -127,7 +127,6 @@ public static class LightingGradients
     /// <summary>Samples the OKLab-interpolated sRGB colour at normalized <paramref name="position"/> in [0, 1].</summary>
     public static Rgb SampleSrgb(ReadOnlySpan<GradientStop> stops, double position) =>
         LinearToSrgb(SampleLinearRgb(stops, position));
-    }
 
     /// <summary>
     /// Samples OKLab-interpolated sRGB colours uniformly across [0, 1] into <paramref name="dst"/>,
