@@ -348,6 +348,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             {
                 if (_isWindowTarget)
                 {
+                    _downscaler.ResetStaging();
                     Notice = MinimizedNotice;
                 }
 
