@@ -156,6 +156,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private Color? _lastHueColor;
     private Color? _lastKelvinColor;
     private bool _updatingColor;
+    private string? _previewScopeLabel;
     private int _selectedGradientStopIndex;
     private LightingSettings? _cachedGradientTarget;
     private List<CoreGradientStop>? _cachedGradientStops;
@@ -172,6 +173,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         HueBrush = Brushes.Red;
         SaturationTrackBrush = Brushes.Transparent;
         KelvinThumbBrush = Brushes.White;
+        _main.Devices.CollectionChanged += (_, _) =>
+        {
+            RefreshSelectedTargetDeviceIds();
+            UpdatePreviewScopeLabel();
+        };
         RefreshTargets();
 
         if (TargetLighting.Mode is LightingMode.Gradient or LightingMode.Scene)
@@ -221,6 +227,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public bool IsTargetingAllLights => _selectedTarget.IsAllLights;
 
     public bool HasIndividualTarget => !_selectedTarget.IsAllLights;
+
+    public string? PreviewScopeLabel => _previewScopeLabel;
 
     public bool IsSelectedRoomMixed => _selectedTarget.IsRoom && ComputeSelectedRoomState(GetSelectedRoomDevices()).IsMixed;
 
@@ -443,6 +451,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private void RefreshSelectedTargetDeviceIds()
     {
+        UpdatePreviewScopeLabel();
         string[]? next = _selectedTarget.IsAllLights
             ? null
             : _selectedTarget.Device is { } device
@@ -2042,6 +2051,34 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(ResetAllOverridesText));
         OnPropertyChanged(nameof(ShowAmbientAllButton));
         OnPropertyChanged(nameof(AmbientAllConfirmationText));
+    }
+
+    private void UpdatePreviewScopeLabel()
+    {
+        string? nextLabel;
+
+        if (_selectedTarget.Device is { } device)
+        {
+            nextLabel = device.Title;
+        }
+        else if (_selectedTarget.IsRoom)
+        {
+            var roomDevices = GetSelectedRoomDevices();
+            var roomName = _selectedTarget.RoomName ?? _selectedTarget.Label;
+            nextLabel = roomDevices.Count > 0
+                ? $"{roomName} · {roomDevices.Count} {(roomDevices.Count == 1 ? "light" : "lights")}"
+                : roomName;
+        }
+        else
+        {
+            nextLabel = null;
+        }
+
+        if (!string.Equals(_previewScopeLabel, nextLabel, StringComparison.Ordinal))
+        {
+            _previewScopeLabel = nextLabel;
+            OnPropertyChanged(nameof(PreviewScopeLabel));
+        }
     }
 
     public void SyncFromGlobalLighting()
