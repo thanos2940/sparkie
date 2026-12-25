@@ -70,6 +70,11 @@
                       Command="{Binding Owner.RetryNoticeKindCommand}"
                       CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
+                      Content="Open Lights"
+                      IsVisible="{Binding ShowOpenLightsAction}"
+                      Command="{Binding Owner.OpenLightsFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+              <Button Classes="queuedAction"
                       Content="View log"
                       IsVisible="{Binding ShowLogAction}"
                       Command="{Binding Owner.ViewLogFromNoticeKindCommand}"
@@ -231,7 +236,7 @@
 
           <!-- Runtime notice / update outcome banner content -->
           <StackPanel Grid.Column="1" Spacing="6" IsVisible="{Binding IsNoticeBannerActive}">
-            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
               <Button Grid.Column="1"
                       Name="NoticeQueuedBadge"
@@ -262,14 +267,19 @@
                   </Flyout>
                 </Button.Flyout>
               </Button>
-              <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
-                      IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
-                      Command="{Binding RetryNoticeCommand}" />
-              <Button Grid.Column="3" Content="View log" VerticalAlignment="Center"
-                      IsVisible="{Binding ShowNoticeLogAction}"
-                      Command="{Binding ViewLogFromNoticeCommand}" />
-              <Button Grid.Column="4" Content="Dismiss" VerticalAlignment="Center"
-                      Command="{Binding DismissNoticeCommand}" />
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
+                        IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
+                        Command="{Binding RetryNoticeCommand}" />
+                <Button Content="Open Lights" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeOpenLightsAction}"
+                        Command="{Binding OpenLightsFromNoticeCommand}" />
+                <Button Content="View log" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeLogAction}"
+                        Command="{Binding ViewLogFromNoticeCommand}" />
+                <Button Content="Dismiss" VerticalAlignment="Center"
+                        Command="{Binding DismissNoticeCommand}" />
+              </StackPanel>
             </Grid>
             <TextBlock Name="NoticeUpdateErrorText"
                        Classes="caption error"

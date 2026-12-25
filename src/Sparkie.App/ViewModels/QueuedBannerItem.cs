@@ -8,12 +8,14 @@ public enum NoticeKind
     None,
     ConfigSave,
     UiException,
+    SyncStartError,
     UpdateInProgress,
     UpdateOutcomeFailed,
     PowerOffFailed,
     LanListen,
     ConfigLoad,
     UpdateOutcomeRetryable,
+    NoLightsConfigured,
     UpdateAvailable,
     UpdateOutcomeInstalled,
     General,
@@ -85,6 +87,9 @@ public sealed partial class QueuedBannerItem : ObservableObject
     public partial bool IsRetrying { get; set; }
 
     [ObservableProperty]
+    public partial bool ShowOpenLightsAction { get; private set; }
+
+    [ObservableProperty]
     public partial bool ShowLogAction { get; private set; }
 
     public void Update(
@@ -101,6 +106,7 @@ public sealed partial class QueuedBannerItem : ObservableObject
         bool canRetry,
         string retryText,
         bool isRetrying,
+        bool showOpenLightsAction,
         bool showLogAction)
     {
         Severity = severity;
@@ -116,6 +122,7 @@ public sealed partial class QueuedBannerItem : ObservableObject
         CanRetry = canRetry;
         RetryText = retryText;
         IsRetrying = isRetrying;
+        ShowOpenLightsAction = showOpenLightsAction;
         ShowLogAction = showLogAction;
     }
 }
