@@ -567,4 +567,135 @@ public class CaptureLifecycleTests
         {
         }
     }
+
+    [Fact]
+    public async Task SyncEngine_StillScreenIdleWait_UsesLongerTimeoutAndWakesImmediatelyOnNextFrame()
+    {
+        var link = new FakeBleLink();
+        var capture = new SignalledStillScreenCapture(new Rgb(220, 30, 30));
+        var provider = new FakeScreenCaptureProvider(_ => capture);
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        var config = CreateTestConfig();
+        config.Capture.TargetFps = 60;
+        config.Color.SmoothingMs = 0;
+        engine.Start(config);
+
+        // Wait until the engine settles on the initial Red frame and enters idle wait (timeout >= IdleCaptureWaitMs, settled == true).
+        Assert.True(SpinWait.SpinUntil(() => capture.InIdleWait, 5000), "Expected SyncEngine to enter still-screen idle capture wait once settled.");
+        Assert.True(capture.LastTimeoutMs >= SyncEngine.IdleCaptureWaitMs, $"Expected idle timeout >= {SyncEngine.IdleCaptureWaitMs} ms, got {capture.LastTimeoutMs} ms.");
+        Assert.True(capture.LastSettled);
+
+        // Signal a brand-new Green frame while parked inside CaptureFrame(75, settled: true); must wake immediately.
+        var sw = Stopwatch.StartNew();
+        capture.PublishNextFrame(new Rgb(20, 230, 40));
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { ScreenAverage: { G: > 200, R: < 40, B: < 60 } }
+                && s.Devices.Count > 0
+                && s.Devices[0].Colors.Count > 0
+                && s.Devices[0].Colors[0] is { G: > 180, R: < 50 };
+        }, 1000), $"Expected instant wakeup on next frame after idle wait (elapsed={sw.ElapsedMilliseconds} ms).");
+
+        // After the new frame arrives, the very next capture call must drop out of settled/idle wait.
+        Assert.True(SpinWait.SpinUntil(() => capture.ActiveCallsAfterLastFrame >= 1, 2000), "Expected capture to exit settled wait on new frame.");
+
+        await engine.StopAsync();
+    }
+
+    private sealed class SignalledStillScreenCapture : IScreenCapture
+    {
+        private readonly ManualResetEventSlim _frameReady = new(true);
+        private readonly Lock _lock = new();
+        private byte[] _pixels;
+        private long _sequence = 1;
+        private long _deliveredSequence;
+        private int _lastTimeoutMs;
+        private int _lastSettled;
+        private int _inIdleWait;
+        private int _activeCallsAfterLastFrame;
+
+        public SignalledStillScreenCapture(Rgb initialColor)
+        {
+            _pixels = SolidBgra(160, 90, initialColor);
+        }
+
+        public string Description => "Desktop Duplication · Display 1 · 1920×1080 → 160×90";
+
+        public int LastTimeoutMs => Volatile.Read(ref _lastTimeoutMs);
+
+        public bool LastSettled => Volatile.Read(ref _lastSettled) != 0;
+
+        public bool InIdleWait => Volatile.Read(ref _inIdleWait) != 0;
+
+        public int ActiveCallsAfterLastFrame => Volatile.Read(ref _activeCallsAfterLastFrame);
+
+        public void PublishNextFrame(Rgb color)
+        {
+            lock (_lock)
+            {
+                _pixels = SolidBgra(160, 90, color);
+                _sequence++;
+                Volatile.Write(ref _activeCallsAfterLastFrame, 0);
+                _frameReady.Set();
+            }
+        }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs) => CaptureFrame(timeoutMs, settled: false);
+
+        public ScreenFrame? CaptureFrame(int timeoutMs, bool settled)
+        {
+            Volatile.Write(ref _lastTimeoutMs, timeoutMs);
+            Volatile.Write(ref _lastSettled, settled ? 1 : 0);
+            if (!settled)
+            {
+                Interlocked.Increment(ref _activeCallsAfterLastFrame);
+            }
+
+            if (TryTakeFrame() is { } immediate)
+            {
+                return immediate;
+            }
+
+            if (settled)
+            {
+                Volatile.Write(ref _inIdleWait, 1);
+            }
+
+            try
+            {
+                _frameReady.Wait(Math.Max(1, timeoutMs));
+            }
+            finally
+            {
+                Volatile.Write(ref _inIdleWait, 0);
+            }
+
+            return TryTakeFrame();
+        }
+
+        private ScreenFrame? TryTakeFrame()
+        {
+            lock (_lock)
+            {
+                if (_sequence == _deliveredSequence)
+                {
+                    return null;
+                }
+
+                _deliveredSequence = _sequence;
+                _frameReady.Reset();
+                return new ScreenFrame(160, 90, _pixels, _sequence);
+            }
+        }
+
+        public void Dispose() => _frameReady.Dispose();
+    }
 }

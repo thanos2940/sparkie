@@ -661,6 +661,7 @@ public sealed class BleLightOutput : LightOutputBase
             }
             catch (IOException) when (!ct.IsCancellationRequested && !replies.Any && replies.SilentKeepAlives >= SilentKeepAliveLimit)
             {
+                link.InvalidateCachedServices();
                 throw new IOException(NoReplyMessage);
             }
             catch (Exception) when (!ct.IsCancellationRequested)
@@ -874,6 +875,7 @@ public sealed class BleLightOutput : LightOutputBase
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            link.InvalidateCachedServices();
             throw new TimeoutException(
                 $"Bluetooth handshake took longer than {NegotiateTimeout.TotalSeconds:0} s. The light may be out of range or busy.");
         }
@@ -953,6 +955,7 @@ public sealed class BleLightOutput : LightOutputBase
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
+                    link.InvalidateCachedServices();
                     throw new TimeoutException($"Bluetooth handshake for {device.Name} timed out while powering off.");
                 }
             }
@@ -1116,6 +1119,7 @@ public sealed class BleLightOutput : LightOutputBase
             ExceptionDispatchInfo.Throw(lastParseError);
         }
 
+        link.InvalidateCachedServices();
         throw new InvalidOperationException("The light did not answer the encryption handshake");
     }
 }

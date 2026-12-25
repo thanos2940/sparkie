@@ -24,6 +24,11 @@ public sealed class SyncEngine : IAsyncDisposable
     /// <summary>About 30 previews a second while someone watches them, a few a second for status otherwise.</summary>
     private static readonly TimeSpan SnapshotInterval = TimeSpan.FromMilliseconds(33);
     private static readonly TimeSpan HiddenSnapshotInterval = TimeSpan.FromMilliseconds(250);
+    /// <summary>
+    /// Longer capture wait used once all screen-sync outputs have settled on a still desktop.
+    /// DXGI AcquireNextFrame and WGC wait handles still wake immediately on the next GPU present (0 ms added motion latency).
+    /// </summary>
+    internal const int IdleCaptureWaitMs = 75;
 
     private readonly IScreenCaptureProvider _captures;
     private readonly Func<DeviceConfig, ILightOutput> _createOutput;
@@ -53,6 +58,8 @@ public sealed class SyncEngine : IAsyncDisposable
     private IDisposable? _timingPeriod;
     private long _loopIterationCount;
     private long _lightingProcessLinearCount;
+    private long _screenAverageComputeCount;
+    private long _allModeLinearComputeCount;
     private long _configUpdateCount;
     private double _processMs;
     private string _captureDescription = string.Empty;
@@ -123,6 +130,10 @@ public sealed class SyncEngine : IAsyncDisposable
     internal long LoopIterationCount => Volatile.Read(ref _loopIterationCount);
 
     internal long LightingProcessLinearCount => Volatile.Read(ref _lightingProcessLinearCount);
+
+    internal long ScreenAverageComputeCount => Volatile.Read(ref _screenAverageComputeCount);
+
+    internal long AllModeLinearComputeCount => Volatile.Read(ref _allModeLinearComputeCount);
 
     internal long ConfigUpdateCount => Interlocked.Read(ref _configUpdateCount);
 
@@ -1102,6 +1113,16 @@ public sealed class SyncEngine : IAsyncDisposable
         long lastLetterboxSeq = -1;
         long lastPreviewSeq = -1;
         ScreenFrame? lastPreviewFrame = null;
+        ScreenFrame? cachedAvgFrame = null;
+        long cachedAvgSequence = -1;
+        RectN cachedAvgContent = default;
+        Rgb cachedScreenAverage = default;
+        var hasCachedScreenAverage = false;
+        var hasCachedAllModeLinear = false;
+        var cachedAllModeChromaWeight = float.NaN;
+        Vector3 cachedAllModeLinear = default;
+        var lastFrameArrived = false;
+        var screenSyncIdle = false;
         var letterboxEnabled = false;
         var loopStart = TimeProvider.GetTimestamp();
         TimeSpan Elapsed() => TimeProvider.GetElapsedTime(loopStart);
@@ -1158,6 +1179,11 @@ public sealed class SyncEngine : IAsyncDisposable
                     lastLetterboxSeq = -1;
                     lastPreviewSeq = -1;
                     lastPreviewFrame = null;
+                    cachedAvgFrame = null;
+                    hasCachedScreenAverage = false;
+                    hasCachedAllModeLinear = false;
+                    lastFrameArrived = false;
+                    screenSyncIdle = false;
                     content = RectN.Full;
                 }
 
@@ -1302,11 +1328,25 @@ public sealed class SyncEngine : IAsyncDisposable
                         lastLetterboxSeq = -1;
                         lastPreviewSeq = -1;
                         lastPreviewFrame = null;
+                        cachedAvgFrame = null;
+                        hasCachedScreenAverage = false;
+                        hasCachedAllModeLinear = false;
+                        lastFrameArrived = false;
+                        screenSyncIdle = false;
                         last = null;
                         _captureDescription = capture.Description;
                     }
 
-                    var frame = capture.CaptureFrame(Math.Max(1, (int)interval.TotalMilliseconds));
+                    var normalCaptureTimeoutMs = Math.Max(1, (int)interval.TotalMilliseconds);
+                    var useIdleWait = screenSyncIdle
+                        && !lastFrameArrived
+                        && last is not null
+                        && _tests.IsEmpty
+                        && _staticFrames.IsEmpty
+                        && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+                    var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
+                    var frame = capture.CaptureFrame(captureTimeoutMs, settled: useIdleWait);
+                    lastFrameArrived = frame is not null;
                     if (frame is not null)
                     {
                         last = frame;
@@ -1325,6 +1365,11 @@ public sealed class SyncEngine : IAsyncDisposable
                         lastLetterboxSeq = -1;
                         lastPreviewSeq = -1;
                         lastPreviewFrame = null;
+                        cachedAvgFrame = null;
+                        hasCachedScreenAverage = false;
+                        hasCachedAllModeLinear = false;
+                        lastFrameArrived = false;
+                        screenSyncIdle = false;
                         content = RectN.Full;
                     }
 
@@ -1347,6 +1392,11 @@ public sealed class SyncEngine : IAsyncDisposable
                     lastLetterboxSeq = -1;
                     lastPreviewSeq = -1;
                     lastPreviewFrame = null;
+                    cachedAvgFrame = null;
+                    hasCachedScreenAverage = false;
+                    hasCachedAllModeLinear = false;
+                    lastFrameArrived = false;
+                    screenSyncIdle = false;
                     content = RectN.Full;
                     failures++;
                     hadCaptureFailure = true;
@@ -1415,11 +1465,35 @@ public sealed class SyncEngine : IAsyncDisposable
                 // Measured once per new frame; every zone of every light then costs a few lookups.
                 sampler.Load(last);
 
-                // The whole picture (black bars trimmed) in linear light: what every light shows in All mode.
-                screenAverage = sampler.Sum(content).Average;
+                var sameFrameAndContent = hasCachedScreenAverage
+                    && ReferenceEquals(last, cachedAvgFrame)
+                    && last.Sequence == cachedAvgSequence
+                    && content == cachedAvgContent;
+                if (!sameFrameAndContent)
+                {
+                    // The whole picture (black bars trimmed) in linear light: what every light shows in All mode.
+                    cachedScreenAverage = sampler.Sum(content).Average;
+                    cachedAvgFrame = last;
+                    cachedAvgSequence = last.Sequence;
+                    cachedAvgContent = content;
+                    hasCachedScreenAverage = true;
+                    hasCachedAllModeLinear = false;
+                    Interlocked.Increment(ref _screenAverageComputeCount);
+                }
+
+                screenAverage = cachedScreenAverage;
+
                 if (pipeline.Color.SyncMode == SyncMode.All)
                 {
-                    allModeLinear = sampler.SumLinear(content, pipeline.Color.ChromaWeight);
+                    if (!hasCachedAllModeLinear || cachedAllModeChromaWeight != pipeline.Color.ChromaWeight)
+                    {
+                        cachedAllModeLinear = sampler.SumLinear(content, pipeline.Color.ChromaWeight);
+                        cachedAllModeChromaWeight = pipeline.Color.ChromaWeight;
+                        hasCachedAllModeLinear = true;
+                        Interlocked.Increment(ref _allModeLinearComputeCount);
+                    }
+
+                    allModeLinear = cachedAllModeLinear;
                 }
             }
 
@@ -1457,6 +1531,14 @@ public sealed class SyncEngine : IAsyncDisposable
             _processMs = (_processMs * 0.9) + (Stopwatch.GetElapsedTime(workStart).TotalMilliseconds * 0.1);
             _loopRate.Add();
 
+            screenSyncIdle = !lastFrameArrived
+                && last is not null
+                && captureRetryAt is null
+                && _captureState != CaptureHealthState.Paused
+                && _tests.IsEmpty
+                && _staticFrames.IsEmpty
+                && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
                 lastSnapshot = now;
@@ -1473,6 +1555,37 @@ public sealed class SyncEngine : IAsyncDisposable
 
         capture?.Dispose();
         _lastPublishedDevices = null;
+    }
+
+    private bool AreAllSlotsSettledForIdleCapture(Pipeline pipeline, ScreenFrame last, RectN content)
+    {
+        foreach (var entry in pipeline.Slots)
+        {
+            var deviceId = entry.Config.Device.Id;
+            TestPattern? test = _tests.TryGetValue(deviceId, out var p) ? p : null;
+            var staticFrame = _staticFrames.TryGetValue(deviceId, out var sf) ? sf : null;
+            var mode = entry.Config.Lighting.Mode;
+            if (mode == LightingMode.ScreenSync)
+            {
+                if (!entry.Slot.IsScreenSyncSettled(entry.Config, last, content, pipeline.Color, test, staticFrame))
+                {
+                    return false;
+                }
+            }
+            else if (mode is LightingMode.SolidColor or LightingMode.Gradient)
+            {
+                if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static double AdvanceSceneTime(double currentPhase, double dt, double speed)
@@ -2142,6 +2255,22 @@ public sealed class SyncEngine : IAsyncDisposable
             return MatchesStaticAmbientCache(config, lighting, brightness) &&
                 _processor.IsSettled &&
                 _repeats >= UnchangedRepeats;
+        }
+
+        public bool IsScreenSyncSettled(SlotConfig config, ScreenFrame? frame, RectN content, ColorSettings color, TestPattern? test, Rgb[]? staticFrame)
+        {
+            if (test is not null || staticFrame is not null || _wasTest || frame is null)
+            {
+                return false;
+            }
+
+            return ReferenceEquals(frame, _lastFrame)
+                && frame.Sequence == _lastFrameSequence
+                && content == _lastContent
+                && ReferenceEquals(color, _lastColorSettings)
+                && ReferenceEquals(config, _lastSlotConfig)
+                && _processor.IsSettled
+                && _repeats >= UnchangedRepeats;
         }
 
         public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount) =>

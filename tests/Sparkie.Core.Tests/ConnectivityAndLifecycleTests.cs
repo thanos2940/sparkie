@@ -1081,6 +1081,116 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public async Task BleNegotiateTimeout_InvalidatesCachedServices()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var invalidated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var link = new SlowReadVersionBleLink(() => invalidated.TrySetResult());
+
+        await using var output = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:23", BleEncryption = BleEncryptionMode.Auto, TurnOnWhenSyncStarts = false },
+            link,
+            NullLog.Instance)
+        {
+            NegotiateTimeout = TimeSpan.FromMilliseconds(100),
+        };
+
+        output.Start();
+
+        await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(link.InvalidateCachedServicesCalls >= 1);
+    }
+
+    [Fact]
+    public Task BleNoReplyDisconnect_InvalidatesCachedServices() => SimulatedBle.Run(simulation =>
+    {
+        var time = simulation.Clock;
+        var link = new SilentBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:24",
+            BleEncryption = BleEncryptionMode.Off,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        var output = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            TimeProvider = time,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+            NegotiateTimeout = SimulatedBle.NoTimeout,
+            KeepAliveInterval = TimeSpan.FromMilliseconds(200),
+        };
+        var sawNoReply = false;
+        output.StatusChanged += (_, _) =>
+        {
+            if (output.Status.Contains(BleLightOutput.NoReplyMessage, StringComparison.Ordinal))
+            {
+                Volatile.Write(ref sawNoReply, true);
+            }
+        };
+
+        simulation.Start(output);
+
+        // Wait for SilentKeepAliveLimit (3) unanswered keep-alives to finish writing and increment SilentKeepAlives, then disconnect.
+        simulation.StepUntil(() => link.KeepAlives >= 3, TimeSpan.FromSeconds(2));
+        simulation.Step(TimeSpan.FromMilliseconds(10));
+        link.SimulateDisconnect();
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            simulation.Clock.FireDue();
+            return Volatile.Read(ref sawNoReply);
+        }, 5000), $"Expected NoReplyMessage status, got '{output.Status}'.");
+        Assert.True(link.InvalidateCachedServicesCalls >= 1);
+        simulation.Stop(output);
+    });
+
+    private sealed class SlowReadVersionBleLink(Action onInvalidated) : BleLinkStubBase
+    {
+        private int _invalidations;
+
+        public int InvalidateCachedServicesCalls => Volatile.Read(ref _invalidations);
+
+        public override void InvalidateCachedServices()
+        {
+            Interlocked.Increment(ref _invalidations);
+            onInvalidated();
+        }
+
+        public override async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    private sealed class SilentBleLink : BleLinkStubBase
+    {
+        private int _invalidations;
+        private int _keepAlives;
+
+        public int InvalidateCachedServicesCalls => Volatile.Read(ref _invalidations);
+
+        public int KeepAlives => Volatile.Read(ref _keepAlives);
+
+        public override void InvalidateCachedServices() => Interlocked.Increment(ref _invalidations);
+
+        public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        {
+            if (data.Length >= 2 && data.Span[0] == GoveeBle.HeadQuery && data.Span[1] == GoveeBle.CmdKeepAlive)
+            {
+                Interlocked.Increment(ref _keepAlives);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public void SimulateDisconnect() => RaiseDisconnected();
+    }
+
+    [Fact]
     public async Task BleConnectGate_PrepareAsyncRunsOutsideGate_SoOfflineLightNeverBlocksHealthyLight()
     {
         var ct = TestContext.Current.CancellationToken;

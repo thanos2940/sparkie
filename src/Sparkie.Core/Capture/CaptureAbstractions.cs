@@ -111,6 +111,12 @@ public interface IScreenCapture : IDisposable
     /// second-newest frame returned, so copy its pixels to keep them longer.
     /// </summary>
     ScreenFrame? CaptureFrame(int timeoutMs);
+
+    /// <summary>
+    /// Captures a frame with an optional hint that all downstream consumers are settled on the previous frame,
+    /// allowing backends like Desktop Duplication to avoid spinning on cursor-only desktop events.
+    /// </summary>
+    ScreenFrame? CaptureFrame(int timeoutMs, bool settled) => CaptureFrame(timeoutMs);
 }
 
 public interface IScreenCaptureProvider
