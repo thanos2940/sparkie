@@ -2031,7 +2031,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             var key = device.Id + "|" + LightOutputFactory.ConnectionKey(device.Model);
             try
             {
-                if (_calibrationOutput is null || _calibrationKey != key)
+                if (_calibrationOutput is null || _calibrationKey != key || _calibrationOutput.State == OutputState.Unavailable || device.State == OutputState.Unavailable)
                 {
                     await DisposeCalibrationOutputAsync();
                     if (_disposed || ct.IsCancellationRequested || !IsCalibrationOwned(device))
