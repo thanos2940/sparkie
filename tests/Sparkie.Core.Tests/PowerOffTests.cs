@@ -147,6 +147,35 @@ public sealed class PowerOffTests : IDisposable
     }
 
     [Fact]
+    public async Task BleLightOutput_PowerOffDeviceAsync_marks_intentional_close_before_dispose_on_success_and_failure()
+    {
+        var device = new DeviceConfig { Name = "Strip", Address = "A4:C1:38:11:22:33", Transport = TransportKind.Ble };
+
+        var successLink = new RecordingPowerOffBleLink();
+        await BleLightOutput.PowerOffDeviceAsync(device, successLink, NullLog.Instance, null, TestContext.Current.CancellationToken);
+        Assert.True(successLink.IntentionalCloseMarked);
+        Assert.True(successLink.MarkedBeforeDispose);
+
+        var failedLink = new RecordingPowerOffBleLink { ConnectException = new IOException("Offline") };
+        await Assert.ThrowsAsync<IOException>(() =>
+            BleLightOutput.PowerOffDeviceAsync(device, failedLink, NullLog.Instance, null, TestContext.Current.CancellationToken));
+        Assert.True(failedLink.IntentionalCloseMarked);
+        Assert.True(failedLink.MarkedBeforeDispose);
+
+        var prepareFailedLink = new RecordingPowerOffBleLink { PrepareException = new IOException("Discovery failed") };
+        await Assert.ThrowsAsync<IOException>(() =>
+            BleLightOutput.PowerOffDeviceAsync(device, prepareFailedLink, NullLog.Instance, null, TestContext.Current.CancellationToken));
+        Assert.True(prepareFailedLink.IntentionalCloseMarked);
+        Assert.True(prepareFailedLink.MarkedBeforeDispose);
+
+        var timedOutLink = new RecordingPowerOffBleLink { ConnectException = new OperationCanceledException("Timed out") };
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            BleLightOutput.PowerOffDeviceAsync(device, timedOutLink, NullLog.Instance, null, TestContext.Current.CancellationToken));
+        Assert.True(timedOutLink.IntentionalCloseMarked);
+        Assert.True(timedOutLink.MarkedBeforeDispose);
+    }
+
+    [Fact]
     public async Task SyncEngine_StopAndPowerOffAsync_powers_off_active_outputs_while_StopAsync_does_not()
     {
         var lanDevice = new DeviceConfig { Id = "lan-1", Name = "Desk Strip", Address = "127.0.0.1", Transport = TransportKind.Lan, LanMode = LanStreamMode.Razer, RazerStartDelayMs = 0, Enabled = true };
@@ -513,11 +542,16 @@ public sealed class PowerOffTests : IDisposable
 
     private sealed class RecordingPowerOffBleLink : BleLinkStubBase
     {
+        public Exception? PrepareException { get; init; }
+
         public Exception? ConnectException { get; init; }
 
         public bool IntentionalCloseMarked { get; private set; }
 
         public bool MarkedBeforeDispose { get; private set; }
+
+        public override Task PrepareAsync(CancellationToken ct) =>
+            PrepareException is { } ex ? Task.FromException(ex) : Task.CompletedTask;
 
         public override Task ConnectAsync(CancellationToken ct) =>
             ConnectException is { } ex ? Task.FromException(ex) : Task.CompletedTask;
