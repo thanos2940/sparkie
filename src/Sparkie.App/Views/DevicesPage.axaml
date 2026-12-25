@@ -171,7 +171,7 @@
       </Grid>
     </Border>
 
-    <!-- Filter cleared on add notice -->
+    <!-- Filter cleared notice -->
     <Border x:Name="FilterClearedNoticeBanner" DockPanel.Dock="Top" Classes="notice" Margin="0,0,0,14" IsVisible="{Binding HasFilterClearedNotice}">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
         <TextBlock Text="{Binding FilterClearedNoticeText}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,4,0" />
@@ -348,7 +348,7 @@
 
       <!-- Selected light -->
       <Grid Grid.Column="1" Margin="20,0,0,0">
-        <ContentControl Content="{Binding Editor}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+        <ContentControl Content="{Binding Editor}" IsVisible="{Binding ShowEditor}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
           <ContentControl.ContentTemplate>
             <DataTemplate x:DataType="vm:DeviceEditorViewModel">
               <Border Classes="card detailCard" Classes.calibrating="{Binding Page.IsCalibrating}" MaxWidth="820" HorizontalAlignment="Stretch">
