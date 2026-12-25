@@ -115,13 +115,19 @@ public static class LightingGradients
         }
     }
 
-    /// <summary>Samples the OKLab-interpolated sRGB colour at normalized <paramref name="position"/> in [0, 1].</summary>
-    public static Rgb SampleSrgb(ReadOnlySpan<GradientStop> stops, double position)
+    /// <summary>Samples the OKLab-interpolated linear RGB colour in [0, 1] at normalized <paramref name="position"/> in [0, 1].</summary>
+    public static Vector3 SampleLinearRgb(ReadOnlySpan<GradientStop> stops, double position)
     {
         Span<double> positions = stackalloc double[LightingSettings.MaxGradientStops];
         Span<Vector3> labStops = stackalloc Vector3[LightingSettings.MaxGradientStops];
         var count = PrepareStops(stops, positions, labStops);
-        var linear = SampleLinear(positions[..count], labStops[..count], position);
+        return SampleLinear(positions[..count], labStops[..count], position);
+    }
+
+    /// <summary>Samples the OKLab-interpolated sRGB colour at normalized <paramref name="position"/> in [0, 1].</summary>
+    public static Rgb SampleSrgb(ReadOnlySpan<GradientStop> stops, double position)
+    {
+        var linear = SampleLinearRgb(stops, position);
         return Rgb.FromUnit(
             Srgb.FromLinearUnit(linear.X),
             Srgb.FromLinearUnit(linear.Y),

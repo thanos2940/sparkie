@@ -9,6 +9,7 @@ using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Telemetry;
 
 namespace Sparkie.Core.Engine;
 
@@ -28,6 +29,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly Func<DeviceConfig, ILightOutput> _createOutput;
     private readonly ILog _log;
     private readonly IPrecisionTiming? _timing;
+    private readonly IHardwareTelemetryProvider _telemetry;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, DeviceSlot> _slots = [];
     private readonly ConcurrentDictionary<string, TestPattern> _tests = new();
@@ -59,17 +61,29 @@ public sealed class SyncEngine : IAsyncDisposable
     private DeviceSnapshot[]? _lastPublishedDevices;
 
     /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
-    public SyncEngine(IScreenCaptureProvider captures, LightOutputFactory factory, ILog log, IPrecisionTiming? timing = null)
-        : this(captures, factory.Create, log, timing)
+    /// <param name="telemetry">Non-blocking hardware telemetry provider for <see cref="LightingMode.HardwareMetric"/>.</param>
+    public SyncEngine(
+        IScreenCaptureProvider captures,
+        LightOutputFactory factory,
+        ILog log,
+        IPrecisionTiming? timing = null,
+        IHardwareTelemetryProvider? telemetry = null)
+        : this(captures, factory.Create, log, timing, telemetry)
     {
     }
 
-    internal SyncEngine(IScreenCaptureProvider captures, Func<DeviceConfig, ILightOutput> createOutput, ILog log, IPrecisionTiming? timing = null)
+    internal SyncEngine(
+        IScreenCaptureProvider captures,
+        Func<DeviceConfig, ILightOutput> createOutput,
+        ILog log,
+        IPrecisionTiming? timing = null,
+        IHardwareTelemetryProvider? telemetry = null)
     {
         _captures = captures;
         _createOutput = createOutput;
         _log = log;
         _timing = timing;
+        _telemetry = telemetry ?? NullHardwareTelemetryProvider.Instance;
     }
 
     /// <summary>Raised on the engine thread about 30 times per second while running (4 while previews are off).</summary>
@@ -903,16 +917,12 @@ public sealed class SyncEngine : IAsyncDisposable
     {
         if (slots.Length == 0)
         {
-            return fallback.Mode switch
-            {
-                LightingMode.SolidColor => "Solid colour",
-                LightingMode.Gradient => "Gradient",
-                _ => $"Scene · {LightingScenes.Find(fallback.SceneId).Name}",
-            };
+            return DescribeSingleAmbientMode(fallback);
         }
 
         LightingMode? firstMode = null;
         string? firstSceneId = null;
+        HardwareMetricKind? firstMetric = null;
         foreach (var entry in slots)
         {
             var lighting = entry.Config.Lighting;
@@ -922,12 +932,16 @@ public sealed class SyncEngine : IAsyncDisposable
                 continue;
             }
 
+            var metric = (lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric;
             if (firstMode is null)
             {
                 firstMode = mode;
                 firstSceneId = lighting.SceneId;
+                firstMetric = metric;
             }
-            else if (firstMode != mode || (mode == LightingMode.Scene && !string.Equals(firstSceneId, lighting.SceneId, StringComparison.OrdinalIgnoreCase)))
+            else if (firstMode != mode
+                || (mode == LightingMode.Scene && !string.Equals(firstSceneId, lighting.SceneId, StringComparison.OrdinalIgnoreCase))
+                || (mode == LightingMode.HardwareMetric && firstMetric != metric))
             {
                 return "Mixed ambient";
             }
@@ -938,14 +952,19 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingMode.SolidColor => "Solid colour",
             LightingMode.Gradient => "Gradient",
             LightingMode.Scene => $"Scene · {LightingScenes.Find(firstSceneId).Name}",
-            _ => fallback.Mode switch
-            {
-                LightingMode.SolidColor => "Solid colour",
-                LightingMode.Gradient => "Gradient",
-                _ => $"Scene · {LightingScenes.Find(fallback.SceneId).Name}",
-            },
+            LightingMode.HardwareMetric => $"Hardware · {HardwareMetricSettings.GetDisplayName(firstMetric ?? HardwareMetricKind.GpuTemperature)}",
+            _ => DescribeSingleAmbientMode(fallback),
         };
     }
+
+    private static string DescribeSingleAmbientMode(LightingSettings lighting) =>
+        lighting.Mode switch
+        {
+            LightingMode.SolidColor => "Solid colour",
+            LightingMode.Gradient => "Gradient",
+            LightingMode.HardwareMetric => $"Hardware · {HardwareMetricSettings.GetDisplayName((lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric)}",
+            _ => $"Scene · {LightingScenes.Find(lighting.SceneId).Name}",
+        };
 
     /// <summary>
     /// A Wi-Fi light answered at a new IP address and its output already follows it. The app saves the new
@@ -1136,7 +1155,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(device.Id, out var sf) ? sf : null;
                     try
                     {
-                        if (!entry.Slot.ProcessLighting(entry.Config, dtLighting, nowLighting.TotalSeconds, globalSceneTime, test, staticFrame, ref _lightingProcessLinearCount))
+                        if (!entry.Slot.ProcessLighting(entry.Config, dtLighting, nowLighting.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount))
                         {
                             allSlotsIdle = false;
                         }
@@ -1335,7 +1354,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                     else
                     {
-                        entry.Slot.ProcessLighting(config, dt, now.TotalSeconds, globalSceneTime, test, staticFrame, ref _lightingProcessLinearCount);
+                        entry.Slot.ProcessLighting(config, dt, now.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount);
                     }
                 }
                 catch (Exception ex)
@@ -1953,6 +1972,12 @@ public sealed class SyncEngine : IAsyncDisposable
         private int _lastGradientStopCount;
         private bool _wasTest;
         private double _sceneTime;
+        private static readonly TimeSpan TelemetryHoldDuration = TimeSpan.FromSeconds(5);
+        private bool _hasLastTelemetryValue;
+        private HardwareMetricKind _lastTelemetryMetric;
+        private double _lastTelemetryValue;
+        private long _lastTelemetryTimestamp;
+        private bool _loggedTelemetryFallback;
 
         private readonly HashSet<string> _endpointKeys;
         private DeviceConfig _endpointDevice;
@@ -2031,7 +2056,21 @@ public sealed class SyncEngine : IAsyncDisposable
                 _repeats >= UnchangedRepeats;
         }
 
-        public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount)
+        public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount) =>
+            ProcessLighting(config, dt, seconds, globalSceneTime, test, staticFrame, NullHardwareTelemetryProvider.Instance, TimeProvider.System, NullLog.Instance, null, ref processLinearCount);
+
+        public bool ProcessLighting(
+            SlotConfig config,
+            double dt,
+            double seconds,
+            double globalSceneTime,
+            TestPattern? test,
+            Rgb[]? staticFrame,
+            IHardwareTelemetryProvider telemetry,
+            TimeProvider timeProvider,
+            ILog log,
+            LogThrottle? throttle,
+            ref long processLinearCount)
         {
             var lighting = config.Lighting;
             if (lighting.Mode == LightingMode.ScreenSync)
@@ -2118,6 +2157,23 @@ public sealed class SyncEngine : IAsyncDisposable
                 _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
                 SaveGradientCache(config, lighting, brightness, stopsSpan);
             }
+            else if (lighting.Mode == LightingMode.HardwareMetric)
+            {
+                ClearLightingCache();
+                var hw = lighting.HardwareMetric ?? new HardwareMetricSettings();
+                var reading = ResolveTelemetryReading(hw, telemetry, timeProvider, log, throttle);
+                var dst = _visualRawLinear.AsSpan(0, channels);
+                HardwareMetricRenderer.Render(dst, hw, reading, seconds);
+
+                if (config.Leaders is { } leaders && channels > 1)
+                {
+                    AverageGroupedLinear(dst, leaders);
+                }
+
+                ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
+                var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
+            }
             else
             {
                 ClearLightingCache();
@@ -2157,6 +2213,62 @@ public sealed class SyncEngine : IAsyncDisposable
             ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
             MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
             return lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient && _processor.IsSettled && _repeats >= UnchangedRepeats;
+        }
+
+        private double ResolveTelemetryReading(
+            HardwareMetricSettings settings,
+            IHardwareTelemetryProvider telemetry,
+            TimeProvider timeProvider,
+            ILog log,
+            LogThrottle? throttle)
+        {
+            var metric = settings.Metric;
+            if (_hasLastTelemetryValue && _lastTelemetryMetric != metric)
+            {
+                _hasLastTelemetryValue = false;
+                _loggedTelemetryFallback = false;
+            }
+
+            HardwareTelemetrySnapshot snapshot;
+            try
+            {
+                snapshot = telemetry.Current;
+            }
+            catch (Exception ex)
+            {
+                snapshot = HardwareTelemetrySnapshot.Unavailable;
+                if (throttle?.ShouldLog("telemetry-ex-" + metric) ?? true)
+                {
+                    log.Warn(Source, $"Hardware telemetry read failed for {HardwareMetricSettings.GetDisplayName(metric)}: {ex.Message}");
+                }
+            }
+
+            var nowTs = timeProvider.GetTimestamp();
+            if (snapshot.GetValue(metric) is double value && double.IsFinite(value))
+            {
+                _hasLastTelemetryValue = true;
+                _lastTelemetryMetric = metric;
+                _lastTelemetryValue = value;
+                _lastTelemetryTimestamp = nowTs;
+                _loggedTelemetryFallback = false;
+                return value;
+            }
+
+            if (_hasLastTelemetryValue && timeProvider.GetElapsedTime(_lastTelemetryTimestamp, nowTs) <= TelemetryHoldDuration)
+            {
+                return _lastTelemetryValue;
+            }
+
+            if (!_loggedTelemetryFallback)
+            {
+                _loggedTelemetryFallback = true;
+                if (throttle?.ShouldLog("telemetry-fallback-" + metric) ?? true)
+                {
+                    log.Warn(Source, $"Hardware sensor {HardwareMetricSettings.GetDisplayName(metric)} unavailable for more than 5 s; falling back to low-threshold colour.");
+                }
+            }
+
+            return settings.LowThreshold;
         }
 
         private bool MatchesStaticAmbientCache(SlotConfig config, LightingSettings lighting, double brightness)
