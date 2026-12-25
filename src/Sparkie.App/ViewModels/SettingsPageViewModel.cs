@@ -864,7 +864,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    public void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: false);
+    public void RefreshWindows() => RequestWindowRefresh(autoSelectFirstIfUnset: true);
 
     internal void RefreshWindowsIfIdle()
     {

@@ -300,7 +300,7 @@
 
         <!-- Live preview: the one ScreenPreview on this page. -->
         <Border Grid.Column="1" Classes="card">
-          <StackPanel Spacing="10">
+          <StackPanel Spacing="12">
             <TextBlock Classes="h2" Text="Live preview" />
             <Grid>
               <!-- While screen sync is inactive or capture is paused/errored, dim layout zones so the status card reads clearly over them. -->

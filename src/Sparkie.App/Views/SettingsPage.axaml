@@ -89,12 +89,12 @@
                     IsExpanded="{Binding ShowAdvancedCapture, Mode=TwoWay}">
             <StackPanel Spacing="12">
               <Grid ColumnDefinitions="*,16,*">
-                <StackPanel>
+                <StackPanel Spacing="4">
                   <TextBlock Classes="label" Text="Capture method" />
                   <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Backends}" SelectedItem="{Binding Backend}"
                             AutomationProperties.Name="Capture method" />
                 </StackPanel>
-                <StackPanel Grid.Column="2">
+                <StackPanel Grid.Column="2" Spacing="4">
                   <TextBlock Classes="label" Text="Sampling resolution" />
                   <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding SampleWidths}" SelectedItem="{Binding SampleWidth}"
                             AutomationProperties.Name="Sampling resolution" />
