@@ -1464,6 +1464,12 @@ public sealed class AmbientPageTests
         Assert.Equal("Ambient on", ui.Main.AmbientPage.AmbientPowerText);
 
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.True(ui.Main.Devices[2].HasLightingOverride);
+
+        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
+        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.Equal("Sync on", ui.Main.PowerButtonText);
     }

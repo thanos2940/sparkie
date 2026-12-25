@@ -886,6 +886,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     internal void NotifySyncStateChanged() => SyncStateChanged?.Invoke();
 
+    [ObservableProperty]
+    public partial bool IsSyncOverrideConfirmationOpen { get; private set; }
+
+    public string SyncOverrideConfirmationText => FormatOverrideClearMessage("Switching all lights to live sync");
+
     [RelayCommand]
     private Task ToggleSyncAsync()
     {
@@ -896,6 +901,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (!HasScreenSyncLights)
         {
+            if (HasAnyLightingOverrides)
+            {
+                OnPropertyChanged(nameof(SyncOverrideConfirmationText));
+                IsSyncOverrideConfirmationOpen = true;
+                return Task.CompletedTask;
+            }
+
+            IsSyncOverrideConfirmationOpen = false;
             return ActivateLightingModeAsync(LightingMode.ScreenSync);
         }
 
@@ -908,6 +921,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         return StartSyncAsync();
     }
+
+    [RelayCommand]
+    private Task ConfirmSyncOverrideClearAsync()
+    {
+        IsSyncOverrideConfirmationOpen = false;
+        return ActivateLightingModeAsync(LightingMode.ScreenSync);
+    }
+
+    [RelayCommand]
+    private void CancelSyncOverrideClear() => IsSyncOverrideConfirmationOpen = false;
 
     /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
     [RelayCommand]
@@ -3725,6 +3748,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void NotifyModeStateChanged()
     {
+        if (IsSyncOverrideConfirmationOpen && (IsScreenSyncActive || HasScreenSyncLights || !HasAnyLightingOverrides))
+        {
+            IsSyncOverrideConfirmationOpen = false;
+        }
+
         OnPropertyChanged(nameof(EffectiveLightingSummary));
         OnPropertyChanged(nameof(HasAnyLightingOverrides));
         OnPropertyChanged(nameof(LightingOverrideCount));
@@ -3744,6 +3772,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
+        OnPropertyChanged(nameof(SyncOverrideConfirmationText));
         SyncPage?.NotifyState();
     }
 

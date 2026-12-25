@@ -289,6 +289,21 @@
           </StackPanel>
         </Grid>
       </Border>
+      <!-- Inline override-clear confirmation bar for ToggleSyncCommand -->
+      <Border Name="SyncOverrideConfirmationBar"
+              DockPanel.Dock="Top"
+              Classes="banner warning"
+              Margin="32,18,32,0"
+              IsVisible="{Binding IsSyncOverrideConfirmationOpen}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding SyncOverrideConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="ConfirmSyncOverrideClearButton" Classes="accent" Content="Sync all &amp; clear" VerticalAlignment="Center"
+                  Command="{Binding ConfirmSyncOverrideClearCommand}" IsEnabled="{Binding !IsBusy}" />
+          <Button Grid.Column="3" Name="CancelSyncOverrideClearButton" Content="Cancel" VerticalAlignment="Center"
+                  Command="{Binding CancelSyncOverrideClearCommand}" />
+        </Grid>
+      </Border>
       <ContentControl Content="{Binding CurrentPageViewModel}" />
     </DockPanel>
   </Grid>
