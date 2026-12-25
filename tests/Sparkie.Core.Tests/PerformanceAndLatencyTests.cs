@@ -1676,6 +1676,76 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
         output.WriteLine($"Six-light 60-frame Process/Submit allocation: {allocSubmitAfter - allocSubmitBefore} B total (0 B/frame); unchanged SnapshotDevices: {allocAfterUnchanged - allocBeforeUnchanged} B.");
     }
 
+    [Fact]
+    public void FrameSampler_LazyWeightedTable_AvoidsAllocationAndSignificantlySpeedsUpZeroChromaLoad()
+    {
+        var frameA = Frames.Build(320, 180, (x, y) => new Rgb((byte)(x * 255 / 319), (byte)(y * 255 / 179), (byte)((x + y) % 256)));
+        var frameB = Frames.Build(320, 180, (x, y) => new Rgb((byte)(255 - (x * 255 / 319)), (byte)((x * 3 + y) % 256), (byte)(y * 255 / 179)));
+
+        var lazySampler = new FrameSampler();
+        var weightedSampler = new FrameSampler();
+
+        // Warmup buffers and JIT.
+        for (var i = 0; i < 5; i++)
+        {
+            var f = (i & 1) == 0 ? frameA : frameB;
+            lazySampler.Load(f);
+            _ = lazySampler.SumLinear(RectN.Full, chromaWeight: 0f);
+            weightedSampler.Load(f);
+            _ = weightedSampler.SumLinear(RectN.Full, chromaWeight: 0.5f);
+        }
+
+        Assert.False(lazySampler.IsWeightedTableBuilt);
+        Assert.Equal(0, lazySampler.WeightedTableCapacity);
+        Assert.True(weightedSampler.IsWeightedTableBuilt);
+        Assert.True(weightedSampler.WeightedTableCapacity > 0);
+
+        // Steady-state Load + SumLinear(..., chromaWeight: 0f) allocates 0 bytes.
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 20; i++)
+        {
+            lazySampler.Load((i & 1) == 0 ? frameA : frameB);
+            _ = lazySampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        }
+
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfter - allocBefore);
+
+        // Measure thread CPU time (immune to CI runner preemption) with enough iterations to span Windows quanta.
+        var batch = 200;
+        TimeSpan weightedCpu;
+        while (true)
+        {
+            var start = ThreadCpuTime.Now;
+            for (var i = 0; i < batch; i++)
+            {
+                weightedSampler.Load((i & 1) == 0 ? frameA : frameB);
+                _ = weightedSampler.SumLinear(RectN.Full, chromaWeight: 0.5f);
+            }
+
+            weightedCpu = ThreadCpuTime.Now - start;
+            if (weightedCpu >= TimeSpan.FromMilliseconds(200) || batch >= 6400)
+            {
+                break;
+            }
+
+            batch *= 2;
+        }
+
+        var lazyStart = ThreadCpuTime.Now;
+        for (var i = 0; i < batch; i++)
+        {
+            lazySampler.Load((i & 1) == 0 ? frameA : frameB);
+            _ = lazySampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        }
+
+        var lazyCpu = ThreadCpuTime.Now - lazyStart;
+        output.WriteLine($"FrameSampler 320x180 ({batch} frames): lazy (chromaWeight=0) = {lazyCpu.TotalMilliseconds:F1} ms vs weighted (chromaWeight=0.5) = {weightedCpu.TotalMilliseconds:F1} ms");
+        Assert.True(
+            lazyCpu < weightedCpu * 0.75,
+            $"Expected lazy Load (chromaWeight=0, {lazyCpu.TotalMilliseconds:F1} ms) to be significantly faster than building weighted SAT ({weightedCpu.TotalMilliseconds:F1} ms).");
+    }
+
     private sealed class ZeroAllocTestOutput(DeviceConfig device) : ILightOutput
     {
         private Rgb[] _pending = new Rgb[device.EffectiveSegmentCount];

@@ -183,6 +183,62 @@ public class FrameSamplerTests
         Assert.Equal(unweighted.Z, weighted.Z, 6);
     }
 
+    [Fact]
+    public void SumLinear_BrightnessNormalizedSaturation_PrefersDimSaturatedAccentOverPalePastel()
+    {
+        // Half pale pastel blue-white (bright, low saturation) vs half deep saturated red (dimmer, 100% saturation).
+        // Unnormalized linear chroma gave pastel (220,220,255) chroma 0.284 > deep red (130,0,0) chroma 0.223;
+        // brightness-normalized saturation sat = chroma / (max + 0.05) gives deep red sat=0.817 vs pastel sat=0.271.
+        var pastelBlue = new Rgb(220, 220, 255);
+        var deepRed = new Rgb(130, 0, 0);
+        var frame = Frames.Split(16, 4, pastelBlue, deepRed);
+        var sampler = Load(frame);
+
+        var unweighted = sampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        var weighted = sampler.SumLinear(RectN.Full, chromaWeight: 1f);
+
+        // Deep saturated red gets >2x the weight of the pale pastel, pulling R/B decisively toward red
+        // while still conserving zone luma.
+        Assert.True(weighted.X / weighted.Z > unweighted.X / unweighted.Z, $"Expected red/blue ratio to rise: {unweighted} -> {weighted}");
+        Assert.True(weighted.X > unweighted.X, $"Expected red channel to increase: {unweighted} -> {weighted}");
+        Assert.True(weighted.Z < unweighted.Z, $"Expected pale-pastel blue channel to decrease: {unweighted} -> {weighted}");
+
+        var unweightedLuma = (0.2126f * unweighted.X) + (0.7152f * unweighted.Y) + (0.0722f * unweighted.Z);
+        var weightedLuma = (0.2126f * weighted.X) + (0.7152f * weighted.Y) + (0.0722f * weighted.Z);
+        Assert.Equal(unweightedLuma, weightedLuma, 4);
+    }
+
+    [Fact]
+    public void WeightedTable_IsBuiltLazilyOnlyWhenChromaWeightIsPositive()
+    {
+        var frameA = Frames.Split(16, 8, new Rgb(255, 0, 0), new Rgb(80, 80, 80));
+        var frameB = Frames.Split(16, 8, new Rgb(0, 0, 255), new Rgb(80, 80, 80));
+        var sampler = new FrameSampler();
+
+        sampler.Load(frameA);
+        Assert.False(sampler.IsWeightedTableBuilt);
+        Assert.Equal(0, sampler.WeightedTableCapacity);
+
+        _ = sampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        Assert.False(sampler.IsWeightedTableBuilt);
+        Assert.Equal(0, sampler.WeightedTableCapacity);
+
+        var weightedA = sampler.SumLinear(RectN.Full, chromaWeight: 0.5f);
+        Assert.True(sampler.IsWeightedTableBuilt);
+        Assert.True(sampler.WeightedTableCapacity > 0);
+        Assert.True(weightedA.X > weightedA.Z);
+
+        // Loading a new frame invalidates the weighted table without rebuilding it eagerly.
+        sampler.Load(frameB);
+        Assert.False(sampler.IsWeightedTableBuilt);
+        _ = sampler.SumLinear(RectN.Full, chromaWeight: 0f);
+        Assert.False(sampler.IsWeightedTableBuilt);
+
+        var weightedB = sampler.SumLinear(RectN.Full, chromaWeight: 0.5f);
+        Assert.True(sampler.IsWeightedTableBuilt);
+        Assert.True(weightedB.Z > weightedB.X);
+    }
+
     private static FrameSampler Load(ScreenFrame frame)
     {
         var sampler = new FrameSampler();
@@ -213,6 +269,75 @@ public class SrgbTests
         Assert.Equal(255, Srgb.FromLinear(3));
         Assert.Equal(0, Srgb.FromLinearFast(float.NaN));
         Assert.Equal(255, Srgb.FromLinearFast(7f));
+
+        Assert.Equal(0f, Srgb.ToLinearUnit(0f));
+        Assert.Equal(1f, Srgb.ToLinearUnit(1f));
+        Assert.Equal(0f, Srgb.ToLinearUnit(-0.5f));
+        Assert.Equal(0f, Srgb.ToLinearUnit(float.NaN));
+        Assert.Equal(0f, Srgb.ToLinearUnit(float.NegativeInfinity));
+        Assert.Equal(MathF.Pow((1.5f + 0.055f) / 1.055f, 2.4f), Srgb.ToLinearUnit(1.5f), 6);
+
+        Assert.Equal(0f, Srgb.FromLinearUnit(0f));
+        Assert.Equal(1f, Srgb.FromLinearUnit(1f));
+        Assert.Equal(0f, Srgb.FromLinearUnit(-0.5f));
+        Assert.Equal(0f, Srgb.FromLinearUnit(float.NaN));
+        Assert.Equal(0f, Srgb.FromLinearUnit(float.NegativeInfinity));
+        Assert.Equal(1f, Srgb.FromLinearUnit(1.5f));
+        Assert.Equal(1f, Srgb.FromLinearUnit(float.PositiveInfinity));
+    }
+
+    [Fact]
+    public void UnitFloatLuts_MatchReferencePowWithin2eMinus6Across10000Samples()
+    {
+        const int samples = 10_000;
+        const float maxAllowedError = 2e-6f;
+        var maxToLinearErr = 0f;
+        var maxFromLinearErr = 0f;
+        var prevToLinear = -1f;
+        var prevFromLinear = -1f;
+
+        for (var i = 0; i <= samples; i++)
+        {
+            var x = (float)(i / (double)samples);
+
+            var actualTo = Srgb.ToLinearUnit(x);
+            var refTo = x <= 0.04045f ? x / 12.92f : MathF.Pow((x + 0.055f) / 1.055f, 2.4f);
+            var toErr = MathF.Abs(actualTo - refTo);
+            if (toErr > maxToLinearErr)
+            {
+                maxToLinearErr = toErr;
+            }
+
+            Assert.True(actualTo >= prevToLinear, $"ToLinearUnit must be monotonic at x={x}: {prevToLinear} -> {actualTo}");
+            prevToLinear = actualTo;
+
+            var actualFrom = Srgb.FromLinearUnit(x);
+            var refFrom = x <= 0.0031308f ? 12.92f * x : (1.055f * MathF.Pow(x, 1f / 2.4f)) - 0.055f;
+            var fromErr = MathF.Abs(actualFrom - refFrom);
+            if (fromErr > maxFromLinearErr)
+            {
+                maxFromLinearErr = fromErr;
+            }
+
+            Assert.True(actualFrom >= prevFromLinear, $"FromLinearUnit must be monotonic at x={x}: {prevFromLinear} -> {actualFrom}");
+            prevFromLinear = actualFrom;
+        }
+
+        // Also densely probe the high-curvature region immediately above the sRGB linear toe (0.0031308..0.02).
+        for (var i = 0; i <= 1000; i++)
+        {
+            var x = 0.0031308f + ((0.02f - 0.0031308f) * i / 1000f);
+            var actualFrom = Srgb.FromLinearUnit(x);
+            var refFrom = (1.055f * MathF.Pow(x, 1f / 2.4f)) - 0.055f;
+            var fromErr = MathF.Abs(actualFrom - refFrom);
+            if (fromErr > maxFromLinearErr)
+            {
+                maxFromLinearErr = fromErr;
+            }
+        }
+
+        Assert.True(maxToLinearErr < maxAllowedError, $"ToLinearUnit max error {maxToLinearErr:E3} exceeded {maxAllowedError:E3}.");
+        Assert.True(maxFromLinearErr < maxAllowedError, $"FromLinearUnit max error {maxFromLinearErr:E3} exceeded {maxAllowedError:E3}.");
     }
 }
 

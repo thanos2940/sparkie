@@ -1907,7 +1907,6 @@ public class ColorPipelineDeduplicationTests
     public void UniformAndGrouped255Segments_OutperformFullSpanProcessLinear()
     {
         const int channels = 255;
-        const int iterations = 200;
         var settings = MakeSettings(TransitionStyle.Blend, adaptive: true);
 
         var uniformColor = new Vector3(0.4f, 0.25f, 0.6f);
@@ -1934,30 +1933,41 @@ public class ColorPipelineDeduplicationTests
             groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders);
         }
 
-        // Short batches in turn, and only the fastest of each counts: a busy machine slows some batches down, not all.
-        var full = TimeSpan.MaxValue;
-        var uniform = TimeSpan.MaxValue;
-        var grouped = TimeSpan.MaxValue;
-        for (var round = 0; round < iterations; round++)
+        // Measure the thread's own CPU time so preemption on a busy CI runner doesn't distort ratios.
+        // Scale batch size until full-span work spans multiple Windows GetThreadTimes quanta (>= 200 ms).
+        var batch = 2000;
+        TimeSpan full;
+        while (true)
         {
-            full = Fastest(full, () => fullProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true));
-            uniform = Fastest(uniform, () => uniformProc.ProcessUniformLinear(uniformColor, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true));
-            grouped = Fastest(grouped, () => groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders));
+            full = MeasureCpu(batch, () => fullProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true));
+            if (full >= TimeSpan.FromMilliseconds(200) || batch >= 256_000)
+            {
+                break;
+            }
+
+            batch *= 2;
         }
 
-        static TimeSpan Fastest(TimeSpan best, Action process)
+        var uniform = MeasureCpu(batch, () => uniformProc.ProcessUniformLinear(uniformColor, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true));
+        var grouped = MeasureCpu(batch, () => groupedProc.ProcessLinear(fullInput, output, settings, TestAdjust, 1.0 / 60.0, spatialDither: true, leaders));
+
+        static TimeSpan MeasureCpu(int count, Action process)
         {
-            var start = Stopwatch.GetTimestamp();
-            process();
-            var took = Stopwatch.GetElapsedTime(start);
-            return took < best ? took : best;
+            var start = ThreadCpuTime.Now;
+            for (var i = 0; i < count; i++)
+            {
+                process();
+            }
+
+            return ThreadCpuTime.Now - start;
         }
 
+        Assert.True(full > TimeSpan.Zero, "Expected measurable full-span thread CPU time.");
         Assert.True(
             uniform < full / 4,
-            $"Expected uniform 255-segment processing ({uniform.TotalMicroseconds:F1} µs) to be >4x faster than full-span ({full.TotalMicroseconds:F1} µs).");
+            $"Expected uniform 255-segment CPU time ({uniform.TotalMilliseconds:F1} ms / {batch} calls) to be >4x faster than full-span ({full.TotalMilliseconds:F1} ms).");
         Assert.True(
             grouped < full / 3,
-            $"Expected grouped 255-segment processing ({grouped.TotalMicroseconds:F1} µs) to be >3x faster than full-span ({full.TotalMicroseconds:F1} µs).");
+            $"Expected grouped 255-segment CPU time ({grouped.TotalMilliseconds:F1} ms / {batch} calls) to be >3x faster than full-span ({full.TotalMilliseconds:F1} ms).");
     }
 }
