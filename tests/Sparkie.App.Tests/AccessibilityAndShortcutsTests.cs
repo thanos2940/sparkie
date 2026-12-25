@@ -145,7 +145,7 @@ public sealed class AccessibilityAndShortcutsTests
         // SettingsPage: plain Button
         ui.ShowPage(AppPage.Settings);
         var plainButton = ui.Window.GetVisualDescendants().OfType<Button>()
-            .First(b => string.Equals(b.Content as string, "Refresh", StringComparison.Ordinal));
+            .First(b => string.Equals(b.Content as string, "Open settings folder", StringComparison.Ordinal));
         AssertFocusVisibleOnTemplatedControl(plainButton, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
         ui.Screenshot("a11y-focus-settings-plain-button");
 

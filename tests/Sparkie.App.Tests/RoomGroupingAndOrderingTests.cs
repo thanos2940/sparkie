@@ -760,7 +760,8 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.True(filteredDesk.IsFiltered);
         Assert.Equal(2, filteredDesk.TotalRoomCount);
         Assert.Equal("1 of 2 lights", filteredDesk.CountSummary);
-        Assert.Contains("1 of 2 lights", ui.VisibleTexts());
+        Assert.Equal("1/1", filteredDesk.CompactCount);
+        Assert.Contains("1/1", ui.VisibleTexts());
         Assert.Same(monitorStrip, Assert.Single(filteredDesk.Devices));
         Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
         Assert.Equal("Toggle matching lights in Desk", filteredDesk.ToggleAutomationName);

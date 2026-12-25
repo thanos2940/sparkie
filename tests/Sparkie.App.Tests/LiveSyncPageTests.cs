@@ -448,6 +448,8 @@ public sealed class LiveSyncPageTests
         var firstCard = cards[0];
         var firstToggle = Assert.Single(firstCard.GetVisualDescendants().OfType<ToggleButton>(), b => b.Classes.Contains("lightCard"));
         var firstMode = Assert.Single(firstCard.GetVisualDescendants().OfType<Button>(), b => b.Classes.Contains("modePill"));
+        firstMode.BringIntoView();
+        UiHarness.Pump();
         var modeCenter = WindowRect(ui.Window, firstMode).Center;
 
         ui.Window.MouseMove(modeCenter);

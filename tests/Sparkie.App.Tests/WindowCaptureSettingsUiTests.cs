@@ -435,6 +435,7 @@ public sealed class WindowCaptureSettingsUiTests
         var provider = new FakeWgcCaptureProvider();
         var config = UiTests.DemoConfig();
         config.Capture.TargetKind = CaptureTargetKind.Display;
+        config.Capture.Backend = CaptureBackendKind.Auto;
 
         await using var ui = UiHarness.Create(config, captureProvider: provider);
         ui.ShowPage(AppPage.Sync);
@@ -478,6 +479,7 @@ public sealed class WindowCaptureSettingsUiTests
         provider.ClearWindows();
         var config = UiTests.DemoConfig();
         config.Capture.TargetKind = CaptureTargetKind.Window;
+        config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
 
         await using var ui = UiHarness.Create(config, captureProvider: provider);
         ui.ShowPage(AppPage.Settings);
@@ -787,6 +789,7 @@ public sealed class WindowCaptureSettingsUiTests
 
         var config = UiTests.DemoConfig();
         config.Capture.TargetKind = CaptureTargetKind.Display;
+        config.Capture.Backend = CaptureBackendKind.Auto;
 
         await using var ui = UiHarness.Create(config, captureProvider: provider);
         ui.ShowPage(AppPage.Sync);
@@ -870,6 +873,7 @@ public sealed class WindowCaptureSettingsUiTests
 
         var config = UiTests.DemoConfig();
         config.Capture.TargetKind = CaptureTargetKind.Window;
+        config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
 
         await using var ui = UiHarness.Create(config, captureProvider: provider);
         ui.ShowPage(AppPage.Sync);
