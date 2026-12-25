@@ -104,6 +104,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 parts.Add($"{summary.SceneCount} on Scenes");
             }
 
+            if (summary.HardwareMetricCount > 0)
+            {
+                parts.Add($"{summary.HardwareMetricCount} on Hardware");
+            }
+
             return string.Join(" · ", parts);
         }
     }

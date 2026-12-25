@@ -4,6 +4,7 @@ using Sparkie.Core.Config;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Telemetry;
 using Sparkie.Core.Updates;
 
 namespace Sparkie.App.Services;
@@ -103,8 +104,9 @@ public sealed class AppHost : IAsyncDisposable
         _updateHttp.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         Updates = new GitHubReleaseClient(_updateHttp);
         Updater = options.Updater ?? AppUpdater.CreateDefault();
+        Telemetry = Platform.Telemetry ?? NullHardwareTelemetryProvider.Instance;
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
-        Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing);
+        Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing, Telemetry);
         Tests = new DeviceTestRunner(Factory);
         Log.Info("App", $"Sparkie {typeof(AppHost).Assembly.GetName().Version?.ToString(3)} started. Settings: {ConfigPath}");
     }
@@ -124,6 +126,8 @@ public sealed class AppHost : IAsyncDisposable
     public string? ConfigProblem { get; }
 
     public PlatformServices Platform { get; }
+
+    public IHardwareTelemetryProvider Telemetry { get; }
 
     public GoveeLanClient Lan { get; }
 
@@ -317,6 +321,7 @@ public sealed class AppHost : IAsyncDisposable
     {
         await Tests.DisposeAsync().ConfigureAwait(false);
         await Engine.DisposeAsync().ConfigureAwait(false);
+        Telemetry.Dispose();
         Lan.Dispose();
         _http.Dispose();
         _updateHttp.Dispose();

@@ -73,6 +73,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         LightingMode.SolidColor => "Solid",
         LightingMode.Gradient => "Gradient",
         LightingMode.Scene => LightingScenes.Find(EffectiveLighting.SceneId).Name,
+        LightingMode.HardwareMetric => HardwareMetricSettings.GetShortName((EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric),
         _ => "Screen sync",
     };
 

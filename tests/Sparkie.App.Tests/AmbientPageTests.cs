@@ -481,7 +481,7 @@ public sealed class AmbientPageTests
             .Where(r => r.Classes.Contains("segment"))
             .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
             .ToList();
-        Assert.Equal(3, modeCaptions.Count);
+        Assert.Equal(4, modeCaptions.Count);
 
         var sceneButtons = ui.Window.GetVisualDescendants()
             .OfType<Button>()
@@ -1370,7 +1370,7 @@ public sealed class AmbientPageTests
         var ambientSliders = ui.Window.GetVisualDescendants().OfType<Slider>()
             .Where(s => AutomationProperties.GetName(s) == "Ambient brightness")
             .ToList();
-        Assert.Equal(3, ambientSliders.Count);
+        Assert.Equal(4, ambientSliders.Count);
 
         // Targeting a single light (85% Ambient brightness x 80% Light cap = 68% effective) displays the readout.
         vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));

@@ -35,26 +35,34 @@ public enum AppPage
 }
 
 /// <summary>Effective lighting mode distribution across enabled addressed devices (or global mode when none are active).</summary>
-public readonly record struct EffectiveLightingSummary(int ScreenSyncCount, int SolidColorCount, int SceneCount, int GradientCount = 0)
+public readonly record struct EffectiveLightingSummary(
+    int ScreenSyncCount,
+    int SolidColorCount,
+    int SceneCount,
+    int GradientCount = 0,
+    int HardwareMetricCount = 0)
 {
-    public int AmbientCount => SolidColorCount + GradientCount + SceneCount;
+    public int AmbientCount => SolidColorCount + GradientCount + SceneCount + HardwareMetricCount;
 
-    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount;
+    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount + HardwareMetricCount;
 
-    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0;
+    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
 
-    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0;
+    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
 
-    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0;
+    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
 
-    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0;
+    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && HardwareMetricCount == 0;
 
-    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene;
+    public bool IsUniformHardwareMetric => HardwareMetricCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0;
+
+    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene && !IsUniformHardwareMetric;
 
     public LightingMode? UniformMode => IsUniformScreenSync ? LightingMode.ScreenSync
         : IsUniformSolidColor ? LightingMode.SolidColor
         : IsUniformGradient ? LightingMode.Gradient
         : IsUniformScene ? LightingMode.Scene
+        : IsUniformHardwareMetric ? LightingMode.HardwareMetric
         : null;
 }
 
@@ -378,7 +386,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private EffectiveLightingSummary CountEffectiveModes()
     {
-        int sync = 0, solid = 0, gradient = 0, scene = 0;
+        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0;
         for (var i = 0; i < Devices.Count; i++)
         {
             var device = Devices[i];
@@ -398,24 +406,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 case LightingMode.Scene:
                     scene++;
                     break;
+                case LightingMode.HardwareMetric:
+                    hardware++;
+                    break;
                 default:
                     sync++;
                     break;
             }
         }
 
-        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0)
+        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0 && hardware == 0)
         {
             return Host.Config.Lighting.Mode switch
             {
                 LightingMode.SolidColor => new EffectiveLightingSummary(0, 1, 0),
                 LightingMode.Gradient => new EffectiveLightingSummary(0, 0, 0, 1),
                 LightingMode.Scene => new EffectiveLightingSummary(0, 0, 1),
+                LightingMode.HardwareMetric => new EffectiveLightingSummary(0, 0, 0, 0, 1),
                 _ => new EffectiveLightingSummary(1, 0, 0),
             };
         }
 
-        return new EffectiveLightingSummary(sync, solid, scene, gradient);
+        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware);
     }
 
     public EffectiveLightingSummary EffectiveLightingSummary => CountEffectiveModes();
@@ -3035,6 +3047,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         Host.Lan.ListenStateChanged -= _lanListenStateChanged;
         Host.ConfigSaveResult -= _configSaveResult;
+        AmbientPage.Dispose();
         LayoutPage.Dispose();
         LightsPage.Dispose();
         LogPage.Dispose();
