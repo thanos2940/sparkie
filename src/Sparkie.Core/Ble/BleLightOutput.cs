@@ -194,7 +194,6 @@ public sealed class BleLightOutput : LightOutputBase
 
             // Decides how fast this light gets messages, from how long it takes to answer AA 01.
             var initialSetting = _topSpeed.At(TimeProvider.GetElapsedTime(0), EffectiveSetting(Device));
-            var initialRate = RememberedRateFor(link.ConnectionIntervalMs);
             var flow = new BleFlowController(
                 nextSlot,
                 initialSetting,
@@ -209,7 +208,8 @@ public sealed class BleLightOutput : LightOutputBase
                 },
                 _neverAnswers,
                 message => Log.Debug(Source, message),
-                initialRate);
+                _rememberedRate,
+                _rememberedIntervalMs);
             var replies = new ReplyTracker();
             var stats = new BleSessionStats(nextSlot);
 
@@ -597,8 +597,11 @@ public sealed class BleLightOutput : LightOutputBase
                     _waitingForFrame = null;
                     link.Notification -= OnStreamingNotification;
                     _neverAnswers = flow.NeverAnswers;
-                    _rememberedRate = flow.FullRate;
-                    _rememberedIntervalMs = link.ConnectionIntervalMs;
+                    if (!flow.HasPendingRememberedRate)
+                    {
+                        _rememberedRate = flow.FullRate;
+                        _rememberedIntervalMs = link.ConnectionIntervalMs;
+                    }
                     if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
                     {
                         try
@@ -695,18 +698,6 @@ public sealed class BleLightOutput : LightOutputBase
         device.BleMode == BleStreamMode.Segments
             ? device.BlePacketsPerSecond
             : Math.Min(device.BlePacketsPerSecond, Math.Clamp(device.MaxFps, 1, 60) + 1);
-
-    private double? RememberedRateFor(double? intervalMs)
-    {
-        if (_rememberedRate is not { } rate)
-        {
-            return null;
-        }
-
-        var previous = _rememberedIntervalMs is > 0 ? _rememberedIntervalMs.Value : 0;
-        var current = intervalMs is > 0 ? intervalMs.Value : 0;
-        return Math.Abs(current - previous) <= 0.5 ? rate : null;
-    }
 
     /// <param name="rateShare">Share of the light's messages-per-second setting that it gets right now.</param>
     private static void ApplyCongestionTolerance(SegmentScheduler scheduler, double rateShare)
