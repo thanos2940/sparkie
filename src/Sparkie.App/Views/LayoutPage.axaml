@@ -303,19 +303,23 @@
                 <Grid ColumnDefinitions="*,10,*" RowDefinitions="Auto,8,Auto">
                   <StackPanel>
                     <TextBlock Classes="label" Text="Left" />
-                    <NumericUpDown Value="{Binding PerimeterLeft}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterLeft}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Left segments" />
                   </StackPanel>
                   <StackPanel Grid.Column="2">
                     <TextBlock Classes="label" Text="Top" />
-                    <NumericUpDown Value="{Binding PerimeterTop}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterTop}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Top segments" />
                   </StackPanel>
                   <StackPanel Grid.Row="2">
                     <TextBlock Classes="label" Text="Right" />
-                    <NumericUpDown Value="{Binding PerimeterRight}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterRight}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Right segments" />
                   </StackPanel>
                   <StackPanel Grid.Row="2" Grid.Column="2">
                     <TextBlock Classes="label" Text="Bottom" />
-                    <NumericUpDown Value="{Binding PerimeterBottom}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterBottom}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Bottom segments" />
                   </StackPanel>
                 </Grid>
                 <StackPanel Spacing="2">
@@ -662,11 +666,13 @@
                         <Grid ColumnDefinitions="*,10,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="First segment" />
-                            <NumericUpDown Value="{Binding FirstSegment}" Minimum="1" Maximum="255" FormatString="0" />
+                            <NumericUpDown Value="{Binding FirstSegment}" Minimum="1" Maximum="255" FormatString="0"
+                                           AutomationProperties.Name="First segment" />
                           </StackPanel>
                           <StackPanel Grid.Column="2">
                             <TextBlock Classes="label" Text="Segments" />
-                            <NumericUpDown Value="{Binding Count}" Minimum="1" Maximum="255" FormatString="0" />
+                            <NumericUpDown Value="{Binding Count}" Minimum="1" Maximum="255" FormatString="0"
+                                           AutomationProperties.Name="Segments" />
                           </StackPanel>
                         </Grid>
                         <StackPanel>

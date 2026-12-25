@@ -294,7 +294,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     private Rect _glowCacheContent;
     private bool _glowCacheShowGlow;
     private bool _glowCacheShowAverageGlow;
-    private IReadOnlyList<PreviewLayer>? _glowCacheLayers;
+    private Rgb _glowCacheAverageColor;
     private bool _glowCacheValid;
     private bool _glowCacheHasImage;
     private ScreenFrame? _bitmapFrame;
@@ -338,6 +338,8 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     internal int LastGlowDrawCallCountForTesting { get; private set; }
 
     internal long GlowRecomputeCountForTesting { get; private set; }
+
+    internal long AverageGlowRecomputeCountForTesting { get; private set; }
 
     /// <summary>What a press on the preview turned into.</summary>
     private enum DragMode
@@ -1869,7 +1871,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     {
         _glowCacheValid = false;
         _glowCacheHasImage = false;
-        _glowCacheLayers = null;
+        _glowCacheAverageColor = default;
         _glowCacheEntries.Clear();
     }
 
@@ -1880,8 +1882,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             || _glowCacheScreen != screen
             || _glowCacheContent != content
             || _glowCacheShowGlow != ShowGlow
-            || _glowCacheShowAverageGlow != ShowAverageGlow
-            || !ReferenceEquals(_glowCacheLayers, layers))
+            || _glowCacheShowAverageGlow != ShowAverageGlow)
         {
             return false;
         }
@@ -1927,7 +1928,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _glowCacheContent = content;
         _glowCacheShowGlow = ShowGlow;
         _glowCacheShowAverageGlow = ShowAverageGlow;
-        _glowCacheLayers = layers;
+        _glowCacheAverageColor = default;
         _glowCacheHasImage = hasImage;
         _glowCacheValid = true;
         _glowCacheEntries.Clear();
@@ -2260,16 +2261,123 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     /// <summary>One even glow all round the monitor in the screen's average colour (a dim neutral when idle).</summary>
     private void DrawAverageGlow(DrawingContext context, Rect screen)
     {
-        var rgb = AverageGlowColor ?? IdleAverageGlow;
-        if (rgb.Max < 6)
+        var glowBounds = screen.Inflate(GlowMargin);
+        if (glowBounds.Width <= 0 || glowBounds.Height <= 0)
         {
+            LastGlowDrawCallCountForTesting = 0;
             return;
         }
 
+        var rgb = AverageGlowColor ?? IdleAverageGlow;
+        if (rgb.Max < 6)
+        {
+            _glowCacheScreen = screen;
+            _glowCacheShowGlow = ShowGlow;
+            _glowCacheShowAverageGlow = true;
+            _glowCacheAverageColor = rgb;
+            _glowCacheHasImage = false;
+            _glowCacheValid = true;
+            _glowCacheEntries.Clear();
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        if (_glowCacheValid
+            && _glowCacheShowGlow == ShowGlow
+            && _glowCacheShowAverageGlow
+            && _glowCacheHasImage
+            && _glowBitmap is not null
+            && _glowCacheScreen == screen
+            && _glowCacheAverageColor == rgb)
+        {
+            using var cachedClip = context.PushClip(new Rect(Bounds.Size));
+            context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+            LastGlowDrawCallCountForTesting = 1;
+            return;
+        }
+
+        var scaleX = GlowBufferWidth / glowBounds.Width;
+        var scaleY = GlowBufferHeight / glowBounds.Height;
+        var spread = screen.Inflate(GlowSpread);
+        var x0 = Math.Clamp((int)Math.Floor((spread.Left - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+        var x1 = Math.Clamp((int)Math.Ceiling((spread.Right - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+        var y0 = Math.Clamp((int)Math.Floor((spread.Top - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+        var y1 = Math.Clamp((int)Math.Ceiling((spread.Bottom - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+        if (x1 <= x0 || y1 <= y0)
+        {
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        const int pixelCount = GlowBufferWidth * GlowBufferHeight;
+        var blurA = _glowBlurA ??= new float[pixelCount * 4];
+        var blurB = _glowBlurB ??= new float[pixelCount * 4];
+        var pixels = _glowPixels ??= new byte[pixelCount * 4];
+        Array.Clear(blurA);
+
+        const float alphaScale = GlowAlpha / 255f;
+        var pb = rgb.B * alphaScale;
+        var pg = rgb.G * alphaScale;
+        var pr = rgb.R * alphaScale;
+        for (var y = y0; y < y1; y++)
+        {
+            var idx = ((y * GlowBufferWidth) + x0) * 4;
+            for (var x = x0; x < x1; x++)
+            {
+                blurA[idx] = pb;
+                blurA[idx + 1] = pg;
+                blurA[idx + 2] = pr;
+                blurA[idx + 3] = GlowAlpha;
+                idx += 4;
+            }
+        }
+
+        var sigmaDip = GlowBlur * 0.5;
+        var radiusX = Math.Clamp((int)Math.Round((sigmaDip * scaleX) - 0.5), 1, 16);
+        var radiusY = Math.Clamp((int)Math.Round((sigmaDip * scaleY) - 0.5), 1, 16);
+
+        for (var pass = 0; pass < GlowBlurPasses; pass++)
+        {
+            BoxBlurHorizontal(blurA, blurB, GlowBufferWidth, GlowBufferHeight, radiusX);
+            BoxBlurVertical(blurB, blurA, GlowBufferWidth, GlowBufferHeight, radiusY);
+        }
+
+        for (var i = 0; i < pixelCount * 4; i += 4)
+        {
+            var a = (byte)Math.Clamp((int)MathF.Round(blurA[i + 3]), 0, 255);
+            pixels[i] = (byte)Math.Clamp((int)MathF.Round(blurA[i]), 0, a);
+            pixels[i + 1] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 1]), 0, a);
+            pixels[i + 2] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 2]), 0, a);
+            pixels[i + 3] = a;
+        }
+
+        _glowBitmap ??= new WriteableBitmap(
+            new PixelSize(GlowBufferWidth, GlowBufferHeight),
+            new Vector(96, 96),
+            PixelFormat.Bgra8888,
+            AlphaFormat.Premul);
+
+        using (var locked = _glowBitmap.Lock())
+        {
+            const int rowBytes = GlowBufferWidth * 4;
+            for (var y = 0; y < GlowBufferHeight; y++)
+            {
+                Marshal.Copy(pixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
+            }
+        }
+
+        _glowCacheScreen = screen;
+        _glowCacheShowGlow = ShowGlow;
+        _glowCacheShowAverageGlow = true;
+        _glowCacheAverageColor = rgb;
+        _glowCacheHasImage = true;
+        _glowCacheValid = true;
+        _glowCacheEntries.Clear();
+        AverageGlowRecomputeCountForTesting++;
+
         using var clip = context.PushClip(new Rect(Bounds.Size));
-        var colour = Color.FromArgb(235, rgb.R, rgb.G, rgb.B);
-        var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-        context.DrawRectangle(_brushes.Get(235, rgb.R, rgb.G, rgb.B), null, new RoundedRect(screen, 6), glow);
+        context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+        LastGlowDrawCallCountForTesting = 1;
     }
 
     private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live, bool isHighlightedLayer)

@@ -3,7 +3,9 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Sparkie.App.Controls;
 using Sparkie.Core.Color;
@@ -587,6 +589,70 @@ public sealed class SpatialScenePreviewTests
         finally
         {
             window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Spatial_scene_preview_supports_keyboard_rotation_and_focus_visible_ring()
+    {
+        var preview = new SpatialScenePreview
+        {
+            Width = 420,
+            Height = 200,
+            SpatialScenes = true,
+            DirectionDegrees = 10,
+            IsActive = false,
+        };
+        var window = new Window { Width = 440, Height = 220, Content = preview };
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+
+            Assert.True(preview.Focusable);
+
+            // Pointer focus does not trigger :focus-visible.
+            preview.Focus(NavigationMethod.Pointer);
+            UiHarness.Pump();
+            Assert.DoesNotContain(":focus-visible", preview.Classes);
+
+            // Keyboard Tab focus triggers :focus-visible and paints a visible focus ring along the border.
+            TopLevel.GetTopLevel(preview)?.FocusManager?.Focus(null);
+            UiHarness.Pump();
+            var unfocusedPixels = RenderPixels(preview, 420, 200);
+
+            preview.Focus(NavigationMethod.Tab);
+            UiHarness.Pump();
+            Assert.Contains(":focus-visible", preview.Classes);
+            var focusedPixels = RenderPixels(preview, 420, 200);
+            var borderDiff = SumRgbDiff(unfocusedPixels, focusedPixels, 420, 0, 420, 0, 6);
+            Assert.True(borderDiff > 500, $"Expected visible :focus-visible ring along top edge, got diff={borderDiff}.");
+
+            // Right/Left adjust by 5 deg; Shift+Right/Left adjust by 15 deg; Home resets to 0 deg.
+            window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null);
+            UiHarness.Pump();
+            Assert.Equal(15, preview.DirectionDegrees);
+
+            window.KeyPress(Key.Left, RawInputModifiers.Shift, PhysicalKey.ArrowLeft, null);
+            UiHarness.Pump();
+            Assert.Equal(0, preview.DirectionDegrees);
+
+            window.KeyPress(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, null);
+            UiHarness.Pump();
+            Assert.Equal(355, preview.DirectionDegrees);
+
+            window.KeyPress(Key.Right, RawInputModifiers.Shift, PhysicalKey.ArrowRight, null);
+            UiHarness.Pump();
+            Assert.Equal(10, preview.DirectionDegrees);
+
+            window.KeyPress(Key.Home, RawInputModifiers.None, PhysicalKey.Home, null);
+            UiHarness.Pump();
+            Assert.Equal(0, preview.DirectionDegrees);
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
         }
     }
 

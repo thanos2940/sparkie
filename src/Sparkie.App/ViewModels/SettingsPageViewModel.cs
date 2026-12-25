@@ -615,6 +615,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public bool IsAccuratePreset => ActivePreset == SyncPresetKind.Accurate;
 
+    public bool IsCustomPreset => ActivePreset == SyncPresetKind.Custom;
+
     public bool StartSyncOnLaunch
     {
         get => Config.StartSyncOnLaunch;
@@ -1550,6 +1552,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             OnPropertyChanged(nameof(IsGamePreset));
             OnPropertyChanged(nameof(IsRelaxPreset));
             OnPropertyChanged(nameof(IsAccuratePreset));
+            OnPropertyChanged(nameof(IsCustomPreset));
         }
 
         _main.ConfigChanged(rebuildLayers: false);

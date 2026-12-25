@@ -242,7 +242,7 @@ public sealed class SharedHelpersTests
         settings.TargetFps = original == 30 ? 45 : 30;
         Assert.Equal([nameof(SettingsPageViewModel.TargetFps)], raised);
 
-        // A color edit that changes the active preset (Movie -> Custom) raises all five preset notifications.
+        // A color edit that changes the active preset (Movie -> Custom) raises all preset notifications.
         raised.Clear();
         settings.EyeComfortDamping = !settings.EyeComfortDamping;
 
@@ -254,6 +254,7 @@ public sealed class SharedHelpersTests
                 nameof(SettingsPageViewModel.IsGamePreset),
                 nameof(SettingsPageViewModel.IsRelaxPreset),
                 nameof(SettingsPageViewModel.IsAccuratePreset),
+                nameof(SettingsPageViewModel.IsCustomPreset),
             ],
             raised);
     }

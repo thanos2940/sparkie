@@ -145,7 +145,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Gamma" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" AutomationProperties.Name="Gamma" />
+                  <Slider Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" c:SliderReset.DefaultValue="1.2" AutomationProperties.Name="Gamma" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Mid-tone brightness curve (0.6 brighter mid-tones to 2.4 deeper shadows; 1.0 is neutral)." />
@@ -154,7 +154,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Black level" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" AutomationProperties.Name="Black level" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" c:SliderReset.DefaultValue="10" AutomationProperties.Name="Black level" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BlackThreshold, Converter={x:Static c:Converters.Whole}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Fades very dark pixels smoothly to off (0 off to 60 on a 0–255 brightness scale; higher cuts dark greys sooner)." />
@@ -163,7 +163,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Minimum brightness" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" AutomationProperties.Name="Minimum brightness" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" c:SliderReset.DefaultValue="0" AutomationProperties.Name="Minimum brightness" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Keeps a gentle ambient glow during dark or black scenes (0% lets lights turn off)." />
@@ -172,7 +172,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Snap on scene change" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" AutomationProperties.Name="Snap on scene change" />
+                  <Slider Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" c:SliderReset.DefaultValue="110" IsEnabled="{Binding IsResponsiveTransition}" AutomationProperties.Name="Snap on scene change" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Colour jump size (30–255) that skips smoothing for instant scene cuts; lower snaps more easily. Applies when Smooth blend is off." />
@@ -181,7 +181,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Chroma-weighted sampling" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}" AutomationProperties.Name="Chroma-weighted sampling" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}" c:SliderReset.DefaultValue="35" AutomationProperties.Name="Chroma-weighted sampling" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding ChromaWeightPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Favours vivid, saturated accents over neutral greys inside each screen zone." />
@@ -190,7 +190,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Spatial segment blend" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}" AutomationProperties.Name="Spatial segment blend" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}" c:SliderReset.DefaultValue="25" AutomationProperties.Name="Spatial segment blend" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding SpatialBlendPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Blends neighbouring segments slightly so colours flow smoothly across a strip." />
@@ -199,7 +199,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Screen edge inset" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}" AutomationProperties.Name="Screen edge inset" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}" c:SliderReset.DefaultValue="2" AutomationProperties.Name="Screen edge inset" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding EdgeInsetPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Trims outer screen margins before sampling to skip thin window borders or overscan." />

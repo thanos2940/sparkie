@@ -278,6 +278,7 @@
               <TextBox x:Name="LightsSearchBox"
                        Text="{Binding SearchQuery}"
                        PlaceholderText="Filter by name, room, model, or address"
+                       ToolTip.Tip="Filter lights (Ctrl+F)"
                        AutomationProperties.Name="Filter lights" />
               <Button Grid.Column="1"
                       Padding="8,6"

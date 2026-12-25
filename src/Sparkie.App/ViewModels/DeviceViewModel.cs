@@ -318,6 +318,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
                 SignalDbm = null;
             }
 
+            ClearPowerOffError();
+
             OnPropertyChanged(nameof(Transport));
             OnPropertyChanged(nameof(Address));
             OnPropertyChanged(nameof(HasAddress));
@@ -376,6 +378,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
                     OnPropertyChanged(nameof(DetailLine));
                     // A signal measured at the old address says nothing about the new one.
                     SignalDbm = null;
+                    ClearPowerOffError();
                     _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.IdentityRoom);
                 }
             }

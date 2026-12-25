@@ -137,6 +137,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool _powerOffWarningDismissed;
     private readonly List<string> _failedPowerOffDeviceIds = [];
     private readonly Dictionary<string, PowerOffResult> _failedPowerOffResults = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (TransportKind Transport, string Address)> _failedPowerOffEndpoints = new(StringComparer.Ordinal);
     private TimeSpan _powerOffTimeout = TimeSpan.FromSeconds(10);
     private bool _hasCustomPowerOffTimeout;
     private string? _syncStartError;
@@ -521,9 +522,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool HasAddressableLights => Devices.Any(d => d.HasAddress);
 
-    public bool CanPowerOffAllLights => !IsBusy && HasAddressableLights;
+    public bool IsPoweringOffAny => Devices.Any(d => d.IsPoweringOff);
 
-    public string PowerOffAllToolTip => IsBusy
+    public bool CanPowerOffAllLights => !IsBusy && !IsPoweringOffAny && HasAddressableLights;
+
+    public string PowerOffAllToolTip => IsBusy || IsPoweringOffAny
         ? "Powering off lights…"
         : HasAddressableLights
             ? "Stop lighting and turn all lights physically off"
@@ -1377,6 +1380,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             {
                 _failedPowerOffDeviceIds.Clear();
                 _failedPowerOffResults.Clear();
+                _failedPowerOffEndpoints.Clear();
                 _powerOffWarning = null;
                 _powerOffWarningDismissed = false;
                 RefreshNotice();
@@ -1991,6 +1995,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 device?.ClearPowerOffError();
                 _failedPowerOffDeviceIds.Remove(result.DeviceId);
                 _failedPowerOffResults.Remove(result.DeviceId);
+                _failedPowerOffEndpoints.Remove(result.DeviceId);
             }
             else
             {
@@ -2002,6 +2007,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 }
 
                 _failedPowerOffResults[result.DeviceId] = result;
+                if (device is not null)
+                {
+                    _failedPowerOffEndpoints[result.DeviceId] = (device.Model.Transport, device.Model.Address.Trim());
+                }
             }
         }
 
@@ -2010,11 +2019,30 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void RebuildPowerOffWarning(bool unDismiss)
     {
-        // Drop any stale IDs whose devices no longer exist.
-        _failedPowerOffDeviceIds.RemoveAll(id => Devices.All(d => !string.Equals(d.Id, id, StringComparison.Ordinal)));
+        // Drop any stale IDs whose devices no longer exist, lost their address, or changed transport/address.
+        _failedPowerOffDeviceIds.RemoveAll(id =>
+        {
+            var device = Devices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.Ordinal));
+            if (device is null || !device.HasAddress)
+            {
+                device?.ClearPowerOffError();
+                return true;
+            }
+
+            if (_failedPowerOffEndpoints.TryGetValue(id, out var recorded)
+                && (recorded.Transport != device.Model.Transport
+                    || !string.Equals(recorded.Address, device.Model.Address.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                device.ClearPowerOffError();
+                return true;
+            }
+
+            return false;
+        });
         foreach (var staleId in _failedPowerOffResults.Keys.Where(id => !_failedPowerOffDeviceIds.Contains(id)).ToArray())
         {
             _failedPowerOffResults.Remove(staleId);
+            _failedPowerOffEndpoints.Remove(staleId);
         }
 
         if (_failedPowerOffDeviceIds.Count == 0)
@@ -2071,6 +2099,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private void RefreshPowerOffStates()
     {
         OnPropertyChanged(nameof(HasAddressableLights));
+        OnPropertyChanged(nameof(IsPoweringOffAny));
         OnPropertyChanged(nameof(CanPowerOffAllLights));
         OnPropertyChanged(nameof(PowerOffAllToolTip));
         foreach (var device in Devices)
@@ -2769,6 +2798,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 }
 
                 break;
+        }
+
+        if (e.Action is NotifyCollectionChangedAction.Remove or NotifyCollectionChangedAction.Replace or NotifyCollectionChangedAction.Reset
+            && _failedPowerOffDeviceIds.Count > 0)
+        {
+            RebuildPowerOffWarning(unDismiss: false);
         }
     }
 
@@ -3738,6 +3773,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (identityChanged)
         {
+            if (_failedPowerOffDeviceIds.Contains(device.Id))
+            {
+                RebuildPowerOffWarning(unDismiss: false);
+            }
+
             RefreshPowerOffStates();
         }
 

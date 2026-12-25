@@ -171,7 +171,15 @@
           <StackPanel Spacing="16">
             <TextBlock Classes="h2" Text="Sync settings" />
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-              <TextBlock Classes="label" Text="Sync profile" VerticalAlignment="Center" Margin="0" />
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Classes="label" Text="Sync profile" VerticalAlignment="Center" Margin="0" />
+                <Border Name="CustomPresetBadge" Classes="badge"
+                        IsVisible="{Binding Main.SettingsPage.IsCustomPreset}"
+                        VerticalAlignment="Center"
+                        ToolTip.Tip="Settings have been customised away from the built-in sync profiles">
+                  <TextBlock Text="Custom" />
+                </Border>
+              </StackPanel>
               <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Margin="0,0,6,4" Padding="10,5" Classes.accent="{Binding Main.SettingsPage.IsMoviePreset}"
                         Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
@@ -218,8 +226,9 @@
                              Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}"
+                        c:SliderReset.DefaultValue="100"
                         AutomationProperties.Name="Brightness"
-                        ToolTip.Tip="How bright the synced colours are" />
+                        ToolTip.Tip="How bright the synced colours are (double-click to reset)" />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Dim" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Full" HorizontalAlignment="Right" />
@@ -232,8 +241,9 @@
                              Text="{Binding Main.SettingsPage.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.RelativeBrightnessPercent}"
+                        c:SliderReset.DefaultValue="0"
                         AutomationProperties.Name="Relative brightness"
-                        ToolTip.Tip="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness)." />
+                        ToolTip.Tip="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness; double-click to reset)." />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="True to screen" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Lift dark scenes" HorizontalAlignment="Right" />
@@ -246,8 +256,9 @@
                              Text="{Binding Main.SettingsPage.SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="50" Maximum="200" Value="{Binding Main.SettingsPage.SaturationPercent}"
+                        c:SliderReset.DefaultValue="125"
                         AutomationProperties.Name="Saturation"
-                        ToolTip.Tip="How rich the colours are: lower is more muted, higher is more vivid" />
+                        ToolTip.Tip="How rich the colours are: lower is more muted, higher is more vivid (double-click to reset)" />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Muted" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Vivid" HorizontalAlignment="Right" />

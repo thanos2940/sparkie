@@ -78,6 +78,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
     private static readonly IBrush CanvasFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0C, 0x0E, 0x13));
     private static readonly IPen CanvasBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x23, 0x27, 0x31)), 1);
+    private static readonly IPen FocusRingInnerPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x15)), 4.5);
+    private static readonly IPen FocusRingOuterPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xC2, 0x78)), 2.5);
     private static readonly IPen GridPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x24, 0x4A, 0x55, 0x68)), 1);
     private static readonly IBrush MonitorFillBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xD8, 0x0E, 0x10, 0x16));
     private static readonly IPen MonitorBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x88, 0x4A, 0x52, 0x64)), 1.25);
@@ -161,6 +163,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
     public SpatialScenePreview()
     {
+        Focusable = true;
+        FocusAdorner = null;
         ClipToBounds = true;
         _backdropCoords = BuildBackdropCoords();
         _timer = new DispatcherTimer(DispatcherPriority.Render)
@@ -367,6 +371,64 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         InvalidateVisual();
     }
 
+    protected override void OnGotFocus(FocusChangedEventArgs e)
+    {
+        base.OnGotFocus(e);
+        InvalidateVisual();
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        InvalidateVisual();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!SpatialScenes)
+        {
+            return;
+        }
+
+        if (e.KeyModifiers is not (KeyModifiers.None or KeyModifiers.Shift))
+        {
+            return;
+        }
+
+        var step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 15.0 : 5.0;
+        double next;
+        switch (e.Key)
+        {
+            case Key.Left:
+                next = NormalizeDegrees(DirectionDegrees - step);
+                break;
+            case Key.Right:
+                next = NormalizeDegrees(DirectionDegrees + step);
+                break;
+            case Key.Home when e.KeyModifiers == KeyModifiers.None:
+                next = 0.0;
+                break;
+            default:
+                return;
+        }
+
+        SetCurrentValue(DirectionDegreesProperty, next);
+        e.Handled = true;
+        InvalidateVisual();
+    }
+
+    private static double NormalizeDegrees(double degrees)
+    {
+        var normalized = Math.Round(degrees) % 360.0;
+        if (normalized < 0.0)
+        {
+            normalized += 360.0;
+        }
+
+        return normalized;
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
@@ -380,6 +442,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         {
             return;
         }
+
+        Focus(NavigationMethod.Pointer);
 
         var pos = point.Position;
         if (TryHitCardinalMarker(pos, out var cardinalDegrees))
@@ -627,8 +691,15 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             }
         }
 
-        // Crisp outer frame border.
+        // Crisp outer frame border (or high-contrast focus-visible ring when keyboard-focused).
         context.DrawRectangle(null, CanvasBorderPen, innerBounds, FrameCornerRadius, FrameCornerRadius);
+        if (Classes.Contains(":focus-visible"))
+        {
+            var focusBounds = bounds.Deflate(1.5);
+            var radius = Math.Max(0, FrameCornerRadius - 1);
+            context.DrawRectangle(null, FocusRingInnerPen, focusBounds, radius, radius);
+            context.DrawRectangle(null, FocusRingOuterPen, focusBounds, radius, radius);
+        }
     }
 
     private void DrawSpatialBackdrop(

@@ -350,4 +350,73 @@ public sealed class PowerOffOrchestratorTests
         ui.Screenshot("sync-page-stop-lighting");
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task CanPowerOffAllLights_is_false_while_single_device_power_off_is_in_flight()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "ble-1", Name = "Slow Bulb", Transport = TransportKind.Ble, Address = "A4:C1:38:CC:00:01", Enabled = true },
+                new DeviceConfig { Id = "lan-1", Name = "Desk Strip", Transport = TransportKind.Lan, Address = "LAN", Enabled = false },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.Bluetooth.DisposeDelay = TimeSpan.FromMilliseconds(400);
+
+        Assert.True(ui.Main.CanPowerOffAllLights);
+        Assert.False(ui.Main.IsPoweringOffAny);
+
+        var singlePowerOff = ui.Main.PowerOffLightAsync(ui.Main.Devices[0], TestContext.Current.CancellationToken);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.Devices[0].IsPoweringOff, TimeSpan.FromSeconds(5)),
+            "Expected single device to enter IsPoweringOff.");
+        Assert.True(ui.Main.IsPoweringOffAny);
+        Assert.False(ui.Main.CanPowerOffAllLights);
+
+        await singlePowerOff;
+        Assert.False(ui.Main.IsPoweringOffAny);
+        Assert.True(ui.Main.CanPowerOffAllLights);
+    }
+
+    [AvaloniaFact]
+    public async Task Stale_power_off_failure_entries_prune_when_device_changes_address_or_is_removed()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "ble-a", Name = "Bulb A", Transport = TransportKind.Ble, Address = "A4:C1:38:CC:01:01", Enabled = false },
+                new DeviceConfig { Id = "ble-b", Name = "Bulb B", Transport = TransportKind.Ble, Address = "A4:C1:38:CC:01:02", Enabled = false },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.Main.PowerOffTimeout = TimeSpan.FromMilliseconds(150);
+        ui.Bluetooth.OnConnectAsync = (_, ct) => Task.Delay(System.Threading.Timeout.Infinite, ct);
+
+        await ui.Main.PowerOffAllLightsAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(ui.Main.Devices[0].HasPowerOffError);
+        Assert.True(ui.Main.Devices[1].HasPowerOffError);
+        Assert.True(ui.Main.HasNotice);
+        Assert.Contains("Bulb A", ui.Main.Notice!);
+        Assert.Contains("Bulb B", ui.Main.Notice!);
+
+        // Changing Bulb A's address prunes its stale failure entry and clears its inline error.
+        ui.Main.Devices[0].Address = "A4:C1:38:CC:01:99";
+        UiHarness.Pump();
+        Assert.False(ui.Main.Devices[0].HasPowerOffError);
+        Assert.True(ui.Main.Devices[1].HasPowerOffError);
+        Assert.True(ui.Main.HasNotice);
+        Assert.DoesNotContain("Bulb A", ui.Main.Notice!);
+        Assert.Contains("Bulb B", ui.Main.Notice!);
+
+        // Removing Bulb B prunes the remaining stale failure entry and clears the banner.
+        await ui.Main.RemoveDeviceAsync(ui.Main.Devices[1]);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasNotice);
+    }
 }
