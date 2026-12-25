@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
@@ -49,6 +50,8 @@ public sealed class AppHostOptions
 /// <summary>Creates and owns the long-lived services: log, config, LAN client, sync engine and test runner.</summary>
 public sealed class AppHost : IAsyncDisposable
 {
+    public const int MaxImportBackups = 5;
+
     private readonly HttpClient _http;
     private readonly HttpClient _updateHttp;
     private readonly Lock _saveGate = new();
@@ -224,15 +227,18 @@ public sealed class AppHost : IAsyncDisposable
         }
     }
 
-    /// <summary>Path to the backup file written before importing settings (<c>config.json.bak</c>).</summary>
+    /// <summary>Path to the legacy backup file written before importing settings (<c>config.json.bak</c>).</summary>
     public string BackupConfigPath => ConfigPath + ".bak";
 
-    /// <summary>Returns true when <see cref="BackupConfigPath"/> exists and contains a valid Sparkie config.</summary>
+    /// <summary>Path to the most recent pre-import backup file (timestamped <c>config.backup-*.json</c>, or legacy <c>config.json.bak</c>), if any.</summary>
+    public string? LatestBackupConfigPath => FindLatestBackupPath();
+
+    /// <summary>Returns true when a latest pre-import backup exists and contains a valid Sparkie config.</summary>
     public bool HasValidBackupConfig() =>
-        ConfigStore.TryLoadForImport(BackupConfigPath, out _, out _);
+        FindLatestBackupPath() is { } backupPath && ConfigStore.TryLoadForImport(backupPath, out _, out _);
 
     /// <summary>
-    /// Validates <paramref name="sourcePath"/>, backs up the active config to <c>config.json.bak</c>, writes the
+    /// Validates <paramref name="sourcePath"/>, saves a rotating timestamped backup of the active config, writes the
     /// imported settings atomically, replaces <see cref="Config"/>, and updates LAN scan targets.
     /// </summary>
     public bool ImportConfig(string sourcePath, out string? backupPath, out string? error)
@@ -243,46 +249,91 @@ public sealed class AppHost : IAsyncDisposable
             return false;
         }
 
+        return ImportConfig(imported, sourcePath, out backupPath, out error);
+    }
+
+    /// <summary>
+    /// Saves a rotating timestamped backup of the active config, writes <paramref name="imported"/> atomically,
+    /// replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// </summary>
+    public bool ImportConfig(AppConfig imported, string sourceLabel, out string? backupPath, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(imported);
+        backupPath = null;
+
+        var copy = imported.Clone();
         lock (_saveGate)
         {
             try
             {
                 if (File.Exists(ConfigPath))
                 {
-                    var bak = BackupConfigPath;
-                    File.Copy(ConfigPath, bak, overwrite: true);
-                    backupPath = bak;
+                    backupPath = CreateTimestampedBackup(ConfigPath);
+                    PruneOldBackups(ConfigPath, MaxImportBackups);
                 }
 
-                ConfigStore.Save(imported, ConfigPath);
-                Config = imported;
+                ConfigStore.Save(copy, ConfigPath);
+                Config = copy;
                 ApplyLanScanTargets();
                 LastConfigSaveError = null;
                 error = null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                Log.Error("Config", $"Couldn't import settings from {sourcePath}", ex);
+                Log.Error("Config", $"Couldn't import settings from {sourceLabel}", ex);
                 error = $"Couldn't import settings: {ex.Message}";
                 return false;
             }
         }
 
         Log.Info("Config", backupPath is not null
-            ? $"Imported settings from {sourcePath} (previous settings backed up to {backupPath})"
-            : $"Imported settings from {sourcePath}");
+            ? $"Imported settings from {sourceLabel} (previous settings backed up to {backupPath})"
+            : $"Imported settings from {sourceLabel}");
         ConfigSaveResult?.Invoke(null);
         return true;
     }
 
     /// <summary>
-    /// Validates <see cref="BackupConfigPath"/> (<c>config.json.bak</c>), restores it atomically into
-    /// <see cref="ConfigPath"/>, replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// Restores a previously captured <see cref="AppConfig"/> snapshot atomically without creating a new backup file,
+    /// replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// </summary>
+    public bool RestoreConfig(AppConfig snapshot, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        var copy = snapshot.Clone();
+        lock (_saveGate)
+        {
+            try
+            {
+                ConfigStore.Save(copy, ConfigPath);
+                Config = copy;
+                ApplyLanScanTargets();
+                LastConfigSaveError = null;
+                error = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Log.Error("Config", "Couldn't restore previous settings", ex);
+                error = $"Couldn't restore previous settings: {ex.Message}";
+                return false;
+            }
+        }
+
+        Log.Info("Config", "Restored previous settings after import undo.");
+        ConfigSaveResult?.Invoke(null);
+        return true;
+    }
+
+    /// <summary>
+    /// Validates the most recent pre-import backup (timestamped <c>config.backup-*.json</c> or legacy
+    /// <see cref="BackupConfigPath"/>), restores it atomically into <see cref="ConfigPath"/>, replaces
+    /// <see cref="Config"/>, and updates LAN scan targets.
     /// </summary>
     public bool RestoreBackupConfig(out string? error)
     {
-        var backupPath = BackupConfigPath;
-        if (!File.Exists(backupPath))
+        var backupPath = FindLatestBackupPath();
+        if (backupPath is null || !File.Exists(backupPath))
         {
             error = "No previous settings backup was found.";
             return false;
@@ -317,6 +368,105 @@ public sealed class AppHost : IAsyncDisposable
         return true;
     }
 
+    private string? FindLatestBackupPath()
+    {
+        var directory = Path.GetDirectoryName(ConfigPath);
+        if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
+        {
+            var baseName = Path.GetFileNameWithoutExtension(ConfigPath);
+            var prefix = $"{baseName}.backup-";
+            var latestTimestamped = Directory.GetFiles(directory, $"{prefix}*.json")
+                .OrderByDescending(path => ParseBackupOrderKey(path, prefix))
+                .FirstOrDefault();
+            if (latestTimestamped is not null)
+            {
+                return latestTimestamped;
+            }
+        }
+
+        return File.Exists(BackupConfigPath) ? BackupConfigPath : null;
+    }
+
+    private static string CreateTimestampedBackup(string configPath)
+    {
+        var directory = Path.GetDirectoryName(configPath) ?? ".";
+        var baseName = Path.GetFileNameWithoutExtension(configPath);
+        var prefix = $"{baseName}.backup-";
+        var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+
+        var maxExistingSuffix = -1;
+        if (Directory.Exists(directory))
+        {
+            foreach (var existing in Directory.GetFiles(directory, $"{prefix}{timestamp}*.json"))
+            {
+                var key = ParseBackupOrderKey(existing, prefix);
+                if (string.Equals(key.Timestamp, timestamp, StringComparison.OrdinalIgnoreCase) &&
+                    key.Suffix > maxExistingSuffix)
+                {
+                    maxExistingSuffix = key.Suffix;
+                }
+            }
+        }
+
+        var nextSuffix = maxExistingSuffix + 1;
+        var candidate = nextSuffix == 0
+            ? Path.Combine(directory, $"{prefix}{timestamp}.json")
+            : Path.Combine(directory, $"{prefix}{timestamp}-{nextSuffix:D2}.json");
+
+        while (File.Exists(candidate))
+        {
+            nextSuffix++;
+            candidate = Path.Combine(directory, $"{prefix}{timestamp}-{nextSuffix:D2}.json");
+        }
+
+        File.Copy(configPath, candidate, overwrite: false);
+        return candidate;
+    }
+
+    private void PruneOldBackups(string configPath, int maxCount)
+    {
+        var directory = Path.GetDirectoryName(configPath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            return;
+        }
+
+        var baseName = Path.GetFileNameWithoutExtension(configPath);
+        var prefix = $"{baseName}.backup-";
+        var backups = Directory.GetFiles(directory, $"{prefix}*.json")
+            .OrderByDescending(path => ParseBackupOrderKey(path, prefix))
+            .ToList();
+
+        for (var i = maxCount; i < backups.Count; i++)
+        {
+            try
+            {
+                File.Delete(backups[i]);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn("Config", $"Couldn't remove old backup {backups[i]}: {ex.Message}");
+            }
+        }
+    }
+
+    private static (string Timestamp, int Suffix) ParseBackupOrderKey(string path, string prefix)
+    {
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var remainder = stem.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? stem[prefix.Length..]
+            : stem;
+
+        // Expected formats: "YYYYMMDD-HHMMSS" or "YYYYMMDD-HHMMSS-NN"
+        var parts = remainder.Split('-');
+        if (parts.Length >= 3 && int.TryParse(parts[^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var suffix))
+        {
+            var timestamp = string.Join('-', parts, 0, parts.Length - 1);
+            return (timestamp, suffix);
+        }
+
+        return (remainder, 0);
+    }
     public async ValueTask DisposeAsync()
     {
         await Tests.DisposeAsync().ConfigureAwait(false);

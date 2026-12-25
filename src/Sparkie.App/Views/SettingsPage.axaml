@@ -297,58 +297,65 @@
                     IsVisible="{Binding ShowActionBarRestoreButton}"
                     Command="{Binding RestoreBackupSettingsCommand}" />
           </WrapPanel>
-          <Border x:Name="ImportConfirmationBanner"
+          <Border x:Name="ImportConfirmBanner"
                   Classes="notice"
-                  Padding="16,14"
                   IsVisible="{Binding HasPendingImport}">
-            <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel Spacing="4">
-                <TextBlock x:Name="PendingImportTitleText"
-                           FontSize="14"
+                <TextBlock x:Name="ImportConfirmTitleText"
                            FontWeight="SemiBold"
                            Text="{Binding PendingImportTitle}"
                            TextWrapping="Wrap" />
-                <TextBlock x:Name="PendingImportLightsText"
-                           Classes="caption"
-                           Text="{Binding PendingImportLightsSummary}"
-                           TextWrapping="Wrap" />
-                <TextBlock x:Name="PendingImportCaptureText"
-                           Classes="caption"
-                           Text="{Binding PendingImportCaptureSummary}"
-                           TextWrapping="Wrap" />
+                <StackPanel Spacing="2">
+                  <TextBlock x:Name="ImportConfirmCurrentText"
+                             Classes="caption"
+                             Text="{Binding PendingImportCurrentSummary}"
+                             TextWrapping="Wrap" />
+                  <TextBlock x:Name="ImportConfirmIncomingText"
+                             Classes="caption"
+                             Text="{Binding PendingImportIncomingSummary}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
                 <TextBlock Classes="caption"
-                           Margin="0,4,0,0"
-                           Text="Your current settings will be backed up to config.json.bak before applying."
+                           Margin="0,2,0,0"
+                           Text="Your current setup will be saved to a timestamped backup and can be undone in one click."
                            TextWrapping="Wrap" />
               </StackPanel>
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                <Button x:Name="CancelImportButton"
-                        Content="Cancel"
-                        Command="{Binding CancelPendingImportCommand}" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button x:Name="ConfirmImportButton"
                         Classes="accent"
                         Content="Replace settings"
-                        Command="{Binding ConfirmImportSettingsCommand}" />
+                        Command="{Binding ConfirmImportCommand}" />
+                <Button x:Name="CancelImportButton"
+                        Content="Cancel"
+                        Command="{Binding CancelImportCommand}" />
               </StackPanel>
-            </StackPanel>
+            </Grid>
           </Border>
-          <Border x:Name="ConfigTransferStatusBanner"
+          <Border x:Name="ImportUndoBanner"
                   Classes="notice"
-                  IsVisible="{Binding HasConfigTransferStatus}">
+                  IsVisible="{Binding ShowImportUndoBanner}">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-              <TextBlock x:Name="ConfigTransferStatusText"
+              <TextBlock x:Name="ImportUndoStatusText"
                          Classes="caption"
                          VerticalAlignment="Center"
                          Text="{Binding ConfigTransferStatus}"
                          TextWrapping="Wrap" />
-              <Button x:Name="BannerRestoreBackupButton"
-                      Grid.Column="1"
-                      Content="Restore previous settings"
-                      VerticalAlignment="Center"
-                      IsVisible="{Binding ShowStatusRestoreButton}"
-                      Command="{Binding RestoreBackupSettingsCommand}" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="UndoImportButton"
+                        Content="Undo import"
+                        Command="{Binding UndoImportCommand}" />
+                <Button x:Name="DismissImportUndoButton"
+                        Content="Dismiss"
+                        Command="{Binding DismissImportUndoCommand}" />
+              </StackPanel>
             </Grid>
           </Border>
+          <TextBlock x:Name="ConfigTransferStatusText"
+                     Classes="caption"
+                     Text="{Binding ConfigTransferStatus}"
+                     TextWrapping="Wrap"
+                     IsVisible="{Binding ShowPlainConfigTransferStatus}" />
           <TextBlock x:Name="ConfigTransferErrorText"
                      Classes="caption error"
                      Text="{Binding ConfigTransferError}"

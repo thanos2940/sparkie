@@ -1568,7 +1568,10 @@ public sealed class SyncPresetsAndCalibrationUiTests
         await cal.GoToStepAsync(2);
         UiHarness.Pump();
 
-        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => !ui.Light.RazerFrames.IsEmpty && device.State == Sparkie.Core.Devices.OutputState.Running,
+            Timeout));
+        UiHarness.Pump();
 
         // Simulate hardware error with a valid address: banner shows StatusText and Retry, but hides Open Connection.
         device.ApplyRuntime(Sparkie.Core.Devices.OutputState.Unavailable, "Calibration output failed: light did not respond");
