@@ -152,6 +152,10 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         .ToArray();
 
     private readonly BrushCache _brushes = new();
+    private bool[] _selectedMask = [];
+    private bool[] _unplacedMask = [];
+    private bool[] _excludedMask = [];
+    private readonly List<(int PartIndex, Rect Bounds)> _partUnionBuffer = [];
     private bool _isPointerDown;
     private bool _isDragging;
     private Point _pressPoint;
@@ -889,14 +893,24 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         using var zoomClip = IsZoomed ? context.PushClip(viewport.Inflate(3)) : (DrawingContext.PushedState?)null;
         DrawShapeBackdrop(context, layout, canvas);
 
-        var selectedSet = SelectedSegments is { Count: > 0 } sel ? new HashSet<int>(sel) : null;
-        var hasSelection = selectedSet is { Count: > 0 };
+        var count = layout.Nodes.Count;
+        var maskCapacity = count;
+        for (var i = 0; i < count; i++)
+        {
+            var vi = layout.Nodes[i].VisualIndex;
+            if (vi >= maskCapacity)
+            {
+                maskCapacity = vi + 1;
+            }
+        }
+
+        var selectedMask = MarkIndices(SelectedSegments, maskCapacity, ref _selectedMask, out var selectedCount);
+        var hasSelection = selectedCount > 0;
         var assignments = CalibrationAssignments;
         var isCalMode = IsCalibrationTargetMode && assignments is not null;
         var colors = Colors;
-        var count = layout.Nodes.Count;
-        var unplaced = UnplacedSegments is { Count: > 0 } missing ? new HashSet<int>(missing) : null;
-        var excluded = ExcludedSegments is { Count: > 0 } off ? new HashSet<int>(off) : null;
+        var unplacedMask = MarkIndices(UnplacedSegments, maskCapacity, ref _unplacedMask, out _);
+        var excludedMask = MarkIndices(ExcludedSegments, maskCapacity, ref _excludedMask, out _);
         List<(SegmentNode Node, Rect Rect)>? small = null;
         if (AllowNodeDragging && !Compact && !isCalMode)
         {
@@ -907,9 +921,9 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         {
             var node = layout.Nodes[i];
             var rect = MapNodeRect(node.Bounds, canvas);
-            var isSelected = selectedSet?.Contains(node.VisualIndex) == true;
+            var isSelected = selectedMask is not null && (uint)node.VisualIndex < (uint)maskCapacity && selectedMask[node.VisualIndex];
             var isHighlighted = HighlightedVisualIndex == node.VisualIndex;
-            var isExcluded = !isCalMode && excluded?.Contains(node.VisualIndex) == true;
+            var isExcluded = !isCalMode && excludedMask is not null && (uint)node.VisualIndex < (uint)maskCapacity && excludedMask[node.VisualIndex];
 
             IBrush fill;
             if (isHighlighted)
@@ -963,7 +977,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
                     : NodePen;
 
                 DrawNode(context, node, rect, fill, pen);
-                if (unplaced?.Contains(node.VisualIndex) == true && !isCalMode)
+                if (unplacedMask is not null && (uint)node.VisualIndex < (uint)maskCapacity && unplacedMask[node.VisualIndex] && !isCalMode)
                 {
                     // Follows no part of the screen yet.
                     DrawNode(context, node, rect.Inflate(2.5), null, UnplacedPen);
@@ -974,7 +988,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             {
                 if (rect.Width >= 14 && rect.Height >= 12)
                 {
-                    DrawNodeLabel(context, node, rect, isCalMode, isExcluded, assignments);
+                    DrawNodeLabel(context, node, rect, isCalMode, isExcluded && !isHighlighted, assignments);
                 }
                 else if (!isCalMode)
                 {
@@ -991,7 +1005,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
 
         if (small is not null)
         {
-            DrawNumberTags(context, layout, small, selectedSet, viewport);
+            DrawNumberTags(context, layout, small, selectedMask, selectedCount, maskCapacity, viewport);
         }
 
         if (ShowFirstSegmentMarker)
@@ -1010,16 +1024,27 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             DrawPathDraft(context, layout, canvas, draft, viewport);
         }
 
-        if (_isDragging && _isMovingNodes && selectedSet is not null)
+        if (_isDragging && _isMovingNodes && selectedMask is not null)
         {
             // Where the selected segments will land, or the two tiles that will swap places.
             var ((dx, dy), swapWith) = PreviewDrop(layout, _dragCurrent);
-            SegmentNode? partner = swapWith >= 0 && layout.Nodes.Any(n => n.VisualIndex == swapWith)
-                ? layout.Nodes.First(n => n.VisualIndex == swapWith)
-                : null;
-            foreach (var node in layout.Nodes)
+            SegmentNode? partner = null;
+            if (swapWith >= 0)
             {
-                if (!selectedSet.Contains(node.VisualIndex))
+                for (var i = 0; i < count; i++)
+                {
+                    if (layout.Nodes[i].VisualIndex == swapWith)
+                    {
+                        partner = layout.Nodes[i];
+                        break;
+                    }
+                }
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                var node = layout.Nodes[i];
+                if ((uint)node.VisualIndex >= (uint)maskCapacity || !selectedMask[node.VisualIndex])
                 {
                     continue;
                 }
@@ -1089,20 +1114,33 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             }
             case DeviceShapeKind.DualLightBars:
             {
-                // Group each bar into a subtle housing behind its nodes.
-                foreach (var group in layout.Nodes.GroupBy(n => n.PartIndex ?? 0))
+                // Group each bar into a subtle housing behind its nodes without per-frame LINQ allocations.
+                _partUnionBuffer.Clear();
+                for (var i = 0; i < layout.Nodes.Count; i++)
                 {
-                    Rect? union = null;
-                    foreach (var node in group)
+                    var node = layout.Nodes[i];
+                    var part = node.PartIndex ?? 0;
+                    var r = MapNodeRect(node.Bounds, canvas);
+                    var found = false;
+                    for (var p = 0; p < _partUnionBuffer.Count; p++)
                     {
-                        var r = MapNodeRect(node.Bounds, canvas);
-                        union = union is null ? r : union.Value.Union(r);
+                        if (_partUnionBuffer[p].PartIndex == part)
+                        {
+                            _partUnionBuffer[p] = (part, _partUnionBuffer[p].Bounds.Union(r));
+                            found = true;
+                            break;
+                        }
                     }
 
-                    if (union is Rect u)
+                    if (!found)
                     {
-                        context.DrawRectangle(HousingBrush, HousingPen, u.Inflate(4), 6, 6);
+                        _partUnionBuffer.Add((part, r));
                     }
+                }
+
+                for (var p = 0; p < _partUnionBuffer.Count; p++)
+                {
+                    context.DrawRectangle(HousingBrush, HousingPen, _partUnionBuffer[p].Bounds.Inflate(4), 6, 6);
                 }
 
                 break;
@@ -1237,8 +1275,9 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         }
 
         SegmentNode? first = null;
-        foreach (var node in layout.Nodes)
+        for (var i = 0; i < layout.Nodes.Count; i++)
         {
+            var node = layout.Nodes[i];
             if (node.VisualIndex == 0)
             {
                 first = node;
@@ -1352,6 +1391,36 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     }
 
     private static Rect MapNodeRect(RectN bounds, Rect canvas) => PreviewDrawing.MapRect(bounds, canvas, minSize: 1.0);
+
+    private static bool[]? MarkIndices(IReadOnlyList<int>? indices, int capacity, ref bool[] mask, out int markedCount)
+    {
+        markedCount = 0;
+        if (indices is not { Count: > 0 } || capacity <= 0)
+        {
+            return null;
+        }
+
+        if (mask.Length < capacity)
+        {
+            mask = new bool[capacity];
+        }
+        else
+        {
+            Array.Clear(mask, 0, capacity);
+        }
+
+        for (var i = 0; i < indices.Count; i++)
+        {
+            var idx = indices[i];
+            if ((uint)idx < (uint)capacity && !mask[idx])
+            {
+                mask[idx] = true;
+                markedCount++;
+            }
+        }
+
+        return markedCount > 0 ? mask : null;
+    }
 
     private static Rect NormalizeRect(Point a, Point b) => new(
         Math.Min(a.X, b.X),

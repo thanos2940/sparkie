@@ -15,13 +15,15 @@ using Avalonia.Threading;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
+using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
 namespace Sparkie.App.Controls;
 
 /// <summary>
-/// Interactive 2D room spatial scene preview for the Ambient page. Renders configured lights at their 2D room
-/// positions around the monitor, animates the active <see cref="LightingScenes"/> wave at 25 FPS, and overlays a
-/// draggable 0–360° directional flow vector when <see cref="SpatialScenes"/> is enabled.
+/// Interactive 2D room spatial scene and static gradient preview for the Ambient page. Renders configured lights at
+/// their 2D room positions around the monitor, animates active <see cref="LightingScenes"/> waves at 25 FPS or renders
+/// static <see cref="LightingGradients"/> without timer ticks, and overlays a draggable 0–360° directional flow vector
+/// when <see cref="SpatialScenes"/> is enabled.
 /// </summary>
 [SuppressMessage(
     "Reliability",
@@ -62,6 +64,12 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     public static readonly StyledProperty<string?> ScopeLabelProperty =
         AvaloniaProperty.Register<SpatialScenePreview, string?>(nameof(ScopeLabel));
 
+    public static readonly StyledProperty<bool> IsGradientModeProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, bool>(nameof(IsGradientMode));
+
+    public static readonly StyledProperty<IReadOnlyList<CoreGradientStop>?> GradientStopsProperty =
+        AvaloniaProperty.Register<SpatialScenePreview, IReadOnlyList<CoreGradientStop>?>(nameof(GradientStops));
+
     private const int BackdropWidth = 48;
     private const int BackdropHeight = 28;
     private const double FrameCornerRadius = 12;
@@ -70,6 +78,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
     private static readonly IBrush CanvasFillBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x0C, 0x0E, 0x13));
     private static readonly IPen CanvasBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x23, 0x27, 0x31)), 1);
+    private static readonly IPen FocusRingInnerPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x15)), 4.5);
+    private static readonly IPen FocusRingOuterPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xC2, 0x78)), 2.5);
     private static readonly IPen GridPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x24, 0x4A, 0x55, 0x68)), 1);
     private static readonly IBrush MonitorFillBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xD8, 0x0E, 0x10, 0x16));
     private static readonly IPen MonitorBorderPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x88, 0x4A, 0x52, 0x64)), 1.25);
@@ -146,11 +156,15 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             BrightnessPercentProperty,
             IsActiveProperty,
             HighlightIdsProperty,
-            ScopeLabelProperty);
+            ScopeLabelProperty,
+            IsGradientModeProperty,
+            GradientStopsProperty);
     }
 
     public SpatialScenePreview()
     {
+        Focusable = true;
+        FocusAdorner = null;
         ClipToBounds = true;
         _backdropCoords = BuildBackdropCoords();
         _timer = new DispatcherTimer(DispatcherPriority.Render)
@@ -212,6 +226,18 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     {
         get => GetValue(HighlightIdsProperty);
         set => SetValue(HighlightIdsProperty, value);
+    }
+
+    public bool IsGradientMode
+    {
+        get => GetValue(IsGradientModeProperty);
+        set => SetValue(IsGradientModeProperty, value);
+    }
+
+    public IReadOnlyList<CoreGradientStop>? GradientStops
+    {
+        get => GetValue(GradientStopsProperty);
+        set => SetValue(GradientStopsProperty, value);
     }
 
     public string? ScopeLabel
@@ -277,7 +303,9 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsActiveProperty || change.Property == IsVisibleProperty)
+        if (change.Property == IsActiveProperty
+            || change.Property == IsVisibleProperty
+            || change.Property == IsGradientModeProperty)
         {
             UpdateAnimationState();
         }
@@ -301,6 +329,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     {
         var shouldRun = _isAttached
             && IsActive
+            && !IsGradientMode
             && IsVisible
             && (_hostWindow is null || (_hostWindow.IsVisible && _hostWindow.WindowState != WindowState.Minimized));
 
@@ -320,7 +349,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
     private void OnAnimationTick(object? sender, EventArgs e)
     {
-        if (!IsEffectivelyVisible || (_hostWindow is not null && _hostWindow.WindowState == WindowState.Minimized))
+        if (IsGradientMode || !IsEffectivelyVisible || (_hostWindow is not null && _hostWindow.WindowState == WindowState.Minimized))
         {
             _timer.Stop();
             return;
@@ -342,6 +371,64 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         InvalidateVisual();
     }
 
+    protected override void OnGotFocus(FocusChangedEventArgs e)
+    {
+        base.OnGotFocus(e);
+        InvalidateVisual();
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        InvalidateVisual();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!SpatialScenes)
+        {
+            return;
+        }
+
+        if (e.KeyModifiers is not (KeyModifiers.None or KeyModifiers.Shift))
+        {
+            return;
+        }
+
+        var step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 15.0 : 5.0;
+        double next;
+        switch (e.Key)
+        {
+            case Key.Left:
+                next = NormalizeDegrees(DirectionDegrees - step);
+                break;
+            case Key.Right:
+                next = NormalizeDegrees(DirectionDegrees + step);
+                break;
+            case Key.Home when e.KeyModifiers == KeyModifiers.None:
+                next = 0.0;
+                break;
+            default:
+                return;
+        }
+
+        SetCurrentValue(DirectionDegreesProperty, next);
+        e.Handled = true;
+        InvalidateVisual();
+    }
+
+    private static double NormalizeDegrees(double degrees)
+    {
+        var normalized = Math.Round(degrees) % 360.0;
+        if (normalized < 0.0)
+        {
+            normalized += 360.0;
+        }
+
+        return normalized;
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
@@ -355,6 +442,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         {
             return;
         }
+
+        Focus(NavigationMethod.Pointer);
 
         var pos = point.Position;
         if (TryHitCardinalMarker(pos, out var cardinalDegrees))
@@ -496,7 +585,10 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             return;
         }
 
+        var isGradient = IsGradientMode;
         var scene = LightingScenes.Find(SceneId);
+        Span<CoreGradientStop> stopsBuffer = stackalloc CoreGradientStop[LightingSettings.MaxGradientStops];
+        var gradientStops = isGradient ? CopyGradientStops(GradientStops, stopsBuffer) : ReadOnlySpan<CoreGradientStop>.Empty;
         var brightness = (float)Math.Clamp(BrightnessPercent / 100.0, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
         var angleRadians = (float)(DirectionDegrees * (Math.PI / 180.0));
         var innerBounds = bounds.Deflate(0.5);
@@ -535,10 +627,10 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         context.DrawRectangle(CanvasFillBrush, null, innerBounds, FrameCornerRadius, FrameCornerRadius);
         using (context.PushClip(clipRect))
         {
-            // 2. Live 2D wave backdrop (spatial room field when Room sync is active).
+            // 2. Live 2D wave or static gradient backdrop (spatial room field when Room sync is active).
             if (SpatialScenes)
             {
-                DrawSpatialBackdrop(context, bounds, scene, angleRadians, brightness);
+                DrawSpatialBackdrop(context, bounds, scene, isGradient, gradientStops, angleRadians, brightness);
             }
 
             // 3. Subtle room coordinate grid.
@@ -548,7 +640,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             var monitor = ComputeMonitorRect(bounds);
             DrawMonitor(context, monitor);
 
-            // 5. Render each configured light at its 2D room position with live scene colors.
+            // 5. Render each configured light at its 2D room position with live scene or gradient colors.
             var layers = Layers;
             if (layers is { Count: > 0 })
             {
@@ -566,7 +658,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                         var layer = layers[i];
                         if (!ContainsId(highlightIds, layer.Id))
                         {
-                            DrawLayer(context, layer, i, monitor, scene, angleRadians, brightness, isTargeted: false, isTargetedHighlight: false);
+                            DrawLayer(context, layer, i, monitor, scene, isGradient, gradientStops, angleRadians, brightness, isTargeted: false, isTargetedHighlight: false);
                         }
                     }
 
@@ -575,7 +667,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                         var layer = layers[i];
                         if (ContainsId(highlightIds, layer.Id))
                         {
-                            DrawLayer(context, layer, i, monitor, scene, angleRadians, brightness, isTargeted: true, isTargetedHighlight: true);
+                            DrawLayer(context, layer, i, monitor, scene, isGradient, gradientStops, angleRadians, brightness, isTargeted: true, isTargetedHighlight: true);
                         }
                     }
                 }
@@ -583,7 +675,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                 {
                     for (var i = 0; i < layers.Count; i++)
                     {
-                        DrawLayer(context, layers[i], i, monitor, scene, angleRadians, brightness, isTargeted: true, isTargetedHighlight: false);
+                        DrawLayer(context, layers[i], i, monitor, scene, isGradient, gradientStops, angleRadians, brightness, isTargeted: true, isTargetedHighlight: false);
                     }
                 }
             }
@@ -600,13 +692,34 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             }
         }
 
-        // Crisp outer frame border.
+        // Crisp outer frame border (or high-contrast focus-visible ring when keyboard-focused).
         context.DrawRectangle(null, CanvasBorderPen, innerBounds, FrameCornerRadius, FrameCornerRadius);
+        if (Classes.Contains(":focus-visible"))
+        {
+            var focusBounds = bounds.Deflate(1.5);
+            var radius = Math.Max(0, FrameCornerRadius - 1);
+            context.DrawRectangle(null, FocusRingInnerPen, focusBounds, radius, radius);
+            context.DrawRectangle(null, FocusRingOuterPen, focusBounds, radius, radius);
+        }
     }
 
-    private void DrawSpatialBackdrop(DrawingContext context, Rect bounds, LightingScene scene, float angleRadians, float brightness)
+    private void DrawSpatialBackdrop(
+        DrawingContext context,
+        Rect bounds,
+        LightingScene scene,
+        bool isGradient,
+        ReadOnlySpan<CoreGradientStop> gradientStops,
+        float angleRadians,
+        float brightness)
     {
-        scene.RenderSpatial(_backdropLinear, _backdropCoords, _sceneTime, angleRadians);
+        if (isGradient)
+        {
+            LightingGradients.RenderSpatial(_backdropLinear, _backdropCoords, gradientStops, angleRadians);
+        }
+        else
+        {
+            scene.RenderSpatial(_backdropLinear, _backdropCoords, _sceneTime, angleRadians);
+        }
 
         _backdropBitmap ??= new WriteableBitmap(
             new PixelSize(BackdropWidth, BackdropHeight),
@@ -674,6 +787,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         int layerIndex,
         Rect monitor,
         LightingScene scene,
+        bool isGradient,
+        ReadOnlySpan<CoreGradientStop> gradientStops,
         float angleRadians,
         float brightness,
         bool isTargeted,
@@ -686,7 +801,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
 
         if (layer.PhysicalLayout is { Nodes.Count: > 0 } layout)
         {
-            DrawPhysicalLayer(context, layer, layout, layerIndex, monitor, scene, angleRadians, brightness, isTargeted, isTargetedHighlight);
+            DrawPhysicalLayer(context, layer, layout, layerIndex, monitor, scene, isGradient, gradientStops, angleRadians, brightness, isTargeted, isTargetedHighlight);
             return;
         }
 
@@ -695,7 +810,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             _physicalCoordCache[layerIndex] = default;
         }
 
-        DrawZoneFallbackLayer(context, layer, layerIndex, monitor, scene, angleRadians, brightness, isTargeted, isTargetedHighlight);
+        DrawZoneFallbackLayer(context, layer, layerIndex, monitor, scene, isGradient, gradientStops, angleRadians, brightness, isTargeted, isTargetedHighlight);
     }
 
     private void DrawPhysicalLayer(
@@ -705,6 +820,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         int layerIndex,
         Rect monitor,
         LightingScene scene,
+        bool isGradient,
+        ReadOnlySpan<CoreGradientStop> gradientStops,
         float angleRadians,
         float brightness,
         bool isTargeted,
@@ -737,7 +854,14 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         var rgbSpan = _rgbBuffer.AsSpan(0, segmentCount);
         if (isTargeted)
         {
-            EvaluatePhysicalSceneColors(layout, transform, screenAspect, layerIndex, scene, SpatialScenes, angleRadians, brightness, segmentCount, rgbSpan);
+            if (isGradient)
+            {
+                EvaluatePhysicalGradientColors(layout, transform, screenAspect, layerIndex, gradientStops, SpatialScenes, angleRadians, brightness, segmentCount, rgbSpan);
+            }
+            else
+            {
+                EvaluatePhysicalSceneColors(layout, transform, screenAspect, layerIndex, scene, SpatialScenes, angleRadians, brightness, segmentCount, rgbSpan);
+            }
         }
         else
         {
@@ -906,6 +1030,35 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         }
     }
 
+    private void EvaluatePhysicalGradientColors(
+        DevicePhysicalLayout layout,
+        RoomTransform transform,
+        double screenAspect,
+        int layerIndex,
+        ReadOnlySpan<CoreGradientStop> stops,
+        bool spatial,
+        float angleRadians,
+        float brightness,
+        int segmentCount,
+        Span<Rgb> destination)
+    {
+        var linearSpan = _linearBuffer.AsSpan(0, segmentCount);
+        if (spatial)
+        {
+            var coords = GetOrBuildPhysicalCoords(layerIndex, layout, transform, segmentCount, screenAspect);
+            LightingGradients.RenderSpatial(linearSpan, coords, stops, angleRadians);
+        }
+        else
+        {
+            LightingGradients.RenderLinear(linearSpan, stops);
+        }
+
+        for (var i = 0; i < segmentCount; i++)
+        {
+            destination[i] = ToRgb(linearSpan[i], brightness);
+        }
+    }
+
     private void ResolveNonTargetedPhysicalColors(
         PreviewLayer layer,
         DevicePhysicalLayout layout,
@@ -935,6 +1088,16 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                 return;
             }
 
+            if (state.Mode == LightingMode.Gradient)
+            {
+                var layerStops = state.GradientStops.IsDefaultOrEmpty
+                    ? ReadOnlySpan<CoreGradientStop>.Empty
+                    : state.GradientStops.AsSpan();
+                var layerAngle = (float)(state.GradientAngleDegrees * (Math.PI / 180.0));
+                EvaluatePhysicalGradientColors(layout, transform, screenAspect, layerIndex, layerStops, state.GradientSpatial, layerAngle, state.Brightness, segmentCount, destination);
+                return;
+            }
+
             if (state.Mode == LightingMode.SolidColor)
             {
                 var solid = ScaleRgb(state.SolidColor, state.Brightness);
@@ -952,6 +1115,8 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         int layerIndex,
         Rect monitor,
         LightingScene scene,
+        bool isGradient,
+        ReadOnlySpan<CoreGradientStop> gradientStops,
         float angleRadians,
         float brightness,
         bool isTargeted,
@@ -977,7 +1142,18 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         if (isTargeted)
         {
             var linearSpan = _linearBuffer.AsSpan(0, count);
-            if (SpatialScenes)
+            if (isGradient)
+            {
+                if (SpatialScenes)
+                {
+                    LightingGradients.RenderSpatial(linearSpan, coordSpan, gradientStops, angleRadians);
+                }
+                else
+                {
+                    LightingGradients.RenderLinear(linearSpan, gradientStops);
+                }
+            }
+            else if (SpatialScenes)
             {
                 scene.RenderSpatial(linearSpan, coordSpan, _sceneTime, angleRadians);
             }
@@ -1011,6 +1187,26 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                 else
                 {
                     layerScene.RenderLinear(linearSpan, _sceneTime + (layerIndex * 0.85));
+                }
+
+                for (var i = 0; i < count; i++)
+                {
+                    rgbSpan[i] = ToRgb(linearSpan[i], state.Brightness);
+                }
+            }
+            else if (state.Mode == LightingMode.Gradient)
+            {
+                var layerStops = state.GradientStops.IsDefaultOrEmpty
+                    ? ReadOnlySpan<CoreGradientStop>.Empty
+                    : state.GradientStops.AsSpan();
+                var linearSpan = _linearBuffer.AsSpan(0, count);
+                if (state.GradientSpatial)
+                {
+                    LightingGradients.RenderSpatial(linearSpan, coordSpan, layerStops, (float)(state.GradientAngleDegrees * (Math.PI / 180.0)));
+                }
+                else
+                {
+                    LightingGradients.RenderLinear(linearSpan, layerStops);
                 }
 
                 for (var i = 0; i < count; i++)
@@ -1125,7 +1321,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         if (!SpatialScenes)
         {
             _arrowTip = _compassCenter;
-            var label = _text.Get("Per-device motion", 10, PerDevicePillTextBrush);
+            var label = _text.Get(IsGradientMode ? "Per-device gradient" : "Per-device motion", 10, PerDevicePillTextBrush);
             var pillW = label.Width + 14;
             var pillH = label.Height + 6;
             var pillRect = new Rect(
@@ -1321,6 +1517,22 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             _partBounds = new Rect[count];
             _partHasBounds = new bool[count];
         }
+    }
+
+    private static ReadOnlySpan<CoreGradientStop> CopyGradientStops(IReadOnlyList<CoreGradientStop>? source, Span<CoreGradientStop> destination)
+    {
+        if (source is null || source.Count == 0)
+        {
+            return ReadOnlySpan<CoreGradientStop>.Empty;
+        }
+
+        var count = Math.Min(source.Count, destination.Length);
+        for (var i = 0; i < count; i++)
+        {
+            destination[i] = source[i];
+        }
+
+        return destination[..count];
     }
 
     private static bool ContainsId(IReadOnlyList<string> ids, string id)

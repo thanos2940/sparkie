@@ -251,6 +251,122 @@ public sealed class PreviewChangeTrackingTests
         await ui.Main.StopSyncAsync();
     }
 
+    [AvaloniaFact]
+    public async Task Settings_sliders_and_room_brightness_during_active_sync_skip_layer_rebuilds_and_preserve_live_colors()
+    {
+        var config = CreateTwoDeviceConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+        await ui.Host.Engine.StopAsync();
+        UiHarness.Pump();
+
+        var multiColors = new[] { new Rgb(200, 40, 20), new Rgb(20, 200, 40), new Rgb(40, 20, 200), new Rgb(220, 220, 40) };
+        var singleColor = new[] { new Rgb(180, 120, 60) };
+        var devices = new[]
+        {
+            new DeviceSnapshot("strip1", "Strip", [], multiColors, OutputState.Running, "Running", 30, 30, multiColors),
+            new DeviceSnapshot("bulb1", "Lamp", [], singleColor, OutputState.Running, "Running", 30, 30, singleColor),
+        };
+        var frame = CreateFrame(160, 90, new Rgb(50, 100, 150), sequence: 1);
+
+        ui.Main.DeliverSnapshotForTesting(new EngineSnapshot(frame, RectN.Full, devices, 30, 30, 0.5, "DXGI", null));
+        UiHarness.Pump();
+
+        var initialLayers = ui.Main.Preview.Layers;
+        Assert.All(initialLayers, l => Assert.NotNull(l.Colors));
+
+        var layersChanged = 0;
+        var colorWipes = 0;
+        ui.Main.Preview.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(PreviewState.Layers))
+            {
+                layersChanged++;
+                if (ui.Main.Preview.Layers.Any(l => l.Colors is null))
+                {
+                    colorWipes++;
+                }
+            }
+        };
+
+        for (var i = 0; i < 20; i++)
+        {
+            ui.Main.SettingsPage.SaturationPercent = 100 + i;
+            ui.Main.SettingsPage.BrightnessPercent = 80 + (i % 15);
+            ui.Main.SetRoomBrightness("Desk", 50 + i);
+            ui.Main.DeliverSnapshotForTesting(new EngineSnapshot(null, RectN.Full, devices, 0, 30, 0.2, "DXGI", null));
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(0, layersChanged);
+        Assert.Equal(0, colorWipes);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.All(ui.Main.Preview.Layers, l => Assert.NotNull(l.Colors));
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+
+        await ui.Main.StopSyncAsync();
+    }
+
+    [AvaloniaFact]
+    public async Task Geometry_edits_during_active_sync_rebuild_layers_immediately_and_StopSync_clears_live_colors()
+    {
+        var config = CreateTwoDeviceConfig();
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+        await ui.Host.Engine.StopAsync();
+        UiHarness.Pump();
+
+        var multiColors = new[] { new Rgb(200, 40, 20), new Rgb(20, 200, 40), new Rgb(40, 20, 200), new Rgb(220, 220, 40) };
+        var singleColor = new[] { new Rgb(180, 120, 60) };
+        var devices = new[]
+        {
+            new DeviceSnapshot("strip1", "Strip", [], multiColors, OutputState.Running, "Running", 30, 30, multiColors),
+            new DeviceSnapshot("bulb1", "Lamp", [], singleColor, OutputState.Running, "Running", 30, 30, singleColor),
+        };
+        var frame = CreateFrame(160, 90, new Rgb(50, 100, 150), sequence: 1);
+
+        ui.Main.DeliverSnapshotForTesting(new EngineSnapshot(frame, RectN.Full, devices, 30, 30, 0.5, "DXGI", null));
+        UiHarness.Pump();
+
+        var strip = ui.Main.Devices[0];
+        var layersBeforeRename = ui.Main.Preview.Layers;
+        var stripColorsBeforeRename = layersBeforeRename[0].Colors;
+        var bulbColorsBeforeRename = layersBeforeRename[1].Colors;
+        Assert.NotNull(stripColorsBeforeRename);
+        Assert.NotNull(bulbColorsBeforeRename);
+
+        // Non-zone-count layer rebuild (rename) during active sync rebuilds layers and preserves live colors.
+        strip.Name = "Renamed Strip";
+        Assert.NotSame(layersBeforeRename, ui.Main.Preview.Layers);
+        Assert.Equal("Renamed Strip", ui.Main.Preview.Layers[0].Name);
+        Assert.Same(stripColorsBeforeRename, ui.Main.Preview.Layers[0].Colors);
+        Assert.Same(bulbColorsBeforeRename, ui.Main.Preview.Layers[1].Colors);
+
+        // Geometry edit that changes zone count during active sync rebuilds layers immediately,
+        // falls back to null colors for the resized device, and preserves live colors for unchanged devices.
+        var layersBeforeResize = ui.Main.Preview.Layers;
+        strip.SegmentCount = 6;
+        Assert.NotSame(layersBeforeResize, ui.Main.Preview.Layers);
+        Assert.Equal(6, ui.Main.Preview.Layers[0].Zones.Count);
+        Assert.Null(ui.Main.Preview.Layers[0].Colors);
+        Assert.Same(bulbColorsBeforeRename, ui.Main.Preview.Layers[1].Colors);
+
+        // StopSyncAsync must clear all live PreviewLayer.Colors back to null.
+        await ui.Main.StopSyncAsync();
+        Assert.False(ui.Main.IsSyncing);
+        Assert.All(ui.Main.Preview.Layers, l => Assert.Null(l.Colors));
+    }
+
     private static AppConfig CreateTwoDeviceConfig()
     {
         var config = new AppConfig();

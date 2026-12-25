@@ -16,8 +16,17 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
     /// <summary>Every light answers segment readback (AA A5) with this many segments; null leaves it unanswered.</summary>
     public int? SegmentReadbackCount { get; set; }
 
+    /// <summary>Optional delay injected when disposing a BLE link (simulates slow active teardown).</summary>
+    public TimeSpan DisposeDelay { get; set; }
+
     /// <summary>Plain frames written to any light, in order.</summary>
     public ConcurrentQueue<byte[]> Frames { get; } = new();
+
+    /// <summary>Addresses passed to ConnectAsync, in order.</summary>
+    public ConcurrentQueue<string> ConnectedAddresses { get; } = new();
+
+    /// <summary>Optional hook invoked during ConnectAsync(address, ct) to simulate delays, timeouts, or errors.</summary>
+    public Func<string, CancellationToken, Task>? OnConnectAsync { get; set; }
 
     public IBleLinkFactory Links => this;
 
@@ -81,7 +90,16 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
             remove => _inner.Disconnected -= value;
         }
 
-        public Task ConnectAsync(CancellationToken ct) => _inner.ConnectAsync(ct);
+        public async Task ConnectAsync(CancellationToken ct)
+        {
+            _owner.ConnectedAddresses.Enqueue(Address);
+            if (_owner.OnConnectAsync is { } onConnect)
+            {
+                await onConnect(Address, ct);
+            }
+
+            await _inner.ConnectAsync(ct);
+        }
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => _inner.ReadVersionAsync(ct);
 
@@ -98,6 +116,15 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
             return task;
         }
 
-        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            var delay = _owner.DisposeDelay;
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay).ConfigureAwait(false);
+            }
+
+            await _inner.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

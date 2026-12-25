@@ -166,7 +166,9 @@ public sealed partial class DeviceShapeView
         DrawingContext context,
         DevicePhysicalLayout layout,
         List<(SegmentNode Node, Rect Rect)> small,
-        HashSet<int>? selected,
+        bool[]? selectedMask,
+        int selectedCount,
+        int maskCapacity,
         Rect viewport)
     {
         // How far apart neighbouring numbers sit on screen decides how many to skip.
@@ -216,7 +218,7 @@ public sealed partial class DeviceShapeView
             }
         }
 
-        var fewPicked = selected is { Count: > 0 and <= 3 };
+        var fewPicked = selectedMask is not null && selectedCount is > 0 and <= 3;
         for (var pass = 0; pass < 3; pass++)
         {
             foreach (var (node, rect) in small)
@@ -229,7 +231,7 @@ public sealed partial class DeviceShapeView
                 var v = node.VisualIndex;
                 var wanted = v != _hoverNode && pass switch
                 {
-                    0 => fewPicked && selected!.Contains(v),
+                    0 => fewPicked && (uint)v < (uint)maskCapacity && selectedMask![v],
                     1 => EndsPart(node),
                     _ => v == 0 || (v + 1) % stride == 0,
                 };
@@ -248,7 +250,8 @@ public sealed partial class DeviceShapeView
                 placed.Add(tag);
                 _numberTags.Add(v);
                 _numberTagRects.Add(tag);
-                DrawTag(context, tag, text, selected?.Contains(v) == true ? TagAccentPen : TagPen);
+                var isSelected = selectedMask is not null && (uint)v < (uint)maskCapacity && selectedMask[v];
+                DrawTag(context, tag, text, isSelected ? TagAccentPen : TagPen);
             }
         }
 
