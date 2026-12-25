@@ -51,10 +51,9 @@
         </Grid>
       </Border>
 
-      <!-- Problems are always shown, never hidden behind Details. -->
-      <TextBlock Classes="error" TextWrapping="Wrap" Text="{Binding Main.CaptureError, StringFormat='Screen capture problem: {0}'}"
-                 IsVisible="{Binding Main.HasCaptureError}" />
-      <TextBlock Classes="caption" Text="{Binding Main.CaptureNotice}" IsVisible="{Binding Main.HasCaptureNotice}" />
+      <!-- Informational picture notices (such as DRM blackouts) while live capture continues normally. -->
+      <TextBlock Name="InformationalCaptureNoticeText" Classes="caption" TextWrapping="Wrap"
+                 Text="{Binding Main.CaptureNotice}" IsVisible="{Binding Main.HasInformationalCaptureNotice}" />
 
       <!-- Details: only facts the engine really measures. -->
       <Border Classes="card" Padding="14" IsVisible="{Binding ShowDetails}">
@@ -293,8 +292,8 @@
           <StackPanel Spacing="10">
             <TextBlock Classes="h2" Text="Live preview" />
             <Grid>
-              <!-- While screen sync is inactive the layout zones are dimmed so the status note reads clearly over them. -->
-              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding !Main.IsScreenSyncActive}"
+              <!-- While screen sync is inactive or capture is paused/errored, dim layout zones so the status card reads clearly over them. -->
+              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding Main.IsPreviewDimmed}"
                                ShowZones="{Binding Main.SettingsPage.IsPartMode}"
                                ShowAverageGlow="{Binding Main.SettingsPage.IsAllMode}"
                                AverageGlowColor="{Binding Main.Preview.ScreenAverage}"
@@ -323,6 +322,36 @@
                   <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,2,0,0"
                           Padding="10,4" FontSize="11.5" FontWeight="SemiBold"
                           Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+                </StackPanel>
+              </Border>
+              <Border Name="CaptureStatePreviewOverlay"
+                      Background="#F214171F" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
+                      CornerRadius="12" Padding="16,14" Margin="32,24" MaxWidth="260"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      IsVisible="{Binding Main.IsCaptureInterrupted}">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                  <Border Width="34" Height="34" CornerRadius="17" Background="{StaticResource SubtleFillBrush}"
+                          HorizontalAlignment="Center">
+                    <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <PathIcon Width="16" Height="16" Foreground="{StaticResource WarningBrush}"
+                                Data="{StaticResource IconPause}" IsVisible="{Binding Main.IsCapturePaused}" />
+                      <PathIcon Width="16" Height="16" Foreground="{StaticResource ErrorBrush}"
+                                Data="{StaticResource IconWarning}" IsVisible="{Binding Main.IsCaptureError}" />
+                    </Panel>
+                  </Border>
+                  <TextBlock Text="{Binding Main.CapturePreviewOverlayTitle}" FontSize="14" FontWeight="SemiBold"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <TextBlock Classes="caption" Text="{Binding Main.CapturePreviewOverlayCaption}"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center" ItemSpacing="8" LineSpacing="6" Margin="0,4,0,0">
+                    <Button Name="PreviewRetryCaptureButton" Content="Retry capture"
+                            Padding="10,5" FontSize="12"
+                            IsVisible="{Binding Main.IsCaptureError}"
+                            Command="{Binding Main.RetryCaptureCommand}" />
+                    <Button Name="PreviewChooseTargetButton" Classes="accent" Content="Choose target"
+                            Padding="12,5" FontSize="12" FontWeight="SemiBold"
+                            Command="{Binding Main.ChooseCaptureTargetCommand}" />
+                  </WrapPanel>
                 </StackPanel>
               </Border>
             </Grid>

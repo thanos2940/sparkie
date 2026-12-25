@@ -4,7 +4,7 @@
              xmlns:c="using:Sparkie.App.Controls"
              x:Class="Sparkie.App.Views.SettingsPage"
              x:DataType="vm:SettingsPageViewModel">
-  <ScrollViewer>
+  <ScrollViewer x:Name="SettingsScrollViewer">
     <StackPanel Margin="32,26,32,32" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
       <TextBlock Classes="h1" Text="Settings" />
 

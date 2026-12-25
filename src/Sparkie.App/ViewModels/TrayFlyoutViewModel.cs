@@ -50,6 +50,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             _dirtyWhileInactive = false;
             NotifyModeState();
+            NotifyCaptureAlertState();
             OnPropertyChanged(nameof(IsOverrideUndoVisible));
             OnPropertyChanged(nameof(OverrideUndoText));
         }
@@ -287,6 +288,20 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         ? "How bright the synced colours are"
         : "How bright the ambient lighting is";
 
+    public bool ShowCaptureAlert => Main.IsCaptureInterrupted;
+
+    public bool IsCaptureAlertWarning => Main.IsCapturePaused;
+
+    public bool IsCaptureAlertError => Main.IsCaptureError;
+
+    public string CaptureAlertText => Main.IsCaptureError
+        ? (!string.IsNullOrWhiteSpace(Main.CaptureError)
+            ? $"Capture error: {Main.CaptureError}"
+            : "Screen capture problem — retry or choose another target.")
+        : (!string.IsNullOrWhiteSpace(Main.CaptureNotice)
+            ? Main.CaptureNotice
+            : "Capture paused — restore the target window or choose another target.");
+
     /// <summary>Turns lighting off or back on while preserving the current <see cref="LightingMode"/> and per-light overrides.</summary>
     [RelayCommand]
     private Task TogglePowerAsync()
@@ -348,6 +363,19 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         CloseRequested?.Invoke();
         _openWindow();
     }
+
+    /// <summary>Hides the flyout and opens Settings at the Screen capture section.</summary>
+    [RelayCommand]
+    private void ChooseCaptureTarget()
+    {
+        Main.ChooseCaptureTargetCommand.Execute(null);
+        CloseRequested?.Invoke();
+        _openWindow();
+    }
+
+    /// <summary>Triggers immediate capture recreation in the running engine without waiting for backoff.</summary>
+    [RelayCommand]
+    private void RetryCapture() => Main.RetryCaptureCommand.Execute(null);
 
     /// <summary>Installs the downloaded update: Sparkie closes and opens again as the new version.</summary>
     [RelayCommand]
@@ -469,6 +497,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(IsOverrideUndoVisible));
             OnPropertyChanged(nameof(OverrideUndoText));
         }
+        else if (e.PropertyName is nameof(MainViewModel.CaptureState)
+            or nameof(MainViewModel.CaptureError)
+            or nameof(MainViewModel.CaptureNotice)
+            or nameof(MainViewModel.IsCapturePaused)
+            or nameof(MainViewModel.IsCaptureError)
+            or nameof(MainViewModel.IsCaptureInterrupted))
+        {
+            NotifyCaptureAlertState();
+        }
+    }
+
+    private void NotifyCaptureAlertState()
+    {
+        OnPropertyChanged(nameof(ShowCaptureAlert));
+        OnPropertyChanged(nameof(IsCaptureAlertWarning));
+        OnPropertyChanged(nameof(IsCaptureAlertError));
+        OnPropertyChanged(nameof(CaptureAlertText));
     }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -537,6 +582,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(AmbientBrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
+        NotifyCaptureAlertState();
         RefreshSelections();
     }
 

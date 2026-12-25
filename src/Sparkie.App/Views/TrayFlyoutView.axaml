@@ -103,6 +103,29 @@
             </StackPanel>
           </Grid>
 
+          <Border x:Name="TrayCaptureAlertBar"
+                  Classes="banner"
+                  Classes.warning="{Binding IsCaptureAlertWarning}"
+                  Classes.error="{Binding IsCaptureAlertError}"
+                  Padding="10,8"
+                  IsVisible="{Binding ShowCaptureAlert}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+              <Border Classes="bannerAccent" />
+              <StackPanel Grid.Column="1" Spacing="6">
+                <TextBlock Classes="caption" Foreground="{StaticResource TextBrush}"
+                           Text="{Binding CaptureAlertText}" TextWrapping="Wrap" />
+                <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
+                  <Button x:Name="TrayChooseTargetButton" Classes="accent queuedAction"
+                          Content="Choose target"
+                          Command="{Binding ChooseCaptureTargetCommand}" />
+                  <Button x:Name="TrayRetryCaptureButton" Classes="queuedAction"
+                          Content="Retry capture"
+                          Command="{Binding RetryCaptureCommand}" />
+                </WrapPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
+
           <StackPanel Spacing="6">
             <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
                     Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"

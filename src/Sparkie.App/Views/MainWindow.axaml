@@ -69,6 +69,11 @@
                       IsEnabled="{Binding !IsRetrying}"
                       Command="{Binding Owner.RetryNoticeKindCommand}"
                       CommandParameter="{Binding Kind}" />
+              <Button Classes="accent queuedAction"
+                      Content="Choose target"
+                      IsVisible="{Binding ShowChooseTargetAction}"
+                      Command="{Binding Owner.ChooseCaptureTargetFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="Open Lights"
                       IsVisible="{Binding ShowOpenLightsAction}"
@@ -271,6 +276,9 @@
                 <Button Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
                         IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
                         Command="{Binding RetryNoticeCommand}" />
+                <Button Name="NoticeChooseTargetButton" Classes="accent" Content="Choose target" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeChooseTargetAction}"
+                        Command="{Binding ChooseCaptureTargetCommand}" />
                 <Button Content="Open Lights" VerticalAlignment="Center"
                         IsVisible="{Binding ShowNoticeOpenLightsAction}"
                         Command="{Binding OpenLightsFromNoticeCommand}" />

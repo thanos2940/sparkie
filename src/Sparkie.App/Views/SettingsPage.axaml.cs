@@ -55,6 +55,8 @@ public partial class SettingsPage : UserControl
 
         if (_viewModel is not null)
         {
+            _viewModel.ScrollToCaptureRequested -= OnScrollToCaptureRequested;
+
             if (ReferenceEquals(_viewModel.PickExportPathAsync, _pickExportPathAsync))
             {
                 _viewModel.PickExportPathAsync = null;
@@ -79,8 +81,12 @@ public partial class SettingsPage : UserControl
             {
                 _viewModel.PickImportPathAsync = _pickImportPathAsync;
             }
+
+            _viewModel.ScrollToCaptureRequested += OnScrollToCaptureRequested;
         }
     }
+
+    private void OnScrollToCaptureRequested() => SettingsScrollViewer.ScrollToHome();
 
     private async Task<string?> PickExportPathAsync()
     {

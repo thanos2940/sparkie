@@ -419,4 +419,152 @@ public class CaptureLifecycleTests
 
         public void Dispose() => Interlocked.Increment(ref _disposes);
     }
+
+    [Fact]
+    public async Task SyncEngine_PublishesPausedHealthState_ClearsStaleFrame_AndRecoversOnFreshFrame()
+    {
+        var link = new FakeBleLink();
+        var capture = new PausableCapture();
+        var provider = new FakeScreenCaptureProvider(_ => capture);
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        engine.PreviewFrames = true;
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        engine.Start(CreateTestConfig());
+
+        // Active state with live frames first.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Active, CaptureError: null, Frame: not null };
+        }, 5000));
+
+        // Minimize / pause the target window.
+        capture.Pause("The selected window is minimised — lights are paused until it is restored.");
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Paused, CaptureError: null, Frame: null }
+                && s.CaptureNotice is not null
+                && s.CaptureNotice.Contains("minimised", StringComparison.OrdinalIgnoreCase);
+        }, 5000));
+
+        // Restore the window: fresh frame immediately returns health state to Active and clears notice.
+        capture.Resume();
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Active, CaptureError: null, CaptureNotice: null, Frame: not null };
+        }, 5000));
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_RetryCapture_ImmediatelyRecreatesCaptureWithoutWaitingForBackoff()
+    {
+        var link = new FakeBleLink();
+        var failing = new AlwaysFailingCapture("Graphics device lost.");
+        var healthy = FakeScreenCapture.Solid(new Rgb(0, 200, 120), width: 160, height: 90, description: "WGC · Display 1 · 1920×1080 → 160×90", incrementSequence: true);
+        var failAttempts = 1;
+        var provider = new FakeScreenCaptureProvider(attempt =>
+        {
+            if (attempt <= Volatile.Read(ref failAttempts))
+            {
+                return failing;
+            }
+
+            return healthy;
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        // Keep failing until we explicitly allow attempt #N+1 so the engine enters a multi-second backoff.
+        Volatile.Write(ref failAttempts, 100);
+        engine.Start(CreateTestConfig());
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Error }
+                && s.CaptureError == "Graphics device lost."
+                && provider.CreateCount >= 1;
+        }, 5000));
+
+        // Allow the next create attempt to succeed and call RetryCapture() to bypass backoff immediately.
+        var createsBeforeRetry = provider.CreateCount;
+        Volatile.Write(ref failAttempts, createsBeforeRetry);
+        var sw = Stopwatch.StartNew();
+        engine.RetryCapture();
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return provider.CreateCount > createsBeforeRetry
+                && s is { CaptureState: CaptureHealthState.Active, CaptureError: null };
+        }, 1500), $"Expected RetryCapture to recreate capture immediately; elapsed={sw.ElapsedMilliseconds}ms, creates={provider.CreateCount}");
+
+        await engine.StopAsync();
+    }
+
+    private sealed class PausableCapture : IScreenCapture
+    {
+        private readonly byte[] _blue = SolidBgra(160, 90, new Rgb(40, 120, 255));
+        private long _sequence;
+        private volatile bool _paused;
+        private volatile string? _notice;
+
+        public string Description => "Windows Graphics Capture · VLC Media Player · 1920×1080 → 160×90";
+
+        public string? Notice => _notice;
+
+        public CaptureHealthState HealthState => _paused ? CaptureHealthState.Paused : CaptureHealthState.Active;
+
+        public void Pause(string notice)
+        {
+            _notice = notice;
+            _paused = true;
+        }
+
+        public void Resume()
+        {
+            _notice = null;
+            _paused = false;
+        }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs)
+        {
+            if (_paused)
+            {
+                return null;
+            }
+
+            return new ScreenFrame(160, 90, _blue, Interlocked.Increment(ref _sequence));
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class AlwaysFailingCapture(string message) : IScreenCapture
+    {
+        public string Description => "Desktop Duplication · Display 1";
+
+        public ScreenFrame? CaptureFrame(int timeoutMs) => throw new InvalidOperationException(message);
+
+        public void Dispose()
+        {
+        }
+    }
 }

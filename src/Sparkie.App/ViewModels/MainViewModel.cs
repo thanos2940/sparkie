@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.Input;
 using Avalonia.Threading;
 using Sparkie.App.Controls;
 using Sparkie.App.Services;
+using Sparkie.Core.Capture;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
@@ -131,6 +132,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private TimeSpan _powerOffTimeout = TimeSpan.FromSeconds(10);
     private bool _hasCustomPowerOffTimeout;
     private string? _syncStartError;
+    private bool _captureErrorDismissed;
+    private bool _capturePausedDismissed;
     private UpdateOutcome? _updateOutcome;
     private bool _updateOutcomeDismissed;
     private string? _noLightsNotice;
@@ -839,11 +842,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
     public bool ShowNoticeLogAction => ShowsLogAction(_activeNoticeKind);
 
+    /// <summary>True when the active notice is a capture pause or error that supports jumping straight to Settings -> Screen capture.</summary>
+    public bool ShowNoticeChooseTargetAction => ShowsChooseTargetAction(_activeNoticeKind);
+
     private bool CanRetryNoticeKind(NoticeKind kind) => kind switch
     {
         NoticeKind.ConfigSave => true,
         NoticeKind.PowerOffFailed => !IsBusy && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasAddress)),
         NoticeKind.SyncStartError => true,
+        NoticeKind.CaptureError or NoticeKind.CapturePaused => IsSyncing && HasScreenSyncLights,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
         NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
         _ => false,
@@ -852,6 +859,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private static string GetNoticeRetryText(NoticeKind kind) => kind switch
     {
         NoticeKind.SyncStartError => "Retry sync",
+        NoticeKind.CaptureError or NoticeKind.CapturePaused => "Retry capture",
         NoticeKind.LanListen => "Retry now",
         NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => "Retry update",
         _ => "Retry",
@@ -867,11 +875,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private static bool ShowsLogAction(NoticeKind kind) => kind is NoticeKind.ConfigSave
         or NoticeKind.UiException
         or NoticeKind.SyncStartError
+        or NoticeKind.CaptureError
         or NoticeKind.UpdateOutcomeFailed
         or NoticeKind.PowerOffFailed
         or NoticeKind.LanListen
         or NoticeKind.ConfigLoad
         or NoticeKind.UpdateOutcomeRetryable;
+
+    private static bool ShowsChooseTargetAction(NoticeKind kind) => kind is NoticeKind.CaptureError
+        or NoticeKind.CapturePaused;
 
     /// <summary>Clock source for UI exception rate limiting (overridable in tests).</summary>
     internal Func<DateTimeOffset> UtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
@@ -926,19 +938,66 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     [ObservableProperty]
     public partial IReadOnlyList<string> DetailFacts { get; private set; }
 
+    /// <summary>Explicit health state of screen capture (Active, Paused, or Error).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(IsCapturePaused),
+        nameof(IsCaptureError),
+        nameof(IsCaptureInterrupted),
+        nameof(IsPreviewDimmed),
+        nameof(HasInformationalCaptureNotice),
+        nameof(CapturePreviewOverlayTitle),
+        nameof(CapturePreviewOverlayCaption))]
+    public partial CaptureHealthState CaptureState { get; private set; } = CaptureHealthState.Active;
+
     /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasCaptureNotice))]
+    [NotifyPropertyChangedFor(
+        nameof(HasCaptureNotice),
+        nameof(HasInformationalCaptureNotice),
+        nameof(CapturePreviewOverlayCaption))]
     public partial string? CaptureNotice { get; private set; }
 
     public bool HasCaptureNotice => !string.IsNullOrEmpty(CaptureNotice);
+
+    /// <summary>True for informational notices (such as DRM blackouts) while capture remains active.</summary>
+    public bool HasInformationalCaptureNotice =>
+        IsScreenSyncActive && CaptureState == CaptureHealthState.Active && !string.IsNullOrEmpty(CaptureNotice);
+
+    /// <summary>True when screen sync is running and capture is paused (for example, a minimized or closed target window).</summary>
+    public bool IsCapturePaused => IsScreenSyncActive && CaptureState == CaptureHealthState.Paused;
+
+    /// <summary>True when screen sync is running and capture is in an error state.</summary>
+    public bool IsCaptureError => IsScreenSyncActive && CaptureState == CaptureHealthState.Error;
+
+    /// <summary>True when screen sync is running but capture is currently paused or failed.</summary>
+    public bool IsCaptureInterrupted => IsCapturePaused || IsCaptureError;
+
+    /// <summary>True when Live preview should be dimmed (inactive screen sync, paused capture, or capture error).</summary>
+    public bool IsPreviewDimmed => !IsScreenSyncActive || IsCaptureInterrupted;
+
+    public string CapturePreviewOverlayTitle => IsCaptureError
+        ? "Screen capture problem"
+        : "Capture paused";
+
+    public string CapturePreviewOverlayCaption => IsCaptureError
+        ? (!string.IsNullOrWhiteSpace(CaptureError)
+            ? CaptureError
+            : "Screen capture stopped unexpectedly. Retry capture or pick another capture source.")
+        : FormatPausedOverlayCaption(CaptureNotice);
 
     /// <summary>Draw each light's zones over the live preview (off shows the captured picture alone).</summary>
     [ObservableProperty]
     public partial bool ShowZones { get; set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasCaptureError))]
+    [NotifyPropertyChangedFor(
+        nameof(HasCaptureError),
+        nameof(IsCaptureError),
+        nameof(IsCaptureInterrupted),
+        nameof(IsPreviewDimmed),
+        nameof(CapturePreviewOverlayTitle),
+        nameof(CapturePreviewOverlayCaption))]
     public partial string? CaptureError { get; private set; }
 
     public bool HasCaptureError => !string.IsNullOrEmpty(CaptureError);
@@ -1123,6 +1182,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.SyncStartError:
                 _syncStartError = null;
                 break;
+            case NoticeKind.CaptureError:
+                _captureErrorDismissed = true;
+                break;
+            case NoticeKind.CapturePaused:
+                _capturePausedDismissed = true;
+                break;
             case NoticeKind.UpdateInProgress:
             case NoticeKind.UpdateAvailable:
                 DismissUpdateBanner();
@@ -1188,6 +1253,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
+    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    [RelayCommand]
+    private void ChooseCaptureTarget()
+    {
+        CurrentPage = AppPage.Settings;
+        SettingsPage.RequestScrollToCapture();
+    }
+
+    [RelayCommand]
+    private void ChooseCaptureTargetFromNoticeKind(NoticeKind kind)
+    {
+        if (kind != NoticeKind.None)
+        {
+            ChooseCaptureTarget();
+        }
+    }
+
+    /// <summary>Triggers immediate capture recreation in the running SyncEngine without waiting for retry backoff.</summary>
+    [RelayCommand]
+    private void RetryCapture()
+    {
+        if (!IsSyncing || _disposed)
+        {
+            return;
+        }
+
+        _captureErrorDismissed = false;
+        _capturePausedDismissed = false;
+        _lastStatusUpdate = -StatusIntervalMs;
+        Host.Engine.RetryCapture();
+    }
+
     [RelayCommand]
     private Task RetryNoticeAsync() => RetryNoticeKindAsync(_activeNoticeKind);
 
@@ -1196,6 +1293,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         if (IsRetryingNotice || _disposed || !CanRetryNoticeKind(kind))
         {
+            return;
+        }
+
+        if (kind is NoticeKind.CaptureError or NoticeKind.CapturePaused)
+        {
+            RetryCapture();
             return;
         }
 
@@ -1437,8 +1540,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 ActiveTestPattern = null;
                 TestDescription = null;
                 DetailFacts = [];
+                CaptureState = CaptureHealthState.Active;
                 CaptureError = null;
                 CaptureNotice = null;
+                _captureErrorDismissed = false;
+                _capturePausedDismissed = false;
+                RefreshNotice();
                 _visualColors.Clear();
                 Preview.Frame = null;
                 Preview.Content = RectN.Full;
@@ -3324,6 +3431,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             candidates.Add((NoticeKind.SyncStartError, BannerSeverity.Error, _syncStartError));
         }
 
+        if (!_captureErrorDismissed && IsCaptureError)
+        {
+            var errorMessage = !string.IsNullOrWhiteSpace(CaptureError)
+                ? $"Screen capture problem: {CaptureError}"
+                : "Screen capture problem: capture stopped unexpectedly.";
+            candidates.Add((NoticeKind.CaptureError, BannerSeverity.Error, errorMessage));
+        }
+
         if (ShowUpdateBanner && IsWaitingToInstall)
         {
             candidates.Add((NoticeKind.UpdateInProgress, BannerSeverity.Info, null));
@@ -3337,6 +3452,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         if (!_powerOffWarningDismissed && !string.IsNullOrEmpty(_powerOffWarning))
         {
             candidates.Add((NoticeKind.PowerOffFailed, BannerSeverity.Error, _powerOffWarning));
+        }
+
+        if (!_capturePausedDismissed && IsCapturePaused)
+        {
+            candidates.Add((NoticeKind.CapturePaused, BannerSeverity.Warning, FormatPausedBannerMessage(CaptureNotice)));
         }
 
         if (!_lanWarningDismissed && !string.IsNullOrEmpty(_lanWarning))
@@ -3428,6 +3548,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(NoticeRetryText));
             OnPropertyChanged(nameof(ShowNoticeOpenLightsAction));
             OnPropertyChanged(nameof(ShowNoticeLogAction));
+            OnPropertyChanged(nameof(ShowNoticeChooseTargetAction));
         }
     }
 
@@ -3512,7 +3633,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 retryText: !isUpdate ? GetNoticeRetryText(kind) : string.Empty,
                 isRetrying: IsRetryingNotice,
                 showOpenLightsAction: !isUpdate && ShowsOpenLightsAction(kind),
-                showLogAction: !isUpdate && ShowsLogAction(kind));
+                showLogAction: !isUpdate && ShowsLogAction(kind),
+                showChooseTargetAction: !isUpdate && ShowsChooseTargetAction(kind));
         }
     }
 
@@ -3651,7 +3773,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
             if (previous?.Frame is { } pendingFrame)
             {
-                if (snapshot.Frame is null && snapshot.CaptureError is null)
+                if (snapshot.Frame is null && snapshot.CaptureError is null && snapshot.CaptureState == CaptureHealthState.Active)
                 {
                     next = snapshot with { Frame = pendingFrame };
                 }
@@ -3695,9 +3817,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             _lastStatusUpdate = now;
         }
 
+        var effectiveCaptureError = IsScreenSyncActive ? snapshot.CaptureError : null;
+        var effectiveCaptureState = !IsScreenSyncActive
+            ? CaptureHealthState.Active
+            : !string.IsNullOrEmpty(effectiveCaptureError)
+                ? CaptureHealthState.Error
+                : snapshot.CaptureState;
+        var effectiveCaptureNotice = IsScreenSyncActive && effectiveCaptureError is null ? snapshot.CaptureNotice : null;
+        var captureHealthChanged = effectiveCaptureState != CaptureState
+            || !string.Equals(effectiveCaptureError, CaptureError, StringComparison.Ordinal)
+            || !string.Equals(effectiveCaptureNotice, CaptureNotice, StringComparison.Ordinal);
+
         var showPreview = IsPreviewPageVisible;
         var trayVisible = IsTrayFlyoutVisible;
-        var needVisualColors = showPreview || statusDue || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
+        var needVisualColors = showPreview || statusDue || captureHealthChanged || CurrentPage is AppPage.Lights or AppPage.Ambient || trayVisible;
         if (!statusDue && !needVisualColors)
         {
             Host.Engine.ReturnPreviewFrame(snapshot.Frame);
@@ -3766,16 +3899,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             UpdateScreenStrip(snapshot, _snapshotDevices);
         }
 
-        if (statusDue)
+        if (statusDue || captureHealthChanged)
         {
-            CaptureError = snapshot.CaptureError;
-            CaptureNotice = snapshot.CaptureError is null ? snapshot.CaptureNotice : null;
-            var details = snapshot.CaptureError is null
-                ? BuildDetailFacts(snapshot, SplitFacts(snapshot.CaptureDescription))
-                : [];
-            if (!details.SequenceEqual(DetailFacts))
+            ApplyCaptureHealth(effectiveCaptureState, effectiveCaptureError, effectiveCaptureNotice);
+            if (statusDue)
             {
-                DetailFacts = details;
+                var details = effectiveCaptureError is null
+                    ? BuildDetailFacts(snapshot, SplitFacts(snapshot.CaptureDescription))
+                    : [];
+                if (!details.SequenceEqual(DetailFacts))
+                {
+                    DetailFacts = details;
+                }
             }
 
             UpdateSyncSummary();
@@ -3783,25 +3918,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (showPreview)
         {
-            // Frames only come while a preview is on screen; keep the last one rather than blanking it. The previews
-            // copy a new frame's pixels as soon as they get it, so the one it replaces can go back to the engine.
-            if (snapshot.Frame is not null || snapshot.CaptureError is not null || !IsScreenSyncActive)
+            // Frames only come while a preview is on screen; keep the last one while active rather than blanking it.
+            // Clear it immediately when screen sync stops or capture pauses/fails so the preview never freezes on a stale frame.
+            var captureActive = IsScreenSyncActive && effectiveCaptureState == CaptureHealthState.Active;
+            if (snapshot.Frame is not null || !captureActive)
             {
                 var shown = Preview.Frame;
-                Preview.Frame = IsScreenSyncActive ? snapshot.Frame : null;
+                Preview.Frame = captureActive ? snapshot.Frame : null;
                 if (shown is not null && !ReferenceEquals(shown, Preview.Frame))
                 {
                     Host.Engine.ReturnPreviewFrame(shown);
                 }
 
-                if (!IsScreenSyncActive && snapshot.Frame is not null)
+                if (!captureActive && snapshot.Frame is not null)
                 {
                     Host.Engine.ReturnPreviewFrame(snapshot.Frame);
                 }
             }
 
-            Preview.Content = snapshot.Content;
-            Preview.ScreenAverage = snapshot.ScreenAverage;
+            Preview.Content = captureActive ? snapshot.Content : RectN.Full;
+            Preview.ScreenAverage = captureActive ? snapshot.ScreenAverage : null;
             RebuildLayers(_snapshotDevices);
         }
         else
@@ -3912,8 +4048,88 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             RefreshNotice();
         }
 
+        if (!IsScreenSyncActive && (CaptureState != CaptureHealthState.Active || CaptureError is not null || CaptureNotice is not null))
+        {
+            ApplyCaptureHealth(CaptureHealthState.Active, null, null);
+        }
+
         NotifyModeStateChanged();
         UpdateSyncSummary();
+    }
+
+    private void ApplyCaptureHealth(CaptureHealthState nextState, string? nextError, string? nextNotice)
+    {
+        var errorChanged = !string.Equals(CaptureError, nextError, StringComparison.Ordinal);
+        var noticeChanged = !string.Equals(CaptureNotice, nextNotice, StringComparison.Ordinal);
+        var stateChanged = CaptureState != nextState;
+
+        if (nextState != CaptureHealthState.Error || errorChanged)
+        {
+            _captureErrorDismissed = false;
+        }
+
+        if (nextState != CaptureHealthState.Paused || noticeChanged)
+        {
+            _capturePausedDismissed = false;
+        }
+
+        CaptureError = nextError;
+        CaptureNotice = nextNotice;
+        CaptureState = nextState;
+
+        if (stateChanged || errorChanged || noticeChanged)
+        {
+            RefreshNotice();
+        }
+    }
+
+    private static bool IsMinimizedNotice(string? notice) =>
+        notice is not null && (notice.Contains("minimis", StringComparison.OrdinalIgnoreCase)
+            || notice.Contains("minimiz", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsClosedNotice(string? notice) =>
+        notice is not null && notice.Contains("closed", StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatPausedBannerMessage(string? notice)
+    {
+        if (string.IsNullOrWhiteSpace(notice))
+        {
+            return "Capture paused: the selected window is unavailable. Lights are paused until it is restored.";
+        }
+
+        return notice.StartsWith("Capture paused", StringComparison.OrdinalIgnoreCase)
+            ? notice
+            : $"Capture paused: {notice}";
+    }
+
+    private static string FormatPausedOverlayCaption(string? notice)
+    {
+        if (IsMinimizedNotice(notice))
+        {
+            return "Restore the minimized window or pick another capture source.";
+        }
+
+        if (IsClosedNotice(notice))
+        {
+            return "Reopen the closed window or pick another capture source.";
+        }
+
+        return "Open the target window or pick another capture source.";
+    }
+
+    private static string FormatPausedReason(string? notice)
+    {
+        if (IsMinimizedNotice(notice))
+        {
+            return "target window is minimized";
+        }
+
+        if (IsClosedNotice(notice))
+        {
+            return "target window was closed";
+        }
+
+        return "waiting for target window";
     }
 
     private void NotifyModeStateChanged()
@@ -3934,6 +4150,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(IsScreenSyncActive));
         OnPropertyChanged(nameof(IsAmbientActive));
         OnPropertyChanged(nameof(IsAmbientOnlyActive));
+        OnPropertyChanged(nameof(IsCapturePaused));
+        OnPropertyChanged(nameof(IsCaptureError));
+        OnPropertyChanged(nameof(IsCaptureInterrupted));
+        OnPropertyChanged(nameof(IsPreviewDimmed));
+        OnPropertyChanged(nameof(HasInformationalCaptureNotice));
         OnPropertyChanged(nameof(SyncButtonText));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
@@ -3965,7 +4186,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         var isMixed = syncCount > 0 && ambientCount > 0;
         var lighting = Host.Config.Lighting;
 
-        if (active.Count == 0)
+        if (syncCount > 0 && CaptureState == CaptureHealthState.Error)
+        {
+            if (isMixed)
+            {
+                SyncHeadline = $"Screen capture problem · {ambientCount} ambient";
+                TrayHeadline = $"Mixed · Screen capture problem · {ambientCount} ambient";
+            }
+            else
+            {
+                SyncHeadline = "Screen capture problem — lights are paused";
+                TrayHeadline = "Error · Screen capture problem";
+            }
+        }
+        else if (syncCount > 0 && CaptureState == CaptureHealthState.Paused)
+        {
+            if (isMixed)
+            {
+                SyncHeadline = $"Capture paused · {ambientCount} ambient";
+                TrayHeadline = $"Mixed · Capture paused · {ambientCount} ambient";
+            }
+            else
+            {
+                var reason = FormatPausedReason(CaptureNotice);
+                SyncHeadline = $"Capture paused — {reason}";
+                TrayHeadline = $"Paused · {char.ToUpperInvariant(reason[0])}{reason[1..]}";
+            }
+        }
+        else if (active.Count == 0)
         {
             SyncHeadline = "No lights to send to — add one on the Lights page";
             TrayHeadline = lighting.Mode == LightingMode.ScreenSync
