@@ -1084,12 +1084,19 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
         catch
         {
+            bool shouldPostClear;
             lock (_windowRefreshLock)
             {
                 _windowRefreshInFlight = false;
+                _windowRefreshPending = false;
+                shouldPostClear = !_disposed;
             }
 
-            Dispatcher.UIThread.Post(ClearIsRefreshingIfIdle);
+            if (shouldPostClear)
+            {
+                Dispatcher.UIThread.Post(ClearIsRefreshingIfIdle);
+            }
+
             throw;
         }
     }
@@ -1098,7 +1105,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         lock (_windowRefreshLock)
         {
-            if (_disposed || _windowRefreshInFlight)
+            if (_disposed || _windowRefreshInFlight || _windowRefreshPending)
             {
                 return;
             }
@@ -1133,7 +1140,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
             autoSelectFirst = _autoSelectFirstWindowOnRefresh;
             _autoSelectFirstWindowOnRefresh = false;
-            stillInFlight = _windowRefreshInFlight;
+            stillInFlight = _windowRefreshInFlight || _windowRefreshPending;
         }
 
         var completedChanged = !_hasCompletedWindowScan;
