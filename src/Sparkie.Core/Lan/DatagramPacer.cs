@@ -71,6 +71,10 @@ public sealed class DatagramPacer : IDisposable
         {
             acquired = _turn.Wait(0, ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<TResult>(ct);
+        }
         catch (ObjectDisposedException ex)
         {
             return ValueTask.FromException<TResult>(ex);

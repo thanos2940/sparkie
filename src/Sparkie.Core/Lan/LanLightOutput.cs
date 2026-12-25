@@ -166,10 +166,20 @@ public sealed class LanLightOutput : LightOutputBase
         {
             lock (networkWakeGate)
             {
+                if (_lan.NetworkChangeGeneration != lastNetworkGeneration)
+                {
+                    return new CancellationToken(canceled: true);
+                }
+
                 if (networkWakeCts is null || networkWakeCts.IsCancellationRequested)
                 {
                     networkWakeCts?.Dispose();
                     networkWakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                }
+
+                if (_lan.NetworkChangeGeneration != lastNetworkGeneration)
+                {
+                    return new CancellationToken(canceled: true);
                 }
 
                 return networkWakeCts.Token;
