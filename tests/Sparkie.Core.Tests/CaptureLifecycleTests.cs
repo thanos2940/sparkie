@@ -292,7 +292,7 @@ public class CaptureLifecycleTests
         engine.Start(config);
 
         // Wait for 3 failures so capture enters the 2000 ms escalated backoff.
-        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3, 5000));
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3 && Volatile.Read(ref attempt3Timestamp) != 0, 5000));
 
         // Non-source config edit (only brightness changes; Backend, MonitorId, SampleWidth are unchanged).
         var editedConfig = CreateTestConfig();
@@ -303,7 +303,7 @@ public class CaptureLifecycleTests
         Assert.Equal(3, provider.CreateCount);
 
         // Wait for the 4th attempt after the remaining 2000 ms backoff elapses.
-        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 4, 5000));
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 4 && Volatile.Read(ref attempt4Timestamp) != 0, 5000));
 
         var elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref attempt3Timestamp), Volatile.Read(ref attempt4Timestamp));
         Assert.True(elapsed >= TimeSpan.FromMilliseconds(1500), $"Expected preserved ~2000 ms backoff, got {elapsed.TotalMilliseconds:F0} ms.");
