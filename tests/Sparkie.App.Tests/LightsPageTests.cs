@@ -1700,6 +1700,148 @@ public sealed class LightsPageTests
     }
 
     [AvaloniaFact]
+    public async Task Power_off_light_stops_active_tests_and_calibrations_on_target_and_preserves_unrelated_test()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var lanDevice = ui.Main.Devices[0];
+        var bleDevice = ui.Main.Devices[1];
+
+        int LanPowerOffCount() => ui.Light.TurnValues.Count(v => !v);
+        int BlePowerOffCount() => ui.Bluetooth.Frames.Count(f => f.SequenceEqual(GoveeBle.Power(false)));
+
+        // Start standalone LAN test pattern; powering off an unrelated BLE light leaves the LAN test running.
+        await ui.Main.RunTestAsync(lanDevice, TestPattern.Rainbow);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+        var bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffLightAsync(bleDevice);
+        Assert.Same(lanDevice, ui.Main.TestingDevice);
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+        Assert.NotNull(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Powering off the LAN light tears down its standalone test before sending LAN power-off.
+        var lanOffBefore = LanPowerOffCount();
+        await ui.Main.PowerOffLightAsync(lanDevice);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+
+        // Standalone BLE test pattern is torn down before BLE power-off.
+        var bleWritesBefore = ui.Bluetooth.Writes;
+        await ui.Main.RunTestAsync(bleDevice, TestPattern.Red);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+        Assert.Equal(bleDevice.Id, ui.Host.Tests.DeviceId);
+
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffLightAsync(bleDevice);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Segment finder on LAN light is closed and stopped before LAN power-off.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = lanDevice;
+        UiHarness.Pump();
+        await ui.Main.LightsPage.FindSegmentCountCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LightsPage.SegmentFinder);
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+        lanOffBefore = LanPowerOffCount();
+        await ui.Main.PowerOffLightAsync(lanDevice);
+        Assert.Null(ui.Main.LightsPage.SegmentFinder);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+
+        // Segment calibration on LAN light is cancelled and stopped before LAN power-off.
+        ui.ShowPage(AppPage.Layout);
+        ui.Main.LayoutPage.SelectedDevice = lanDevice;
+        UiHarness.Pump();
+        await ui.Main.LayoutPage.StartSegmentCalibrationCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LayoutPage.SegmentCalibration);
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+        lanOffBefore = LanPowerOffCount();
+        await ui.Main.PowerOffLightAsync(lanDevice);
+        Assert.Null(ui.Main.LayoutPage.SegmentCalibration);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+
+        // Guided calibration on BLE light is closed and disposed before BLE power-off.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = bleDevice;
+        UiHarness.Pump();
+        bleWritesBefore = ui.Bluetooth.Writes;
+        await ui.Main.LightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LightsPage.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffLightAsync(bleDevice);
+        Assert.Null(ui.Main.LightsPage.Calibration);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Power_off_room_stops_active_tests_and_calibrations_in_room_and_preserves_other_room_test()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        config.Devices[2].Room = "Bedroom";
+
+        await using var ui = UiHarness.Create(config);
+        var deskLan = ui.Main.Devices[0];
+        var deskBle = ui.Main.Devices[1];
+
+        int LanPowerOffCount() => ui.Light.TurnValues.Count(v => !v);
+        int BlePowerOffCount() => ui.Bluetooth.Frames.Count(f => f.SequenceEqual(GoveeBle.Power(false)));
+
+        // Active test on a Desk light stays running when Bedroom is powered off.
+        await ui.Main.RunTestAsync(deskLan, TestPattern.Rainbow);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        Assert.Equal(deskLan.Id, ui.Host.Tests.DeviceId);
+
+        var bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffRoomAsync("Bedroom");
+        Assert.Same(deskLan, ui.Main.TestingDevice);
+        Assert.Equal(deskLan.Id, ui.Host.Tests.DeviceId);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Powering off Desk stops the Desk test and sends hardware power-off to Desk LAN and BLE lights.
+        var lanOffBefore = LanPowerOffCount();
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffRoomAsync("Desk");
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Guided calibration on a Desk BLE light is torn down when Desk is powered off.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = deskBle;
+        UiHarness.Pump();
+        var bleWritesBefore = ui.Bluetooth.Writes;
+        await ui.Main.LightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LightsPage.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+
+        lanOffBefore = LanPowerOffCount();
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffRoomAsync("Desk");
+        Assert.Null(ui.Main.LightsPage.Calibration);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task AddManually_and_AddDiscovered_clear_non_matching_filter_and_show_dismissible_notice()
     {
         var config = UiTests.DemoConfig();

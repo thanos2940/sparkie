@@ -1143,6 +1143,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
+        ct.ThrowIfCancellationRequested();
+        await StopActiveTestsAndCalibrationAsync();
+        if (_disposed)
+        {
+            return;
+        }
+
+        ct.ThrowIfCancellationRequested();
+
         var targets = Devices.Where(d => !string.IsNullOrWhiteSpace(d.Address)).ToList();
         var activeOutputs = Host.Engine.Outputs;
         var activeIds = activeOutputs
@@ -1166,6 +1175,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             var stopTask = StopSyncCoreAsync(powerOffOutputs: true, ct);
 
             await Task.WhenAll(stopTask, idleLanTask);
+
+            if (_disposed)
+            {
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
 
             if (idleBleTargets.Count > 0)
             {
@@ -1216,7 +1232,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
+        ct.ThrowIfCancellationRequested();
+
         var targets = devices.Where(d => Devices.Contains(d)).Distinct().ToList();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        await StopActiveTestsAndCalibrationAsync(targets);
+        if (_disposed)
+        {
+            return;
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        targets = targets.Where(d => Devices.Contains(d)).ToList();
         if (targets.Count == 0)
         {
             return;
@@ -1256,6 +1288,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             await Task.WhenAll(engineTask, idleLanTask);
             handledByEngine = await engineTask;
         }
+
+        if (_disposed)
+        {
+            return;
+        }
+
+        ct.ThrowIfCancellationRequested();
 
         var idleTargets = targets
             .Where(d => !handledByEngine.Contains(d.Id)
@@ -1301,6 +1340,54 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         return false;
+    }
+
+    private async Task StopActiveTestsAndCalibrationAsync(List<DeviceViewModel>? targets = null)
+    {
+        if (targets is null)
+        {
+            await LayoutPage.CancelSegmentCalibrationAsync();
+            await LightsPage.CloseCalibrationAsync();
+            await LightsPage.CloseSegmentFinderAsync();
+            await StopTestAsync();
+            await StopCalibrationAsync();
+            return;
+        }
+
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        var targetIds = targets.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+
+        if (targets.Any(LayoutPage.OwnsStaticFrame))
+        {
+            // Closes the identify wizard, stops the orientation walk, or releases selection highlight on any target light.
+            await LayoutPage.CancelSegmentCalibrationAsync();
+        }
+
+        if (LightsPage.Calibration is { } calibration && targets.Contains(calibration.Device))
+        {
+            await LightsPage.CloseCalibrationAsync();
+        }
+
+        if (targets.Any(LightsPage.OwnsStaticFrame))
+        {
+            await LightsPage.CloseSegmentFinderAsync();
+        }
+
+        if ((TestingDevice is { } testingDevice && targets.Contains(testingDevice))
+            || (Host.Tests.DeviceId is { } testDeviceId && targetIds.Contains(testDeviceId)))
+        {
+            await StopTestAsync();
+        }
+
+        if ((_calibrationDevice is { } calibrationDevice && targets.Contains(calibrationDevice))
+            || (_calibrationOutput?.Device.Id is { } calibrationDeviceId && targetIds.Contains(calibrationDeviceId)))
+        {
+            await StopCalibrationAsync();
+        }
     }
 
     private async Task PowerOffIdleDevicesAsync(List<DeviceConfig> devices, CancellationToken ct)
@@ -1849,31 +1936,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public async Task RemoveDeviceAsync(DeviceViewModel device)
     {
-        if (LayoutPage.OwnsStaticFrame(device))
-        {
-            // Closes the identify wizard or stops the orientation walk on this light.
-            await LayoutPage.CancelSegmentCalibrationAsync();
-        }
-
-        if (LightsPage.Calibration?.Device == device)
-        {
-            await LightsPage.CloseCalibrationAsync();
-        }
-
-        if (LightsPage.OwnsStaticFrame(device))
-        {
-            await LightsPage.CloseSegmentFinderAsync();
-        }
-
-        if (TestingDevice == device)
-        {
-            await StopTestAsync();
-        }
-
-        if (_calibrationDevice == device)
-        {
-            await StopCalibrationAsync();
-        }
+        await StopActiveTestsAndCalibrationAsync([device]);
 
         _visualColors.Remove(device.Id);
         Host.Config.Devices.Remove(device.Model);
@@ -2109,11 +2172,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        await LayoutPage.CancelSegmentCalibrationAsync();
-        await LightsPage.CloseCalibrationAsync();
-        await LightsPage.CloseSegmentFinderAsync();
-        await StopTestAsync();
-        await StopCalibrationAsync();
+        await StopActiveTestsAndCalibrationAsync();
 
         _applyTimer.Stop();
         _saveTimer.Stop();
