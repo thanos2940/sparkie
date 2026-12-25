@@ -150,30 +150,46 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public string Id => Model.Id;
 
+    /// <summary>True when this light has a non-empty valid address for its configured transport.</summary>
+    public bool HasValidAddress => IsValidAddress(Model.Transport, _addressInput) && IsValidAddress(Model.Transport, Model.Address);
+
+    public bool HasAddress => HasValidAddress;
+
+    /// <summary>True while a hardware power-off command is currently in flight for this light.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanPowerOff), nameof(PowerOffToolTip))]
+    [NotifyPropertyChangedFor(nameof(CanPowerOff), nameof(PowerOffToolTip), nameof(PowerOffButtonText))]
     public partial bool IsPoweringOff { get; internal set; }
 
+    partial void OnIsPoweringOffChanged(bool value) => PowerOffCommand.NotifyCanExecuteChanged();
+
+    /// <summary>Inline error text shown when the last hardware power-off attempt for this light failed.</summary>
+    public string PowerOffErrorText => _powerOffError ?? string.Empty;
+
+    /// <summary>True when the last hardware power-off attempt for this light failed (shown even when <see cref="Enabled"/> is false).</summary>
     public bool HasPowerOffError => !string.IsNullOrEmpty(_powerOffError);
 
-    public bool HasAddress => !string.IsNullOrWhiteSpace(Model.Address);
+    public bool CanPowerOff => !IsPoweringOff && !(_isGlobalBusy?.Invoke() ?? false) && HasValidAddress;
 
-    public bool CanPowerOff => !IsPoweringOff && !(_isGlobalBusy?.Invoke() ?? false) && HasAddress;
+    public string PowerOffButtonText => IsPoweringOff ? "Powering off…" : "Power off";
 
     public string PowerOffToolTip => IsPoweringOff
         ? $"Powering off {Title}…"
-        : HasPowerOffError
-            ? $"Retry power off {Title}"
-            : $"Power off {Title}";
+        : !HasValidAddress
+            ? $"Add an address to power off {Title}"
+            : HasPowerOffError
+                ? $"Retry power off for {Title}"
+                : $"Power off {Title}";
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanPowerOff))]
     private Task PowerOffAsync() => CanPowerOff ? (_powerOff?.Invoke(this) ?? Task.CompletedTask) : Task.CompletedTask;
 
     internal void NotifyPowerOffStateChanged()
     {
         OnPropertyChanged(nameof(HasAddress));
+        OnPropertyChanged(nameof(HasValidAddress));
         OnPropertyChanged(nameof(CanPowerOff));
         OnPropertyChanged(nameof(PowerOffToolTip));
+        PowerOffCommand.NotifyCanExecuteChanged();
     }
 
     internal void SetPowerOffError(string? error)
@@ -186,6 +202,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
         _powerOffError = normalized;
         OnPropertyChanged(nameof(HasPowerOffError));
+        OnPropertyChanged(nameof(PowerOffErrorText));
         OnPropertyChanged(nameof(PowerOffToolTip));
         OnPropertyChanged(nameof(HasProblem));
         OnPropertyChanged(nameof(IsProblemError));
@@ -328,6 +345,10 @@ public sealed partial class DeviceViewModel : ViewModelBase
             OnPropertyChanged(nameof(IsAddressInvalid));
             OnPropertyChanged(nameof(AddressValidationError));
             OnPropertyChanged(nameof(HasAddressValidationError));
+            OnPropertyChanged(nameof(HasValidAddress));
+            OnPropertyChanged(nameof(CanPowerOff));
+            OnPropertyChanged(nameof(PowerOffToolTip));
+            PowerOffCommand.NotifyCanExecuteChanged();
             OnPropertyChanged(nameof(IsLan));
             OnPropertyChanged(nameof(IsBle));
             OnPropertyChanged(nameof(TransportBadge));
@@ -382,6 +403,11 @@ public sealed partial class DeviceViewModel : ViewModelBase
                     _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.IdentityRoom);
                 }
             }
+
+            OnPropertyChanged(nameof(HasValidAddress));
+            OnPropertyChanged(nameof(CanPowerOff));
+            OnPropertyChanged(nameof(PowerOffToolTip));
+            PowerOffCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -807,6 +833,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
             {
                 _powerOffError = null;
                 OnPropertyChanged(nameof(HasPowerOffError));
+                OnPropertyChanged(nameof(PowerOffErrorText));
                 OnPropertyChanged(nameof(PowerOffToolTip));
             }
         }
@@ -885,6 +912,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _visualToHardware = null;
         _excludedSegments = null;
         OnPropertyChanged(string.Empty);
+        PowerOffCommand.NotifyCanExecuteChanged();
     }
 
     public void ApplyRuntime(DeviceSnapshot snapshot, bool updateColors = true)

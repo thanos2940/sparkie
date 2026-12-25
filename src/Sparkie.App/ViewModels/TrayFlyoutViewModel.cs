@@ -51,6 +51,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             _dirtyWhileInactive = false;
             NotifyModeState();
             NotifyCaptureAlertState();
+            NotifyPowerOffState();
             OnPropertyChanged(nameof(IsOverrideUndoVisible));
             OnPropertyChanged(nameof(OverrideUndoText));
         }
@@ -319,9 +320,33 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         return Main.StartSyncAsync();
     }
 
+    public bool IsPoweringOffAllLights => Main.IsPoweringOffAny;
+
+    public bool CanPowerOffAllLights => Main.CanPowerOffAllLights;
+
+    public string PowerOffAllLightsText => IsPoweringOffAllLights ? "Powering off…" : "Power off all lights";
+
+    public string PowerOffAllLightsToolTip => IsPoweringOffAllLights
+        ? "Powering off lights…"
+        : !Main.HasAddressedDevices
+            ? "Add a light with a valid address to power off lights"
+            : Main.IsBusy
+                ? "Wait for lighting to finish changing state"
+                : "Stop lighting and turn all lights physically off";
+
+    public bool HasPowerOffFailure => Main.HasPowerOffFailure;
+
+    public string PowerOffFailureText => Main.PowerOffFailureSummary;
+
+    public bool CanRetryPowerOffFailures => Main.CanRetryPowerOffFailures;
+
     /// <summary>Stops active lighting if running and sends hardware power-off to all configured lights.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanPowerOffAllLights))]
     private Task PowerOffAllLightsAsync() => Main.PowerOffAllLightsAsync();
+
+    /// <summary>Retries hardware power-off only for lights that failed in the last attempt.</summary>
+    [RelayCommand(CanExecute = nameof(CanRetryPowerOffFailures))]
+    private Task RetryPowerOffFailuresAsync() => Main.RetryPowerOffFailuresAsync();
 
     [RelayCommand]
     private void ResetAllOverrides()
@@ -497,6 +522,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(BrightnessPercent));
             OnPropertyChanged(nameof(AmbientBrightnessPercent));
         }
+        else if (e.PropertyName is nameof(MainViewModel.IsBusy)
+            or nameof(MainViewModel.HasAddressableLights)
+            or nameof(MainViewModel.HasAddressedDevices)
+            or nameof(MainViewModel.IsPoweringOffAny)
+            or nameof(MainViewModel.CanPowerOffAllLights)
+            or nameof(MainViewModel.HasPowerOffFailure)
+            or nameof(MainViewModel.PowerOffFailureSummary)
+            or nameof(MainViewModel.CanRetryPowerOffFailures)
+            or nameof(MainViewModel.IsRetryingNotice))
+        {
+            NotifyPowerOffState();
+        }
         else if (e.PropertyName is nameof(MainViewModel.IsOverrideUndoVisible) or nameof(MainViewModel.OverrideUndoText))
         {
             OnPropertyChanged(nameof(IsOverrideUndoVisible));
@@ -511,6 +548,19 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             NotifyCaptureAlertState();
         }
+    }
+
+    private void NotifyPowerOffState()
+    {
+        OnPropertyChanged(nameof(IsPoweringOffAllLights));
+        OnPropertyChanged(nameof(CanPowerOffAllLights));
+        OnPropertyChanged(nameof(PowerOffAllLightsText));
+        OnPropertyChanged(nameof(PowerOffAllLightsToolTip));
+        OnPropertyChanged(nameof(HasPowerOffFailure));
+        OnPropertyChanged(nameof(PowerOffFailureText));
+        OnPropertyChanged(nameof(CanRetryPowerOffFailures));
+        PowerOffAllLightsCommand.NotifyCanExecuteChanged();
+        RetryPowerOffFailuresCommand.NotifyCanExecuteChanged();
     }
 
     private void NotifyCaptureAlertState()

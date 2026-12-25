@@ -520,11 +520,30 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    public bool HasAddressableLights => Devices.Any(d => d.HasAddress);
+    /// <summary>Per-device timeout for idle hardware power-off (overridable in tests).</summary>
+    internal TimeSpan IdlePowerOffTimeout
+    {
+        get => PowerOffTimeout;
+        set => PowerOffTimeout = value;
+    }
+
+    public bool HasAddressableLights => Devices.Any(d => d.HasValidAddress);
+
+    /// <summary>True when at least one configured light has a valid non-empty address.</summary>
+    public bool HasAddressedDevices => HasAddressableLights;
 
     public bool IsPoweringOffAny => Devices.Any(d => d.IsPoweringOff);
 
     public bool CanPowerOffAllLights => !IsBusy && !IsPoweringOffAny && HasAddressableLights;
+
+    /// <summary>True when one or more lights failed to power off and the failure notice has not been dismissed.</summary>
+    public bool HasPowerOffFailure => !_powerOffWarningDismissed && !string.IsNullOrEmpty(_powerOffWarning);
+
+    /// <summary>Human-readable summary of lights that failed to power off.</summary>
+    public string PowerOffFailureSummary => _powerOffWarning ?? string.Empty;
+
+    /// <summary>True when failed lights can be retried from the tray or banner.</summary>
+    public bool CanRetryPowerOffFailures => !IsRetryingNotice && CanRetryNoticeKind(NoticeKind.PowerOffFailed);
 
     public string PowerOffAllToolTip => IsBusy || IsPoweringOffAny
         ? "Powering off lights…"
@@ -849,6 +868,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             item.IsRetrying = value;
         }
+
+        OnPropertyChanged(nameof(CanRetryPowerOffFailures));
     }
 
     /// <summary>True when the active notice offers a direct shortcut to the Lights page.</summary>
@@ -863,7 +884,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool CanRetryNoticeKind(NoticeKind kind) => kind switch
     {
         NoticeKind.ConfigSave => true,
-        NoticeKind.PowerOffFailed => !IsBusy && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasAddress)),
+        NoticeKind.PowerOffFailed => !IsBusy && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasValidAddress && !d.IsPoweringOff)),
         NoticeKind.SyncStartError => true,
         NoticeKind.CaptureError or NoticeKind.CapturePaused => IsSyncing && HasScreenSyncLights,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
@@ -1214,6 +1235,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 break;
             case NoticeKind.PowerOffFailed:
                 _powerOffWarningDismissed = true;
+                NotifyPowerOffFailureChanged();
                 break;
             case NoticeKind.LanListen:
                 _lanWarningDismissed = true;
@@ -1371,31 +1393,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         else if (kind == NoticeKind.PowerOffFailed)
         {
-            var failedTargets = _failedPowerOffDeviceIds
-                .Select(id => Devices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.Ordinal)))
-                .Where(d => d is not null && d.HasAddress)
-                .Cast<DeviceViewModel>()
-                .ToList();
-            if (failedTargets.Count == 0)
-            {
-                _failedPowerOffDeviceIds.Clear();
-                _failedPowerOffResults.Clear();
-                _failedPowerOffEndpoints.Clear();
-                _powerOffWarning = null;
-                _powerOffWarningDismissed = false;
-                RefreshNotice();
-                return;
-            }
-
-            IsRetryingNotice = true;
-            try
-            {
-                await PowerOffDevicesAsync(failedTargets);
-            }
-            finally
-            {
-                IsRetryingNotice = false;
-            }
+            await RetryPowerOffFailuresAsync();
         }
     }
 
@@ -1604,7 +1602,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     /// <summary>Stops active sync (if running) using hardware power-off teardown and powers off all configured lights.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanPowerOffAllLights))]
     public async Task PowerOffAllLightsAsync(CancellationToken ct = default)
     {
         if (_disposed || IsBusy || !CanPowerOffAllLights)
@@ -1621,7 +1619,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         ct.ThrowIfCancellationRequested();
 
-        var targets = Devices.Where(d => d.HasAddress).ToList();
+        var targets = Devices.Where(d => d.HasValidAddress && !d.IsPoweringOff).ToList();
         if (targets.Count == 0)
         {
             return;
@@ -1736,7 +1734,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ct.ThrowIfCancellationRequested();
 
         var targets = devices
-            .Where(d => Devices.Contains(d) && d.HasAddress && !d.IsPoweringOff)
+            .Where(d => Devices.Contains(d) && d.HasValidAddress && !d.IsPoweringOff)
             .Distinct()
             .ToList();
         if (targets.Count == 0)
@@ -1753,7 +1751,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ct.ThrowIfCancellationRequested();
 
         targets = targets
-            .Where(d => Devices.Contains(d) && d.HasAddress && !d.IsPoweringOff)
+            .Where(d => Devices.Contains(d) && d.HasValidAddress && !d.IsPoweringOff)
             .ToList();
         if (targets.Count == 0)
         {
@@ -1788,7 +1786,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     .ToList();
 
                 var targetSet = targets.ToHashSet();
-                var willLeaveNoEnabledAddressable = !Devices.Any(d => !targetSet.Contains(d) && d.Enabled && d.HasAddress);
+                var willLeaveNoEnabledAddressable = !Devices.Any(d => !targetSet.Contains(d) && d.Enabled && d.HasValidAddress);
                 if (willLeaveNoEnabledAddressable)
                 {
                     var idleLanTask = overlappedLanTargets.Count > 0
@@ -1847,6 +1845,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
 
             RefreshPowerOffStates();
+        }
+    }
+
+    /// <summary>Retries hardware power-off only for lights that failed in the most recent attempt.</summary>
+    public async Task RetryPowerOffFailuresAsync(CancellationToken ct = default)
+    {
+        if (IsRetryingNotice || _disposed || IsBusy)
+        {
+            return;
+        }
+
+        var failedTargets = _failedPowerOffDeviceIds
+            .Select(id => Devices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.Ordinal)))
+            .Where(d => d is not null && d.HasValidAddress && !d.IsPoweringOff)
+            .Cast<DeviceViewModel>()
+            .ToList();
+        if (failedTargets.Count == 0)
+        {
+            _failedPowerOffDeviceIds.Clear();
+            _failedPowerOffResults.Clear();
+            _failedPowerOffEndpoints.Clear();
+            _powerOffWarning = null;
+            _powerOffWarningDismissed = false;
+            NotifyPowerOffFailureChanged();
+            RefreshNotice();
+            return;
+        }
+
+        IsRetryingNotice = true;
+        try
+        {
+            await PowerOffDevicesAsync(failedTargets, ct);
+        }
+        finally
+        {
+            IsRetryingNotice = false;
         }
     }
 
@@ -2023,7 +2057,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _failedPowerOffDeviceIds.RemoveAll(id =>
         {
             var device = Devices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.Ordinal));
-            if (device is null || !device.HasAddress)
+            if (device is null || !device.HasValidAddress)
             {
                 device?.ClearPowerOffError();
                 return true;
@@ -2049,6 +2083,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             _powerOffWarning = null;
             _powerOffWarningDismissed = false;
+            NotifyPowerOffFailureChanged();
             RefreshNotice();
             return;
         }
@@ -2080,6 +2115,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 : $"Couldn't power off {names.Count} lights ({names[0]}, {names[1]}, and {names.Count - 2} more).";
         }
 
+        NotifyPowerOffFailureChanged();
         RefreshNotice();
     }
 
@@ -2096,12 +2132,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private static string FormatPowerOffReason(string? errorMessage) =>
         string.IsNullOrWhiteSpace(errorMessage) ? "command failed" : errorMessage.Trim().TrimEnd('.');
 
+    private void NotifyPowerOffFailureChanged()
+    {
+        OnPropertyChanged(nameof(HasPowerOffFailure));
+        OnPropertyChanged(nameof(PowerOffFailureSummary));
+        OnPropertyChanged(nameof(CanRetryPowerOffFailures));
+    }
+
     private void RefreshPowerOffStates()
     {
         OnPropertyChanged(nameof(HasAddressableLights));
+        OnPropertyChanged(nameof(HasAddressedDevices));
         OnPropertyChanged(nameof(IsPoweringOffAny));
         OnPropertyChanged(nameof(CanPowerOffAllLights));
+        OnPropertyChanged(nameof(CanRetryPowerOffFailures));
         OnPropertyChanged(nameof(PowerOffAllToolTip));
+        PowerOffAllLightsCommand.NotifyCanExecuteChanged();
         foreach (var device in Devices)
         {
             device.NotifyPowerOffStateChanged();
@@ -2984,6 +3030,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _zones.Clear();
         _visualColors.Clear();
         _snapshotDevices.Clear();
+        _failedPowerOffDeviceIds.Clear();
+        _failedPowerOffResults.Clear();
+        _failedPowerOffEndpoints.Clear();
+        _powerOffWarning = null;
+        _powerOffWarningDismissed = false;
 
         Devices.Clear();
         for (var i = 0; i < Host.Config.Devices.Count; i++)
@@ -3004,6 +3055,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RebuildLayers();
         RefreshLightingStatus();
         RefreshPowerOffStates();
+        NotifyPowerOffFailureChanged();
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
         OnPropertyChanged(nameof(LightingMode));
         NotifySyncStateChanged();
@@ -3744,6 +3796,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         else if (SyncRoomGroups())
         {
             AmbientPage.RefreshTargets();
+        }
+
+        if (identityChanged)
+        {
+            RefreshPowerOffStates();
         }
 
         ConfigChanged(rebuildLayers: geometryChanged);

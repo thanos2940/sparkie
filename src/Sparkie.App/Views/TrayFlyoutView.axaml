@@ -17,6 +17,10 @@
             <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
                        Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            <TextBlock Classes="caption"
+                       Text="Powering off…"
+                       IsVisible="{Binding IsPoweringOff}"
+                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
           </StackPanel>
           <Button Grid.Column="2" Classes="overrideBadge" IsVisible="{Binding HasLightingOverride}"
                   ToolTip.Tip="{Binding LightingModeToolTip}"
@@ -48,13 +52,19 @@
               </MenuFlyout>
             </Button.Flyout>
           </Button>
-          <Button Grid.Column="3" Classes="powerOffIcon compact" VerticalAlignment="Center"
+          <Button Grid.Column="3" Classes="powerOffIcon compact"
+                  Classes.pending="{Binding IsPoweringOff}"
                   Classes.error="{Binding HasPowerOffError}"
+                  VerticalAlignment="Center"
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
+                  ToolTip.ShowOnDisabled="True"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
-            <PathIcon Width="12" Height="12" Data="{StaticResource IconPower}" />
+            <Panel Width="12" Height="12">
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconPower}" IsVisible="{Binding !IsPoweringOff}" />
+              <PathIcon Classes="powerOffSpinner" Width="12" Height="12" Data="{StaticResource IconSpinner}" IsVisible="{Binding IsPoweringOff}" />
+            </Panel>
           </Button>
           <ToggleSwitch Grid.Column="4" Classes="bare" IsChecked="{Binding Enabled}" VerticalAlignment="Center"
                         ToolTip.Tip="Use or skip this light"
@@ -136,15 +146,44 @@
               </StackPanel>
             </Button>
 
-            <Button x:Name="PowerOffAllLightsButton" Classes="powerOffSecondary" HorizontalAlignment="Stretch"
-                    Command="{Binding PowerOffAllLightsCommand}" IsEnabled="{Binding Main.CanPowerOffAllLights}"
-                    AutomationProperties.Name="Power off all lights"
-                    ToolTip.Tip="{Binding Main.PowerOffAllToolTip}">
+            <Button x:Name="PowerOffAllLightsButton" Classes="powerOffSecondary"
+                    Classes.pending="{Binding IsPoweringOffAllLights}"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding PowerOffAllLightsCommand}"
+                    IsEnabled="{Binding CanPowerOffAllLights}"
+                    ToolTip.ShowOnDisabled="True"
+                    AutomationProperties.Name="{Binding PowerOffAllLightsText}"
+                    ToolTip.Tip="{Binding PowerOffAllLightsToolTip}">
               <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                <PathIcon Width="15" Height="15" Data="{StaticResource IconPower}" />
-                <TextBlock Text="Power off all lights" VerticalAlignment="Center" />
+                <Panel Width="15" Height="15" VerticalAlignment="Center">
+                  <PathIcon Width="15" Height="15" Data="{StaticResource IconPower}" IsVisible="{Binding !IsPoweringOffAllLights}" />
+                  <PathIcon Classes="powerOffSpinner" Width="15" Height="15" Data="{StaticResource IconSpinner}" IsVisible="{Binding IsPoweringOffAllLights}" />
+                </Panel>
+                <TextBlock Text="{Binding PowerOffAllLightsText}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
+
+            <Border x:Name="TrayPowerOffFailureBanner"
+                    Classes="banner warning"
+                    Padding="10,7"
+                    IsVisible="{Binding HasPowerOffFailure}">
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                <Border Classes="bannerAccent" />
+                <TextBlock Grid.Column="1"
+                           Classes="caption"
+                           Foreground="{StaticResource TextBrush}"
+                           Text="{Binding PowerOffFailureText}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="2"
+                        x:Name="TrayRetryPowerOffButton"
+                        Classes="queuedAction"
+                        Content="Retry"
+                        VerticalAlignment="Center"
+                        Command="{Binding RetryPowerOffFailuresCommand}"
+                        IsEnabled="{Binding CanRetryPowerOffFailures}" />
+              </Grid>
+            </Border>
           </StackPanel>
 
           <c:ColorStrip Height="14" Colors="{Binding Main.ScreenStripColors}"
