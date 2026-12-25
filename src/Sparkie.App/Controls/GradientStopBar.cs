@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
+using Sparkie.Core.Color;
 using Sparkie.Core.Lighting;
 using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
@@ -43,6 +44,11 @@ public sealed class GradientStopBar : Control
     private static readonly IBrush HandleShadowBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x70, 0x00, 0x00, 0x00));
 
     private readonly BrushCache _brushes = new();
+    private readonly CoreGradientStop[] _cachedTrackStops = new CoreGradientStop[LightingSettings.MaxGradientStops];
+    private LinearGradientBrush? _cachedTrackBrush;
+    private int _cachedTrackStopCount = -1;
+    private Cursor? _handCursor;
+    private Cursor? _crossCursor;
     private int _draggingIndex = -1;
 
     static GradientStopBar()
@@ -53,9 +59,11 @@ public sealed class GradientStopBar : Control
     public GradientStopBar()
     {
         Focusable = true;
-        Cursor = new Cursor(StandardCursorType.Cross);
+        Cursor = _crossCursor ??= new Cursor(StandardCursorType.Cross);
         MinHeight = 40;
     }
+
+    internal LinearGradientBrush? CachedTrackBrush => _cachedTrackBrush;
 
     public IReadOnlyList<CoreGradientStop>? Stops
     {
@@ -86,7 +94,7 @@ public sealed class GradientStopBar : Control
         }
 
         var stops = Stops;
-        var brush = BuildTrackBrush(stops);
+        var brush = GetOrBuildTrackBrush(stops);
         var trackRect = new Rect(0, 0, bounds.Width, bounds.Height);
         context.DrawRectangle(brush, TrackBorderPen, trackRect, 8, 8);
 
@@ -150,9 +158,14 @@ public sealed class GradientStopBar : Control
         if (_draggingIndex < 0)
         {
             var hit = HitTestHandle(Stops, e.GetPosition(this));
-            Cursor = hit >= 0
-                ? new Cursor(StandardCursorType.Hand)
-                : new Cursor(StandardCursorType.Cross);
+            var desired = hit >= 0
+                ? (_handCursor ??= new Cursor(StandardCursorType.Hand))
+                : (_crossCursor ??= new Cursor(StandardCursorType.Cross));
+            if (!ReferenceEquals(Cursor, desired))
+            {
+                Cursor = desired;
+            }
+
             return;
         }
 
@@ -277,14 +290,48 @@ public sealed class GradientStopBar : Control
         return bestIndex;
     }
 
-    private static LinearGradientBrush BuildTrackBrush(IReadOnlyList<CoreGradientStop>? stops)
+    private LinearGradientBrush GetOrBuildTrackBrush(IReadOnlyList<CoreGradientStop>? stops)
     {
-        var stopArray = stops is { Count: > 0 } ? [.. stops] : LightingSettings.CreateDefaultGradientStops().ToArray();
+        var count = stops is null ? 0 : Math.Min(stops.Count, LightingSettings.MaxGradientStops);
+        if (_cachedTrackBrush is not null && _cachedTrackStopCount == count)
+        {
+            var matches = true;
+            for (var i = 0; i < count; i++)
+            {
+                var stop = stops![i];
+                if (!stop.Position.Equals(_cachedTrackStops[i].Position) || stop.Color != _cachedTrackStops[i].Color)
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (matches)
+            {
+                return _cachedTrackBrush;
+            }
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            _cachedTrackStops[i] = stops![i];
+        }
+
+        _cachedTrackStopCount = count;
+        _cachedTrackBrush = BuildTrackBrush(_cachedTrackStops.AsSpan(0, count));
+        return _cachedTrackBrush;
+    }
+
+    private static LinearGradientBrush BuildTrackBrush(ReadOnlySpan<CoreGradientStop> stops)
+    {
+        Span<Rgb> sampled = stackalloc Rgb[TrackSamples + 1];
+        LightingGradients.SampleSrgb(stops, sampled);
+
         var avaloniaStops = new GradientStops();
         for (var i = 0; i <= TrackSamples; i++)
         {
             var t = (double)i / TrackSamples;
-            var rgb = LightingGradients.SampleSrgb(stopArray, t);
+            var rgb = sampled[i];
             avaloniaStops.Add(new Avalonia.Media.GradientStop(Color.FromRgb(rgb.R, rgb.G, rgb.B), t));
         }
 

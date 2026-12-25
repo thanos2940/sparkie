@@ -473,7 +473,7 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Equal("wall-right", page.SelectedDevice.Id);
         Assert.Equal("wall-right", ui.Main.Devices[2].Id);
 
-        // If the user changes the filter before clicking Undo, an unmatched restored light is not selected.
+        // If the user changes the filter before clicking Undo, Undo clears the conflicting filter and selects the restored light.
         await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
         UiHarness.Pump();
         page.SearchQuery = "Desk";
@@ -485,8 +485,16 @@ public sealed class RoomGroupingAndOrderingTests
         page.UndoRemoveCommand.Execute(null);
         UiHarness.Pump();
         Assert.Contains(ui.Main.Devices, d => d.Id == "wall-right");
-        Assert.Same(deskSelection, page.SelectedDevice);
-        Assert.Equal("Desk", page.SelectedDevice!.Room);
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("Desk", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.Equal("wall-right", page.SelectedDevice.Id);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => d.Id == "wall-right");
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -752,7 +760,8 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.True(filteredDesk.IsFiltered);
         Assert.Equal(2, filteredDesk.TotalRoomCount);
         Assert.Equal("1 of 2 lights", filteredDesk.CountSummary);
-        Assert.Contains("1 of 2 lights", ui.VisibleTexts());
+        Assert.Equal("1/1", filteredDesk.CompactCount);
+        Assert.Contains("1/1", ui.VisibleTexts());
         Assert.Same(monitorStrip, Assert.Single(filteredDesk.Devices));
         Assert.Equal("Turn off matching lights in Desk", filteredDesk.ToggleToolTip);
         Assert.Equal("Toggle matching lights in Desk", filteredDesk.ToggleAutomationName);
@@ -817,7 +826,7 @@ public sealed class RoomGroupingAndOrderingTests
         ui.Main.LightsPage.SearchQuery = "Alpha";
 
         var desk = ui.Main.LightsPage.FilteredRoomGroups.Single(g => g.Name == "Desk");
-        Assert.Equal("Brightness for matching lights in Desk", desk.BrightnessToolTip);
+        Assert.Equal("Light cap for matching enabled lights in Desk", desk.BrightnessToolTip);
         desk.BrightnessPercent = 30;
 
         Assert.Equal(30, ui.Main.Devices.Single(d => d.Name == "Alpha").BrightnessPercent);
@@ -910,7 +919,8 @@ public sealed class RoomGroupingAndOrderingTests
         UiHarness.Pump();
         var syncDeskSlider = Assert.Single(
             ui.Window.GetVisualDescendants().OfType<Slider>(),
-            s => AutomationProperties.GetName(s) == "Brightness for Desk");
+            s => AutomationProperties.GetName(s) == "Light cap for Desk");
+        Assert.Equal("Light cap for enabled lights in Desk", ToolTip.GetTip(syncDeskSlider));
         Assert.Equal(50, syncDeskSlider.Value);
         Assert.True(syncDeskSlider.IsEnabled);
 
@@ -932,7 +942,8 @@ public sealed class RoomGroupingAndOrderingTests
         UiHarness.Pump();
         var lightsWallSlider = Assert.Single(
             ui.Window.GetVisualDescendants().OfType<Slider>(),
-            s => AutomationProperties.GetName(s) == "Brightness for Wall");
+            s => AutomationProperties.GetName(s) == "Light cap for Wall");
+        Assert.Equal("Light cap for enabled lights in Wall", ToolTip.GetTip(lightsWallSlider));
         Assert.Equal(40, lightsWallSlider.Value);
         Assert.True(lightsWallSlider.IsEnabled);
 
@@ -964,7 +975,8 @@ public sealed class RoomGroupingAndOrderingTests
         {
             var trayDeskSlider = Assert.Single(
                 flyoutView.GetVisualDescendants().OfType<Slider>(),
-                s => AutomationProperties.GetName(s) == "Brightness for Desk");
+                s => AutomationProperties.GetName(s) == "Light cap for Desk");
+            Assert.Equal("Light cap for enabled lights in Desk", ToolTip.GetTip(trayDeskSlider));
             Assert.Equal(75, trayDeskSlider.Value);
             Assert.True(trayDeskSlider.IsEnabled);
 
@@ -977,6 +989,183 @@ public sealed class RoomGroupingAndOrderingTests
             desk.ToggleRoomCommand.Execute(null);
             UiHarness.Pump();
             Assert.False(trayDeskSlider.IsEnabled);
+        }
+        finally
+        {
+            flyoutWindow.Close();
+            flyoutVm.Dispose();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Room_brightness_updates_only_enabled_lights_and_preserves_disabled_light_caps()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        var monitorBacklight = ui.Main.Devices[0];
+        var deskLamp = ui.Main.Devices[1];
+        var floorCornerBar = ui.Main.Devices[2];
+
+        monitorBacklight.Room = "Living Room Entertainment";
+        deskLamp.Room = "Living Room Entertainment";
+        floorCornerBar.Room = "Living Room Entertainment";
+        monitorBacklight.Name = "Monitor Backlight";
+        deskLamp.Name = "Desk Lamp";
+        floorCornerBar.Name = "Floor Corner Bar";
+
+        monitorBacklight.BrightnessPercent = 80;
+        deskLamp.BrightnessPercent = 70;
+        floorCornerBar.BrightnessPercent = 45;
+        floorCornerBar.Enabled = false;
+        ui.Main.FlushSave();
+        UiHarness.Pump();
+
+        var room = Assert.Single(ui.Main.RoomGroups, g => g.Name == "Living Room Entertainment");
+        Assert.Equal("Light cap for enabled lights in Living Room Entertainment", room.BrightnessToolTip);
+        Assert.Equal(75, room.BrightnessPercent);
+
+        // Dragging the room slider updates only enabled lights; the disabled light keeps its saved 45% cap.
+        var saveTransitions = 0;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+        room.BrightnessPercent = 30;
+        UiHarness.Pump();
+
+        Assert.Equal(30, monitorBacklight.BrightnessPercent);
+        Assert.Equal(30, deskLamp.BrightnessPercent);
+        Assert.Equal(45, floorCornerBar.BrightnessPercent);
+        Assert.Equal(30, room.BrightnessPercent);
+        Assert.Equal(1, saveTransitions);
+
+        // Filtered Lights sidebar room slider also skips disabled matching lights.
+        monitorBacklight.Name = "Monitor Bar";
+        ui.Main.LightsPage.SearchQuery = "Bar"; // matches Monitor Bar (enabled) and Floor Corner Bar (disabled), not Desk Lamp
+        UiHarness.Pump();
+        var filteredRoom = Assert.Single(ui.Main.LightsPage.FilteredRoomGroups, g => g.Name == "Living Room Entertainment");
+        Assert.Equal(2, filteredRoom.Devices.Count);
+        Assert.Equal("Light cap for matching enabled lights in Living Room Entertainment", filteredRoom.BrightnessToolTip);
+        filteredRoom.BrightnessPercent = 55;
+        UiHarness.Pump();
+
+        Assert.Equal(55, monitorBacklight.BrightnessPercent);
+        Assert.Equal(30, deskLamp.BrightnessPercent);
+        Assert.Equal(45, floorCornerBar.BrightnessPercent);
+
+        // Re-enabling the disabled light restores it at its preserved 45% cap.
+        ui.Main.LightsPage.ClearSearchCommand.Execute(null);
+        floorCornerBar.Enabled = true;
+        UiHarness.Pump();
+        Assert.Equal(45, floorCornerBar.BrightnessPercent);
+
+        // When all lights in a room are disabled, SetRoomBrightness / SetDevicesBrightness makes no changes.
+        monitorBacklight.Enabled = false;
+        deskLamp.Enabled = false;
+        floorCornerBar.Enabled = false;
+        ui.Main.FlushSave();
+        saveTransitions = 0;
+
+        ui.Main.SetRoomBrightness(room.Key, 15);
+        ui.Main.SetDevicesBrightness(room.Devices, 15);
+        UiHarness.Pump();
+
+        Assert.Equal(55, monitorBacklight.BrightnessPercent);
+        Assert.Equal(30, deskLamp.BrightnessPercent);
+        Assert.Equal(45, floorCornerBar.BrightnessPercent);
+        Assert.Equal(0, saveTransitions);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Room_group_headers_show_light_cap_label_name_tooltip_and_stack_compact_headers_in_two_rows()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        ui.Main.Devices[0].Room = "Living Room Entertainment";
+        ui.Main.Devices[1].Room = "Living Room Entertainment";
+        ui.Main.Devices[2].Room = "Living Room Entertainment";
+        ui.Main.Devices[3].Room = "Desk & Studio";
+        ui.Main.Devices[4].Room = "Desk & Studio";
+        ui.Main.Devices[0].Name = "Monitor Backlight";
+        ui.Main.Devices[1].Name = "Desk Lamp";
+        ui.Main.Devices[2].Name = "Floor Corner Bar";
+        ui.Main.Devices[3].Name = "Studio Key Light";
+        ui.Main.Devices[4].Name = "Shelf Strip";
+        ui.Main.Devices[0].BrightnessPercent = 80;
+        ui.Main.Devices[1].BrightnessPercent = 70;
+        ui.Main.Devices[2].BrightnessPercent = 45;
+        ui.Main.Devices[2].Enabled = false;
+        ui.Main.Devices[3].BrightnessPercent = 90;
+        ui.Main.Devices[4].BrightnessPercent = 90;
+        UiHarness.Pump();
+
+        // 1. Full header on SyncPage stays single-row with visible "Light cap" label and room name tooltip.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        var syncHeader = ui.Window.GetVisualDescendants().OfType<RoomGroupHeader>()
+            .Single(h => h.IsEffectivelyVisible && ((DeviceRoomGroupViewModel)h.DataContext!).Name == "Living Room Entertainment");
+        var syncNameText = syncHeader.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("roomHeaderName"));
+        var syncCapLabel = syncHeader.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Light cap");
+        var syncSlider = syncHeader.GetVisualDescendants().OfType<Slider>().Single();
+        Assert.Equal("Living Room Entertainment", ToolTip.GetTip(syncNameText));
+        Assert.True(syncCapLabel.IsEffectivelyVisible);
+        Assert.True(Math.Abs(WindowRect(ui.Window, syncSlider).Center.Y - WindowRect(ui.Window, syncNameText).Center.Y) < 6.0,
+            "Full RoomGroupHeader should keep room name and Light cap slider on a single row.");
+
+        // 2. Compact header on Lights page stacks into two rows without clipping.
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+        var lightsHeaders = ui.Window.GetVisualDescendants().OfType<RoomGroupHeader>()
+            .Where(h => h.IsEffectivelyVisible)
+            .ToList();
+        Assert.Equal(2, lightsHeaders.Count);
+        foreach (var header in lightsHeaders)
+        {
+            var vm = (DeviceRoomGroupViewModel)header.DataContext!;
+            var headerRect = WindowRect(ui.Window, header);
+            var nameText = header.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("roomHeaderName"));
+            var capLabel = header.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Light cap");
+            var slider = header.GetVisualDescendants().OfType<Slider>().Single();
+            var toggle = header.GetVisualDescendants().OfType<ToggleSwitch>().Single();
+
+            Assert.Equal(vm.Name, ToolTip.GetTip(nameText));
+            Assert.True(capLabel.IsEffectivelyVisible);
+            Assert.Equal($"Light cap for {vm.Name}", AutomationProperties.GetName(slider));
+
+            var nameRect = WindowRect(ui.Window, nameText);
+            var capLabelRect = WindowRect(ui.Window, capLabel);
+            var sliderRect = WindowRect(ui.Window, slider);
+            var toggleRect = WindowRect(ui.Window, toggle);
+
+            Assert.True(sliderRect.Top >= nameRect.Bottom - 2.0,
+                $"Compact header '{vm.Name}' slider {sliderRect} should sit on row 1 below room name {nameRect}");
+            Assert.True(capLabelRect.Left >= headerRect.Left - 0.5 && sliderRect.Right <= headerRect.Right + 0.5,
+                $"Compact header '{vm.Name}' cap row overflows header {headerRect}");
+            Assert.True(toggleRect.Right <= headerRect.Right + 0.5,
+                $"Compact header '{vm.Name}' toggle {toggleRect} overflows header {headerRect}");
+            Assert.True(sliderRect.Width >= 120,
+                $"Compact header '{vm.Name}' slider width {sliderRect.Width:F1} should stretch across row 1");
+        }
+
+        ui.Screenshot("rooms-lights-compact-stacked");
+
+        // 3. Compact header in TrayFlyoutView also stacks into two rows with CompactCount and no clipping.
+        var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
+        var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };
+        var flyoutWindow = new Window { Width = 380, SizeToContent = SizeToContent.Height, Content = flyoutView };
+        flyoutWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            var trayHeader = flyoutView.GetVisualDescendants().OfType<RoomGroupHeader>()
+                .Single(h => ((DeviceRoomGroupViewModel)h.DataContext!).Name == "Living Room Entertainment");
+            var trayHeaderRect = WindowRect(flyoutWindow, trayHeader);
+            var trayName = trayHeader.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("roomHeaderName"));
+            var traySlider = trayHeader.GetVisualDescendants().OfType<Slider>().Single();
+            Assert.Equal("Living Room Entertainment", ToolTip.GetTip(trayName));
+            Assert.Equal("2/3", trayHeader.CountText);
+            Assert.True(WindowRect(flyoutWindow, traySlider).Top >= WindowRect(flyoutWindow, trayName).Bottom - 2.0,
+                "Tray compact RoomGroupHeader should stack the Light cap slider on row 1 below the room name.");
+            Assert.True(WindowRect(flyoutWindow, traySlider).Right <= trayHeaderRect.Right + 0.5,
+                "Tray compact RoomGroupHeader slider should not overflow the header.");
         }
         finally
         {
@@ -1021,7 +1210,7 @@ public sealed class RoomGroupingAndOrderingTests
         var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
         var ambientDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "AmbientActiveDot");
         var syncPowerButton = ui.Window.GetVisualDescendants().OfType<SyncPowerButton>().Single();
-        var turnOffButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Turn off");
+        var turnOffButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Stop lighting");
 
         var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
         var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };

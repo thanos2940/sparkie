@@ -60,4 +60,52 @@ public partial class AmbientPage : UserControl
             vm.RemoveSelectedGradientStopCommand.Execute(null);
         }
     }
+
+    private void OnHardwareRampStopSelected(object? sender, int index)
+    {
+        if (DataContext is AmbientPageViewModel vm)
+        {
+            vm.SelectHardwareRampStop(index);
+        }
+    }
+
+    private void OnHardwareRampStopInserted(object? sender, double position)
+    {
+        if (DataContext is AmbientPageViewModel vm)
+        {
+            vm.InsertHardwareRampStopAt(position);
+        }
+    }
+
+    private void OnHardwareRampStopMoved(object? sender, GradientStopMovedEventArgs e)
+    {
+        if (DataContext is AmbientPageViewModel vm)
+        {
+            e.ResultIndex = vm.MoveHardwareRampStop(e.Index, e.Position);
+        }
+    }
+
+    private void OnHardwareRampStopRemoveRequested(object? sender, EventArgs e)
+    {
+        if (DataContext is AmbientPageViewModel vm && vm.RemoveSelectedHardwareRampStopCommand.CanExecute(null))
+        {
+            vm.RemoveSelectedHardwareRampStopCommand.Execute(null);
+        }
+    }
+
+    private void OnHardwareStopHexLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is AmbientPageViewModel vm)
+        {
+            vm.CommitOrRevertHardwareStopHex();
+        }
+    }
+
+    private void OnHardwareStopHexKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is AmbientPageViewModel vm)
+        {
+            vm.CommitOrRevertHardwareStopHex();
+        }
+    }
 }

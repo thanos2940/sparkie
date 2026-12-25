@@ -96,4 +96,12 @@ public static class DxgiCapturePolicy
         var delayMs = Math.Min(maxMs, baseMs * (1L << shift));
         return TimeSpan.FromMilliseconds(delayMs);
     }
+
+    /// <summary>
+    /// Whether DXGI <c>AcquireNextFrame</c> should immediately retry after a cursor-only update
+    /// (<c>LastPresentTime == 0</c>) once a desktop frame has already been captured. When a frame is already in
+    /// flight on the GPU staging ring or all screen-sync outputs have settled, stop spinning on cursor moves.
+    /// </summary>
+    public static bool ShouldRetryCursorOnlyFrame(bool hasInFlight, bool settled, double elapsedMs, int budgetMs) =>
+        !hasInFlight && !settled && elapsedMs < budgetMs;
 }

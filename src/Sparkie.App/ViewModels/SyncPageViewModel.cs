@@ -42,14 +42,14 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
         }
 
         IsSyncAllConfirmationOpen = false;
-        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
     }
 
     [RelayCommand]
     private Task ConfirmSyncAllAsync()
     {
         IsSyncAllConfirmationOpen = false;
-        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true);
+        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
     }
 
     [RelayCommand]

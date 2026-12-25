@@ -2,11 +2,13 @@ using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Telemetry;
 #if WINDOWS
 using Sparkie.Core.Startup;
 using Sparkie.Platform.Windows;
 using Sparkie.Platform.Windows.Bluetooth;
 using Sparkie.Platform.Windows.Capture;
+using Sparkie.Platform.Windows.Telemetry;
 #endif
 
 namespace Sparkie.App.Services;
@@ -23,13 +25,18 @@ public interface IStartupRegistration
     void Reconcile();
 }
 
-/// <summary>The OS-specific pieces: screen capture, Bluetooth, autostart and precise timers.</summary>
+/// <summary>The OS-specific pieces: screen capture, Bluetooth, autostart, precise timers, and hardware telemetry.</summary>
 public sealed record PlatformServices(
     IScreenCaptureProvider Capture,
     IBluetoothPlatform? Bluetooth,
     IStartupRegistration? Startup,
-    IPrecisionTiming? Timing = null)
+    IPrecisionTiming? Timing = null,
+    IHardwareTelemetryProvider? Telemetry = null)
 {
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "Ownership of Telemetry is transferred to PlatformServices and disposed by AppHost.")]
     public static PlatformServices CreateDefault(ILog log)
     {
 #if WINDOWS
@@ -37,9 +44,10 @@ public sealed record PlatformServices(
             new WindowsCaptureProvider(log),
             new WindowsBluetoothPlatform(log),
             new WindowsStartupRegistration(log),
-            new WindowsPrecisionTiming(log));
+            new WindowsPrecisionTiming(log),
+            new WindowsHardwareTelemetryProvider(log));
 #else
-        return new PlatformServices(new PortableCaptureProvider(), null, null);
+        return new PlatformServices(new PortableCaptureProvider(), null, null, null, NullHardwareTelemetryProvider.Instance);
 #endif
     }
 

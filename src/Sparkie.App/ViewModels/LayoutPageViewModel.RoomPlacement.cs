@@ -12,8 +12,17 @@ namespace Sparkie.App.ViewModels;
 /// </summary>
 public sealed partial class LayoutPageViewModel
 {
+    private enum RoomPlacementConfirmKind
+    {
+        None,
+        SyncSingleLight,
+        SyncAllLights,
+        EnableLiveLink,
+        ResetPosition,
+    }
+
     private bool _isLiveLinkZones;
-    private bool _pendingSyncZonesBulk;
+    private RoomPlacementConfirmKind _pendingRoomConfirm;
     private RoomTransformEdit? _liveRoomTransform;
 
     /// <summary>When true, the stage switches to unified 2D Room Placement mode for all visible lights.</summary>
@@ -54,7 +63,34 @@ public sealed partial class LayoutPageViewModel
     public bool IsLiveLinkZones
     {
         get => _isLiveLinkZones;
-        set => SetProperty(ref _isLiveLinkZones, value);
+        set
+        {
+            if (value)
+            {
+                if (_isLiveLinkZones)
+                {
+                    return;
+                }
+
+                if (Devices.Any(d => d.Model.SegmentRegions.Count > 0))
+                {
+                    SyncZonesStatus = string.Empty;
+                    SetPendingRoomConfirm(RoomPlacementConfirmKind.EnableLiveLink);
+                    OnPropertyChanged(nameof(IsLiveLinkZones));
+                    return;
+                }
+
+                if (_pendingRoomConfirm == RoomPlacementConfirmKind.EnableLiveLink)
+                {
+                    SetPendingRoomConfirm(RoomPlacementConfirmKind.None);
+                }
+
+                SetProperty(ref _isLiveLinkZones, true);
+                return;
+            }
+
+            SetProperty(ref _isLiveLinkZones, false);
+        }
     }
 
     /// <summary>Live 2D room-space transform streamed from <see cref="ScreenPreview"/> during an active pointer drag.</summary>
@@ -95,51 +131,114 @@ public sealed partial class LayoutPageViewModel
     /// <summary>True when the selected light's placed room position can be projected onto screen sampling zones.</summary>
     public bool CanSyncZonesFromPosition => SelectedDevice is not null && !NeedsSyncZonesConfirm;
 
-    /// <summary>True while waiting for the user to confirm replacing custom screen areas with projected room zones.</summary>
+    /// <summary>True when the selected light's room position can be reset (and no inline confirmation is open).</summary>
+    public bool CanResetRoomTransform => HasRoomTransform && !NeedsSyncZonesConfirm;
+
+    /// <summary>True while waiting for the user to confirm enabling live-link zones over existing custom screen areas.</summary>
+    public bool IsLiveLinkConfirmPending => _pendingRoomConfirm == RoomPlacementConfirmKind.EnableLiveLink;
+
+    /// <summary>Label for the primary confirmation action button in the inline Room Placement notice banner.</summary>
+    public string SyncZonesConfirmPrimaryText => _pendingRoomConfirm switch
+    {
+        RoomPlacementConfirmKind.EnableLiveLink => "Enable live-link",
+        RoomPlacementConfirmKind.ResetPosition => "Reset position and zones",
+        _ => "Replace zones",
+    };
+
+    /// <summary>True when the inline confirmation banner offers the secondary "Reset position only" action.</summary>
+    public bool ShowResetPositionOnlyAction => _pendingRoomConfirm == RoomPlacementConfirmKind.ResetPosition;
+
+    /// <summary>True while waiting for the user to confirm a destructive Room Placement action.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSyncZonesFromPosition), nameof(CanSyncAllLights), nameof(SyncZonesConfirmText), nameof(StagePreviewMaxHeight))]
+    [NotifyPropertyChangedFor(
+        nameof(CanSyncZonesFromPosition),
+        nameof(CanSyncAllLights),
+        nameof(CanResetRoomTransform),
+        nameof(IsLiveLinkConfirmPending),
+        nameof(SyncZonesConfirmText),
+        nameof(SyncZonesConfirmPrimaryText),
+        nameof(ShowResetPositionOnlyAction),
+        nameof(StagePreviewMaxHeight))]
     public partial bool NeedsSyncZonesConfirm { get; private set; }
 
     partial void OnNeedsSyncZonesConfirmChanged(bool value)
     {
-        if (!value)
+        if (!value && _pendingRoomConfirm != RoomPlacementConfirmKind.None)
         {
-            _pendingSyncZonesBulk = false;
+            _pendingRoomConfirm = RoomPlacementConfirmKind.None;
+            OnPropertyChanged(nameof(IsLiveLinkConfirmPending));
+            OnPropertyChanged(nameof(SyncZonesConfirmPrimaryText));
+            OnPropertyChanged(nameof(ShowResetPositionOnlyAction));
         }
     }
 
-    /// <summary>Inline prompt shown when matching zones from room position would replace existing custom regions.</summary>
+    private void SetPendingRoomConfirm(RoomPlacementConfirmKind kind)
+    {
+        _pendingRoomConfirm = kind;
+        NeedsSyncZonesConfirm = kind != RoomPlacementConfirmKind.None;
+        OnPropertyChanged(nameof(IsLiveLinkConfirmPending));
+        OnPropertyChanged(nameof(SyncZonesConfirmText));
+        OnPropertyChanged(nameof(SyncZonesConfirmPrimaryText));
+        OnPropertyChanged(nameof(ShowResetPositionOnlyAction));
+        OnPropertyChanged(nameof(CanResetRoomTransform));
+    }
+
+    /// <summary>Inline prompt shown when a Room Placement action could overwrite or leave behind custom screen areas.</summary>
     public string SyncZonesConfirmText
     {
         get
         {
-            if (_pendingSyncZonesBulk)
+            switch (_pendingRoomConfirm)
             {
-                var affectedLights = 0;
-                var totalAreas = 0;
-                foreach (var device in Devices)
+                case RoomPlacementConfirmKind.SyncAllLights:
                 {
-                    if (!device.Model.HasRoomTransform || device.Model.SegmentRegions.Count == 0)
+                    var affectedLights = 0;
+                    var totalAreas = 0;
+                    foreach (var device in Devices)
                     {
-                        continue;
+                        if (!device.Model.HasRoomTransform || device.Model.SegmentRegions.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        affectedLights++;
+                        totalAreas += device.Model.SegmentRegions.Count;
                     }
 
-                    affectedLights++;
-                    totalAreas += device.Model.SegmentRegions.Count;
+                    var areaLabel = totalAreas == 1
+                        ? "1 custom screen area"
+                        : $"{totalAreas} custom screen areas";
+                    return affectedLights == 1
+                        ? $"Replace {areaLabel} on 1 light with projected zones?"
+                        : $"Replace {areaLabel} across {affectedLights} lights with projected zones?";
                 }
 
-                var areaLabel = totalAreas == 1
-                    ? "1 custom screen area"
-                    : $"{totalAreas} custom screen areas";
-                return affectedLights == 1
-                    ? $"Replace {areaLabel} on 1 light with projected zones?"
-                    : $"Replace {areaLabel} across {affectedLights} lights with projected zones?";
-            }
+                case RoomPlacementConfirmKind.SyncSingleLight:
+                {
+                    var count = SelectedDevice?.Model.SegmentRegions.Count ?? 0;
+                    return count == 1
+                        ? "Replace 1 custom screen area with projected zones?"
+                        : $"Replace {count} custom screen areas with projected zones?";
+                }
 
-            var count = SelectedDevice?.Model.SegmentRegions.Count ?? 0;
-            return count == 1
-                ? "Replace 1 custom screen area with projected zones?"
-                : $"Replace {count} custom screen areas with projected zones?";
+                case RoomPlacementConfirmKind.EnableLiveLink:
+                {
+                    var affected = Devices.Where(d => d.Model.SegmentRegions.Count > 0).ToList();
+                    return affected.Count == 1
+                        ? $"1 light has custom screen areas ({affected[0].Title}). Live-link edits will overwrite them."
+                        : $"{affected.Count} lights have custom screen areas. Live-link edits will overwrite them.";
+                }
+
+                case RoomPlacementConfirmKind.ResetPosition:
+                {
+                    var count = SelectedDevice?.Model.SegmentRegions.Count ?? 0;
+                    var areaLabel = count == 1 ? "1 custom screen area" : $"{count} custom screen areas";
+                    return $"This light has {areaLabel}. Clear its screen zones too when resetting position?";
+                }
+
+                default:
+                    return string.Empty;
+            }
         }
     }
 
@@ -321,45 +420,75 @@ public sealed partial class LayoutPageViewModel
         if (HasCustomRegions)
         {
             SyncZonesStatus = string.Empty;
-            _pendingSyncZonesBulk = false;
-            NeedsSyncZonesConfirm = true;
-            OnPropertyChanged(nameof(SyncZonesConfirmText));
+            SetPendingRoomConfirm(RoomPlacementConfirmKind.SyncSingleLight);
             return;
         }
 
         ApplySyncZonesFromPosition(device);
     }
 
-    /// <summary>Confirms replacing existing custom screen areas with projected room-space zones.</summary>
+    /// <summary>Confirms the pending inline Room Placement prompt (match zones, match all, enable live-link, or reset position and zones).</summary>
     [RelayCommand]
     private void ConfirmSyncZones()
     {
-        var isBulk = _pendingSyncZonesBulk;
-        _pendingSyncZonesBulk = false;
-        NeedsSyncZonesConfirm = false;
-        if (isBulk)
+        var pending = _pendingRoomConfirm;
+        SetPendingRoomConfirm(RoomPlacementConfirmKind.None);
+        switch (pending)
         {
-            var targets = Devices.Where(d => d.Model.HasRoomTransform).ToList();
-            if (targets.Count > 0)
+            case RoomPlacementConfirmKind.SyncAllLights:
             {
-                ApplySyncAllLights(targets);
+                var targets = Devices.Where(d => d.Model.HasRoomTransform).ToList();
+                if (targets.Count > 0)
+                {
+                    ApplySyncAllLights(targets);
+                }
+
+                break;
             }
 
-            return;
-        }
+            case RoomPlacementConfirmKind.SyncSingleLight:
+                if (SelectedDevice is { } syncDevice)
+                {
+                    ApplySyncZonesFromPosition(syncDevice);
+                }
 
-        if (SelectedDevice is { } device)
-        {
-            ApplySyncZonesFromPosition(device);
+                break;
+
+            case RoomPlacementConfirmKind.EnableLiveLink:
+                SetProperty(ref _isLiveLinkZones, true, nameof(IsLiveLinkZones));
+                break;
+
+            case RoomPlacementConfirmKind.ResetPosition:
+                if (SelectedDevice is { } resetDevice && resetDevice.Model.HasRoomTransform)
+                {
+                    ApplyResetRoomTransform(resetDevice, clearZones: true);
+                }
+
+                break;
         }
     }
 
-    /// <summary>Dismisses the inline zone replacement confirmation without changing custom screen areas.</summary>
+    /// <summary>Resets only the selected light's room position while keeping its existing screen zones intact.</summary>
+    [RelayCommand]
+    private void ConfirmResetPositionOnly()
+    {
+        if (_pendingRoomConfirm != RoomPlacementConfirmKind.ResetPosition)
+        {
+            return;
+        }
+
+        SetPendingRoomConfirm(RoomPlacementConfirmKind.None);
+        if (SelectedDevice is { } device && device.Model.HasRoomTransform)
+        {
+            ApplyResetRoomTransform(device, clearZones: false);
+        }
+    }
+
+    /// <summary>Dismisses the inline Room Placement confirmation without mutating layout data.</summary>
     [RelayCommand]
     private void CancelSyncZones()
     {
-        _pendingSyncZonesBulk = false;
-        NeedsSyncZonesConfirm = false;
+        SetPendingRoomConfirm(RoomPlacementConfirmKind.None);
     }
 
     private void ApplySyncZonesFromPosition(DeviceViewModel device)
@@ -397,9 +526,7 @@ public sealed partial class LayoutPageViewModel
         if (targets.Any(d => d.Model.SegmentRegions.Count > 0))
         {
             SyncZonesStatus = string.Empty;
-            _pendingSyncZonesBulk = true;
-            NeedsSyncZonesConfirm = true;
-            OnPropertyChanged(nameof(SyncZonesConfirmText));
+            SetPendingRoomConfirm(RoomPlacementConfirmKind.SyncAllLights);
             return;
         }
 
@@ -408,8 +535,7 @@ public sealed partial class LayoutPageViewModel
 
     private void ApplySyncAllLights(List<DeviceViewModel> targets)
     {
-        _pendingSyncZonesBulk = false;
-        NeedsSyncZonesConfirm = false;
+        SetPendingRoomConfirm(RoomPlacementConfirmKind.None);
         var updated = 0;
         AsGroupedStep(() =>
         {
@@ -440,7 +566,7 @@ public sealed partial class LayoutPageViewModel
             : $"Updated the zones of {updated} lights from their room positions.";
     }
 
-    /// <summary>Clears the selected light's room-space transform so it returns to legacy auto-slotting.</summary>
+    /// <summary>Clears the selected light's room-space transform so it returns to legacy auto-slotting, prompting inline when custom screen areas exist.</summary>
     [RelayCommand]
     private void ResetRoomTransform()
     {
@@ -449,9 +575,37 @@ public sealed partial class LayoutPageViewModel
             return;
         }
 
-        SyncZonesStatus = string.Empty;
+        if (device.Model.SegmentRegions.Count > 0)
+        {
+            SyncZonesStatus = string.Empty;
+            SetPendingRoomConfirm(RoomPlacementConfirmKind.ResetPosition);
+            return;
+        }
+
+        ApplyResetRoomTransform(device, clearZones: false);
+    }
+
+    private void ApplyResetRoomTransform(DeviceViewModel device, bool clearZones)
+    {
         HistoryOf(device);
         RoomTransform.Clear(device.Model);
+        if (clearZones)
+        {
+            var clearedCount = device.Model.SegmentRegions.Count;
+            device.Model.SegmentRegions.Clear();
+            _lastEdgePreset = null;
+            OnPropertyChanged(nameof(HasCustomRegions));
+            UpdateSummary();
+            SyncRegionSlidersFromSelection();
+            SyncZonesStatus = clearedCount == 1
+                ? "Reset position and cleared 1 screen zone."
+                : $"Reset position and cleared {clearedCount} screen zones.";
+        }
+        else
+        {
+            SyncZonesStatus = string.Empty;
+        }
+
         _main.NotifyDeviceChanged(device);
         NotifyRoomPlacement();
     }
@@ -506,14 +660,27 @@ public sealed partial class LayoutPageViewModel
     /// <summary>Saves a room transform as one undo step, projecting zones too when Live-link is enabled.</summary>
     private void ApplyRoomTransform(DeviceViewModel device, RoomTransform transform)
     {
-        SyncZonesStatus = string.Empty;
-
         // Ensure undo history has the pre-edit baseline before mutating the model.
         HistoryOf(device);
         transform.ApplyTo(device.Model);
-        if (IsLiveLinkZones)
+        if (IsLiveLinkZones && ApplyProjectedRegions(device))
         {
-            ApplyProjectedRegions(device);
+            if (device == SelectedDevice)
+            {
+                _lastEdgePreset = null;
+            }
+
+            OnPropertyChanged(nameof(HasCustomRegions));
+            UpdateSummary();
+            SyncRegionSlidersFromSelection();
+            var count = device.Model.SegmentRegions.Count;
+            SyncZonesStatus = count == 1
+                ? "Updated 1 segment zone from room position."
+                : $"Updated {count} segment zones from room position.";
+        }
+        else
+        {
+            SyncZonesStatus = string.Empty;
         }
 
         _main.NotifyDeviceChanged(device);
@@ -552,6 +719,7 @@ public sealed partial class LayoutPageViewModel
         OnPropertyChanged(nameof(CanFlipRoomTransform));
         OnPropertyChanged(nameof(CanSyncZonesFromPosition));
         OnPropertyChanged(nameof(CanSyncAllLights));
+        OnPropertyChanged(nameof(CanResetRoomTransform));
         OnPropertyChanged(nameof(RoomTransformSummary));
         OnPropertyChanged(nameof(SyncZonesConfirmText));
         OnPropertyChanged(nameof(RoomScalePercent));

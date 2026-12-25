@@ -34,9 +34,16 @@ public sealed class FrameSampler
     private double[] _weightedTable = [];
     private int _width;
     private int _height;
+    private bool _weightedReady;
 
     /// <summary>The frame being measured, or null before the first <see cref="Load"/>.</summary>
     public ScreenFrame? Frame { get; private set; }
+
+    /// <summary>Whether the chroma-weighted summed-area table has been built for the current frame.</summary>
+    internal bool IsWeightedTableBuilt => _weightedReady;
+
+    /// <summary>Current allocated length of the lazy chroma-weighted table buffer.</summary>
+    internal int WeightedTableCapacity => _weightedTable.Length;
 
     /// <summary>Prepares <paramref name="frame"/> for measuring. Loading the frame that is already loaded does nothing.</summary>
     public void Load(ScreenFrame frame)
@@ -55,28 +62,18 @@ public sealed class FrameSampler
             _table = new double[size];
         }
 
-        var weightedRowLength = (width + 1) * 4;
-        var weightedSize = weightedRowLength * (height + 1);
-        if (_weightedTable.Length < weightedSize)
-        {
-            _weightedTable = new double[weightedSize];
-        }
-
         // table[(y * (width + 1)) + x] holds the light in the rectangle from (0, 0) to pixel corner (x, y), as R, G, B.
-        // weightedTable holds (R*w, G*w, B*w, W) where w = 1 + 6 * chroma in linear light.
+        // _weightedTable is built lazily in EnsureWeightedTable() only when SumLinear(..., chromaWeight > 0) is called.
         var table = _table;
-        var weightedTable = _weightedTable;
         var decode = Srgb.LinearTable;
         var pixels = frame.Bgra;
-        if (pixels.Length < width * height * 4 || decode.Length < 256 || table.Length < size || weightedTable.Length < weightedSize)
+        if (pixels.Length < width * height * 4 || decode.Length < 256 || table.Length < size)
         {
             throw new ArgumentException("Frame or table buffer is smaller than expected.");
         }
 
         Array.Clear(table, 0, rowLength);
-        Array.Clear(weightedTable, 0, weightedRowLength);
         ref var tableRef = ref MemoryMarshal.GetArrayDataReference(table);
-        ref var weightedRef = ref MemoryMarshal.GetArrayDataReference(weightedTable);
         ref var decodeRef = ref MemoryMarshal.GetReference(decode);
         ref var pixelRef = ref MemoryMarshal.GetArrayDataReference(pixels);
 
@@ -88,17 +85,9 @@ public sealed class FrameSampler
             Unsafe.Add(ref tableRef, row + 1) = 0;
             Unsafe.Add(ref tableRef, row + 2) = 0;
 
-            var wAbove = y * weightedRowLength;
-            var wRow = wAbove + weightedRowLength;
-            Unsafe.Add(ref weightedRef, wRow) = 0;
-            Unsafe.Add(ref weightedRef, wRow + 1) = 0;
-            Unsafe.Add(ref weightedRef, wRow + 2) = 0;
-            Unsafe.Add(ref weightedRef, wRow + 3) = 0;
-
             double r = 0, g = 0, b = 0;
-            double wr = 0, wg = 0, wb = 0, ww = 0;
             var p = y * width * 4;
-            for (int x = 3, wx = 4; x < rowLength; x += 3, wx += 4, p += 4)
+            for (var x = 3; x < rowLength; x += 3, p += 4)
             {
                 var pb = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p));
                 var pg = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 1));
@@ -110,9 +99,69 @@ public sealed class FrameSampler
                 Unsafe.Add(ref tableRef, row + x) = Unsafe.Add(ref tableRef, above + x) + r;
                 Unsafe.Add(ref tableRef, row + x + 1) = Unsafe.Add(ref tableRef, above + x + 1) + g;
                 Unsafe.Add(ref tableRef, row + x + 2) = Unsafe.Add(ref tableRef, above + x + 2) + b;
+            }
+        }
 
-                var chroma = Math.Max(pr, Math.Max(pg, pb)) - Math.Min(pr, Math.Min(pg, pb));
-                var w = 1.0 + (6.0 * chroma);
+        _width = width;
+        _height = height;
+        _weightedReady = false;
+        Frame = frame;
+    }
+
+    private void EnsureWeightedTable()
+    {
+        if (_weightedReady)
+        {
+            return;
+        }
+
+        var frame = Frame ?? throw new InvalidOperationException("Load a frame before sampling it.");
+        var width = _width;
+        var height = _height;
+        var weightedRowLength = (width + 1) * 4;
+        var weightedSize = weightedRowLength * (height + 1);
+        if (_weightedTable.Length < weightedSize)
+        {
+            _weightedTable = new double[weightedSize];
+        }
+
+        // weightedTable holds (R*w, G*w, B*w, W) where w = 1 + 6 * sat and sat = (max - min) / (max + 0.05) in linear light.
+        // Brightness-normalized saturation lets dim saturated accents stand out against bright pale pastels while
+        // keeping neutral greys (sat == 0, w == 1) exact and damping near-black shadow noise via the 0.05 floor.
+        var weightedTable = _weightedTable;
+        var decode = Srgb.LinearTable;
+        var pixels = frame.Bgra;
+        if (pixels.Length < width * height * 4 || decode.Length < 256 || weightedTable.Length < weightedSize)
+        {
+            throw new ArgumentException("Frame or table buffer is smaller than expected.");
+        }
+
+        Array.Clear(weightedTable, 0, weightedRowLength);
+        ref var weightedRef = ref MemoryMarshal.GetArrayDataReference(weightedTable);
+        ref var decodeRef = ref MemoryMarshal.GetReference(decode);
+        ref var pixelRef = ref MemoryMarshal.GetArrayDataReference(pixels);
+
+        for (var y = 0; y < height; y++)
+        {
+            var wAbove = y * weightedRowLength;
+            var wRow = wAbove + weightedRowLength;
+            Unsafe.Add(ref weightedRef, wRow) = 0;
+            Unsafe.Add(ref weightedRef, wRow + 1) = 0;
+            Unsafe.Add(ref weightedRef, wRow + 2) = 0;
+            Unsafe.Add(ref weightedRef, wRow + 3) = 0;
+
+            double wr = 0, wg = 0, wb = 0, ww = 0;
+            var p = y * width * 4;
+            for (var wx = 4; wx < weightedRowLength; wx += 4, p += 4)
+            {
+                var pb = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p));
+                var pg = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 1));
+                var pr = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 2));
+
+                var max = Math.Max(pr, Math.Max(pg, pb));
+                var min = Math.Min(pr, Math.Min(pg, pb));
+                var sat = (max - min) / (max + 0.05);
+                var w = 1.0 + (6.0 * sat);
                 wr += pr * w;
                 wg += pg * w;
                 wb += pb * w;
@@ -124,9 +173,7 @@ public sealed class FrameSampler
             }
         }
 
-        _width = width;
-        _height = height;
-        Frame = frame;
+        _weightedReady = true;
     }
 
     /// <summary>
@@ -164,6 +211,8 @@ public sealed class FrameSampler
         {
             return unweighted;
         }
+
+        EnsureWeightedTable();
 
         var (x0, x1) = Extent(zone.X, zone.Right, _width);
         var (y0, y1) = Extent(zone.Y, zone.Bottom, _height);
