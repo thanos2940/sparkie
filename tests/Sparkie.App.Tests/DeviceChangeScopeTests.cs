@@ -387,4 +387,109 @@ public sealed class DeviceChangeScopeTests
         Assert.NotSame(lightsLayoutBefore, ui.Main.LightsPage.SelectedDeviceLayout);
         Assert.NotSame(layoutBefore, ui.Main.LayoutPage.DeviceLayout);
     }
+
+    [AvaloniaFact]
+    public async Task Settings_sliders_presets_and_room_brightness_skip_layer_rebuilds_preserve_save_tracking_and_deduplicate_preset_notifications()
+    {
+        await using var ui = UiHarness.Create(CreateMultiRoomConfig());
+        UiHarness.Pump();
+
+        var settings = ui.Main.SettingsPage;
+        var initialLayers = ui.Main.Preview.Layers;
+        Assert.NotNull(initialLayers);
+
+        var presetProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            nameof(SettingsPageViewModel.ActivePreset),
+            nameof(SettingsPageViewModel.IsMoviePreset),
+            nameof(SettingsPageViewModel.IsGamePreset),
+            nameof(SettingsPageViewModel.IsRelaxPreset),
+            nameof(SettingsPageViewModel.IsAccuratePreset),
+        };
+        var presetEvents = new List<string>();
+        settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null && presetProperties.Contains(e.PropertyName))
+            {
+                presetEvents.Add(e.PropertyName);
+            }
+        };
+
+        // Start from a known preset.
+        settings.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
+        Assert.Equal(SyncPresetKind.Movie, settings.ActivePreset);
+        Assert.True(settings.IsMoviePreset);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+
+        // Transitioning Movie -> Custom notifies all 5 preset properties once.
+        ui.Main.FlushSave();
+        presetEvents.Clear();
+        settings.SaturationPercent = 130;
+        Assert.Equal(SyncPresetKind.Custom, settings.ActivePreset);
+        Assert.False(settings.IsMoviePreset);
+        Assert.Equal(5, presetEvents.Count);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+
+        // Subsequent drag ticks while staying Custom fire zero preset notifications and zero layer rebuilds.
+        ui.Main.FlushSave();
+        presetEvents.Clear();
+        settings.SaturationPercent = 131;
+        settings.SaturationPercent = 132;
+        settings.ReactionSpeed = 60;
+        settings.BrightnessPercent = 90;
+        settings.RelativeBrightnessPercent = 25;
+        settings.IgnoreSmallChanges = 3;
+        Assert.Empty(presetEvents);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+
+        // ResetColor, UndoColorReset, and ExtraLanAddresses also skip layer rebuilds and queue saves.
+        ui.Main.FlushSave();
+        settings.ResetColorCommand.Execute(null);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+
+        ui.Main.FlushSave();
+        settings.UndoColorResetCommand.Execute(null);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+
+        ui.Main.FlushSave();
+        settings.ExtraLanAddresses = "192.168.1.99";
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+
+        // Returning to Movie from Custom notifies preset indicators again.
+        settings.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
+        settings.SaturationPercent = 140;
+        Assert.Equal(SyncPresetKind.Custom, settings.ActivePreset);
+        presetEvents.Clear();
+        settings.SaturationPercent = 125;
+        Assert.Equal(SyncPresetKind.Movie, settings.ActivePreset);
+        Assert.True(settings.IsMoviePreset);
+        Assert.Equal(5, presetEvents.Count);
+
+        // SetRoomBrightness skips layer rebuilds, updates room devices, and queues save.
+        ui.Main.FlushSave();
+        ui.Main.SetRoomBrightness("Desk", 55);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.True(ui.Main.IsSavePending);
+        Assert.All(
+            ui.Main.Devices.Where(d => d.Room == "Desk"),
+            d => Assert.Equal(55, d.BrightnessPercent));
+
+        // SetDevicesBrightness ignores devices not owned by MainViewModel.
+        var foreign = new DeviceViewModel(new DeviceConfig { Name = "Foreign", Brightness = 1.0 }, _ => { });
+        ui.Main.FlushSave();
+        ui.Main.SetDevicesBrightness([foreign], 20);
+        Assert.Equal(100, foreign.BrightnessPercent);
+        Assert.False(ui.Main.HasPendingSave);
+        Assert.Same(initialLayers, ui.Main.Preview.Layers);
+    }
 }

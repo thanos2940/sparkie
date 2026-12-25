@@ -305,7 +305,10 @@ public sealed class LightingSettings
         };
     }
 
-    private static bool GradientStopsMatch(List<GradientStop>? a, List<GradientStop>? b)
+    /// <summary>
+    /// Returns true when <paramref name="a"/> and <paramref name="b"/> normalize to identical gradient stop colours and positions.
+    /// </summary>
+    public static bool GradientStopsMatch(List<GradientStop>? a, List<GradientStop>? b)
     {
         var left = NormalizeGradientStops(a);
         var right = NormalizeGradientStops(b);

@@ -24,6 +24,11 @@ public sealed class SyncEngine : IAsyncDisposable
     /// <summary>About 30 previews a second while someone watches them, a few a second for status otherwise.</summary>
     private static readonly TimeSpan SnapshotInterval = TimeSpan.FromMilliseconds(33);
     private static readonly TimeSpan HiddenSnapshotInterval = TimeSpan.FromMilliseconds(250);
+    /// <summary>
+    /// Longer capture wait used once all screen-sync outputs have settled on a still desktop.
+    /// DXGI AcquireNextFrame and WGC wait handles still wake immediately on the next GPU present (0 ms added motion latency).
+    /// </summary>
+    internal const int IdleCaptureWaitMs = 75;
 
     private readonly IScreenCaptureProvider _captures;
     private readonly Func<DeviceConfig, ILightOutput> _createOutput;
@@ -49,15 +54,19 @@ public sealed class SyncEngine : IAsyncDisposable
     private volatile bool _previewRefreshRequested;
     private long _previewCopyCount;
     private Thread? _thread;
-    private Task? _stopTask;
+    private Task<IReadOnlyList<PowerOffResult>>? _stopTask;
     private IDisposable? _timingPeriod;
     private long _loopIterationCount;
     private long _lightingProcessLinearCount;
+    private long _screenAverageComputeCount;
+    private long _allModeLinearComputeCount;
     private long _configUpdateCount;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
     private string? _captureNotice;
+    private CaptureHealthState _captureState = CaptureHealthState.Active;
+    private int _captureRetryRequested;
     private DeviceSnapshot[]? _lastPublishedDevices;
 
     /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
@@ -95,6 +104,9 @@ public sealed class SyncEngine : IAsyncDisposable
     /// <summary>Waits until the next frame is due, on the engine thread.</summary>
     internal Action<TimeSpan> Sleep { get; init; } = Thread.Sleep;
 
+    /// <summary>Maximum time to wait for a single active light's hardware power-off command.</summary>
+    public TimeSpan PowerOffTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Whether snapshots carry a copy of the screen for previews. Turn it off while no preview is visible (the window
     /// is in the tray) to skip the copies and send fewer snapshots.
@@ -118,6 +130,10 @@ public sealed class SyncEngine : IAsyncDisposable
     internal long LoopIterationCount => Volatile.Read(ref _loopIterationCount);
 
     internal long LightingProcessLinearCount => Volatile.Read(ref _lightingProcessLinearCount);
+
+    internal long ScreenAverageComputeCount => Volatile.Read(ref _screenAverageComputeCount);
+
+    internal long AllModeLinearComputeCount => Volatile.Read(ref _allModeLinearComputeCount);
 
     internal long ConfigUpdateCount => Interlocked.Read(ref _configUpdateCount);
 
@@ -167,6 +183,8 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _stopRequested = false;
+            Interlocked.Exchange(ref _captureRetryRequested, 0);
+            _captureState = CaptureHealthState.Active;
             _wakeSignal.Reset();
             ApplyLocked(config);
             _timingPeriod = BeginPreciseTiming();
@@ -189,6 +207,18 @@ public sealed class SyncEngine : IAsyncDisposable
                 _wakeSignal.Set();
             }
         }
+    }
+
+    /// <summary>Requests immediate capture recreation on the engine loop without waiting for retry backoff.</summary>
+    public void RetryCapture()
+    {
+        if (Volatile.Read(ref _thread) is null || _stopRequested)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _captureRetryRequested, 1);
+        _wakeSignal.Set();
     }
 
     /// <summary>Overrides a light's colours with a test pattern while syncing (null restores screen colours).</summary>
@@ -235,14 +265,15 @@ public sealed class SyncEngine : IAsyncDisposable
     public Task StopAsync() => StopCoreEntryAsync(powerOffOutputs: false, CancellationToken.None);
 
     /// <summary>Stops sync and sends hardware power-off to all active outputs before disposing them.</summary>
-    public Task StopAndPowerOffAsync(CancellationToken ct = default) => StopCoreEntryAsync(powerOffOutputs: true, ct);
+    public Task<IReadOnlyList<PowerOffResult>> StopAndPowerOffAsync(CancellationToken ct = default) =>
+        StopCoreEntryAsync(powerOffOutputs: true, ct);
 
     /// <summary>
     /// Removes the specified active lights from the running pipeline, applies <paramref name="updatedConfig"/> so
     /// no more frames are sent to them, and sends hardware power-off to those outputs before disposing them.
-    /// Returns the IDs of devices that had an active output in the engine.
+    /// Returns per-device outcomes for every device that had an active output in the engine.
     /// </summary>
-    public async Task<HashSet<string>> PowerOffDevicesAsync(
+    public async Task<IReadOnlyList<PowerOffResult>> PowerOffDevicesAsync(
         IReadOnlyCollection<string> deviceIds,
         AppConfig updatedConfig,
         CancellationToken ct = default)
@@ -250,13 +281,12 @@ public sealed class SyncEngine : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(deviceIds);
         ArgumentNullException.ThrowIfNull(updatedConfig);
 
-        var handled = new HashSet<string>(StringComparer.Ordinal);
-        var powerOffTasks = new List<Task>();
+        var powerOffTasks = new List<Task<PowerOffResult>>();
         lock (_gate)
         {
             if (_thread is null || _stopRequested || deviceIds.Count == 0)
             {
-                return handled;
+                return [];
             }
 
             _pendingStops.RemoveAll(s => s.Task.IsCompleted);
@@ -264,7 +294,6 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 if (_slots.Remove(id, out var slot))
                 {
-                    handled.Add(id);
                     var task = PowerOffAndDisposeOutputAsync(slot.Output, ct);
                     _pendingStops.Add(new PendingStop(task, slot.SnapshotEndpointKeys()));
                     powerOffTasks.Add(task);
@@ -276,20 +305,20 @@ public sealed class SyncEngine : IAsyncDisposable
             _wakeSignal.Set();
         }
 
-        if (powerOffTasks.Count > 0)
+        if (powerOffTasks.Count == 0)
         {
-            await Task.WhenAll(powerOffTasks).ConfigureAwait(false);
+            return [];
         }
 
-        return handled;
+        return await Task.WhenAll(powerOffTasks).ConfigureAwait(false);
     }
 
-    private Task StopCoreEntryAsync(bool powerOffOutputs, CancellationToken ct)
+    private Task<IReadOnlyList<PowerOffResult>> StopCoreEntryAsync(bool powerOffOutputs, CancellationToken ct)
     {
         Thread thread;
         DeviceSlot[] slots;
         Task[] pending;
-        TaskCompletionSource completion;
+        TaskCompletionSource<IReadOnlyList<PowerOffResult>> completion;
         lock (_gate)
         {
             if (_stopTask is not null)
@@ -299,7 +328,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             if (_thread is null)
             {
-                return Task.CompletedTask;
+                return Task.FromResult<IReadOnlyList<PowerOffResult>>([]);
             }
 
             thread = _thread;
@@ -309,7 +338,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _slots.Clear();
             pending = [.. _pendingStops.Select(s => s.Task)];
             _pendingStops.Clear();
-            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            completion = new TaskCompletionSource<IReadOnlyList<PowerOffResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
             _stopTask = completion.Task;
         }
 
@@ -322,14 +351,15 @@ public sealed class SyncEngine : IAsyncDisposable
         DeviceSlot[] slots,
         Task[] pending,
         bool powerOffOutputs,
-        TaskCompletionSource completion,
+        TaskCompletionSource<IReadOnlyList<PowerOffResult>> completion,
         CancellationToken ct)
     {
         Exception? failure = null;
+        IReadOnlyList<PowerOffResult> results = [];
         try
         {
             await Task.Run(() => thread.Join(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-            await DisposeOutputsAsync(slots, pending, powerOffOutputs, ct).ConfigureAwait(false);
+            results = await DisposeOutputsAsync(slots, pending, powerOffOutputs, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -366,19 +396,51 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         _log.Info(Source, powerOffOutputs ? "Sync stopped and lights powered off." : "Sync stopped.");
-        completion.TrySetResult();
+        completion.TrySetResult(results);
     }
 
-    private Task DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending, bool powerOffOutputs, CancellationToken ct)
+    private async Task<IReadOnlyList<PowerOffResult>> DisposeOutputsAsync(DeviceSlot[] slots, Task[] pending, bool powerOffOutputs, CancellationToken ct)
     {
+        if (powerOffOutputs)
+        {
+            var powerOffTasks = new List<Task<PowerOffResult>>(slots.Length);
+            foreach (var slot in slots)
+            {
+                try
+                {
+                    powerOffTasks.Add(PowerOffAndDisposeOutputAsync(slot.Output, ct));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    var device = slot.Output.Device;
+                    _log.Warn(Source, $"Couldn't power off {device.Name}", ex);
+                    powerOffTasks.Add(Task.FromResult(new PowerOffResult(
+                        device.Id,
+                        device.Name,
+                        device.Transport,
+                        Succeeded: false,
+                        TimedOut: ex is TimeoutException,
+                        ErrorMessage: ex.Message)));
+                }
+            }
+
+            var results = powerOffTasks.Count == 0
+                ? []
+                : await Task.WhenAll(powerOffTasks).ConfigureAwait(false);
+            if (pending.Length > 0)
+            {
+                await Task.WhenAll(pending).ConfigureAwait(false);
+            }
+
+            return results;
+        }
+
         var tasks = new List<Task>(slots.Length + pending.Length);
         foreach (var slot in slots)
         {
             try
             {
-                tasks.Add(powerOffOutputs
-                    ? PowerOffAndDisposeOutputAsync(slot.Output, ct)
-                    : slot.Output.DisposeAsync().AsTask());
+                tasks.Add(slot.Output.DisposeAsync().AsTask());
             }
             catch (Exception ex)
             {
@@ -387,18 +449,42 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         tasks.AddRange(pending);
-        return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
+        if (tasks.Count > 0)
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+
+        return [];
     }
 
-    private async Task PowerOffAndDisposeOutputAsync(ILightOutput output, CancellationToken ct)
+    private async Task<PowerOffResult> PowerOffAndDisposeOutputAsync(ILightOutput output, CancellationToken ct)
     {
+        var device = output.Device;
         try
         {
-            await output.PowerOffAsync(ct).ConfigureAwait(false);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(PowerOffTimeout);
+            await output.PowerOffAsync(timeoutCts.Token).ConfigureAwait(false);
+            return new PowerOffResult(device.Id, device.Name, device.Transport, Succeeded: true);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _log.Warn(Source, $"Couldn't power off {output.Device.Name}", ex);
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            _log.Warn(Source, $"Couldn't power off {device.Name}: timed out", ex);
+            return new PowerOffResult(device.Id, device.Name, device.Transport, Succeeded: false, TimedOut: true, ErrorMessage: "Timed out");
+        }
+        catch (TimeoutException ex)
+        {
+            _log.Warn(Source, $"Couldn't power off {device.Name}: timed out", ex);
+            return new PowerOffResult(device.Id, device.Name, device.Transport, Succeeded: false, TimedOut: true, ErrorMessage: ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _log.Warn(Source, $"Couldn't power off {device.Name}", ex);
+            return new PowerOffResult(device.Id, device.Name, device.Transport, Succeeded: false, TimedOut: false, ErrorMessage: ex.Message);
         }
         finally
         {
@@ -1027,6 +1113,16 @@ public sealed class SyncEngine : IAsyncDisposable
         long lastLetterboxSeq = -1;
         long lastPreviewSeq = -1;
         ScreenFrame? lastPreviewFrame = null;
+        ScreenFrame? cachedAvgFrame = null;
+        long cachedAvgSequence = -1;
+        RectN cachedAvgContent = default;
+        Rgb cachedScreenAverage = default;
+        var hasCachedScreenAverage = false;
+        var hasCachedAllModeLinear = false;
+        var cachedAllModeChromaWeight = float.NaN;
+        Vector3 cachedAllModeLinear = default;
+        var lastFrameArrived = false;
+        var screenSyncIdle = false;
         var letterboxEnabled = false;
         var loopStart = TimeProvider.GetTimestamp();
         TimeSpan Elapsed() => TimeProvider.GetElapsedTime(loopStart);
@@ -1083,6 +1179,11 @@ public sealed class SyncEngine : IAsyncDisposable
                     lastLetterboxSeq = -1;
                     lastPreviewSeq = -1;
                     lastPreviewFrame = null;
+                    cachedAvgFrame = null;
+                    hasCachedScreenAverage = false;
+                    hasCachedAllModeLinear = false;
+                    lastFrameArrived = false;
+                    screenSyncIdle = false;
                     content = RectN.Full;
                 }
 
@@ -1093,6 +1194,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 captureRetryAt = null;
                 _captureError = null;
                 _captureNotice = null;
+                _captureState = CaptureHealthState.Active;
                 _captureDescription = pipeline.AmbientDescription;
 
                 var nowLighting = Elapsed();
@@ -1204,7 +1306,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 solidColorParked = false;
             }
 
-            if (!SameSource(activeSettings, pipeline.Capture))
+            var forceRecreate = Interlocked.Exchange(ref _captureRetryRequested, 0) != 0;
+            if (forceRecreate || !SameSource(activeSettings, pipeline.Capture))
             {
                 captureRetryAt = null;
                 failures = 0;
@@ -1214,7 +1317,7 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 try
                 {
-                    if (capture is null || !SameSource(activeSettings, pipeline.Capture))
+                    if (capture is null || forceRecreate || !SameSource(activeSettings, pipeline.Capture))
                     {
                         capture?.Dispose();
                         capture = null;
@@ -1225,11 +1328,25 @@ public sealed class SyncEngine : IAsyncDisposable
                         lastLetterboxSeq = -1;
                         lastPreviewSeq = -1;
                         lastPreviewFrame = null;
+                        cachedAvgFrame = null;
+                        hasCachedScreenAverage = false;
+                        hasCachedAllModeLinear = false;
+                        lastFrameArrived = false;
+                        screenSyncIdle = false;
                         last = null;
                         _captureDescription = capture.Description;
                     }
 
-                    var frame = capture.CaptureFrame(Math.Max(1, (int)interval.TotalMilliseconds));
+                    var normalCaptureTimeoutMs = Math.Max(1, (int)interval.TotalMilliseconds);
+                    var useIdleWait = screenSyncIdle
+                        && !lastFrameArrived
+                        && last is not null
+                        && _tests.IsEmpty
+                        && _staticFrames.IsEmpty
+                        && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+                    var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
+                    var frame = capture.CaptureFrame(captureTimeoutMs, settled: useIdleWait);
+                    lastFrameArrived = frame is not null;
                     if (frame is not null)
                     {
                         last = frame;
@@ -1241,6 +1358,20 @@ public sealed class SyncEngine : IAsyncDisposable
                     _captureError = null;
                     _captureDescription = capture.Description;
                     _captureNotice = capture.Notice;
+                    _captureState = capture.HealthState;
+                    if (_captureState == CaptureHealthState.Paused)
+                    {
+                        last = null;
+                        lastLetterboxSeq = -1;
+                        lastPreviewSeq = -1;
+                        lastPreviewFrame = null;
+                        cachedAvgFrame = null;
+                        hasCachedScreenAverage = false;
+                        hasCachedAllModeLinear = false;
+                        lastFrameArrived = false;
+                        screenSyncIdle = false;
+                        content = RectN.Full;
+                    }
 
                     var descriptionChanged = !string.Equals(loggedCaptureDescription, _captureDescription, StringComparison.Ordinal);
                     if (frame is not null ? (hadCaptureFailure || descriptionChanged) : (!hadCaptureFailure && descriptionChanged))
@@ -1261,10 +1392,17 @@ public sealed class SyncEngine : IAsyncDisposable
                     lastLetterboxSeq = -1;
                     lastPreviewSeq = -1;
                     lastPreviewFrame = null;
+                    cachedAvgFrame = null;
+                    hasCachedScreenAverage = false;
+                    hasCachedAllModeLinear = false;
+                    lastFrameArrived = false;
+                    screenSyncIdle = false;
                     content = RectN.Full;
                     failures++;
                     hadCaptureFailure = true;
                     _captureError = ex.Message;
+                    _captureNotice = null;
+                    _captureState = CaptureHealthState.Error;
                     if (_throttle.ShouldLog("capture" + ex.GetType().Name))
                     {
                         _log.Warn(Source, "Screen capture failed; retrying", ex);
@@ -1327,11 +1465,35 @@ public sealed class SyncEngine : IAsyncDisposable
                 // Measured once per new frame; every zone of every light then costs a few lookups.
                 sampler.Load(last);
 
-                // The whole picture (black bars trimmed) in linear light: what every light shows in All mode.
-                screenAverage = sampler.Sum(content).Average;
+                var sameFrameAndContent = hasCachedScreenAverage
+                    && ReferenceEquals(last, cachedAvgFrame)
+                    && last.Sequence == cachedAvgSequence
+                    && content == cachedAvgContent;
+                if (!sameFrameAndContent)
+                {
+                    // The whole picture (black bars trimmed) in linear light: what every light shows in All mode.
+                    cachedScreenAverage = sampler.Sum(content).Average;
+                    cachedAvgFrame = last;
+                    cachedAvgSequence = last.Sequence;
+                    cachedAvgContent = content;
+                    hasCachedScreenAverage = true;
+                    hasCachedAllModeLinear = false;
+                    Interlocked.Increment(ref _screenAverageComputeCount);
+                }
+
+                screenAverage = cachedScreenAverage;
+
                 if (pipeline.Color.SyncMode == SyncMode.All)
                 {
-                    allModeLinear = sampler.SumLinear(content, pipeline.Color.ChromaWeight);
+                    if (!hasCachedAllModeLinear || cachedAllModeChromaWeight != pipeline.Color.ChromaWeight)
+                    {
+                        cachedAllModeLinear = sampler.SumLinear(content, pipeline.Color.ChromaWeight);
+                        cachedAllModeChromaWeight = pipeline.Color.ChromaWeight;
+                        hasCachedAllModeLinear = true;
+                        Interlocked.Increment(ref _allModeLinearComputeCount);
+                    }
+
+                    allModeLinear = cachedAllModeLinear;
                 }
             }
 
@@ -1369,6 +1531,14 @@ public sealed class SyncEngine : IAsyncDisposable
             _processMs = (_processMs * 0.9) + (Stopwatch.GetElapsedTime(workStart).TotalMilliseconds * 0.1);
             _loopRate.Add();
 
+            screenSyncIdle = !lastFrameArrived
+                && last is not null
+                && captureRetryAt is null
+                && _captureState != CaptureHealthState.Paused
+                && _tests.IsEmpty
+                && _staticFrames.IsEmpty
+                && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
                 lastSnapshot = now;
@@ -1385,6 +1555,37 @@ public sealed class SyncEngine : IAsyncDisposable
 
         capture?.Dispose();
         _lastPublishedDevices = null;
+    }
+
+    private bool AreAllSlotsSettledForIdleCapture(Pipeline pipeline, ScreenFrame last, RectN content)
+    {
+        foreach (var entry in pipeline.Slots)
+        {
+            var deviceId = entry.Config.Device.Id;
+            TestPattern? test = _tests.TryGetValue(deviceId, out var p) ? p : null;
+            var staticFrame = _staticFrames.TryGetValue(deviceId, out var sf) ? sf : null;
+            var mode = entry.Config.Lighting.Mode;
+            if (mode == LightingMode.ScreenSync)
+            {
+                if (!entry.Slot.IsScreenSyncSettled(entry.Config, last, content, pipeline.Color, test, staticFrame))
+                {
+                    return false;
+                }
+            }
+            else if (mode is LightingMode.SolidColor or LightingMode.Gradient)
+            {
+                if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static double AdvanceSceneTime(double currentPhase, double dt, double speed)
@@ -1432,7 +1633,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
         try
         {
-            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage));
+            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage, _captureState));
         }
         catch (Exception ex)
         {
@@ -2054,6 +2255,22 @@ public sealed class SyncEngine : IAsyncDisposable
             return MatchesStaticAmbientCache(config, lighting, brightness) &&
                 _processor.IsSettled &&
                 _repeats >= UnchangedRepeats;
+        }
+
+        public bool IsScreenSyncSettled(SlotConfig config, ScreenFrame? frame, RectN content, ColorSettings color, TestPattern? test, Rgb[]? staticFrame)
+        {
+            if (test is not null || staticFrame is not null || _wasTest || frame is null)
+            {
+                return false;
+            }
+
+            return ReferenceEquals(frame, _lastFrame)
+                && frame.Sequence == _lastFrameSequence
+                && content == _lastContent
+                && ReferenceEquals(color, _lastColorSettings)
+                && ReferenceEquals(config, _lastSlotConfig)
+                && _processor.IsSettled
+                && _repeats >= UnchangedRepeats;
         }
 
         public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount) =>

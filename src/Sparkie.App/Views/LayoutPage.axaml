@@ -112,7 +112,9 @@
                     <TextBlock Text="Room placement" VerticalAlignment="Center" />
                   </ToggleButton>
                   <ToggleButton Classes="chip" IsVisible="{Binding IsRoomPlacementMode}"
+                                Classes.pending="{Binding IsLiveLinkConfirmPending}"
                                 IsChecked="{Binding IsLiveLinkZones, Mode=TwoWay}"
+                                Click="OnLiveLinkToggleClick"
                                 AutomationProperties.Name="Live-link zones"
                                 ToolTip.Tip="Automatically project screen sampling zones whenever you move, scale, rotate, or flip a light">
                     <TextBlock Text="Live-link zones" VerticalAlignment="Center" />
@@ -143,7 +145,7 @@
                         Command="{Binding SyncZonesFromPositionCommand}"
                         ToolTip.Tip="Project this light's placed room position onto screen sampling zones" />
                 <Button Margin="0,0,10,4" Padding="9,4" Content="Reset position"
-                        IsEnabled="{Binding HasRoomTransform}"
+                        IsEnabled="{Binding CanResetRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
                         ToolTip.Tip="Return this light to automatic edge placement" />
                 <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,10,4" VerticalAlignment="Center">
@@ -177,7 +179,8 @@
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock TextWrapping="Wrap" VerticalAlignment="Center" Text="{Binding SyncZonesConfirmText}" />
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0" VerticalAlignment="Center">
-                    <Button Classes="accent" Padding="10,4" Content="Replace zones" Command="{Binding ConfirmSyncZonesCommand}" />
+                    <Button Classes="accent" Padding="10,4" Content="{Binding SyncZonesConfirmPrimaryText}" Command="{Binding ConfirmSyncZonesCommand}" />
+                    <Button Padding="9,4" Content="Reset position only" IsVisible="{Binding ShowResetPositionOnlyAction}" Command="{Binding ConfirmResetPositionOnlyCommand}" />
                     <Button Padding="9,4" Content="Cancel" Command="{Binding CancelSyncZonesCommand}" />
                   </StackPanel>
                 </Grid>
@@ -300,19 +303,23 @@
                 <Grid ColumnDefinitions="*,10,*" RowDefinitions="Auto,8,Auto">
                   <StackPanel>
                     <TextBlock Classes="label" Text="Left" />
-                    <NumericUpDown Value="{Binding PerimeterLeft}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterLeft}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Left segments" />
                   </StackPanel>
                   <StackPanel Grid.Column="2">
                     <TextBlock Classes="label" Text="Top" />
-                    <NumericUpDown Value="{Binding PerimeterTop}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterTop}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Top segments" />
                   </StackPanel>
                   <StackPanel Grid.Row="2">
                     <TextBlock Classes="label" Text="Right" />
-                    <NumericUpDown Value="{Binding PerimeterRight}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterRight}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Right segments" />
                   </StackPanel>
                   <StackPanel Grid.Row="2" Grid.Column="2">
                     <TextBlock Classes="label" Text="Bottom" />
-                    <NumericUpDown Value="{Binding PerimeterBottom}" Minimum="0" Maximum="255" FormatString="0" />
+                    <NumericUpDown Value="{Binding PerimeterBottom}" Minimum="0" Maximum="255" FormatString="0"
+                                   AutomationProperties.Name="Bottom segments" />
                   </StackPanel>
                 </Grid>
                 <StackPanel Spacing="2">
@@ -659,11 +666,13 @@
                         <Grid ColumnDefinitions="*,10,*">
                           <StackPanel>
                             <TextBlock Classes="label" Text="First segment" />
-                            <NumericUpDown Value="{Binding FirstSegment}" Minimum="1" Maximum="255" FormatString="0" />
+                            <NumericUpDown Value="{Binding FirstSegment}" Minimum="1" Maximum="255" FormatString="0"
+                                           AutomationProperties.Name="First segment" />
                           </StackPanel>
                           <StackPanel Grid.Column="2">
                             <TextBlock Classes="label" Text="Segments" />
-                            <NumericUpDown Value="{Binding Count}" Minimum="1" Maximum="255" FormatString="0" />
+                            <NumericUpDown Value="{Binding Count}" Minimum="1" Maximum="255" FormatString="0"
+                                           AutomationProperties.Name="Segments" />
                           </StackPanel>
                         </Grid>
                         <StackPanel>
@@ -850,8 +859,8 @@
               <Grid RowDefinitions="Auto,*,Auto">
                 <TextBlock Grid.Row="0" Classes="h2" Text="Arrange tools" Margin="0,0,0,12" />
 
-                <ScrollViewer Grid.Row="1">
-                  <StackPanel Spacing="10" Margin="0,0,6,0">
+                <ScrollViewer Grid.Row="1" Margin="-4,-4,0,-4">
+                  <StackPanel Spacing="10" Margin="4,4,6,4">
 
                     <!-- Primary guided tools -->
                     <StackPanel Spacing="4" IsEnabled="{Binding IsArrangeIdle}">

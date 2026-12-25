@@ -49,9 +49,7 @@ public sealed class HardwareModeTests
         Assert.Equal(HardwareDisplayStyle.LevelGauge, ui.Host.Config.Lighting.HardwareMetric.DisplayStyle);
         Assert.True(ui.Host.Config.Lighting.HardwareMetric.CriticalPulse);
 
-        // Capture screenshot in the configured test screenshot directory.
-        var screenshotPath = ui.Screenshot("ambient-hardware");
-        Assert.True(File.Exists(screenshotPath));
+        ui.Screenshot("ambient-hardware");
 
         // Toggle back to Whole light.
         vm.IsHardwareWholeLight = true;

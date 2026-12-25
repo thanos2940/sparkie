@@ -20,17 +20,21 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private readonly Action<DeviceViewModel, DeviceChangeScope> _changed;
     private readonly Func<LightingSettings>? _getGlobalLighting;
     private readonly Func<DeviceViewModel, Task>? _powerOff;
+    private readonly Func<bool>? _isGlobalBusy;
     private bool _wasRunning;
+    private string? _powerOffError;
     private DevicePhysicalLayout? _physicalLayout;
     private int[]? _visualToHardware;
+    private int[]? _excludedSegments;
     private string _addressInput;
 
     public DeviceViewModel(
         DeviceConfig model,
         Action<DeviceViewModel> changed,
         Func<LightingSettings>? getGlobalLighting = null,
-        Func<DeviceViewModel, Task>? powerOff = null)
-        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff)
+        Func<DeviceViewModel, Task>? powerOff = null,
+        Func<bool>? isGlobalBusy = null)
+        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff, isGlobalBusy)
     {
     }
 
@@ -38,7 +42,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
         DeviceConfig model,
         Action<DeviceViewModel, DeviceChangeScope> changed,
         Func<LightingSettings>? getGlobalLighting = null,
-        Func<DeviceViewModel, Task>? powerOff = null)
+        Func<DeviceViewModel, Task>? powerOff = null,
+        Func<bool>? isGlobalBusy = null)
     {
         Model = model;
         Model.NormalizeAddresses();
@@ -46,6 +51,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
         _powerOff = powerOff;
+        _isGlobalBusy = isGlobalBusy;
         StatusText = "Not syncing";
         Colors = [];
         VisualColors = [];
@@ -144,10 +150,49 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public string Id => Model.Id;
 
-    public string PowerOffToolTip => $"Power off {Title}";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanPowerOff), nameof(PowerOffToolTip))]
+    public partial bool IsPoweringOff { get; internal set; }
+
+    public bool HasPowerOffError => !string.IsNullOrEmpty(_powerOffError);
+
+    public bool HasAddress => !string.IsNullOrWhiteSpace(Model.Address);
+
+    public bool CanPowerOff => !IsPoweringOff && !(_isGlobalBusy?.Invoke() ?? false) && HasAddress;
+
+    public string PowerOffToolTip => IsPoweringOff
+        ? $"Powering off {Title}…"
+        : HasPowerOffError
+            ? $"Retry power off {Title}"
+            : $"Power off {Title}";
 
     [RelayCommand]
-    private Task PowerOffAsync() => _powerOff?.Invoke(this) ?? Task.CompletedTask;
+    private Task PowerOffAsync() => CanPowerOff ? (_powerOff?.Invoke(this) ?? Task.CompletedTask) : Task.CompletedTask;
+
+    internal void NotifyPowerOffStateChanged()
+    {
+        OnPropertyChanged(nameof(HasAddress));
+        OnPropertyChanged(nameof(CanPowerOff));
+        OnPropertyChanged(nameof(PowerOffToolTip));
+    }
+
+    internal void SetPowerOffError(string? error)
+    {
+        var normalized = string.IsNullOrWhiteSpace(error) ? null : error;
+        if (string.Equals(_powerOffError, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _powerOffError = normalized;
+        OnPropertyChanged(nameof(HasPowerOffError));
+        OnPropertyChanged(nameof(PowerOffToolTip));
+        OnPropertyChanged(nameof(HasProblem));
+        OnPropertyChanged(nameof(IsProblemError));
+        OnPropertyChanged(nameof(ProblemText));
+    }
+
+    internal void ClearPowerOffError() => SetPowerOffError(null);
 
     public string Name
     {
@@ -273,8 +318,12 @@ public sealed partial class DeviceViewModel : ViewModelBase
                 SignalDbm = null;
             }
 
+            ClearPowerOffError();
+
             OnPropertyChanged(nameof(Transport));
             OnPropertyChanged(nameof(Address));
+            OnPropertyChanged(nameof(HasAddress));
+            OnPropertyChanged(nameof(CanPowerOff));
             OnPropertyChanged(nameof(IsAddressEmpty));
             OnPropertyChanged(nameof(IsAddressInvalid));
             OnPropertyChanged(nameof(AddressValidationError));
@@ -294,7 +343,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
             OnPropertyChanged(nameof(UseBluetooth));
             OnPropertyChanged(nameof(ModeLabel));
             OnPropertyChanged(nameof(HasSignal));
-            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom);
+            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom);
         }
     }
 
@@ -323,11 +372,14 @@ public sealed partial class DeviceViewModel : ViewModelBase
                 if (!string.Equals(before, trimmed, StringComparison.Ordinal))
                 {
                     Model.SetTransportAddress(Model.Transport, trimmed);
+                    OnPropertyChanged(nameof(HasAddress));
+                    OnPropertyChanged(nameof(CanPowerOff));
                     OnPropertyChanged(nameof(Subtitle));
                     OnPropertyChanged(nameof(DetailLine));
                     // A signal measured at the old address says nothing about the new one.
                     SignalDbm = null;
-                    _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom);
+                    ClearPowerOffError();
+                    _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.IdentityRoom);
                 }
             }
         }
@@ -664,13 +716,18 @@ public sealed partial class DeviceViewModel : ViewModelBase
     /// <summary>Visual (physical) segment index to hardware segment index, from the light's orientation calibration.</summary>
     public IReadOnlyList<int> VisualToHardware => _visualToHardware ??= Model.Calibration.ResolveVisualToHardware(PhysicalLayout);
 
+    /// <summary>Visual segment indices turned off / excluded from sync output.</summary>
+    public IReadOnlyList<int> ExcludedSegments => _excludedSegments ??= Model.ExcludedSegments.Count > 0 ? [.. Model.ExcludedSegments] : [];
+
     /// <summary>Forgets the cached shape after the model, segment count or calibration changed.</summary>
     public void InvalidateGeometry()
     {
         _physicalLayout = null;
         _visualToHardware = null;
+        _excludedSegments = null;
         OnPropertyChanged(nameof(PhysicalLayout));
         OnPropertyChanged(nameof(VisualToHardware));
+        OnPropertyChanged(nameof(ExcludedSegments));
     }
 
     private static string ShortLabel(string label)
@@ -746,6 +803,12 @@ public sealed partial class DeviceViewModel : ViewModelBase
         if (value == OutputState.Running)
         {
             _wasRunning = true;
+            if (_powerOffError is not null)
+            {
+                _powerOffError = null;
+                OnPropertyChanged(nameof(HasPowerOffError));
+                OnPropertyChanged(nameof(PowerOffToolTip));
+            }
         }
     }
 
@@ -794,14 +857,14 @@ public sealed partial class DeviceViewModel : ViewModelBase
         : "Up to date";
 
     /// <summary>
-    /// True when an enabled light needs attention: it is retrying, unavailable, or connecting again after it had been
-    /// running. A first connection is not a problem.
+    /// True when a light has a power-off error, or when an enabled light needs attention: it is retrying, unavailable,
+    /// or connecting again after it had been running. A first connection is not a problem.
     /// </summary>
-    public bool HasProblem => Enabled && (State is OutputState.Retrying or OutputState.Unavailable || (State == OutputState.Connecting && _wasRunning));
+    public bool HasProblem => HasPowerOffError || (Enabled && (State is OutputState.Retrying or OutputState.Unavailable || (State == OutputState.Connecting && _wasRunning)));
 
-    public bool IsProblemError => State == OutputState.Unavailable;
+    public bool IsProblemError => HasPowerOffError || State == OutputState.Unavailable;
 
-    public string ProblemText => State == OutputState.Unavailable ? StatusText : "Reconnecting…";
+    public string ProblemText => HasPowerOffError ? _powerOffError! : State == OutputState.Unavailable ? StatusText : "Reconnecting…";
 
     /// <summary>Model · transport · updates per second (or the status while not running), for the Details view.</summary>
     public string DetailsLine => $"{ModelName} · {TransportBadge} · {(State == OutputState.Running ? UpdatesText : StatusText)}";
@@ -820,6 +883,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _addressInput = Model.Address;
         _physicalLayout = null;
         _visualToHardware = null;
+        _excludedSegments = null;
         OnPropertyChanged(string.Empty);
     }
 

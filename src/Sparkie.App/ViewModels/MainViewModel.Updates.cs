@@ -120,6 +120,10 @@ public sealed partial class MainViewModel
     /// <summary>Shell launcher for opening URLs and folders (overridable in tests).</summary>
     internal Func<string, ShellLaunchResult> OpenShell { get; set; } = ShellLauncher.Open;
 
+    /// <summary>Posts download progress updates to the UI thread (overridable in tests).</summary>
+    internal Action<Action> PostDownloadProgress { get; set; } = static action =>
+        Dispatcher.UIThread.Post(action, DispatcherPriority.Background);
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasUpdateError), nameof(ShowNoticeUpdateError))]
     public partial string? UpdateError { get; private set; }
@@ -441,13 +445,12 @@ public sealed partial class MainViewModel
         try
         {
             var staged = Host.Updater.StagedPathFor(release.Version);
-            var progress = new Progress<double>(fraction =>
-            {
-                if (ReferenceEquals(_updateCts, cts))
-                {
-                    DownloadProgressPercent = Math.Round(fraction * 100, 1);
-                }
-            });
+            var progress = new DownloadProgressReporter(
+                percent => DownloadProgressPercent = percent,
+                () => !_disposed && ReferenceEquals(_updateCts, cts),
+                PostDownloadProgress,
+                initialPercent: DownloadProgressPercent,
+                cancellationToken: cts.Token);
             await Host.Updates.DownloadAndVerifyAsync(release, staged, progress, cts.Token);
             if (!_disposed && ReferenceEquals(_updateCts, cts))
             {
@@ -537,4 +540,63 @@ public sealed partial class MainViewModel
     }
 
     private static string VersionText(Version version) => $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+
+    internal sealed class DownloadProgressReporter : IProgress<double>
+    {
+        private readonly Action<double> _setPercent;
+        private readonly Func<bool> _isActive;
+        private readonly CancellationToken _cancellationToken;
+        private readonly Action<Action> _postToUi;
+        private readonly Action _applyPendingPercent;
+        private double _lastRoundedPercent;
+        private double _pendingPercent;
+        private int _postPending;
+
+        public DownloadProgressReporter(
+            Action<double> setPercent,
+            Func<bool> isActive,
+            Action<Action> postToUi,
+            double initialPercent = 0.0,
+            CancellationToken cancellationToken = default)
+        {
+            _setPercent = setPercent;
+            _isActive = isActive;
+            _cancellationToken = cancellationToken;
+            _postToUi = postToUi;
+            _lastRoundedPercent = initialPercent;
+            _applyPendingPercent = ApplyPendingPercent;
+        }
+
+        public void Report(double value)
+        {
+            if (_cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            var rounded = Math.Round(Math.Clamp(value, 0.0, 1.0) * 100.0, 1);
+            if (rounded == Volatile.Read(ref _lastRoundedPercent))
+            {
+                return;
+            }
+
+            Volatile.Write(ref _lastRoundedPercent, rounded);
+            Volatile.Write(ref _pendingPercent, rounded);
+            if (Interlocked.Exchange(ref _postPending, 1) == 0)
+            {
+                _postToUi(_applyPendingPercent);
+            }
+        }
+
+        private void ApplyPendingPercent()
+        {
+            Interlocked.Exchange(ref _postPending, 0);
+            if (_cancellationToken.IsCancellationRequested || !_isActive())
+            {
+                return;
+            }
+
+            _setPercent(Volatile.Read(ref _pendingPercent));
+        }
+    }
 }

@@ -418,6 +418,11 @@ public static class ConfigStore
             config.Capture.Backend = CaptureBackendKind.Auto;
         }
 
+        if (config.Capture.DisplayBackend is { } displayBackend && !Enum.IsDefined(displayBackend))
+        {
+            config.Capture.DisplayBackend = null;
+        }
+
         if (!Enum.IsDefined(config.Capture.TargetKind))
         {
             config.Capture.TargetKind = CaptureTargetKind.Display;
