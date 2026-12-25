@@ -473,7 +473,7 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Equal("wall-right", page.SelectedDevice.Id);
         Assert.Equal("wall-right", ui.Main.Devices[2].Id);
 
-        // If the user changes the filter before clicking Undo, an unmatched restored light is not selected.
+        // If the user changes the filter before clicking Undo, Undo clears the conflicting filter and selects the restored light.
         await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
         UiHarness.Pump();
         page.SearchQuery = "Desk";
@@ -485,8 +485,16 @@ public sealed class RoomGroupingAndOrderingTests
         page.UndoRemoveCommand.Execute(null);
         UiHarness.Pump();
         Assert.Contains(ui.Main.Devices, d => d.Id == "wall-right");
-        Assert.Same(deskSelection, page.SelectedDevice);
-        Assert.Equal("Desk", page.SelectedDevice!.Room);
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("Desk", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.Equal("wall-right", page.SelectedDevice.Id);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => d.Id == "wall-right");
         Assert.Empty(ui.BindingErrors);
     }
 

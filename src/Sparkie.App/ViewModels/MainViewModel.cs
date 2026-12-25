@@ -993,7 +993,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        LightsPage.SelectedDevice = device;
+        LightsPage.RevealAndSelectDevice(device);
         CurrentPage = AppPage.Lights;
     }
 
