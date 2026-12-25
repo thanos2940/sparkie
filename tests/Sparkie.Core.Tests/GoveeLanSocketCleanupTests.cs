@@ -270,6 +270,127 @@ public sealed class GoveeLanSocketCleanupTests
         Assert.Equal(0, factoryCalls);
     }
 
+    [Fact]
+    public void Start_SubscribesNetworkAddressChangedEvenWhenListenPortIsUnavailable_AndUnsubscribesOnDispose()
+    {
+        var callIndex = 0;
+        var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+        })
+        {
+            SocketFactory = () =>
+            {
+                if (callIndex++ == 0)
+                {
+                    return new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                }
+
+                return new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    DualMode = false,
+                };
+            },
+        };
+
+        try
+        {
+            client.Start();
+
+            Assert.True(client.IsListenPortContested);
+            Assert.False(client.ListeningForBroadcasts);
+            Assert.True(client.IsNetworkChangeSubscribed);
+            Assert.Equal(0, client.NetworkChangeGeneration);
+
+            client.HandleNetworkAddressChanged();
+            Assert.Equal(1, client.NetworkChangeGeneration);
+        }
+        finally
+        {
+            client.Dispose();
+        }
+
+        Assert.False(client.IsNetworkChangeSubscribed);
+    }
+
+    [Fact]
+    public void JoinMulticastGroups_DropsStaleMembershipBeforeAdding_EvenWhenDropThrows()
+    {
+        var ops = new List<(SocketOptionName Option, IPAddress? LocalAddress)>();
+        var ifaceA = IPAddress.Parse("192.0.2.10");
+        var ifaceB = IPAddress.Parse("192.0.2.20");
+
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            ListenPort = FreeUdpPort(),
+            UseMulticast = true,
+            UseBroadcast = false,
+        })
+        {
+            InterfaceProvider = () => [(ifaceA, null), (ifaceB, null)],
+            MulticastOptionSetter = (_, optionName, option) =>
+            {
+                ops.Add((optionName, option.LocalAddress));
+                if (optionName == SocketOptionName.DropMembership)
+                {
+                    // Simulate first-time join or stale IGMP group where DropMembership fails.
+                    throw new SocketException((int)SocketError.AddressNotAvailable);
+                }
+            },
+        };
+
+        client.Start();
+        ops.Clear();
+
+        client.HandleNetworkAddressChanged();
+
+        Assert.Equal(1, client.NetworkChangeGeneration);
+        Assert.Equal(
+            [
+                (SocketOptionName.DropMembership, ifaceA),
+                (SocketOptionName.AddMembership, ifaceA),
+                (SocketOptionName.DropMembership, ifaceB),
+                (SocketOptionName.AddMembership, ifaceB),
+            ],
+            ops);
+    }
+
+    [Fact]
+    public async Task SendAsync_ReusesCachedEndPointWithZeroSteadyStateAllocation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var targetPort = FreeUdpPort();
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, targetPort));
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = targetPort,
+            ListenPort = FreeUdpPort(),
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var payload = Protocol.GoveeLan.Turn(true);
+
+        // Warmup pacer creation, JIT, and cached endpoint/socket-address serialization.
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(await client.SendAsync(IPAddress.Loopback, payload, ct));
+        }
+
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.True(await client.SendAsync(IPAddress.Loopback, payload, ct));
+        }
+
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfter - allocBefore);
+    }
+
     private static int FreeUdpPort()
     {
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));

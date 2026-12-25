@@ -71,6 +71,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         _main = main;
         SelectedDeviceVisualToHardware = [];
+        SelectedDeviceExcludedSegments = [];
         RoomSuggestions = [];
         RemovedDeviceBannerText = string.Empty;
         FilterClearedNoticeText = string.Empty;
@@ -98,6 +99,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(HasDevices));
             OnPropertyChanged(nameof(HasNoDevices));
             OnPropertyChanged(nameof(ShowEmptyState));
+            OnPropertyChanged(nameof(ShowEditor));
             OnPropertyChanged(nameof(ShowSelectPrompt));
             OnPropertyChanged(nameof(ShowGoveeNamesButton));
             OnPropertyChanged(nameof(LightsCountSummary));
@@ -194,7 +196,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
 
-    /// <summary>True while a notice explains that the search filter was cleared to show a newly added light.</summary>
+    /// <summary>True while a notice explains that the search filter was cleared to show a light.</summary>
     public bool HasFilterClearedNotice => !string.IsNullOrEmpty(FilterClearedNoticeText);
 
     [ObservableProperty]
@@ -258,6 +260,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     /// <summary>Shows the centered onboarding card only when no lights exist and inline discovery is closed.</summary>
     public bool ShowEmptyState => HasNoDevices && !ShowDiscovery;
+
+    /// <summary>Shows the right-pane editor only when a light is selected and the filter has matches.</summary>
+    public bool ShowEditor => HasSelection && !ShowNoMatches;
 
     /// <summary>Shows the right-pane "Select a light" prompt only when lights exist, none is selected, and the filter has matches.</summary>
     public bool ShowSelectPrompt => HasDevices && !HasSelection && !ShowNoMatches;
@@ -377,6 +382,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
+                OnPropertyChanged(nameof(ShowEditor));
                 OnPropertyChanged(nameof(ShowSelectPrompt));
                 OnPropertyChanged(nameof(RemoveConfirmMessage));
                 OnPropertyChanged(nameof(SelectedDeviceVisualColors));
@@ -399,6 +405,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial int[] SelectedDeviceVisualToHardware { get; private set; }
+
+    [ObservableProperty]
+    public partial IReadOnlyList<int> SelectedDeviceExcludedSegments { get; private set; }
 
     public IReadOnlyList<Rgb>? SelectedDeviceVisualColors => _main.GetVisualColors(SelectedDevice?.Id);
 
@@ -721,8 +730,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             added.SignalDbm = found.Rssi;
         }
 
-        EnsureAddedDeviceVisible(added);
-        SelectedDevice = added;
+        RevealAndSelectDevice(added);
         found.IsAdded = true;
     }
 
@@ -732,23 +740,22 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var device = new DeviceConfig { Name = $"Light {Devices.Count + 1}" };
         device.Runs = [LayoutBuilder.EdgeRun(EdgePreset.FullScreen, device.SegmentCount)];
         var added = _main.AddDevice(device);
-        EnsureAddedDeviceVisible(added);
-        SelectedDevice = added;
+        RevealAndSelectDevice(added);
 
         // The address is what a manually added light needs first, and it lives on the Connection tab.
         SelectedDetailTab = ConnectionTab;
     }
 
-    private void EnsureAddedDeviceVisible(DeviceViewModel added)
+    internal void RevealAndSelectDevice(DeviceViewModel device)
     {
-        if (!HasSearchQuery || MatchesSearch(added))
+        if (HasSearchQuery && !MatchesSearch(device))
         {
-            return;
+            var previousQuery = _searchQuery.Trim();
+            SearchQuery = string.Empty;
+            FilterClearedNoticeText = $"Cleared filter \"{previousQuery}\" to show {device.Title}.";
         }
 
-        var previousQuery = _searchQuery.Trim();
-        SearchQuery = string.Empty;
-        FilterClearedNoticeText = $"Cleared filter \"{previousQuery}\" to show {added.Title}.";
+        SelectedDevice = device;
     }
 
     /// <summary>True while the inline confirmation banner for removing the selected light is open.</summary>
@@ -827,15 +834,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         var index = _removedDeviceIndex;
         ClearRemovedDeviceUndo();
         var restored = _main.RestoreDevice(device.Clone(), index);
-        if (MatchesSearch(restored))
-        {
-            SelectedDevice = restored;
-        }
-        else
-        {
-            RefreshProjection();
-        }
-
+        RevealAndSelectDevice(restored);
         RefreshAdded();
     }
 
@@ -1040,6 +1039,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     {
         ClearRemovedDeviceUndo();
         _pinnedEditedDevice = null;
+        if (_searchQuery.Length > 0)
+        {
+            _searchQuery = string.Empty;
+            OnPropertyChanged(nameof(SearchQuery));
+            OnPropertyChanged(nameof(HasSearchQuery));
+        }
+
+        FilterClearedNoticeText = string.Empty;
         RebuildConfiguredDeviceIndex();
         RefreshAdded();
         RefreshProjection();
@@ -1122,6 +1129,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasFilteredDevices));
         OnPropertyChanged(nameof(ShowFlatList));
         OnPropertyChanged(nameof(ShowNoMatches));
+        OnPropertyChanged(nameof(ShowEditor));
         OnPropertyChanged(nameof(ShowSelectPrompt));
         NotifyReorderState();
     }
@@ -1269,12 +1277,14 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             SelectedDeviceLayout = null;
             SelectedDeviceVisualToHardware = [];
+            SelectedDeviceExcludedSegments = [];
             return;
         }
 
         var layout = DeviceGeometryBuilder.Build(device.Model);
         SelectedDeviceLayout = layout;
         SelectedDeviceVisualToHardware = device.Model.Calibration.ResolveVisualToHardware(layout);
+        SelectedDeviceExcludedSegments = device.ExcludedSegments;
     }
 
     public void Dispose()

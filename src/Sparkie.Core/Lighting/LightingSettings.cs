@@ -15,6 +15,162 @@ public enum LightingMode
 
     /// <summary>Runs an animated preset scene with smooth OKLab effects.</summary>
     Scene,
+
+    /// <summary>Maps live hardware telemetry (CPU, GPU, VRAM, RAM) to light colours or a segment level gauge.</summary>
+    HardwareMetric,
+}
+
+public enum HardwareMetricKind
+{
+    GpuTemperature,
+    GpuLoad,
+    CpuLoad,
+    VramUsage,
+    RamUsage,
+}
+
+public enum HardwareDisplayStyle
+{
+    /// <summary>Every segment shows the current metric's interpolated ramp colour.</summary>
+    WholeLight,
+
+    /// <summary>Multi-segment strips fill proportionally like a level gauge along the colour ramp.</summary>
+    LevelGauge,
+}
+
+/// <summary>Configuration for <see cref="LightingMode.HardwareMetric"/>.</summary>
+public sealed class HardwareMetricSettings
+{
+    public const double MinThresholdGap = 5.0;
+
+    public HardwareMetricKind Metric { get; set; } = HardwareMetricKind.GpuTemperature;
+
+    public HardwareDisplayStyle DisplayStyle { get; set; } = HardwareDisplayStyle.LevelGauge;
+
+    /// <summary>Reading at or below which the ramp maps to 0.0 (e.g. 40 °C or 10%).</summary>
+    public double LowThreshold { get; set; } = 40.0;
+
+    /// <summary>Reading at or above which the ramp maps to 1.0 (e.g. 85 °C or 90%).</summary>
+    public double HighThreshold { get; set; } = 85.0;
+
+    /// <summary>Ordered colour ramp stops (2..8) sampled in OKLab space.</summary>
+    public List<GradientStop> ColorRamp { get; set; } = CreateDefaultColorRamp();
+
+    /// <summary>When true, gently pulses brightness when the live reading reaches or exceeds <see cref="HighThreshold"/>.</summary>
+    public bool CriticalPulse { get; set; } = true;
+
+    public static List<GradientStop> CreateDefaultColorRamp() =>
+    [
+        new(0.0, new Rgb(26, 189, 255)),
+        new(0.35, new Rgb(16, 185, 129)),
+        new(0.70, new Rgb(245, 158, 11)),
+        new(1.0, new Rgb(239, 68, 68)),
+    ];
+
+    public static (double MinBound, double MaxBound, double DefaultLow, double DefaultHigh, string Unit) GetMetricRange(HardwareMetricKind metric) =>
+        metric switch
+        {
+            HardwareMetricKind.GpuTemperature => (20.0, 110.0, 40.0, 85.0, "°C"),
+            _ => (0.0, 100.0, 10.0, 90.0, "%"),
+        };
+
+    public static string GetDisplayName(HardwareMetricKind metric) =>
+        metric switch
+        {
+            HardwareMetricKind.GpuTemperature => "GPU Temperature",
+            HardwareMetricKind.GpuLoad => "GPU Load",
+            HardwareMetricKind.CpuLoad => "CPU Load",
+            HardwareMetricKind.VramUsage => "VRAM Usage",
+            HardwareMetricKind.RamUsage => "RAM Usage",
+            _ => "CPU Load",
+        };
+
+    public static string GetShortName(HardwareMetricKind metric) =>
+        metric switch
+        {
+            HardwareMetricKind.GpuTemperature => "GPU Temp",
+            HardwareMetricKind.GpuLoad => "GPU Load",
+            HardwareMetricKind.CpuLoad => "CPU Load",
+            HardwareMetricKind.VramUsage => "VRAM Usage",
+            HardwareMetricKind.RamUsage => "RAM Usage",
+            _ => "CPU Load",
+        };
+
+    public static string FormatValue(HardwareMetricKind metric, double value)
+    {
+        var (_, _, _, _, unit) = GetMetricRange(metric);
+        return $"{Math.Round(value):0}{unit}";
+    }
+
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(Metric))
+        {
+            Metric = HardwareMetricKind.GpuTemperature;
+        }
+
+        if (!Enum.IsDefined(DisplayStyle))
+        {
+            DisplayStyle = HardwareDisplayStyle.LevelGauge;
+        }
+
+        var (minBound, maxBound, defaultLow, defaultHigh, _) = GetMetricRange(Metric);
+        LowThreshold = double.IsFinite(LowThreshold) ? Math.Clamp(LowThreshold, minBound, maxBound - MinThresholdGap) : defaultLow;
+        HighThreshold = double.IsFinite(HighThreshold) ? Math.Clamp(HighThreshold, minBound + MinThresholdGap, maxBound) : defaultHigh;
+        if (HighThreshold - LowThreshold < MinThresholdGap)
+        {
+            HighThreshold = Math.Min(maxBound, LowThreshold + MinThresholdGap);
+            LowThreshold = Math.Max(minBound, HighThreshold - MinThresholdGap);
+        }
+
+        ColorRamp = ColorRamp is { Count: > 0 }
+            ? LightingSettings.NormalizeGradientStops(ColorRamp)
+            : CreateDefaultColorRamp();
+    }
+
+    public HardwareMetricSettings Clone() => new()
+    {
+        Metric = Metric,
+        DisplayStyle = DisplayStyle,
+        LowThreshold = LowThreshold,
+        HighThreshold = HighThreshold,
+        ColorRamp = ColorRamp is { Count: > 0 } ? [.. ColorRamp] : CreateDefaultColorRamp(),
+        CriticalPulse = CriticalPulse,
+    };
+
+    public bool Matches(HardwareMetricSettings? other)
+    {
+        if (other is null)
+        {
+            return false;
+        }
+
+        if (Metric != other.Metric ||
+            DisplayStyle != other.DisplayStyle ||
+            CriticalPulse != other.CriticalPulse ||
+            Math.Abs(LowThreshold - other.LowThreshold) > 1e-6 ||
+            Math.Abs(HighThreshold - other.HighThreshold) > 1e-6)
+        {
+            return false;
+        }
+
+        var left = LightingSettings.NormalizeGradientStops(ColorRamp);
+        var right = LightingSettings.NormalizeGradientStops(other.ColorRamp);
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].Color != right[i].Color || Math.Abs(left[i].Position - right[i].Position) > 1e-6)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>A positioned colour stop along a static ambient gradient (position in 0..1).</summary>
@@ -62,6 +218,9 @@ public sealed class LightingSettings
     /// <summary>Wave flow direction in degrees (0..360, where 0 is left-to-right).</summary>
     public double SceneDirectionDegrees { get; set; }
 
+    /// <summary>Settings for <see cref="LightingMode.HardwareMetric"/>.</summary>
+    public HardwareMetricSettings HardwareMetric { get; set; } = new();
+
     public static List<GradientStop> CreateDefaultGradientStops() =>
     [
         new(0.0, new Rgb(255, 107, 74)),
@@ -104,6 +263,9 @@ public sealed class LightingSettings
         copy.GradientStops = GradientStops is { Count: > 0 }
             ? [.. GradientStops]
             : CreateDefaultGradientStops();
+        copy.HardwareMetric = HardwareMetric is not null
+            ? HardwareMetric.Clone()
+            : new HardwareMetricSettings();
         return copy;
     }
 
@@ -136,11 +298,17 @@ public sealed class LightingSettings
                 Math.Abs(SceneSpeed - other.SceneSpeed) <= 1e-6 &&
                 SpatialScenes == other.SpatialScenes &&
                 (!SpatialScenes || Math.Abs(SceneDirectionDegrees - other.SceneDirectionDegrees) <= 1e-6),
+            LightingMode.HardwareMetric =>
+                Math.Abs(Brightness - other.Brightness) <= 1e-6 &&
+                (HardwareMetric ?? new HardwareMetricSettings()).Matches(other.HardwareMetric ?? new HardwareMetricSettings()),
             _ => true,
         };
     }
 
-    private static bool GradientStopsMatch(List<GradientStop>? a, List<GradientStop>? b)
+    /// <summary>
+    /// Returns true when <paramref name="a"/> and <paramref name="b"/> normalize to identical gradient stop colours and positions.
+    /// </summary>
+    public static bool GradientStopsMatch(List<GradientStop>? a, List<GradientStop>? b)
     {
         var left = NormalizeGradientStops(a);
         var right = NormalizeGradientStops(b);
