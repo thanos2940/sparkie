@@ -77,7 +77,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     /// <summary>
     /// Rounded mean brightness (0–100) of enabled lights in this room, or all lights when none are enabled.
-    /// Setting updates every light in the room in one batch.
+    /// Setting updates enabled lights in the room in one batch.
     /// </summary>
     public double BrightnessPercent
     {
@@ -126,7 +126,9 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         }
     }
 
-    public string BrightnessToolTip => $"Brightness for {Scope} lights in {Name}";
+    public string BrightnessToolTip => IsFiltered
+        ? $"Light cap for matching enabled lights in {Name}"
+        : $"Light cap for enabled lights in {Name}";
 
     public string CountSummary
     {
@@ -164,15 +166,21 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         ? $"Toggle {Scope} lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns {(IsFiltered ? "matching lights" : "all")} on)"
         : $"Toggle {Scope} lights in {Name}";
 
-    public string PowerOffToolTip => $"Power off {Scope} lights in {Name}";
+    public string PowerOffToolTip => IsAnyPoweringOff
+        ? $"Powering off {Scope} lights in {Name}…"
+        : $"Power off {Scope} lights in {Name}";
 
     public string PowerOffAutomationName => $"Power off {Scope} lights in {Name}";
+
+    public bool IsAnyPoweringOff => Devices.Any(d => d.IsPoweringOff);
+
+    public bool CanPowerOffRoom => !IsAnyPoweringOff && Devices.Any(d => d.CanPowerOff);
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
 
     [RelayCommand]
-    private Task PowerOffRoomAsync() => _powerOff?.Invoke(this) ?? Task.CompletedTask;
+    private Task PowerOffRoomAsync() => IsAnyPoweringOff ? Task.CompletedTask : (_powerOff?.Invoke(this) ?? Task.CompletedTask);
 
     /// <summary>Re-evaluates only the room brightness, and only notifies when the shown value moved.</summary>
     internal void RefreshBrightness()
@@ -201,5 +209,8 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));
         OnPropertyChanged(nameof(ToggleAutomationName));
+        OnPropertyChanged(nameof(IsAnyPoweringOff));
+        OnPropertyChanged(nameof(CanPowerOffRoom));
+        OnPropertyChanged(nameof(PowerOffToolTip));
     }
 }

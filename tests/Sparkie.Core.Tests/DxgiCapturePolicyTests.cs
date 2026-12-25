@@ -111,6 +111,22 @@ public class DxgiCapturePolicyTests
         Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), DxgiCapturePolicy.GetUpgradeRetryDelay(failedAttempts));
     }
 
+    [Fact]
+    public void ShouldRetryCursorOnlyFrame_StopsSpinningWhenSettledOrInFlight()
+    {
+        // Active screen sync with remaining budget retries to catch a real GPU present right after a cursor move.
+        Assert.True(DxgiCapturePolicy.ShouldRetryCursorOnlyFrame(hasInFlight: false, settled: false, elapsedMs: 2.0, budgetMs: 16));
+
+        // Once settled, never spin on cursor-only desktop events.
+        Assert.False(DxgiCapturePolicy.ShouldRetryCursorOnlyFrame(hasInFlight: false, settled: true, elapsedMs: 0.0, budgetMs: 75));
+
+        // If a frame is already in flight on the GPU staging ring, return immediately to read it back.
+        Assert.False(DxgiCapturePolicy.ShouldRetryCursorOnlyFrame(hasInFlight: true, settled: false, elapsedMs: 0.0, budgetMs: 16));
+
+        // Once budget is exhausted, stop retrying.
+        Assert.False(DxgiCapturePolicy.ShouldRetryCursorOnlyFrame(hasInFlight: false, settled: false, elapsedMs: 16.0, budgetMs: 16));
+    }
+
     [Theory]
     [InlineData(-5, true, 500)]
     [InlineData(0, true, 500)]

@@ -115,18 +115,55 @@ public static class LightingGradients
         }
     }
 
-    /// <summary>Samples the OKLab-interpolated sRGB colour at normalized <paramref name="position"/> in [0, 1].</summary>
-    public static Rgb SampleSrgb(ReadOnlySpan<GradientStop> stops, double position)
+    /// <summary>Samples the OKLab-interpolated linear RGB colour in [0, 1] at normalized <paramref name="position"/> in [0, 1].</summary>
+    public static Vector3 SampleLinearRgb(ReadOnlySpan<GradientStop> stops, double position)
     {
         Span<double> positions = stackalloc double[LightingSettings.MaxGradientStops];
         Span<Vector3> labStops = stackalloc Vector3[LightingSettings.MaxGradientStops];
         var count = PrepareStops(stops, positions, labStops);
-        var linear = SampleLinear(positions[..count], labStops[..count], position);
-        return Rgb.FromUnit(
-            Srgb.FromLinearUnit(linear.X),
-            Srgb.FromLinearUnit(linear.Y),
-            Srgb.FromLinearUnit(linear.Z));
+        return SampleLinear(positions[..count], labStops[..count], position);
     }
+
+    /// <summary>Samples the OKLab-interpolated sRGB colour at normalized <paramref name="position"/> in [0, 1].</summary>
+    public static Rgb SampleSrgb(ReadOnlySpan<GradientStop> stops, double position) =>
+        LinearToSrgb(SampleLinearRgb(stops, position));
+
+    /// <summary>
+    /// Samples OKLab-interpolated sRGB colours uniformly across [0, 1] into <paramref name="dst"/>,
+    /// preparing the OKLab stop table once for the entire batch.
+    /// Single-element destinations sample the midpoint (0.5).
+    /// </summary>
+    public static void SampleSrgb(ReadOnlySpan<GradientStop> stops, Span<Rgb> dst)
+    {
+        var n = dst.Length;
+        if (n == 0)
+        {
+            return;
+        }
+
+        Span<double> positions = stackalloc double[LightingSettings.MaxGradientStops];
+        Span<Vector3> labStops = stackalloc Vector3[LightingSettings.MaxGradientStops];
+        var count = PrepareStops(stops, positions, labStops);
+        var posSlice = positions[..count];
+        var labSlice = labStops[..count];
+
+        if (n == 1)
+        {
+            dst[0] = LinearToSrgb(SampleLinear(posSlice, labSlice, 0.5));
+            return;
+        }
+
+        var denom = (double)(n - 1);
+        for (var i = 0; i < n; i++)
+        {
+            dst[i] = LinearToSrgb(SampleLinear(posSlice, labSlice, i / denom));
+        }
+    }
+
+    private static Rgb LinearToSrgb(Vector3 linear) => Rgb.FromUnit(
+        Srgb.FromLinearUnit(linear.X),
+        Srgb.FromLinearUnit(linear.Y),
+        Srgb.FromLinearUnit(linear.Z));
 
     private static int PrepareStops(ReadOnlySpan<GradientStop> raw, Span<double> positions, Span<Vector3> labStops)
     {

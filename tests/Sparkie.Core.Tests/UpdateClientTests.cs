@@ -139,6 +139,136 @@ public class UpdateClientTests
         Assert.False(roundTripped.CheckForUpdatesOnLaunch);
     }
 
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(16384)]
+    public async Task DownloadAndVerifyAsync_ThrottlesProgressReportsAcrossSmallReads(int chunkSize)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var payload = CreatePePayload(4 * 1024 * 1024);
+        var validHash = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+        var checksumRequested = false;
+
+        var handler = new FakeUpdateHandler
+        {
+            ExeBytes = payload,
+            ExeChunkSize = chunkSize,
+            ChecksumText = $"{validHash}  Sparkie.exe\n",
+            OnChecksumRequested = () => checksumRequested = true,
+        };
+        using var http = new HttpClient(handler);
+        var client = new GitHubReleaseClient(http);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "sparkie-throttle-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dest = Path.Combine(tempDir, "Sparkie-0.2.0.exe");
+            var release = new UpdateRelease(
+                new Version(0, 2, 0),
+                "Sparkie v0.2.0",
+                "https://example.test/release",
+                "https://example.test/Sparkie.exe",
+                payload.Length,
+                "https://example.test/Sparkie.exe.sha256");
+
+            var reports = new List<double>();
+            var checksumRequestedBeforeCompletion = false;
+            var progress = new SyncProgress<double>(value =>
+            {
+                if (value == 1.0)
+                {
+                    checksumRequestedBeforeCompletion = checksumRequested;
+                }
+
+                reports.Add(value);
+            });
+
+            await client.DownloadAndVerifyAsync(release, dest, progress, ct);
+
+            Assert.True(File.Exists(dest));
+            Assert.False(File.Exists(dest + ".tmp"));
+            Assert.InRange(reports.Count, 3, 102);
+            Assert.Equal(0.0, reports[0]);
+            Assert.Equal(1.0, reports[^1]);
+            Assert.Equal(1, reports.Count(r => r == 1.0));
+            Assert.True(checksumRequestedBeforeCompletion);
+            for (var i = 1; i < reports.Count; i++)
+            {
+                Assert.True(reports[i] >= reports[i - 1], $"Progress went backwards at index {i}: {reports[i - 1]} -> {reports[i]}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadAndVerifyAsync_UnknownLengthAndVerificationFailure_HandleProgressEdgeCases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var payload = CreatePePayload(256 * 1024);
+        var validHash = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+
+        var handler = new FakeUpdateHandler
+        {
+            ExeBytes = payload,
+            ExeChunkSize = 4096,
+            OmitContentLength = true,
+            ChecksumText = $"{validHash}  Sparkie.exe\n",
+        };
+        using var http = new HttpClient(handler);
+        var client = new GitHubReleaseClient(http);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "sparkie-edge-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dest = Path.Combine(tempDir, "Sparkie-unknown-len.exe");
+            var unknownLengthRelease = new UpdateRelease(
+                new Version(0, 2, 0),
+                "Sparkie v0.2.0",
+                "https://example.test/release",
+                "https://example.test/Sparkie.exe",
+                AssetSizeBytes: 0,
+                "https://example.test/Sparkie.exe.sha256");
+
+            var unknownLenReports = new List<double>();
+            await client.DownloadAndVerifyAsync(unknownLengthRelease, dest, new SyncProgress<double>(unknownLenReports.Add), ct);
+            Assert.Equal([1.0], unknownLenReports);
+
+            // Verification failure must not emit 1.0 and must remove .tmp.
+            handler.OmitContentLength = false;
+            handler.ChecksumText = new string('0', 64) + "  Sparkie.exe\n";
+            var badDest = Path.Combine(tempDir, "Sparkie-bad-hash.exe");
+            var knownLengthRelease = unknownLengthRelease with { AssetSizeBytes = payload.Length };
+            var failedReports = new List<double>();
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => client.DownloadAndVerifyAsync(knownLengthRelease, badDest, new SyncProgress<double>(failedReports.Add), ct));
+            Assert.DoesNotContain(1.0, failedReports);
+            Assert.False(File.Exists(badDest));
+            Assert.False(File.Exists(badDest + ".tmp"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static byte[] CreatePePayload(int length)
+    {
+        var payload = new byte[length];
+        payload[0] = 0x4D; // 'M'
+        payload[1] = 0x5A; // 'Z'
+        for (var i = 2; i < payload.Length; i++)
+        {
+            payload[i] = (byte)(i & 0xFF);
+        }
+
+        return payload;
+    }
+
     private static string BuildReleaseJson(string tag, bool draft, bool prerelease) => $$"""
         {
           "tag_name": "{{tag}}",
@@ -171,7 +301,13 @@ public class UpdateClientTests
 
         public byte[] ExeBytes { get; set; } = [];
 
+        public int? ExeChunkSize { get; set; }
+
+        public bool OmitContentLength { get; set; }
+
         public string? ChecksumText { get; set; }
+
+        public Action? OnChecksumRequested { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -186,14 +322,29 @@ public class UpdateClientTests
 
             if (url.EndsWith("Sparkie.exe", StringComparison.OrdinalIgnoreCase))
             {
+                HttpContent content;
+                if (ExeChunkSize is { } chunkSize)
+                {
+                    content = new StreamContent(new ChunkedReadStream(ExeBytes, chunkSize, canSeek: !OmitContentLength));
+                    if (!OmitContentLength)
+                    {
+                        content.Headers.ContentLength = ExeBytes.Length;
+                    }
+                }
+                else
+                {
+                    content = new ByteArrayContent(ExeBytes);
+                }
+
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(ExeBytes),
+                    Content = content,
                 });
             }
 
             if (url.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase) && ChecksumText is not null)
             {
+                OnChecksumRequested?.Invoke();
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(ChecksumText, Encoding.UTF8, "text/plain"),
@@ -202,5 +353,62 @@ public class UpdateClientTests
 
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
+    }
+
+    private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
+    }
+
+    private sealed class ChunkedReadStream(byte[] data, int maxChunkSize, bool canSeek) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => canSeek;
+
+        public override bool CanWrite => false;
+
+        public override long Length => canSeek ? data.Length : throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => _position;
+            set => _position = checked((int)value);
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadCore(buffer.AsSpan(offset, count));
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(ReadCore(buffer.Span));
+        }
+
+        private int ReadCore(Span<byte> destination)
+        {
+            var remaining = data.Length - _position;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            var toCopy = Math.Min(Math.Min(destination.Length, maxChunkSize), remaining);
+            data.AsSpan(_position, toCopy).CopyTo(destination);
+            _position += toCopy;
+            return toCopy;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

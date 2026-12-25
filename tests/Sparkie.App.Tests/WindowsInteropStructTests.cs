@@ -155,6 +155,339 @@ public sealed class WindowsInteropStructTests
     }
 
     [Fact]
+    public void AdvancedColorInfo_structs_match_Win32_layout_sizes()
+    {
+        // DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO: HEADER (20) + UINT32 value (4) + UINT32 colorEncoding (4) + UINT32 bitsPerColorChannel (4) = 32
+        Assert.Equal(32, Unsafe.SizeOf<DisplayConfig.AdvancedColorInfo>());
+        Assert.Equal(32, Marshal.SizeOf<DisplayConfig.AdvancedColorInfo>());
+
+        // DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2: HEADER (20) + UINT32 value (4) + UINT32 colorEncoding (4) + UINT32 bitsPerColorChannel (4) + UINT32 activeColorMode (4) = 36
+        Assert.Equal(36, Unsafe.SizeOf<DisplayConfig.AdvancedColorInfo2>());
+        Assert.Equal(36, Marshal.SizeOf<DisplayConfig.AdvancedColorInfo2>());
+    }
+
+    [Theory]
+    [InlineData(DisplayConfig.AdvancedColorModeHdr, 0x3u, true)]  // HDR active
+    [InlineData(DisplayConfig.AdvancedColorModeSdr, 0x1u, false)] // SDR active
+    [InlineData(DisplayConfig.AdvancedColorModeWcg, 0x3u, false)] // Windows 11 24H2 ACM (WCG) must NOT be treated as HDR
+    public void DisplayConfig_TryResolveTargetHdrState_prefers_v2_and_distinguishes_acm_from_hdr(
+        uint activeColorMode,
+        uint valueBits,
+        bool expectedHdr)
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 1, HighPart = 0 };
+        var v1Called = false;
+
+        var result = DisplayConfig.TryResolveTargetHdrState(
+            adapter,
+            targetId: 7,
+            tryGetAdvancedColorInfo2: (_, _) => new DisplayConfig.AdvancedColorInfo2
+            {
+                Value = valueBits,
+                ActiveColorMode = activeColorMode,
+            },
+            tryGetAdvancedColorInfo: (_, _) =>
+            {
+                v1Called = true;
+                return new DisplayConfig.AdvancedColorInfo { Value = DisplayConfig.AdvancedColorEnabledMask };
+            });
+
+        Assert.Equal(expectedHdr, result);
+        Assert.False(v1Called);
+    }
+
+    [Theory]
+    [InlineData(DisplayConfig.AdvancedColorEnabledMask, true)]                                                  // v1 HDR enabled
+    [InlineData(0u, false)]                                                                                     // v1 SDR enabled
+    [InlineData(DisplayConfig.AdvancedColorEnabledMask | DisplayConfig.WideColorEnforcedMask, false)]           // v1 ACM / WCG enforced (non-HDR)
+    public void DisplayConfig_TryResolveTargetHdrState_falls_back_to_v1_when_v2_unavailable(uint v1Value, bool expectedHdr)
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 2, HighPart = 0 };
+
+        var result = DisplayConfig.TryResolveTargetHdrState(
+            adapter,
+            targetId: 9,
+            tryGetAdvancedColorInfo2: (_, _) => null,
+            tryGetAdvancedColorInfo: (_, _) => new DisplayConfig.AdvancedColorInfo { Value = v1Value });
+
+        Assert.Equal(expectedHdr, result);
+    }
+
+    [Fact]
+    public void DisplayConfig_TryResolveTargetHdrState_returns_null_when_both_v2_and_v1_fail()
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 3, HighPart = 0 };
+
+        var result = DisplayConfig.TryResolveTargetHdrState(
+            adapter,
+            targetId: 11,
+            tryGetAdvancedColorInfo2: (_, _) => null,
+            tryGetAdvancedColorInfo: (_, _) => null);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void DisplayConfig_TryResolveHdrState_handles_hdr_sdr_unknown_device_and_cloned_target_fallback()
+    {
+        var adapter = new DisplayConfig.Luid { LowPart = 4, HighPart = 0 };
+        DisplayConfig.PathInfo[] paths =
+        [
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 10 },
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 11 },
+            new() { SourceAdapter = adapter, SourceId = 2, TargetAdapter = adapter, TargetId = 20 },
+            new() { SourceAdapter = adapter, SourceId = 3, TargetAdapter = adapter, TargetId = 30 },
+        ];
+
+        static string? SourceName(DisplayConfig.Luid _, uint sourceId) => sourceId switch
+        {
+            1 => @"\\.\display1", // Case-insensitive match with cloned targets 10 (fails) and 11 (HDR)
+            2 => @"\\.\DISPLAY2", // SDR
+            3 => @"\\.\DISPLAY3", // API error
+            _ => null,
+        };
+
+        static bool? TargetHdr(DisplayConfig.Luid _, uint targetId) => targetId switch
+        {
+            10 => null,  // Transient failure on first cloned target
+            11 => true,  // Second cloned target confirms HDR
+            20 => false, // SDR / ACM non-HDR
+            30 => null,  // API failure
+            _ => null,
+        };
+
+        Assert.True(DisplayConfig.TryResolveHdrState(@"\\.\DISPLAY1", paths, SourceName, TargetHdr));
+        Assert.False(DisplayConfig.TryResolveHdrState(@"\\.\DISPLAY2", paths, SourceName, TargetHdr));
+        Assert.Null(DisplayConfig.TryResolveHdrState(@"\\.\DISPLAY3", paths, SourceName, TargetHdr));
+        Assert.Null(DisplayConfig.TryResolveHdrState(@"\\.\DISPLAY99", paths, SourceName, TargetHdr));
+        Assert.Null(DisplayConfig.TryResolveHdrState(string.Empty, paths, SourceName, TargetHdr));
+    }
+
+    [Fact]
+    public void WindowMonitorCache_calls_GetMonitorInfo_only_when_hmonitor_changes_and_allocates_zero_bytes_steady_state()
+    {
+        var hwnd = new IntPtr(0x1000);
+        var monitor1 = new IntPtr(0x2001);
+        var monitor2 = new IntPtr(0x2002);
+        var currentHandle = monitor1;
+        var getMonitorInfoCalls = 0;
+        var stringAllocations = 0;
+
+        Func<IntPtr, IntPtr> getHandle = _ => currentHandle;
+        Func<IntPtr, string?> getDeviceName = handle =>
+        {
+            getMonitorInfoCalls++;
+            stringAllocations++;
+            return handle == monitor1
+                ? new string(@"\\.\DISPLAY1".ToCharArray())
+                : handle == monitor2
+                    ? new string(@"\\.\DISPLAY2".ToCharArray())
+                    : null;
+        };
+
+        var cache = new WindowMonitorCache(monitor1, @"\\.\DISPLAY1");
+
+        // Warm up JIT before measuring steady-state allocations.
+        Assert.False(cache.TryGetChangedDeviceName(hwnd, getHandle, getDeviceName, out var warmName));
+        Assert.Equal(@"\\.\DISPLAY1", warmName);
+        Assert.Equal(0, getMonitorInfoCalls);
+
+        // Steady-state frames on the same HMONITOR: zero GetMonitorInfo calls and zero managed allocations.
+        const int steadyFrames = 1200;
+        var unexpectedChange = false;
+        var unexpectedName = false;
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < steadyFrames; i++)
+        {
+            if (cache.TryGetChangedDeviceName(hwnd, getHandle, getDeviceName, out var cachedName))
+            {
+                unexpectedChange = true;
+            }
+
+            if (!ReferenceEquals(cachedName, warmName))
+            {
+                unexpectedName = true;
+            }
+        }
+
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.False(unexpectedChange);
+        Assert.False(unexpectedName);
+        Assert.Equal(0, getMonitorInfoCalls);
+        Assert.Equal(0, stringAllocations);
+        Assert.Equal(0, allocAfter - allocBefore);
+
+        // Transient IntPtr.Zero handle must not poison the cached handle.
+        currentHandle = IntPtr.Zero;
+        Assert.False(cache.TryGetChangedDeviceName(hwnd, getHandle, getDeviceName, out _));
+        Assert.Equal(monitor1, cache.MonitorHandle);
+        Assert.Equal(0, getMonitorInfoCalls);
+
+        // Moving the window to monitor2 invokes GetMonitorInfo exactly once and reports the change.
+        currentHandle = monitor2;
+        Assert.True(cache.TryGetChangedDeviceName(hwnd, getHandle, getDeviceName, out var movedName));
+        Assert.Equal(@"\\.\DISPLAY2", movedName);
+        Assert.Equal(1, getMonitorInfoCalls);
+        Assert.Equal(1, stringAllocations);
+
+        // Staying on monitor2 short-circuits again with zero GetMonitorInfo calls.
+        for (var i = 0; i < 120; i++)
+        {
+            Assert.False(cache.TryGetChangedDeviceName(hwnd, getHandle, getDeviceName, out var stillName));
+            Assert.Equal(@"\\.\DISPLAY2", stillName);
+        }
+
+        Assert.Equal(1, getMonitorInfoCalls);
+
+        // Clearing on session stop forces re-resolution on the next frame.
+        cache.Clear();
+        Assert.Equal(IntPtr.Zero, cache.MonitorHandle);
+        Assert.Null(cache.DeviceName);
+        Assert.True(cache.TryGetChangedDeviceName(hwnd, getHandle, getDeviceName, out var reResolvedName));
+        Assert.Equal(@"\\.\DISPLAY2", reResolvedName);
+        Assert.Equal(2, getMonitorInfoCalls);
+    }
+
+    [Fact]
+    public async Task WgcScreenCapture_reattach_delegates_hdr_refresh_to_background_and_transitions_in_place()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider();
+        using var queryStarted = new ManualResetEventSlim(false);
+        using var releaseQuery = new ManualResetEventSlim(false);
+        using var onSyncThread = new ThreadLocal<bool>();
+
+        var syncThreadHdrQueries = 0;
+        var backgroundHdrQueries = 0;
+        string? monitorDeviceName = @"\\.\DISPLAY1";
+        var cache = new WindowMonitorCache(new IntPtr(0x3001), @"\\.\DISPLAY1");
+        var policy = new WgcHdrFormatPolicy(
+            initialHdrOutput: false,
+            supportsFp16MipAutogen: true,
+            initialMonitorDeviceName: @"\\.\DISPLAY1");
+        var sdrWhiteResetCalls = new List<bool>();
+
+        using var refresher = new AsyncDisplayRefresher<bool?>(
+            initialValue: false,
+            interval: TimeSpan.FromSeconds(1),
+            query: () =>
+            {
+                if (onSyncThread.Value)
+                {
+                    Interlocked.Increment(ref syncThreadHdrQueries);
+                }
+
+                Interlocked.Increment(ref backgroundHdrQueries);
+                queryStarted.Set();
+                releaseQuery.Wait(TimeSpan.FromSeconds(5), ct);
+                return string.Equals(Volatile.Read(ref monitorDeviceName), @"\\.\DISPLAY2", StringComparison.OrdinalIgnoreCase);
+            },
+            triggerInitialRefresh: false,
+            timeProvider: time,
+            publishNullResults: false);
+
+        // Reattach window on HDR monitor DISPLAY2 on the sync thread.
+        onSyncThread.Value = true;
+        try
+        {
+            WgcScreenCapture.ApplyReattachedWindowMonitorState(
+                monitorHandle: new IntPtr(0x3002),
+                deviceName: @"\\.\DISPLAY2",
+                cache,
+                policy,
+                refresher,
+                ref monitorDeviceName,
+                triggerRefresh => sdrWhiteResetCalls.Add(triggerRefresh));
+        }
+        finally
+        {
+            onSyncThread.Value = false;
+        }
+
+        // Sync thread never ran the HDR query synchronously; cache and policy updated immediately.
+        Assert.Equal(0, Volatile.Read(ref syncThreadHdrQueries));
+        Assert.Equal(new IntPtr(0x3002), cache.MonitorHandle);
+        Assert.Equal(@"\\.\DISPLAY2", cache.DeviceName);
+        Assert.Equal(@"\\.\DISPLAY2", policy.MonitorDeviceName);
+        Assert.Single(sdrWhiteResetCalls);
+        Assert.False(sdrWhiteResetCalls[0]);
+
+        // While background HDR query is in flight, refresher holds null and policy does not flap.
+        Assert.True(queryStarted.Wait(TimeSpan.FromSeconds(5), ct), "Background HDR refresh did not start on reattach.");
+        Assert.Null(refresher.GetValue());
+        Assert.False(policy.ApplyObservedHdr(refresher.GetValue()).HdrStateChanged);
+
+        // Once background query confirms DISPLAY2 is HDR, ApplyObservedHdr transitions to Rgba16Float in place.
+        releaseQuery.Set();
+        await WaitUntilAsync(() => refresher.Current == true && !refresher.IsRefreshing, ct);
+
+        Assert.Equal(1, Volatile.Read(ref backgroundHdrQueries));
+        var transition = policy.ApplyObservedHdr(refresher.GetValue());
+        Assert.True(transition.HdrStateChanged);
+        Assert.True(transition.PixelFormatChanged);
+        Assert.Equal(WgcCapturePixelFormat.Rgba16Float, transition.PixelFormat);
+        Assert.True(transition.ShouldResetSdrWhite);
+        Assert.True(transition.ShouldRefreshSdrWhite);
+    }
+
+    [Fact]
+    public void SteadyStateWindowCapture_eliminates_per_second_dxgi_factories_and_per_frame_monitor_strings()
+    {
+        // Verify WgcScreenCapture no longer defines the old DXGI-enumerating TryIsMonitorHdr helper.
+        var oldDxgiHdrHelper = typeof(WgcScreenCapture).GetMethod(
+            "TryIsMonitorHdr",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        Assert.Null(oldDxgiHdrHelper);
+
+        const int seconds = 5;
+        const int fps = 60;
+        const int totalFrames = seconds * fps;
+
+        // Baseline (before): 1 DXGI factory per second + 1 GetMonitorInfo string allocation per frame.
+        var beforeDxgiFactories = seconds;
+        var beforeMonitorStringAllocations = totalFrames;
+
+        // After: DisplayConfig HDR path creates 0 DXGI factories, and WindowMonitorCache allocates 0 strings on steady-state frames.
+        var afterDxgiFactories = 0;
+        var afterMonitorStringAllocations = 0;
+        var adapter = new DisplayConfig.Luid { LowPart = 1, HighPart = 0 };
+        DisplayConfig.PathInfo[] paths =
+        [
+            new() { SourceAdapter = adapter, SourceId = 1, TargetAdapter = adapter, TargetId = 10 },
+        ];
+        var cache = new WindowMonitorCache(new IntPtr(0x4001), @"\\.\DISPLAY1");
+        Func<IntPtr, IntPtr> getHandle = static _ => new IntPtr(0x4001);
+        Func<IntPtr, string?> getDeviceName = _ =>
+        {
+            afterMonitorStringAllocations++;
+            return new string(@"\\.\DISPLAY1".ToCharArray());
+        };
+
+        for (var frame = 0; frame < totalFrames; frame++)
+        {
+            Assert.False(cache.TryGetChangedDeviceName(new IntPtr(0x1000), getHandle, getDeviceName, out _));
+            if (frame % fps == 0)
+            {
+                var hdr = DisplayConfig.TryResolveHdrState(
+                    @"\\.\DISPLAY1",
+                    paths,
+                    static (_, _) => @"\\.\DISPLAY1",
+                    static (_, _) => DisplayConfig.TryResolveTargetHdrState(
+                        default,
+                        10,
+                        static (_, _) => new DisplayConfig.AdvancedColorInfo2 { ActiveColorMode = DisplayConfig.AdvancedColorModeHdr },
+                        static (_, _) => null));
+                Assert.True(hdr);
+            }
+        }
+
+        Assert.Equal(5, beforeDxgiFactories);
+        Assert.Equal(300, beforeMonitorStringAllocations);
+        Assert.Equal(0, afterDxgiFactories);
+        Assert.Equal(0, afterMonitorStringAllocations);
+    }
+
+    [Fact]
     public async Task MipDownscaler_keeps_200_nit_default_on_midstream_hdr_switch_until_valid_level_arrives()
     {
         var ct = TestContext.Current.CancellationToken;

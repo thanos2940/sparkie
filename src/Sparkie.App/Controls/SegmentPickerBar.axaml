@@ -62,6 +62,9 @@
           <Button Padding="9,4" Content="All" Command="{Binding SelectAllSegmentsCommand}" ToolTip.Tip="Pick every segment (Ctrl+A)" />
           <Button Padding="9,4" Content="Clear" Command="{Binding ClearSegmentSelectionCommand}" ToolTip.Tip="Pick nothing (Esc)" />
           <Button Padding="9,4" Content="Invert" Command="{Binding InvertSegmentSelectionCommand}" />
+          <Button Padding="9,4" Content="{Binding SelectExcludedText}" IsVisible="{Binding HasExcludedSegments}"
+                  ToolTip.Tip="Pick the segments that are turned off (hatched on the shape)"
+                  Command="{Binding SelectExcludedCommand}" />
         </StackPanel>
         <TextBox Grid.Column="1" Margin="10,0,6,0" Classes="segmentRange" Text="{Binding SegmentRangeText}"
                  PlaceholderText="Segment numbers, e.g. 1-6, 9" AutomationProperties.Name="Segment numbers" />
