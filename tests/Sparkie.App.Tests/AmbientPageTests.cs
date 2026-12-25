@@ -2093,13 +2093,7 @@ public sealed class AmbientPageTests
         var vmProps = new List<string?>();
         vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
 
-        var deviceProps = new Dictionary<string, List<string?>>();
-        foreach (var d in ui.Main.Devices)
-        {
-            var list = new List<string?>();
-            deviceProps[d.Id] = list;
-            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
-        }
+        var deviceProps = RecordNonRuntimeDeviceProperties(ui.Main.Devices);
 
         // 1. All lights target: multi-degree drag updates angle & text, keeps pending save, skips layer rebuild & override notifications.
         var layersBeforeAll = ui.Main.Preview.Layers;
@@ -2207,6 +2201,82 @@ public sealed class AmbientPageTests
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Periodic_snapshot_status_ticks_do_not_broadcast_ambient_override_notifications()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "wall-bar", Name = "Wall Bar", Room = "Wall", Sku = "H6061", Transport = TransportKind.Lan, Address = "192.168.1.20", SegmentCount = 10 },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        string[] overrideProps =
+        [
+            nameof(AmbientPageViewModel.SelectedTargetHasOverride),
+            nameof(AmbientPageViewModel.HasAnyOverrides),
+            nameof(AmbientPageViewModel.ShowResetAllOverrides),
+            nameof(AmbientPageViewModel.ResetAllOverridesText),
+            nameof(AmbientPageViewModel.ShowAmbientAllButton),
+            nameof(AmbientPageViewModel.AmbientAllConfirmationText),
+        ];
+
+        var vmProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
+
+        // Wait past MainViewModel.StatusIntervalMs (250 ms) so at least one periodic status tick runs in ApplyLatestSnapshot.
+        await Task.Delay(320);
+        UiHarness.Pump();
+
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static readonly HashSet<string> RuntimeDeviceTelemetryProperties = new(StringComparer.Ordinal)
+    {
+        nameof(DeviceViewModel.State),
+        nameof(DeviceViewModel.StatusText),
+        nameof(DeviceViewModel.FramesPerSecond),
+        nameof(DeviceViewModel.Colors),
+        nameof(DeviceViewModel.VisualColors),
+        nameof(DeviceViewModel.IsRunning),
+        nameof(DeviceViewModel.HasProblem),
+        nameof(DeviceViewModel.IsProblemError),
+        nameof(DeviceViewModel.ProblemText),
+        nameof(DeviceViewModel.UpdatesText),
+        nameof(DeviceViewModel.DetailsLine),
+        nameof(DeviceViewModel.ListMeta),
+    };
+
+    private static Dictionary<string, List<string?>> RecordNonRuntimeDeviceProperties(IEnumerable<DeviceViewModel> devices)
+    {
+        var deviceProps = new Dictionary<string, List<string?>>();
+        foreach (var d in devices)
+        {
+            var list = new List<string?>();
+            deviceProps[d.Id] = list;
+            d.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is null || !RuntimeDeviceTelemetryProperties.Contains(e.PropertyName))
+                {
+                    list.Add(e.PropertyName);
+                }
+            };
+        }
+
+        return deviceProps;
     }
 
     [AvaloniaFact]
@@ -3209,13 +3279,7 @@ public sealed class AmbientPageTests
         var vmProps = new List<string?>();
         vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
 
-        var deviceProps = new Dictionary<string, List<string?>>();
-        foreach (var d in ui.Main.Devices)
-        {
-            var list = new List<string?>();
-            deviceProps[d.Id] = list;
-            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
-        }
+        var deviceProps = RecordNonRuntimeDeviceProperties(ui.Main.Devices);
 
         // 1. All lights target: debounced updates, unchanged Preview.Layers, no override/device notifications.
         var layersBeforeAll = ui.Main.Preview.Layers;
@@ -3654,6 +3718,158 @@ public sealed class AmbientPageTests
         }
 
         return sum;
+    }
+
+    [AvaloniaFact]
+    public async Task Spatial_scene_preview_isolates_targeted_room_or_light_and_updates_when_devices_change()
+    {
+        var config = new AppConfig
+        {
+            Capture = { Backend = Sparkie.Core.Capture.CaptureBackendKind.TestEdges },
+            Lighting =
+            {
+                Mode = LightingMode.Scene,
+                SceneId = "aurora",
+                SpatialScenes = true,
+                SceneDirectionDegrees = 0,
+                Brightness = 0.85,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "tv",
+                    Name = "TV backlight",
+                    Room = "Living room",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    SegmentCount = 12,
+                    Runs = Sparkie.Core.Layout.LayoutBuilder.Perimeter(3, 3, 3, 3, Sparkie.Core.Layout.StartCorner.BottomLeft, clockwise: true, depth: 0.14),
+                    CanvasX = 0.5,
+                    CanvasY = 0.5,
+                    CanvasScale = 1.0,
+                },
+                new DeviceConfig
+                {
+                    Id = "lamp",
+                    Name = "Floor lamp",
+                    Room = "Living room",
+                    Sku = "H6072",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    SegmentCount = 6,
+                    Runs = Sparkie.Core.Layout.LayoutBuilder.Perimeter(6, 0, 0, 0, Sparkie.Core.Layout.StartCorner.BottomLeft, clockwise: true, depth: 0.14),
+                    CanvasX = -0.25,
+                    CanvasY = 0.5,
+                    CanvasScale = 1.0,
+                    CanvasFlipX = true,
+                    CanvasFlipY = true,
+                },
+                new DeviceConfig
+                {
+                    Id = "desk",
+                    Name = "Desk strip",
+                    Room = "Office",
+                    Sku = "H618A",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    SegmentCount = 10,
+                    Runs = Sparkie.Core.Layout.LayoutBuilder.Perimeter(0, 0, 0, 10, Sparkie.Core.Layout.StartCorner.BottomLeft, clockwise: true, depth: 0.14),
+                    CanvasX = 0.5,
+                    CanvasY = 1.25,
+                    CanvasScale = 1.0,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+
+        var preview = ui.Window.GetVisualDescendants().OfType<SpatialScenePreview>().Single(p => p.Name == "SpatialScenePreview");
+
+        // 1. All lights: no target filter, no scope badge.
+        Assert.True(vm.IsTargetingAllLights);
+        Assert.Null(vm.SelectedTargetDeviceIds);
+        Assert.Null(vm.PreviewScopeLabel);
+        Assert.Null(preview.HighlightIds);
+        Assert.Null(preview.ScopeLabel);
+        Assert.Equal(default, preview.ScopePillRectForTesting);
+        Assert.True(preview.DegreePillRectForTesting.Width > 0);
+        ui.Screenshot("ambient-scenes-all-lights");
+
+        // 2. Room target ("Living room"): targets TV backlight + Floor lamp, hides Desk strip from animation, shows top-left scope badge.
+        var livingRoomTarget = vm.Targets.Single(t => t.IsRoom && t.RoomName == "Living room");
+        vm.SelectedTarget = livingRoomTarget;
+        UiHarness.Pump();
+
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Equal(2, vm.SelectedTargetDeviceIds.Count);
+        Assert.Contains("tv", vm.SelectedTargetDeviceIds);
+        Assert.Contains("lamp", vm.SelectedTargetDeviceIds);
+        Assert.DoesNotContain("desk", vm.SelectedTargetDeviceIds);
+        Assert.Equal("Living room · 2 lights", vm.PreviewScopeLabel);
+        Assert.Same(vm.SelectedTargetDeviceIds, preview.HighlightIds);
+        Assert.Equal("Living room · 2 lights", preview.ScopeLabel);
+        Assert.True(preview.ScopePillRectForTesting.Width > 0);
+        Assert.True(preview.DegreePillRectForTesting.Width > 0);
+        Assert.False(preview.ScopePillRectForTesting.Intersects(preview.DegreePillRectForTesting));
+        ui.Screenshot("ambient-scenes-room-scope");
+
+        // 3. Single light target ("Floor lamp"): targets only the flipped Floor lamp, shows its name in scope badge.
+        var floorLampTarget = vm.Targets.Single(t => t.Device?.Id == "lamp");
+        vm.SelectedTarget = floorLampTarget;
+        UiHarness.Pump();
+
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Single(vm.SelectedTargetDeviceIds);
+        Assert.Contains("lamp", vm.SelectedTargetDeviceIds);
+        Assert.Equal("Floor lamp", vm.PreviewScopeLabel);
+        Assert.Equal("Floor lamp", preview.ScopeLabel);
+        Assert.False(preview.ScopePillRectForTesting.Intersects(preview.DegreePillRectForTesting));
+        ui.Screenshot("ambient-scenes-single-light-scope");
+
+        // 4. Dynamic updates when Main.Devices changes while a room is targeted.
+        vm.SelectedTarget = livingRoomTarget;
+        UiHarness.Pump();
+        Assert.Equal(2, vm.SelectedTargetDeviceIds!.Count);
+
+        var added = ui.Main.AddDevice(new DeviceConfig
+        {
+            Id = "accent",
+            Name = "Accent bulb",
+            Room = "Living room",
+            Sku = "H6008",
+            Transport = TransportKind.Lan,
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+        });
+        UiHarness.Pump();
+
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Equal(3, vm.SelectedTargetDeviceIds.Count);
+        Assert.Contains("accent", vm.SelectedTargetDeviceIds);
+        Assert.Equal("Living room · 3 lights", vm.PreviewScopeLabel);
+
+        await ui.Main.RemoveDeviceAsync(added);
+        UiHarness.Pump();
+
+        Assert.NotNull(vm.SelectedTargetDeviceIds);
+        Assert.Equal(2, vm.SelectedTargetDeviceIds.Count);
+        Assert.DoesNotContain("accent", vm.SelectedTargetDeviceIds);
+        Assert.Equal("Living room · 2 lights", vm.PreviewScopeLabel);
+
+        // 5. Returning to All lights clears scope badge and target set.
+        vm.SelectedTarget = vm.Targets.First(t => t.IsAllLights);
+        UiHarness.Pump();
+        Assert.Null(vm.SelectedTargetDeviceIds);
+        Assert.Null(vm.PreviewScopeLabel);
+        Assert.Equal(default, preview.ScopePillRectForTesting);
+        Assert.Empty(ui.BindingErrors);
     }
 
     [AvaloniaFact]
