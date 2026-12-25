@@ -376,8 +376,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private EffectiveLightingSummary CountEffectiveModes()
     {
         int sync = 0, solid = 0, gradient = 0, scene = 0;
-        foreach (var device in Devices)
+        for (var i = 0; i < Devices.Count; i++)
         {
+            var device = Devices[i];
             if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
             {
                 continue;
