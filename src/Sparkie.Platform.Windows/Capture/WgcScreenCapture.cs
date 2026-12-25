@@ -32,6 +32,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private static readonly TimeSpan ReattachCheckInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan HdrRefreshInterval = TimeSpan.FromSeconds(1);
+    private static readonly Func<IntPtr, IntPtr> GetMonitorHandleForWindow = WindowsEnumerator.TryGetMonitorHandleForWindow;
+    private static readonly Func<IntPtr, string?> GetMonitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceName;
 
     private static readonly FeatureLevel[] FeatureLevels =
         [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0];
@@ -61,6 +63,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private readonly Func<bool> _isItemClosed;
     private readonly WgcHdrFormatPolicy _hdrPolicy;
     private readonly AsyncDisplayRefresher<bool?> _hdrRefresher;
+    private readonly WindowMonitorCache _windowMonitorCache;
     private readonly object _sessionLock = new();
 
     private IntPtr _targetHwnd;
@@ -81,6 +84,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         int maxWidth,
         string targetLabel,
         string? monitorId,
+        IntPtr initialMonitorHandle,
         string? monitorDeviceName,
         IntPtr targetHwnd,
         string? windowProcessName,
@@ -103,6 +107,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         _targetLabel = targetLabel;
         _monitorId = monitorId;
         _monitorDeviceName = monitorDeviceName;
+        _windowMonitorCache = new WindowMonitorCache(initialMonitorHandle, monitorDeviceName);
         _targetHwnd = targetHwnd;
         _windowProcessName = windowProcessName;
         _windowTitle = windowTitle;
@@ -172,12 +177,13 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
 
         var label = Monitors.LabelOf(monitor);
-        var hdr = TryIsMonitorHdr(monitor.DeviceName) ?? false;
+        var hdr = DisplayConfig.TryIsMonitorHdr(monitor.DeviceName) ?? false;
         var capture = new WgcScreenCapture(
             isWindowTarget: false,
             maxWidth: maxWidth,
             targetLabel: label,
             monitorId: monitorId,
+            initialMonitorHandle: monitor.Handle,
             monitorDeviceName: monitor.DeviceName,
             targetHwnd: IntPtr.Zero,
             windowProcessName: null,
@@ -213,14 +219,16 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                     ? settings.WindowTitle
                     : $"{settings.WindowTitle} — {settings.WindowProcessName}"
                 : "Selected window");
-        var monitorDeviceName = hwnd != IntPtr.Zero ? WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd) : null;
-        var hdr = TryIsMonitorHdr(monitorDeviceName) ?? false;
+        var monitorHandle = hwnd != IntPtr.Zero ? WindowsEnumerator.TryGetMonitorHandleForWindow(hwnd) : IntPtr.Zero;
+        var monitorDeviceName = WindowsEnumerator.TryGetMonitorDeviceName(monitorHandle);
+        var hdr = DisplayConfig.TryIsMonitorHdr(monitorDeviceName) ?? false;
 
         var capture = new WgcScreenCapture(
             isWindowTarget: true,
             maxWidth: settings.SampleWidth,
             targetLabel: label,
             monitorId: null,
+            initialMonitorHandle: matched is not null ? monitorHandle : IntPtr.Zero,
             monitorDeviceName: monitorDeviceName,
             targetHwnd: matched is not null ? hwnd : IntPtr.Zero,
             windowProcessName: matched?.ProcessName ?? settings.WindowProcessName,
@@ -244,6 +252,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         catch
         {
             // Window may have closed or minimized between enumeration and session creation.
+            capture._windowMonitorCache.Clear();
             capture._targetHwnd = IntPtr.Zero;
             capture.Notice = WaitingForWindowNotice;
             capture._windowReattachPoller?.Reset();
@@ -462,6 +471,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             _framePool = null;
             _item = null;
             _itemClosed = false;
+            _windowMonitorCache?.Clear();
             _frameWaiter.Reset();
             _downscaler?.ResetStaging();
         }
@@ -515,7 +525,15 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
 
     private void RefreshWindowMonitor()
     {
-        var deviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(_targetHwnd);
+        if (!_windowMonitorCache.TryGetChangedDeviceName(
+                _targetHwnd,
+                GetMonitorHandleForWindow,
+                GetMonitorDeviceName,
+                out var deviceName))
+        {
+            return;
+        }
+
         if (!_hdrPolicy.TryUpdateMonitor(deviceName))
         {
             return;
@@ -587,6 +605,22 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         return latest;
     }
 
+    internal static void ApplyReattachedWindowMonitorState(
+        IntPtr monitorHandle,
+        string? deviceName,
+        WindowMonitorCache monitorCache,
+        WgcHdrFormatPolicy hdrPolicy,
+        AsyncDisplayRefresher<bool?> hdrRefresher,
+        ref string? monitorDeviceNameField,
+        Action<bool> resetSdrWhite)
+    {
+        monitorCache.Update(monitorHandle, deviceName);
+        Volatile.Write(ref monitorDeviceNameField, deviceName);
+        hdrPolicy.Reset(hdrPolicy.IsHdrOutput, deviceName);
+        hdrRefresher.Reset(value: null, triggerRefresh: true);
+        resetSdrWhite(hdrPolicy.PixelFormat == WgcCapturePixelFormat.Rgba16Float);
+    }
+
     private void TryReattachWindow()
     {
         var matched = _windowReattachPoller?.Poll();
@@ -600,12 +634,16 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             var hwnd = new IntPtr(matched.Handle);
             _targetHwnd = hwnd;
             _targetLabel = matched.Label;
-            var deviceName = WindowsEnumerator.TryGetMonitorDeviceNameForWindow(hwnd);
-            Volatile.Write(ref _monitorDeviceName, deviceName);
-            var hdr = TryIsMonitorHdr(deviceName) ?? false;
-            _hdrPolicy.Reset(hdr, deviceName);
-            _hdrRefresher.Reset(hdr, triggerRefresh: false);
-            _downscaler.ResetSdrWhite(triggerRefresh: _hdrPolicy.PixelFormat == WgcCapturePixelFormat.Rgba16Float);
+            var monitorHandle = WindowsEnumerator.TryGetMonitorHandleForWindow(hwnd);
+            var deviceName = WindowsEnumerator.TryGetMonitorDeviceName(monitorHandle);
+            ApplyReattachedWindowMonitorState(
+                monitorHandle,
+                deviceName,
+                _windowMonitorCache,
+                _hdrPolicy,
+                _hdrRefresher,
+                ref _monitorDeviceName,
+                triggerRefresh => _downscaler.ResetSdrWhite(triggerRefresh));
             var item = CreateCaptureItemForWindow(hwnd);
             StartSession(item);
         }
@@ -644,7 +682,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     private bool? ResolveMonitorHdr()
     {
         var deviceName = Volatile.Read(ref _monitorDeviceName);
-        return TryIsMonitorHdr(deviceName);
+        return DisplayConfig.TryIsMonitorHdr(deviceName);
     }
 
     private string Describe()
@@ -715,61 +753,6 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException)
         {
         }
-    }
-
-    private static bool? TryIsMonitorHdr(string? deviceName)
-    {
-        if (string.IsNullOrEmpty(deviceName))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-            for (uint a = 0; ; a++)
-            {
-                IDXGIAdapter1? adapter = null;
-                try
-                {
-                    if (factory.EnumAdapters1(a, out adapter).Failure)
-                    {
-                        break;
-                    }
-
-                    for (uint o = 0; ; o++)
-                    {
-                        IDXGIOutput? output = null;
-                        try
-                        {
-                            if (adapter.EnumOutputs(o, out output).Failure)
-                            {
-                                break;
-                            }
-
-                            if (string.Equals(output.Description.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                using var output6 = output.QueryInterfaceOrNull<IDXGIOutput6>();
-                                return output6?.Description1.ColorSpace == ColorSpaceType.RgbFullG2084NoneP2020;
-                            }
-                        }
-                        finally
-                        {
-                            output?.Dispose();
-                        }
-                    }
-                }
-                finally
-                {
-                    adapter?.Dispose();
-                }
-            }
-        }
-        catch
-        {
-        }
-
-        return null;
     }
 
     private static IDirect3DDevice CreateWinRtDevice(ID3D11Device device)

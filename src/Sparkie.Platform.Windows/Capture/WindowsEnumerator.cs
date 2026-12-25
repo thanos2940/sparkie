@@ -85,14 +85,11 @@ internal static partial class WindowsEnumerator
 
     public static bool IsWindowMinimized(IntPtr hwnd) => hwnd != IntPtr.Zero && IsIconic(hwnd);
 
-    public static unsafe string? TryGetMonitorDeviceNameForWindow(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero)
-        {
-            return null;
-        }
+    public static IntPtr TryGetMonitorHandleForWindow(IntPtr hwnd) =>
+        hwnd == IntPtr.Zero ? IntPtr.Zero : MonitorFromWindow(hwnd, MonitorDefaultToNearest);
 
-        var hmonitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+    public static unsafe string? TryGetMonitorDeviceName(IntPtr hmonitor)
+    {
         if (hmonitor == IntPtr.Zero)
         {
             return null;
@@ -101,6 +98,9 @@ internal static partial class WindowsEnumerator
         var info = new NativeMethods.MonitorInfoEx { Size = sizeof(NativeMethods.MonitorInfoEx) };
         return NativeMethods.GetMonitorInfo(hmonitor, ref info) ? info.GetDeviceName() : null;
     }
+
+    public static string? TryGetMonitorDeviceNameForWindow(IntPtr hwnd) =>
+        TryGetMonitorDeviceName(TryGetMonitorHandleForWindow(hwnd));
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static int OnWindowEnumerated(IntPtr hwnd, IntPtr lParam)
