@@ -668,6 +668,11 @@ internal sealed class BleFlowController
                 HandleBusyAnswer(now, check, took);
             }
 
+            if (_unanswered.Count == 0)
+            {
+                JudgeAnswers();
+            }
+
             _lastTested = new Mark(check.SentAt, check.Messages);
         }
     }
