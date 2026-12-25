@@ -1,8 +1,10 @@
 using System.Net;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
+using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
@@ -199,5 +201,222 @@ public class ConfigPortabilityAndTransferTests
 
         ui.Screenshot("settings-about-portable-export-import");
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_ImportDisplayConfigFromWindowMode_ResyncsBackends_ResetsSavedBackend_AndSkipsWindowScan()
+    {
+        var provider = new FakeImportCaptureProvider();
+        var initial = new AppConfig();
+        initial.Capture.TargetKind = CaptureTargetKind.Window;
+        initial.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        initial.Capture.WindowHandle = 101;
+        initial.Capture.WindowTitle = "Cyberpunk 2077";
+        initial.Capture.WindowProcessName = "Cyberpunk2077.exe";
+
+        await using var ui = UiHarness.Create(initial, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.ShowAdvancedCapture = true;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => settings.Windows.Any(w => w.Value?.Handle == 102), TimeSpan.FromSeconds(5)),
+            "Timed out waiting for startup Window-mode scan.");
+        UiHarness.Pump();
+
+        var callsBeforeImport = provider.GetWindowsCalls;
+        Assert.True(callsBeforeImport >= 1);
+        Assert.Equal(
+            [CaptureBackendKind.WindowsGraphicsCapture, CaptureBackendKind.TestRainbow, CaptureBackendKind.TestEdges],
+            settings.Backends.Select(b => b.Value).ToArray());
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+
+        var importPath = Path.Combine(ui.Directory, "display-import.json");
+        var importedConfig = new AppConfig();
+        importedConfig.Capture.TargetKind = CaptureTargetKind.Display;
+        importedConfig.Capture.Backend = CaptureBackendKind.DesktopDuplication;
+        ConfigStore.Save(importedConfig, importPath);
+
+        settings.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await settings.ImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(settings.IsDisplayTarget);
+        Assert.False(settings.IsWindowTarget);
+        Assert.Equal(CaptureTargetKind.Display, ui.Host.Config.Capture.TargetKind);
+        Assert.Equal(
+            [
+                CaptureBackendKind.Auto,
+                CaptureBackendKind.DesktopDuplication,
+                CaptureBackendKind.WindowsGraphicsCapture,
+                CaptureBackendKind.Gdi,
+                CaptureBackendKind.TestRainbow,
+                CaptureBackendKind.TestEdges,
+            ],
+            settings.Backends.Select(b => b.Value).ToArray());
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, ui.Host.Config.Capture.Backend);
+        var backendCombo = FindComboByAutomationName(ui.Window, "Capture method");
+        Assert.NotNull(backendCombo);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, ((Choice<CaptureBackendKind>?)backendCombo.SelectedItem)?.Value);
+        Assert.False(ui.Main.HasPendingSave);
+
+        // Importing a Display config must not trigger GetWindows() and must re-seed Windows.
+        Assert.Equal(callsBeforeImport, provider.GetWindowsCalls);
+        Assert.False(settings.HasWindows);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_ImportWindowConfigFromDisplayMode_ScopesBackends_ResetsSavedDisplayBackend_AndScansWindows()
+    {
+        var provider = new FakeImportCaptureProvider();
+        var initial = new AppConfig();
+        initial.Capture.TargetKind = CaptureTargetKind.Display;
+        initial.Capture.Backend = CaptureBackendKind.DesktopDuplication;
+
+        await using var ui = UiHarness.Create(initial, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.ShowAdvancedCapture = true;
+        UiHarness.Pump();
+
+        Assert.Equal(0, provider.GetWindowsCalls);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, settings.Backend.Value);
+
+        var importPath = Path.Combine(ui.Directory, "window-import.json");
+        var importedConfig = new AppConfig();
+        importedConfig.Capture.TargetKind = CaptureTargetKind.Window;
+        importedConfig.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        importedConfig.Capture.WindowHandle = 102;
+        importedConfig.Capture.WindowTitle = "Visual Studio Code — sparkie";
+        importedConfig.Capture.WindowProcessName = "Code.exe";
+        ConfigStore.Save(importedConfig, importPath);
+
+        settings.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await settings.ImportSettingsCommand.ExecuteAsync(null);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => provider.GetWindowsCalls == 1 && settings.Windows.Any(w => w.Value?.Handle == 101), TimeSpan.FromSeconds(5)),
+            "Timed out waiting for async window refresh after importing Window config.");
+        UiHarness.Pump();
+
+        Assert.True(settings.IsWindowTarget);
+        Assert.False(settings.IsDisplayTarget);
+        Assert.Equal(CaptureTargetKind.Window, ui.Host.Config.Capture.TargetKind);
+        Assert.Equal(
+            [CaptureBackendKind.WindowsGraphicsCapture, CaptureBackendKind.TestRainbow, CaptureBackendKind.TestEdges],
+            settings.Backends.Select(b => b.Value).ToArray());
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, ui.Host.Config.Capture.Backend);
+        var backendCombo = FindComboByAutomationName(ui.Window, "Capture method");
+        Assert.NotNull(backendCombo);
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, ((Choice<CaptureBackendKind>?)backendCombo.SelectedItem)?.Value);
+        Assert.False(ui.Main.HasPendingSave);
+        Assert.Equal(1, provider.GetWindowsCalls);
+        Assert.Equal(102, settings.Window.Value?.Handle);
+
+        // Switching to Display after importing a Window config must use the reset _savedDisplayBackend (not pre-import DesktopDuplication).
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, ui.Host.Config.Capture.Backend);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_ImportDisplayConfigDuringInFlightWindowRefresh_CancelsStaleScan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scanStarted = new ManualResetEventSlim(false);
+        using var releaseScan = new ManualResetEventSlim(false);
+        using var scanFinished = new ManualResetEventSlim(false);
+
+        var provider = new FakeImportCaptureProvider
+        {
+            OnGetWindows = () =>
+            {
+                scanStarted.Set();
+                releaseScan.Wait(TimeSpan.FromSeconds(5), ct);
+                scanFinished.Set();
+            },
+        };
+
+        var initial = new AppConfig();
+        initial.Capture.TargetKind = CaptureTargetKind.Window;
+        initial.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+
+        await using var ui = UiHarness.Create(initial, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        Assert.True(scanStarted.Wait(TimeSpan.FromSeconds(5), ct), "Startup Window scan did not start.");
+
+        var importPath = Path.Combine(ui.Directory, "display-during-scan.json");
+        var importedConfig = new AppConfig();
+        importedConfig.Capture.TargetKind = CaptureTargetKind.Display;
+        importedConfig.Capture.Backend = CaptureBackendKind.Auto;
+        ConfigStore.Save(importedConfig, importPath);
+
+        settings.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await settings.ImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        releaseScan.Set();
+        Assert.True(scanFinished.Wait(TimeSpan.FromSeconds(5), ct), "In-flight Window scan did not finish.");
+
+        await Task.Delay(50, ct);
+        UiHarness.Pump();
+
+        Assert.True(settings.IsDisplayTarget);
+        Assert.Equal(CaptureBackendKind.Auto, settings.Backend.Value);
+        Assert.Equal(1, provider.GetWindowsCalls);
+        Assert.False(settings.HasWindows);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static ComboBox? FindComboByAutomationName(Control root, string name) =>
+        root.GetVisualDescendants()
+            .OfType<ComboBox>()
+            .FirstOrDefault(c => string.Equals(AutomationProperties.GetName(c), name, StringComparison.Ordinal));
+
+    private sealed class FakeImportCaptureProvider : IScreenCaptureProvider
+    {
+        private readonly List<WindowDescriptor> _windows =
+        [
+            new(101, "Cyberpunk 2077", "Cyberpunk2077.exe", 2560, 1440),
+            new(102, "Visual Studio Code — sparkie", "Code.exe", 1920, 1080),
+        ];
+
+        private int _getWindowsCalls;
+
+        public int GetWindowsCalls => Volatile.Read(ref _getWindowsCalls);
+
+        public Action? OnGetWindows { get; set; }
+
+        public IReadOnlyList<CaptureBackendKind> SupportedBackends { get; } =
+        [
+            CaptureBackendKind.Auto,
+            CaptureBackendKind.DesktopDuplication,
+            CaptureBackendKind.WindowsGraphicsCapture,
+            CaptureBackendKind.Gdi,
+            CaptureBackendKind.TestRainbow,
+            CaptureBackendKind.TestEdges,
+        ];
+
+        public IReadOnlyList<MonitorDescriptor> GetMonitors() =>
+        [
+            new(@"\\.\DISPLAY1", "Display 1", 3440, 1440, true),
+        ];
+
+        public IReadOnlyList<WindowDescriptor> GetWindows()
+        {
+            Interlocked.Increment(ref _getWindowsCalls);
+            OnGetWindows?.Invoke();
+            return _windows.ToList();
+        }
+
+        public IScreenCapture Create(CaptureSettings settings) => new TestPatternCapture(TestPatternKind.Edges);
     }
 }

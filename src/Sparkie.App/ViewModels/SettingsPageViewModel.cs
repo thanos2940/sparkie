@@ -1169,6 +1169,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         _savedDisplayBackend = ResolveSavedDisplayBackend();
+        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+
         _isUpdatingTargetKind = true;
         try
         {
@@ -1179,9 +1181,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _isUpdatingTargetKind = false;
         }
 
-        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
-        RefreshWindows();
+        CancelPendingWindowRefresh();
+        SeedWindows();
+        if (Capture.TargetKind == CaptureTargetKind.Window)
+        {
+            RequestWindowRefresh(autoSelectFirstIfUnset: false);
+        }
+
         OnPropertyChanged(string.Empty);
     }
 
