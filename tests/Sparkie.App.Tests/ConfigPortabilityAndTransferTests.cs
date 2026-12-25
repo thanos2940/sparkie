@@ -495,6 +495,92 @@ public class ConfigPortabilityAndTransferTests
     }
 
     [AvaloniaFact]
+    public async Task Settings_Import_WiresPerLightPowerOff_WhileSyncingAndIdle()
+    {
+        var timeout = TimeSpan.FromSeconds(15);
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "initial-light",
+                    Name = "Initial Strip",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Top }],
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ui.ShowPage(AppPage.Settings);
+
+        var importPath = Path.Combine(ui.Directory, "import-power-off.json");
+        var importedConfig = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "reloaded-1",
+                    Name = "Desk Left",
+                    Sku = "H6056",
+                    Transport = TransportKind.Lan,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Left }],
+                },
+                new DeviceConfig
+                {
+                    Id = "reloaded-2",
+                    Name = "Desk Right",
+                    Sku = "H6056",
+                    Transport = TransportKind.Lan,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Right }],
+                },
+            ],
+        };
+        ConfigStore.Save(importedConfig, importPath);
+
+        ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Equal(["reloaded-1", "reloaded-2"], ui.Main.Devices.Select(d => d.Id).ToArray());
+        var first = ui.Main.Devices[0];
+        var second = ui.Main.Devices[1];
+
+        // Power off a reloaded light while syncing: disables it and sends hardware power-off.
+        await ui.Main.StartSyncAsync();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, timeout));
+
+        var turnOffBeforeSyncPowerOff = ui.Light.TurnValues.Count(v => !v);
+        await first.PowerOffCommand.ExecuteAsync(null);
+        Assert.False(first.Enabled);
+        Assert.True(second.Enabled);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Count(v => !v) > turnOffBeforeSyncPowerOff, timeout));
+
+        // Stop sync, then power off a reloaded light while idle: keeps Enabled true and sends hardware power-off.
+        await ui.Main.StopSyncAsync();
+        Assert.False(ui.Main.IsSyncing);
+
+        var turnOffBeforeIdlePowerOff = ui.Light.TurnValues.Count(v => !v);
+        await second.PowerOffCommand.ExecuteAsync(null);
+        Assert.True(second.Enabled);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Count(v => !v) > turnOffBeforeIdlePowerOff, timeout));
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Settings_ImportDisplayConfigFromWindowMode_ResyncsBackends_ResetsSavedBackend_AndSkipsWindowScan()
     {
         var provider = new FakeImportCaptureProvider();
