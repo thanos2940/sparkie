@@ -1358,7 +1358,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             var ok = ConfigStore.TryLoadForImport(sourcePath, out var cfg, out var err);
             return (ok, cfg, err);
         });
-        if (!loaded)
+        if (!loaded || previewConfig is null)
         {
             ClearPendingImport();
             _showRestoreInStatusBanner = false;
