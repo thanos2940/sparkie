@@ -1395,9 +1395,20 @@
       <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
       <Setter Property="FocusAdorner" Value="{x:Null}" />
     </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource BannerErrorBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerErrorBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+    </Style>
+    <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource BannerErrorBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+    </Style>
     <Style Selector="Button.danger:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
     </Style>
     <Style Selector="Button.link">
       <Setter Property="Background" Value="Transparent" />
@@ -1419,7 +1430,7 @@
       <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
     </Style>
     <Style Selector="Button.link:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
 

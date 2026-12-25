@@ -63,7 +63,8 @@ public sealed class AccessibilityAndShortcutsTests
         AssertFocusVisibleOnTemplatedControl(cardIcon, focusRingBrush, expectBorderBrush: true);
 
         var linkButton = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("link"));
-        AssertFocusVisibleOnTemplatedControl(linkButton, focusRingBrush, expectBorderBrush: false);
+        AssertFocusVisibleOnTemplatedControl(linkButton, focusRingBrush, expectBorderBrush: false, expectedShadow: outerFocusRingShadow);
+        ui.Screenshot("a11y-focus-sync-link-button");
 
         ui.Main.SettingsPage.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
         UiHarness.Pump();
@@ -176,6 +177,10 @@ public sealed class AccessibilityAndShortcutsTests
             AssertFocusVisibleOnTemplatedControl(unselectedSwatch, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
             AssertFocusVisibleOnTemplatedControl(selectedSwatch, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
 
+            var trayLink = flyoutView.GetVisualDescendants().OfType<Button>()
+                .First(b => b.Classes.Contains("link") && b.IsEffectivelyVisible);
+            AssertFocusVisibleOnTemplatedControl(trayLink, focusRingBrush, expectBorderBrush: false, expectedShadow: outerFocusRingShadow);
+
             flyoutVm.IsSceneMode = true;
             UiHarness.Pump();
             var trayPills = flyoutView.GetVisualDescendants().OfType<Button>()
@@ -193,6 +198,81 @@ public sealed class AccessibilityAndShortcutsTests
         {
             flyoutWindow.Close();
         }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Danger_button_preserves_error_foreground_and_surface_feedback_on_pointer_states()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        var app = Application.Current!;
+        Assert.True(app.TryFindResource("ErrorBrush", out var errorResource));
+        var errorBrush = Assert.IsType<SolidColorBrush>(errorResource);
+        Assert.True(app.TryFindResource("BannerErrorBackgroundBrush", out var errorBgResource));
+        var errorBgBrush = Assert.IsType<SolidColorBrush>(errorBgResource);
+        Assert.True(app.TryFindResource("BannerErrorBorderBrush", out var errorBorderResource));
+        var errorBorderBrush = Assert.IsType<SolidColorBrush>(errorBorderResource);
+
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDetailTab = 1;
+        UiHarness.Pump();
+
+        var dangerButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Classes.Contains("danger") && b.IsEffectivelyVisible);
+        var presenter = dangerButton.GetTemplateDescendants().OfType<ContentPresenter>()
+            .Single(p => p.Name == "PART_ContentPresenter");
+
+        // Rest state: red text with neutral button surface
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Foreground).Color);
+        var restBackground = Assert.IsType<SolidColorBrush>(presenter.Background).Color;
+        var restBorder = Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color;
+        Assert.NotEqual(errorBgBrush.Color, restBackground);
+        Assert.NotEqual(errorBorderBrush.Color, restBorder);
+
+        dangerButton.BringIntoView();
+        UiHarness.Pump();
+
+        var center = dangerButton.TranslatePoint(
+            new Point(dangerButton.Bounds.Width / 2, dangerButton.Bounds.Height / 2),
+            ui.Window)!.Value;
+
+        // Pointerover state: keeps ErrorBrush foreground and applies subtle error-tinted surface
+        ui.Window.MouseMove(center);
+        UiHarness.Pump();
+        Assert.True(dangerButton.IsPointerOver);
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Foreground).Color);
+        Assert.Equal(errorBgBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Background).Color);
+        Assert.Equal(errorBorderBrush.Color, Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color);
+        ui.Screenshot("a11y-danger-button-hover");
+
+        // Pressed state: keeps ErrorBrush foreground and error-tinted surface with stronger border
+        ui.Window.MouseDown(center, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.True(dangerButton.IsPressed);
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Foreground).Color);
+        Assert.Equal(errorBgBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Background).Color);
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color);
+        ui.Screenshot("a11y-danger-button-pressed");
+
+        // Releasing pointer click must not leave :focus-visible active
+        ui.Window.MouseUp(center, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.DoesNotContain(":focus-visible", dangerButton.Classes);
+
+        // Also verify pointer click on Button.link does not leave :focus-visible active
+        ui.ShowPage(AppPage.Sync);
+        var linkButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Classes.Contains("link") && b.IsEffectivelyVisible);
+        var linkCenter = linkButton.TranslatePoint(
+            new Point(linkButton.Bounds.Width / 2, linkButton.Bounds.Height / 2),
+            ui.Window)!.Value;
+        ui.Window.MouseMove(linkCenter);
+        ui.Window.MouseDown(linkCenter, MouseButton.Left);
+        ui.Window.MouseUp(linkCenter, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.DoesNotContain(":focus-visible", linkButton.Classes);
 
         Assert.Empty(ui.BindingErrors);
     }
