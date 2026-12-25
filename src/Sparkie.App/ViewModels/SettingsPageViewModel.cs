@@ -24,6 +24,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private bool _windowRefreshInFlight;
     private bool _windowRefreshPending;
     private bool _autoSelectFirstWindowOnRefresh;
+    private bool _isRefreshingWindows;
+    private bool _hasCompletedWindowScan;
     private bool _syncingWindows;
     private bool _disposed;
     private string _extraLanAddresses;
@@ -170,6 +172,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsTestPattern));
                 OnPropertyChanged(nameof(CanExitTestPattern));
                 OnPropertyChanged(nameof(ShowWindowEmptyState));
+                OnPropertyChanged(nameof(IsRefreshingActiveTarget));
+                OnPropertyChanged(nameof(ActiveTargetRefreshButtonText));
                 OnPropertyChanged(nameof(CaptureMethodCaption));
                 OnPropertyChanged(nameof(HasCaptureMethodCaption));
                 OnPropertyChanged(nameof(Window));
@@ -213,7 +217,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public bool HasWindows { get; private set; }
 
-    public bool ShowWindowEmptyState => IsWindowTarget && !HasWindows;
+    public bool IsRefreshingWindows => _isRefreshingWindows;
+
+    public bool HasCompletedWindowScan => _hasCompletedWindowScan;
+
+    public bool IsRefreshingActiveTarget => IsWindowTarget && _isRefreshingWindows;
+
+    public string WindowRefreshButtonText => _isRefreshingWindows ? "Scanning..." : "Refresh";
+
+    public string ActiveTargetRefreshButtonText => IsRefreshingActiveTarget ? "Scanning..." : "Refresh";
+
+    public bool ShowWindowEmptyState => IsWindowTarget && _hasCompletedWindowScan && !_isRefreshingWindows && !HasWindows;
 
     public string CaptureMethodCaption => IsTestPattern
         ? "Using test pattern"
@@ -849,6 +863,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _windowRefreshCts?.Dispose();
             _windowRefreshCts = null;
         }
+
+        _isRefreshingWindows = false;
     }
 
     private void SeedWindows() => ApplyWindowChoices([]);
@@ -868,19 +884,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             if (_windowRefreshInFlight)
             {
                 _windowRefreshPending = true;
-                return;
+                generation = 0;
+                token = CancellationToken.None;
             }
-
-            _windowRefreshInFlight = true;
-            _windowRefreshPending = false;
-            generation = ++_windowRefreshGeneration;
-            _windowRefreshCts?.Cancel();
-            _windowRefreshCts?.Dispose();
-            _windowRefreshCts = new CancellationTokenSource();
-            token = _windowRefreshCts.Token;
+            else
+            {
+                _windowRefreshInFlight = true;
+                _windowRefreshPending = false;
+                generation = ++_windowRefreshGeneration;
+                _windowRefreshCts?.Cancel();
+                _windowRefreshCts?.Dispose();
+                _windowRefreshCts = new CancellationTokenSource();
+                token = _windowRefreshCts.Token;
+            }
         }
 
-        _ = RefreshWindowsAsync(generation, token);
+        SetIsRefreshingWindows(true);
+
+        if (generation != 0)
+        {
+            _ = RefreshWindowsAsync(generation, token);
+        }
     }
 
     private void CancelPendingWindowRefresh()
@@ -899,7 +923,82 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _windowRefreshCts?.Dispose();
             _windowRefreshCts = null;
         }
+
+        SetIsRefreshingWindows(false);
     }
+
+    private void SetIsRefreshingWindows(bool refreshing)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyIsRefreshingWindowsOnUiThread(refreshing);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => ApplyIsRefreshingWindowsOnUiThread(refreshing));
+        }
+    }
+
+    private void ApplyIsRefreshingWindowsOnUiThread(bool refreshing)
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+        }
+
+        if (_isRefreshingWindows == refreshing)
+        {
+            return;
+        }
+
+        _isRefreshingWindows = refreshing;
+        if (refreshing && !HasWindows)
+        {
+            UpdateEmptyWindowPlaceholder();
+        }
+
+        NotifyWindowRefreshStateChanged();
+        OnPropertyChanged(nameof(ShowWindowEmptyState));
+    }
+
+    private void NotifyWindowRefreshStateChanged()
+    {
+        OnPropertyChanged(nameof(IsRefreshingWindows));
+        OnPropertyChanged(nameof(IsRefreshingActiveTarget));
+        OnPropertyChanged(nameof(WindowRefreshButtonText));
+        OnPropertyChanged(nameof(ActiveTargetRefreshButtonText));
+    }
+
+    private void UpdateEmptyWindowPlaceholder()
+    {
+        var placeholder = GetEmptyWindowPlaceholderText();
+        if (Windows.Count == 1 && Windows[0].Value is null && string.Equals(Windows[0].Label, placeholder, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        Windows = [new Choice<WindowDescriptor?>(null, placeholder)];
+        _syncingWindows = true;
+        try
+        {
+            OnPropertyChanged(nameof(Windows));
+            OnPropertyChanged(nameof(Window));
+        }
+        finally
+        {
+            _syncingWindows = false;
+        }
+
+        OnPropertyChanged(nameof(Window));
+    }
+
+    private string GetEmptyWindowPlaceholderText() =>
+        !_hasCompletedWindowScan || _isRefreshingWindows
+            ? "Scanning open windows..."
+            : "No capturable windows found";
 
     private async Task RefreshWindowsAsync(int generation, CancellationToken token)
     {
@@ -942,6 +1041,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 {
                     Dispatcher.UIThread.Post(() => ApplyRefreshedWindows(discovered, capturedGeneration));
                 }
+                else
+                {
+                    Dispatcher.UIThread.Post(ClearIsRefreshingIfIdle);
+                }
 
                 return;
             }
@@ -953,8 +1056,22 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 _windowRefreshInFlight = false;
             }
 
+            Dispatcher.UIThread.Post(ClearIsRefreshingIfIdle);
             throw;
         }
+    }
+
+    private void ClearIsRefreshingIfIdle()
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || _windowRefreshInFlight)
+            {
+                return;
+            }
+        }
+
+        ApplyIsRefreshingWindowsOnUiThread(false);
     }
 
     private IReadOnlyList<WindowDescriptor> FetchWindowsSafe()
@@ -973,6 +1090,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private void ApplyRefreshedWindows(IReadOnlyList<WindowDescriptor> discovered, int generation)
     {
         bool autoSelectFirst;
+        bool stillInFlight;
         lock (_windowRefreshLock)
         {
             if (_disposed || generation != _windowRefreshGeneration)
@@ -982,9 +1100,25 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
             autoSelectFirst = _autoSelectFirstWindowOnRefresh;
             _autoSelectFirstWindowOnRefresh = false;
+            stillInFlight = _windowRefreshInFlight;
         }
 
+        var completedChanged = !_hasCompletedWindowScan;
+        var refreshingChanged = _isRefreshingWindows != stillInFlight;
+        _hasCompletedWindowScan = true;
+        _isRefreshingWindows = stillInFlight;
+
         ApplyWindowChoices(discovered);
+
+        if (completedChanged)
+        {
+            OnPropertyChanged(nameof(HasCompletedWindowScan));
+        }
+
+        if (refreshingChanged)
+        {
+            NotifyWindowRefreshStateChanged();
+        }
 
         var modelChanged = false;
         if (autoSelectFirst &&
@@ -1044,7 +1178,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         HasWindows = choices.Count > 0;
         if (choices.Count == 0)
         {
-            choices.Add(new Choice<WindowDescriptor?>(null, "No capturable windows found"));
+            choices.Add(new Choice<WindowDescriptor?>(null, GetEmptyWindowPlaceholderText()));
         }
 
         Windows = choices;
