@@ -139,16 +139,11 @@ public sealed class AmbientTargetOption(DeviceViewModel? device, string label, s
 /// <summary>Generic lighting page: solid colour, white temperature, brightness, and animated scenes.</summary>
 public sealed partial class AmbientPageViewModel : ObservableObject
 {
-    private sealed record ClearedOverrideEntry(string DeviceId, string FallbackTitle, LightingSettings Override);
-
-    private sealed record ClearedOverridesSnapshot(List<ClearedOverrideEntry> Overrides, LightingMode? PreviousSharedMode);
-
     private readonly MainViewModel _main;
     private readonly AmbientTargetOption _allLightsTarget = new(null, "All lights");
     private AmbientTargetOption _selectedTarget;
     private string[]? _selectedTargetDeviceIds;
     private LightingMode _activeAmbientTab = LightingMode.SolidColor;
-    private ClearedOverridesSnapshot? _clearedOverridesSnapshot;
     private double _hue;
     private double _saturation = 100;
     private double _kelvin = 4500;
@@ -282,29 +277,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public string AmbientAllConfirmationText => _main.FormatOverrideClearMessage("Switching all lights to ambient");
 
-    public bool IsOverrideUndoVisible => _clearedOverridesSnapshot is { Overrides.Count: > 0 };
+    public bool IsOverrideUndoVisible => _main.IsOverrideUndoVisible;
 
-    public string OverrideUndoText
+    public string OverrideUndoText => _main.OverrideUndoText;
+
+    internal void NotifyOverrideUndoChanged()
     {
-        get
-        {
-            var snapshot = _clearedOverridesSnapshot;
-            if (snapshot is null || snapshot.Overrides.Count == 0)
-            {
-                return string.Empty;
-            }
-
-            var names = new List<string>(snapshot.Overrides.Count);
-            foreach (var entry in snapshot.Overrides)
-            {
-                var device = _main.Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
-                names.Add(device?.Title ?? entry.FallbackTitle);
-            }
-
-            return names.Count == 1
-                ? $"Cleared 1 custom override ({names[0]})."
-                : $"Cleared {names.Count} custom overrides ({string.Join(", ", names)}).";
-        }
+        OnPropertyChanged(nameof(IsOverrideUndoVisible));
+        OnPropertyChanged(nameof(OverrideUndoText));
     }
 
     public ObservableCollection<LightingSwatchItemViewModel> WhiteSwatches { get; }
@@ -1375,7 +1355,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         if (cleared)
         {
-            SetOverrideUndoSnapshot(snapshot);
+            _main.SetOverrideUndoSnapshot(snapshot);
             _main.ConfigChanged();
             if (_main.IsSyncing)
             {
@@ -1390,71 +1370,20 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     [RelayCommand]
     private void ClearAllOverrides()
     {
-        var snapshot = CaptureOverridesSnapshot(previousSharedMode: null);
+        var snapshot = _main.CaptureOverridesSnapshot(previousSharedMode: null);
         if (_main.ClearAllLightingOverrides())
         {
             IsAmbientAllConfirmationOpen = false;
-            SetOverrideUndoSnapshot(snapshot);
+            _main.SetOverrideUndoSnapshot(snapshot);
             SyncControlsFromTarget();
         }
     }
 
     [RelayCommand]
-    private void UndoClearedOverrides()
-    {
-        var snapshot = _clearedOverridesSnapshot;
-        if (snapshot is null)
-        {
-            return;
-        }
-
-        ClearOverrideUndoSnapshot();
-
-        var modeChanged = false;
-        if (snapshot.PreviousSharedMode is { } previousMode && _main.Host.Config.Lighting.Mode != previousMode)
-        {
-            _main.Host.Config.Lighting.Mode = previousMode;
-            modeChanged = true;
-        }
-
-        var restoredAny = false;
-        foreach (var entry in snapshot.Overrides)
-        {
-            var device = _main.Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
-            if (device is null)
-            {
-                continue;
-            }
-
-            device.SetLightingOverride(entry.Override, notify: false);
-            restoredAny = true;
-        }
-
-        if (!restoredAny && !modeChanged)
-        {
-            return;
-        }
-
-        _main.ConfigChanged();
-        if (_main.IsSyncing)
-        {
-            _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
-        }
-
-        _main.RefreshLightingStatus();
-        if (_main.IsSyncing)
-        {
-            _main.NotifySyncStateChanged();
-        }
-
-        SyncControlsFromTarget();
-    }
+    private void UndoClearedOverrides() => _main.UndoClearedOverrides();
 
     [RelayCommand]
-    private void DismissOverrideUndo() => ClearOverrideUndoSnapshot();
-
-    private ClearedOverridesSnapshot? CaptureOverridesSnapshot(LightingMode? previousSharedMode) =>
-        CaptureOverridesSnapshot(_main.Devices, previousSharedMode);
+    private void DismissOverrideUndo() => _main.ClearOverrideUndoSnapshot();
 
     private static ClearedOverridesSnapshot? CaptureOverridesSnapshot(
         IEnumerable<DeviceViewModel> devices,
@@ -1472,55 +1401,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         return entries.Count > 0 ? new ClearedOverridesSnapshot(entries, previousSharedMode) : null;
     }
 
-    private void SetOverrideUndoSnapshot(ClearedOverridesSnapshot? snapshot)
-    {
-        _clearedOverridesSnapshot = snapshot is { Overrides.Count: > 0 } ? snapshot : null;
-        OnPropertyChanged(nameof(IsOverrideUndoVisible));
-        OnPropertyChanged(nameof(OverrideUndoText));
-    }
+    private void ClearOverrideUndoSnapshot() => _main.ClearOverrideUndoSnapshot();
 
-    private void ClearOverrideUndoSnapshot()
-    {
-        if (_clearedOverridesSnapshot is null)
-        {
-            return;
-        }
-
-        _clearedOverridesSnapshot = null;
-        OnPropertyChanged(nameof(IsOverrideUndoVisible));
-        OnPropertyChanged(nameof(OverrideUndoText));
-    }
-
-    private void PruneOverrideUndoSnapshot()
-    {
-        var snapshot = _clearedOverridesSnapshot;
-        if (snapshot is null)
-        {
-            return;
-        }
-
-        var remaining = new List<ClearedOverrideEntry>(snapshot.Overrides.Count);
-        foreach (var entry in snapshot.Overrides)
-        {
-            if (_main.Devices.Any(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal)))
-            {
-                remaining.Add(entry);
-            }
-        }
-
-        if (remaining.Count == 0)
-        {
-            ClearOverrideUndoSnapshot();
-            return;
-        }
-
-        if (remaining.Count != snapshot.Overrides.Count)
-        {
-            _clearedOverridesSnapshot = snapshot with { Overrides = remaining };
-        }
-
-        OnPropertyChanged(nameof(OverrideUndoText));
-    }
+    private void PruneOverrideUndoSnapshot() => _main.PruneOverrideUndoSnapshot();
 
     [RelayCommand]
     private Task RequestAmbientAllAsync()
@@ -1549,11 +1432,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private async Task ConfirmAmbientAllCoreAsync()
     {
         var previousMode = _main.Host.Config.Lighting.Mode;
-        var snapshot = CaptureOverridesSnapshot(previousSharedMode: previousMode != _activeAmbientTab ? previousMode : null);
+        var snapshot = _main.CaptureOverridesSnapshot(previousSharedMode: previousMode != _activeAmbientTab ? previousMode : null);
         await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true, clearOverrides: true);
         if (snapshot is not null)
         {
-            SetOverrideUndoSnapshot(snapshot);
+            _main.SetOverrideUndoSnapshot(snapshot);
         }
 
         NotifyState();
@@ -2216,7 +2099,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
-    private void SyncControlsFromTarget()
+    internal void SyncControlsFromTarget()
     {
         var target = TargetLighting;
         if (target.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene)

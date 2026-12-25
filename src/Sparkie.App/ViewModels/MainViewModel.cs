@@ -65,6 +65,10 @@ public enum BannerSeverity
     Error,
 }
 
+public sealed record ClearedOverrideEntry(string DeviceId, string FallbackTitle, LightingSettings Override);
+
+public sealed record ClearedOverridesSnapshot(IReadOnlyList<ClearedOverrideEntry> Overrides, LightingMode? PreviousSharedMode);
+
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyncDisposable
 {
@@ -133,6 +137,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private string? _generalNotice;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private DeviceViewModel? _calibrationDevice;
+    private ClearedOverridesSnapshot? _clearedOverridesSnapshot;
     private ILightOutput? _calibrationOutput;
     private string? _calibrationKey;
     private Rgb? _calibrationReferenceColor;
@@ -596,6 +601,158 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         return any;
+    }
+
+    /// <summary>True when a recently cleared set of per-light overrides can be restored via Undo.</summary>
+    public bool IsOverrideUndoVisible => _clearedOverridesSnapshot is { Overrides.Count: > 0 };
+
+    /// <summary>Plain-language summary of the cleared per-light overrides available to undo.</summary>
+    public string OverrideUndoText
+    {
+        get
+        {
+            var snapshot = _clearedOverridesSnapshot;
+            if (snapshot is null || snapshot.Overrides.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var names = new List<string>(snapshot.Overrides.Count);
+            foreach (var entry in snapshot.Overrides)
+            {
+                var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
+                names.Add(device?.Title ?? entry.FallbackTitle);
+            }
+
+            return names.Count == 1
+                ? $"Cleared 1 custom override ({names[0]})."
+                : $"Cleared {names.Count} custom overrides ({string.Join(", ", names)}).";
+        }
+    }
+
+    /// <summary>Captures a deep snapshot of all current per-light overrides before they are cleared.</summary>
+    public ClearedOverridesSnapshot? CaptureOverridesSnapshot(LightingMode? previousSharedMode)
+    {
+        var entries = new List<ClearedOverrideEntry>();
+        foreach (var device in Devices)
+        {
+            if (device.Model.LightingOverride is { } lightingOverride)
+            {
+                entries.Add(new ClearedOverrideEntry(device.Id, device.Title, lightingOverride.Clone()));
+            }
+        }
+
+        return entries.Count > 0 ? new ClearedOverridesSnapshot(entries, previousSharedMode) : null;
+    }
+
+    /// <summary>Records an active override-clear undo snapshot shared across the tray flyout and Ambient page.</summary>
+    public void SetOverrideUndoSnapshot(ClearedOverridesSnapshot? snapshot)
+    {
+        _clearedOverridesSnapshot = snapshot is { Overrides.Count: > 0 } ? snapshot : null;
+        NotifyOverrideUndoChanged();
+    }
+
+    /// <summary>Discards any active override-clear undo snapshot.</summary>
+    public void ClearOverrideUndoSnapshot()
+    {
+        if (_clearedOverridesSnapshot is null)
+        {
+            return;
+        }
+
+        _clearedOverridesSnapshot = null;
+        NotifyOverrideUndoChanged();
+    }
+
+    /// <summary>Removes entries for devices that no longer exist from the active override undo snapshot.</summary>
+    public void PruneOverrideUndoSnapshot()
+    {
+        var snapshot = _clearedOverridesSnapshot;
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        var remaining = new List<ClearedOverrideEntry>(snapshot.Overrides.Count);
+        foreach (var entry in snapshot.Overrides)
+        {
+            if (Devices.Any(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal)))
+            {
+                remaining.Add(entry);
+            }
+        }
+
+        if (remaining.Count == 0)
+        {
+            ClearOverrideUndoSnapshot();
+            return;
+        }
+
+        if (remaining.Count != snapshot.Overrides.Count)
+        {
+            _clearedOverridesSnapshot = snapshot with { Overrides = remaining };
+        }
+
+        NotifyOverrideUndoChanged();
+    }
+
+    /// <summary>Restores the prior shared lighting mode and every cleared per-light override from the active snapshot.</summary>
+    public bool UndoClearedOverrides()
+    {
+        var snapshot = _clearedOverridesSnapshot;
+        if (snapshot is null)
+        {
+            return false;
+        }
+
+        ClearOverrideUndoSnapshot();
+
+        var modeChanged = false;
+        if (snapshot.PreviousSharedMode is { } previousMode && Host.Config.Lighting.Mode != previousMode)
+        {
+            Host.Config.Lighting.Mode = previousMode;
+            modeChanged = true;
+        }
+
+        var restoredAny = false;
+        foreach (var entry in snapshot.Overrides)
+        {
+            var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
+            if (device is null)
+            {
+                continue;
+            }
+
+            device.SetLightingOverride(entry.Override, notify: false);
+            restoredAny = true;
+        }
+
+        if (!restoredAny && !modeChanged)
+        {
+            return false;
+        }
+
+        ConfigChanged();
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+        }
+
+        RefreshLightingStatus();
+        if (IsSyncing)
+        {
+            NotifySyncStateChanged();
+        }
+
+        AmbientPage?.SyncControlsFromTarget();
+        return true;
+    }
+
+    private void NotifyOverrideUndoChanged()
+    {
+        OnPropertyChanged(nameof(IsOverrideUndoVisible));
+        OnPropertyChanged(nameof(OverrideUndoText));
+        AmbientPage?.NotifyOverrideUndoChanged();
     }
 
     /// <summary>Plain-language status for the Live sync header, such as "3 lights following your screen".</summary>
@@ -2332,6 +2489,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         NormalizeDeviceSortOrders();
         SyncRoomGroups();
         LightsPage?.RefreshProjection();
+        PruneOverrideUndoSnapshot();
         AmbientPage.RefreshTargets();
         ConfigChanged();
         RefreshLightingStatus();
@@ -2681,6 +2839,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         SyncRoomGroups();
+        PruneOverrideUndoSnapshot();
         SettingsPage.ReloadFromConfig();
         AmbientPage.ReloadFromConfig();
         LightsPage.ReloadFromConfig();
@@ -3424,6 +3583,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         LightsPage.OnDeviceModelChanged(device, scope);
+        if (identityChanged && IsOverrideUndoVisible)
+        {
+            NotifyOverrideUndoChanged();
+        }
+
+        if (lightingChanged && device.HasLightingOverride)
+        {
+            ClearOverrideUndoSnapshot();
+        }
+
         AmbientPage.OnDeviceModelChanged(device, scope);
 
         if (lightingChanged)

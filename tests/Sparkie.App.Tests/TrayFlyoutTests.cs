@@ -279,10 +279,12 @@ public sealed class TrayFlyoutTests
 
             var modeButtons = view.GetVisualDescendants().OfType<RadioButton>()
                 .Where(r => r.GroupName == "TrayLightingMode").ToList();
-            Assert.Equal(3, modeButtons.Count);
+            Assert.Equal(4, modeButtons.Count);
             var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
             var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
+            var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
             var scenesBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
+            Assert.NotNull(gradientBtn);
             var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
 
             Assert.True(liveSyncBtn.IsChecked);
@@ -2276,6 +2278,157 @@ public sealed class TrayFlyoutTests
     }
 
     [AvaloniaFact]
+    public async Task Gradient_mode_in_tray_shows_presets_updates_strip_and_deep_links_to_ambient_gradient_tab()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var openedMain = false;
+        var vm = new TrayFlyoutViewModel(ui.Main, () => openedMain = true, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+        var closedByLink = false;
+        vm.CloseRequested += () =>
+        {
+            closedByLink = true;
+            flyout.Hide();
+        };
+
+        try
+        {
+            flyout.Show();
+            UiHarness.Pump();
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+
+            var modeButtons = flyout.GetVisualDescendants().OfType<RadioButton>()
+                .Where(r => r.GroupName == "TrayLightingMode").ToList();
+            Assert.Equal(4, modeButtons.Count);
+            var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
+
+            // Switch to Gradient mode.
+            gradientBtn.IsChecked = true;
+            UiHarness.Pump();
+
+            Assert.True(vm.IsGradientMode);
+            Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.Equal(LightingGradients.Presets.Count, vm.QuickGradients.Count);
+
+            // All six built-in gradient presets are visible in the 2-column grid without clipping.
+            var visibleTexts = UiHarness.VisibleTexts(flyout).ToList();
+            foreach (var preset in LightingGradients.Presets)
+            {
+                Assert.Contains(preset.Name, visibleTexts);
+            }
+
+            // Selecting Aurora Mist updates the global gradient stops, highlights the pill, and updates the live strip.
+            var aurora = vm.QuickGradients.Single(p => p.Id == "aurora-mist");
+            aurora.SelectCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.True(aurora.IsSelected);
+            Assert.All(vm.QuickGradients.Where(p => p != aurora), p => Assert.False(p.IsSelected));
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Main.TrayHeadline == "Ambient · 3 lights showing gradient"
+                      && ui.Main.ScreenStripColors.Count > 1,
+                Timeout),
+                $"TrayHeadline: {ui.Main.TrayHeadline}, strip: {ui.Main.ScreenStripColors.Count}");
+
+            // Verify 2x2 mode grid and gradient preset pills fit cleanly inside the 380px flyout.
+            foreach (var btn in modeButtons)
+            {
+                AssertCompletelyInsideWindow(btn, flyout);
+            }
+
+            var presetButtons = flyout.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("trayPill") && b.IsEffectivelyVisible).ToList();
+            Assert.Equal(6, presetButtons.Count);
+            foreach (var pill in presetButtons)
+            {
+                AssertCompletelyInsideWindow(pill, flyout);
+            }
+
+            UiHarness.Screenshot(flyout, "tray-flyout-gradient");
+
+            // Clicking "More gradient controls" hides the flyout and opens the main window on Ambient -> Gradient tab.
+            var gradientLink = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("link")
+                    && b.IsEffectivelyVisible
+                    && b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "More gradient controls"));
+            Assert.Same(vm.OpenAmbientCommand, gradientLink.Command);
+            Assert.Equal(LightingMode.Gradient, gradientLink.CommandParameter);
+
+            gradientLink.Command!.Execute(gradientLink.CommandParameter);
+            UiHarness.Pump();
+
+            Assert.True(closedByLink);
+            Assert.True(openedMain);
+            Assert.False(flyout.IsVisible);
+            Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+            Assert.True(ui.Main.AmbientPage.IsGradientMode);
+            Assert.False(ui.Main.AmbientPage.IsSolidMode);
+            Assert.False(ui.Main.AmbientPage.IsSceneMode);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_override_menu_includes_gradient_and_sets_per_light_gradient_override()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            var desk = ui.Main.Devices[2];
+            desk.SetLightingOverride(new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 180, 90),
+                Brightness = 0.80,
+            });
+            UiHarness.Pump();
+
+            var badgeButton = view.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("overrideBadge") && b.IsEffectivelyVisible);
+            var menuFlyout = Assert.IsType<MenuFlyout>(badgeButton.Flyout);
+            menuFlyout.ShowAt(badgeButton);
+            UiHarness.Pump();
+            var menuItems = menuFlyout.Items.OfType<MenuItem>().ToList();
+
+            var headers = menuItems.Select(m => m.Header?.ToString()).ToList();
+            Assert.Contains("Screen sync", headers);
+            Assert.Contains("Solid colour", headers);
+            Assert.Contains("Gradient", headers);
+            Assert.Contains("Scene", headers);
+
+            var gradientItem = menuItems.Single(m => Equals(m.Header, "Gradient"));
+            Assert.Equal(LightingMode.Gradient, gradientItem.CommandParameter);
+            gradientItem.Command!.Execute(gradientItem.CommandParameter);
+            menuFlyout.Hide();
+            UiHarness.Pump();
+
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(LightingMode.Gradient, desk.EffectiveLightingMode);
+            Assert.True(vm.IsMixedMode);
+            Assert.Contains("1 on Gradient", vm.MixedModeSummaryText);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task Dragging_tray_ambient_brightness_debounces_engine_updates_skips_layer_rebuilds_and_updates_ambient_page()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -2340,6 +2493,148 @@ public sealed class TrayFlyoutTests
         finally
         {
             window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_override_clear_shows_inline_undo_banner_persists_across_reopen_and_restores_across_surfaces()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var desk = ui.Main.Devices[2];
+        var tv = ui.Main.Devices[1];
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+        // 1. Switching global mode via tray (Gradient) clears Desk Lamp override and shows inline undo banner.
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 180, 90),
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        UiHarness.Pump();
+
+        var (window1, view1, vm1) = ShowFlyout(ui);
+        try
+        {
+            var undoBar = view1.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "TrayClearedOverridesUndoBar");
+            Assert.False(undoBar.IsVisible);
+            Assert.Contains("banner", undoBar.Classes);
+            Assert.Contains("info", undoBar.Classes);
+
+            vm1.IsGradientMode = true;
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm1.IsOverrideUndoVisible);
+            Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
+            Assert.True(undoBar.IsVisible);
+            Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm1.OverrideUndoText);
+
+            var undoBtn = view1.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "TrayUndoClearedOverridesButton");
+            var dismissBtn = view1.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "TrayDismissClearedOverridesButton");
+            AssertCompletelyInsideWindow(undoBar, window1);
+            AssertCompletelyInsideWindow(undoBtn, window1);
+            AssertCompletelyInsideWindow(dismissBtn, window1);
+
+            UiHarness.Screenshot(window1, "tray-flyout-gradient-undo");
+        }
+        finally
+        {
+            window1.Close();
+        }
+
+        // 2. Reopening the tray flyout (new TrayFlyoutViewModel) preserves the undo banner; clicking Undo restores shared mode + override.
+        var (window2, view2, vm2) = ShowFlyout(ui);
+        try
+        {
+            Assert.True(vm2.IsOverrideUndoVisible);
+            Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm2.OverrideUndoText);
+
+            var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+            vm2.UndoClearedOverridesCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.False(vm2.IsOverrideUndoVisible);
+            Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+            Assert.True(ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+            Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+            Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+
+            // 3. Quick swatch, quick gradient, quick scene, and Reset all all record undo snapshots.
+            vm2.QuickSwatches[0].SelectCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm2.IsOverrideUndoVisible);
+            // Undo from AmbientPageViewModel (cross-surface restore).
+            ui.Main.AmbientPage.UndoClearedOverridesCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(vm2.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(desk.HasLightingOverride);
+
+            vm2.QuickGradients[1].SelectCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm2.IsOverrideUndoVisible);
+            vm2.UndoClearedOverridesCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(desk.HasLightingOverride);
+
+            vm2.QuickScenes[0].SelectCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm2.IsOverrideUndoVisible);
+            vm2.UndoClearedOverridesCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(desk.HasLightingOverride);
+
+            vm2.ResetAllOverridesCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm2.IsOverrideUndoVisible);
+
+            // 4. Dismiss clears the snapshot.
+            vm2.DismissOverrideUndoCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.False(vm2.IsOverrideUndoVisible);
+            Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+
+            // 5. Manually creating a new per-light override clears an active undo snapshot.
+            desk.SetLightingModeCommand.Execute(LightingMode.Gradient);
+            UiHarness.Pump();
+            vm2.ResetAllOverridesCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.True(vm2.IsOverrideUndoVisible);
+
+            tv.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+            UiHarness.Pump();
+            Assert.False(vm2.IsOverrideUndoVisible);
+            Assert.True(tv.HasLightingOverride);
+
+            // 6. Removing snapshotted devices prunes/clears the active undo snapshot.
+            vm2.ResetAllOverridesCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.True(vm2.IsOverrideUndoVisible);
+
+            await ui.Main.RemoveDeviceAsync(tv);
+            UiHarness.Pump();
+            Assert.False(vm2.IsOverrideUndoVisible);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window2.Close();
         }
     }
 }

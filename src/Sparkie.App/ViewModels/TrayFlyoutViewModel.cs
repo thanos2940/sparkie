@@ -24,6 +24,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit = quit;
 
         QuickSwatches = BuildQuickSwatches(SelectGlobalSwatch);
+        QuickGradients = [.. LightingGradients.Presets.Select(preset => new GradientPresetItemViewModel(preset, SelectGlobalGradient))];
         QuickScenes = [.. LightingScenes.All.Select(scene => new LightingSceneItemViewModel(scene, SelectGlobalScene))];
         RefreshSelections();
 
@@ -37,8 +38,17 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Tray-owned quick white and colour swatches shown in Solid mode (always target global lighting).</summary>
     public IReadOnlyList<LightingSwatchItemViewModel> QuickSwatches { get; }
 
+    /// <summary>Tray-owned gradient presets shown in Gradient mode (always target global lighting).</summary>
+    public IReadOnlyList<GradientPresetItemViewModel> QuickGradients { get; }
+
     /// <summary>Tray-owned scene presets shown in Scenes mode (always target global lighting).</summary>
     public IReadOnlyList<LightingSceneItemViewModel> QuickScenes { get; }
+
+    /// <summary>True when a recently cleared set of per-light overrides can be restored via Undo.</summary>
+    public bool IsOverrideUndoVisible => Main.IsOverrideUndoVisible;
+
+    /// <summary>Plain-language summary of the cleared per-light overrides available to undo.</summary>
+    public string OverrideUndoText => Main.OverrideUndoText;
 
     /// <summary>Raised before the flyout hands off to the app, so the window can hide itself first.</summary>
     public event Action? CloseRequested;
@@ -50,7 +60,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         get
         {
             var summary = Main.EffectiveLightingSummary;
-            var parts = new List<string>(3);
+            var parts = new List<string>(4);
             if (summary.ScreenSyncCount > 0)
             {
                 parts.Add($"{summary.ScreenSyncCount} on Live sync");
@@ -95,6 +105,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             if (value)
             {
                 SetLightingMode(LightingMode.SolidColor);
+            }
+        }
+    }
+
+    public bool IsGradientMode
+    {
+        get => Main.EffectiveLightingSummary.IsUniformGradient;
+        set
+        {
+            if (value)
+            {
+                SetLightingMode(LightingMode.Gradient);
             }
         }
     }
@@ -217,11 +239,19 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ResetAllOverrides()
     {
+        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: null);
         if (Main.ClearAllLightingOverrides())
         {
+            Main.SetOverrideUndoSnapshot(snapshot);
             Main.AmbientPage.SyncFromGlobalLighting();
         }
     }
+
+    [RelayCommand]
+    private void UndoClearedOverrides() => Main.UndoClearedOverrides();
+
+    [RelayCommand]
+    private void DismissOverrideUndo() => Main.ClearOverrideUndoSnapshot();
 
     [RelayCommand]
     private void OpenSparkie()
@@ -237,6 +267,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         if (mode == LightingMode.SolidColor)
         {
             Main.AmbientPage.IsSolidMode = true;
+        }
+        else if (mode == LightingMode.Gradient)
+        {
+            Main.AmbientPage.IsGradientMode = true;
         }
         else
         {
@@ -259,11 +293,21 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _quit();
     }
 
-    private void SetLightingMode(LightingMode mode) =>
+    private void SetLightingMode(LightingMode mode)
+    {
+        var previousMode = Main.Host.Config.Lighting.Mode;
+        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != mode ? previousMode : null);
         _ = Main.SetLightingModeAsync(mode, startIfStopped: false, clearOverrides: true);
+        if (snapshot is not null && !Main.HasAnyLightingOverrides)
+        {
+            Main.SetOverrideUndoSnapshot(snapshot);
+        }
+    }
 
     private void SelectGlobalSwatch(LightingSwatch swatch)
     {
+        var previousMode = Main.Host.Config.Lighting.Mode;
+        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.SolidColor ? previousMode : null);
         var cleared = Main.ClearAllLightingOverrides(notify: false);
         var lighting = Main.Host.Config.Lighting;
         var modeChanged = cleared || lighting.Mode != LightingMode.SolidColor;
@@ -271,16 +315,42 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         lighting.SolidColor = swatch.Color;
         lighting.SolidKelvin = swatch.Kelvin;
         ApplyGlobalAmbientEdit(modeChanged);
+        if (cleared && snapshot is not null)
+        {
+            Main.SetOverrideUndoSnapshot(snapshot);
+        }
+    }
+
+    private void SelectGlobalGradient(LightingGradientPreset preset)
+    {
+        var previousMode = Main.Host.Config.Lighting.Mode;
+        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.Gradient ? previousMode : null);
+        var cleared = Main.ClearAllLightingOverrides(notify: false);
+        var lighting = Main.Host.Config.Lighting;
+        var modeChanged = cleared || lighting.Mode != LightingMode.Gradient;
+        lighting.Mode = LightingMode.Gradient;
+        lighting.GradientStops = [.. LightingSettings.NormalizeGradientStops([.. preset.Stops])];
+        ApplyGlobalAmbientEdit(modeChanged);
+        if (cleared && snapshot is not null)
+        {
+            Main.SetOverrideUndoSnapshot(snapshot);
+        }
     }
 
     private void SelectGlobalScene(string sceneId)
     {
+        var previousMode = Main.Host.Config.Lighting.Mode;
+        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.Scene ? previousMode : null);
         var cleared = Main.ClearAllLightingOverrides(notify: false);
         var lighting = Main.Host.Config.Lighting;
         var modeChanged = cleared || lighting.Mode != LightingMode.Scene;
         lighting.Mode = LightingMode.Scene;
         lighting.SceneId = LightingScenes.Find(sceneId).Id;
         ApplyGlobalAmbientEdit(modeChanged);
+        if (cleared && snapshot is not null)
+        {
+            Main.SetOverrideUndoSnapshot(snapshot);
+        }
     }
 
     private void ApplyGlobalAmbientEdit(bool modeChanged)
@@ -320,6 +390,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(BrightnessPercent));
             OnPropertyChanged(nameof(AmbientBrightnessPercent));
+        }
+        else if (e.PropertyName is nameof(MainViewModel.IsOverrideUndoVisible) or nameof(MainViewModel.OverrideUndoText))
+        {
+            OnPropertyChanged(nameof(IsOverrideUndoVisible));
+            OnPropertyChanged(nameof(OverrideUndoText));
         }
     }
 
@@ -373,6 +448,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(MixedModeSummaryText));
         OnPropertyChanged(nameof(IsScreenSyncMode));
         OnPropertyChanged(nameof(IsSolidColorMode));
+        OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
@@ -422,6 +498,39 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             scene.IsSelected = string.Equals(scene.Id, sceneId, StringComparison.OrdinalIgnoreCase);
         }
+
+        var gradientStops = LightingSettings.NormalizeGradientStops(Main.Host.Config.Lighting.GradientStops);
+        if (IsGradientMode && active.Count > 0)
+        {
+            var firstStops = LightingSettings.NormalizeGradientStops(active[0].EffectiveLighting.GradientStops);
+            if (active.All(d => GradientStopsEqual(LightingSettings.NormalizeGradientStops(d.EffectiveLighting.GradientStops), firstStops)))
+            {
+                gradientStops = firstStops;
+            }
+        }
+
+        foreach (var preset in QuickGradients)
+        {
+            preset.IsSelected = GradientStopsEqual(gradientStops, preset.Model.Stops);
+        }
+    }
+
+    private static bool GradientStopsEqual(List<GradientStop> a, IReadOnlyList<GradientStop> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Color != b[i].Color || Math.Abs(a[i].Position - b[i].Position) > 1e-3)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public void Dispose()
