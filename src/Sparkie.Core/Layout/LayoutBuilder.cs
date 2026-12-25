@@ -28,16 +28,28 @@ public static class LayoutBuilder
 
     /// <summary>
     /// Resolves screen-sampling zones indexed by visual segment <c>v</c>: starts from <see cref="BuildZones"/>
-    /// over <see cref="DeviceConfig.Runs"/> and overlays any per-segment <see cref="DeviceConfig.SegmentRegions"/> overrides.
+    /// over <see cref="DeviceConfig.Runs"/>, overlays any per-segment <see cref="DeviceConfig.SegmentRegions"/> overrides,
+    /// and nulls out <see cref="DeviceConfig.ExcludedSegments"/> so excluded segments stay dark with zero screen sampling.
     /// </summary>
-    public static RectN?[] ResolveVisualZones(DeviceConfig device, double overlap = 0, double edgeInset = 0)
+    public static RectN?[] ResolveVisualZones(DeviceConfig device, double overlap = 0, double edgeInset = 0) =>
+        ResolveVisualZonesCore(device, overlap, edgeInset, includeExcluded: false);
+
+    /// <summary>
+    /// Resolves placement geometry indexed by visual segment <c>v</c>, retaining rectangles for
+    /// <see cref="DeviceConfig.ExcludedSegments"/> so perimeter previews can render turned-off segments in place
+    /// while leaving genuinely unplaced segments <c>null</c>.
+    /// </summary>
+    public static RectN?[] ResolvePlacementZones(DeviceConfig device, double overlap = 0, double edgeInset = 0) =>
+        ResolveVisualZonesCore(device, overlap, edgeInset, includeExcluded: true);
+
+    private static RectN?[] ResolveVisualZonesCore(DeviceConfig device, double overlap, double edgeInset, bool includeExcluded)
     {
         ArgumentNullException.ThrowIfNull(device);
 
         var effectiveCount = Math.Max(1, device.EffectiveSegmentCount);
         if (effectiveCount == 1)
         {
-            if (device.ExcludedSegments is { Count: > 0 } && device.ExcludedSegments.Contains(0))
+            if (!includeExcluded && device.ExcludedSegments is { Count: > 0 } && device.ExcludedSegments.Contains(0))
             {
                 return [null];
             }
@@ -74,7 +86,7 @@ public static class LayoutBuilder
             }
         }
 
-        if (device.ExcludedSegments is { Count: > 0 })
+        if (!includeExcluded && device.ExcludedSegments is { Count: > 0 })
         {
             foreach (var index in device.ExcludedSegments)
             {

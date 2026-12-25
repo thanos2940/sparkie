@@ -234,13 +234,13 @@ public sealed class PowerOffStateTests
             // Failed BLE light has inline error text even though Enabled is false.
             Assert.False(bleDevice.Enabled);
             Assert.True(bleDevice.HasPowerOffError);
-            Assert.Equal("Couldn't power off (timed out)", bleDevice.PowerOffErrorText);
+            Assert.Contains("Couldn't power off: timed out", bleDevice.PowerOffErrorText);
             Assert.False(lanDevice.HasPowerOffError);
 
-            // MainWindow shows warning banner with Retry, View log, and Dismiss.
+            // MainWindow shows error banner with Retry, View log, and Dismiss.
             Assert.True(ui.Main.HasBanner);
             Assert.True(ui.Main.HasNotice);
-            Assert.Equal(BannerSeverity.Warning, ui.Main.BannerSeverity);
+            Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
             Assert.Contains("Desk Strip", ui.Main.Notice);
             Assert.Contains("timed out", ui.Main.Notice, StringComparison.OrdinalIgnoreCase);
             Assert.True(ui.Main.CanRetryNotice);
@@ -253,7 +253,7 @@ public sealed class PowerOffStateTests
             var trayFailureBanner = flyoutView.GetVisualDescendants().OfType<Border>()
                 .Single(b => b.Name == "TrayPowerOffFailureBanner");
             Assert.True(trayFailureBanner.IsVisible);
-            Assert.Contains("Couldn't power off (timed out)", UiHarness.VisibleTexts(flyoutView));
+            Assert.Contains(UiHarness.VisibleTexts(flyoutView), t => t.Contains("Couldn't power off: timed out", StringComparison.Ordinal));
 
             // Capture screenshots showing banner, pending spinner, unaddressed guard, inline error, and tray failure strip.
             if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
@@ -335,7 +335,7 @@ public sealed class PowerOffStateTests
         Assert.True(bleDevice.HasPowerOffError);
         Assert.Contains("GATT write failed", bleDevice.PowerOffErrorText);
         Assert.True(ui.Main.HasBanner);
-        Assert.Equal(BannerSeverity.Warning, ui.Main.BannerSeverity);
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
         Assert.Contains("Desk Strip", ui.Main.Notice);
         Assert.True(ui.Main.CanRetryNotice);
 

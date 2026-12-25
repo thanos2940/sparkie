@@ -7,7 +7,7 @@
              x:Name="Root"
              x:DataType="vm:DeviceViewModel">
   <!-- The upper toggle controls whether the light is used; the gear, mode row, and Light cap row are siblings, never nested inside ToggleButton. -->
-  <Border Classes="lightCardFrame" Classes.disabled="{Binding !Enabled}">
+  <Border Classes="lightCardFrame" Classes.disabled="{Binding !Enabled}" Classes.error="{Binding HasPowerOffError}">
     <Grid RowDefinitions="Auto,Auto,Auto">
       <Panel Grid.Row="0">
         <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
@@ -27,6 +27,7 @@
         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0">
           <Button Classes="powerOffIcon"
                   Classes.pending="{Binding IsPoweringOff}"
+                  Classes.error="{Binding HasPowerOffError}"
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
                   ToolTip.ShowOnDisabled="True"
@@ -82,10 +83,6 @@
           <TextBlock Classes="caption"
                      Text="Powering off…"
                      IsVisible="{Binding IsPoweringOff}"
-                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-          <TextBlock Classes="caption error"
-                     Text="{Binding PowerOffErrorText}"
-                     IsVisible="{Binding HasPowerOffError}"
                      TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
           <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
                      IsVisible="{Binding #Root.ShowDetails}" />

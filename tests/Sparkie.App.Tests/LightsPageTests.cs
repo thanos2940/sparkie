@@ -1700,6 +1700,148 @@ public sealed class LightsPageTests
     }
 
     [AvaloniaFact]
+    public async Task Power_off_light_stops_active_tests_and_calibrations_on_target_and_preserves_unrelated_test()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var lanDevice = ui.Main.Devices[0];
+        var bleDevice = ui.Main.Devices[1];
+
+        int LanPowerOffCount() => ui.Light.TurnValues.Count(v => !v);
+        int BlePowerOffCount() => ui.Bluetooth.Frames.Count(f => f.SequenceEqual(GoveeBle.Power(false)));
+
+        // Start standalone LAN test pattern; powering off an unrelated BLE light leaves the LAN test running.
+        await ui.Main.RunTestAsync(lanDevice, TestPattern.Rainbow);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+        var bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffLightAsync(bleDevice);
+        Assert.Same(lanDevice, ui.Main.TestingDevice);
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+        Assert.NotNull(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Powering off the LAN light tears down its standalone test before sending LAN power-off.
+        var lanOffBefore = LanPowerOffCount();
+        await ui.Main.PowerOffLightAsync(lanDevice);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+
+        // Standalone BLE test pattern is torn down before BLE power-off.
+        var bleWritesBefore = ui.Bluetooth.Writes;
+        await ui.Main.RunTestAsync(bleDevice, TestPattern.Red);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+        Assert.Equal(bleDevice.Id, ui.Host.Tests.DeviceId);
+
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffLightAsync(bleDevice);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Segment finder on LAN light is closed and stopped before LAN power-off.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = lanDevice;
+        UiHarness.Pump();
+        await ui.Main.LightsPage.FindSegmentCountCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LightsPage.SegmentFinder);
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+        lanOffBefore = LanPowerOffCount();
+        await ui.Main.PowerOffLightAsync(lanDevice);
+        Assert.Null(ui.Main.LightsPage.SegmentFinder);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+
+        // Segment calibration on LAN light is cancelled and stopped before LAN power-off.
+        ui.ShowPage(AppPage.Layout);
+        ui.Main.LayoutPage.SelectedDevice = lanDevice;
+        UiHarness.Pump();
+        await ui.Main.LayoutPage.StartSegmentCalibrationCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LayoutPage.SegmentCalibration);
+        Assert.Equal(lanDevice.Id, ui.Host.Tests.DeviceId);
+
+        lanOffBefore = LanPowerOffCount();
+        await ui.Main.PowerOffLightAsync(lanDevice);
+        Assert.Null(ui.Main.LayoutPage.SegmentCalibration);
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+
+        // Guided calibration on BLE light is closed and disposed before BLE power-off.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = bleDevice;
+        UiHarness.Pump();
+        bleWritesBefore = ui.Bluetooth.Writes;
+        await ui.Main.LightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LightsPage.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffLightAsync(bleDevice);
+        Assert.Null(ui.Main.LightsPage.Calibration);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task Power_off_room_stops_active_tests_and_calibrations_in_room_and_preserves_other_room_test()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        config.Devices[2].Room = "Bedroom";
+
+        await using var ui = UiHarness.Create(config);
+        var deskLan = ui.Main.Devices[0];
+        var deskBle = ui.Main.Devices[1];
+
+        int LanPowerOffCount() => ui.Light.TurnValues.Count(v => !v);
+        int BlePowerOffCount() => ui.Bluetooth.Frames.Count(f => f.SequenceEqual(GoveeBle.Power(false)));
+
+        // Active test on a Desk light stays running when Bedroom is powered off.
+        await ui.Main.RunTestAsync(deskLan, TestPattern.Rainbow);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        Assert.Equal(deskLan.Id, ui.Host.Tests.DeviceId);
+
+        var bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffRoomAsync("Bedroom");
+        Assert.Same(deskLan, ui.Main.TestingDevice);
+        Assert.Equal(deskLan.Id, ui.Host.Tests.DeviceId);
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Powering off Desk stops the Desk test and sends hardware power-off to Desk LAN and BLE lights.
+        var lanOffBefore = LanPowerOffCount();
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffRoomAsync("Desk");
+        Assert.Null(ui.Main.TestingDevice);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+
+        // Guided calibration on a Desk BLE light is torn down when Desk is powered off.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = deskBle;
+        UiHarness.Pump();
+        var bleWritesBefore = ui.Bluetooth.Writes;
+        await ui.Main.LightsPage.StartCalibrationCommand.ExecuteAsync(null);
+        Assert.NotNull(ui.Main.LightsPage.Calibration);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Bluetooth.Writes > bleWritesBefore, Timeout));
+
+        lanOffBefore = LanPowerOffCount();
+        bleOffBefore = BlePowerOffCount();
+        await ui.Main.PowerOffRoomAsync("Desk");
+        Assert.Null(ui.Main.LightsPage.Calibration);
+        Assert.Null(ui.Host.Tests.Output);
+        Assert.True(await UiHarness.WaitUntilAsync(() => LanPowerOffCount() > lanOffBefore, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(() => BlePowerOffCount() > bleOffBefore, Timeout));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
     public async Task AddManually_and_AddDiscovered_clear_non_matching_filter_and_show_dismissible_notice()
     {
         var config = UiTests.DemoConfig();
@@ -1806,6 +1948,192 @@ public sealed class LightsPageTests
         Assert.False(page.HasFilterClearedNotice);
         Assert.Equal("A4:C1:38:00:11:22", page.SelectedDevice!.Model.BleAddress);
         Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, page.SelectedDevice));
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task OpenLight_clears_conflicting_filter_with_notice_and_keeps_matching_filter()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Desk";
+        config.Devices[2].Room = "Bedroom";
+
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var deskBars = ui.Main.Devices[0];
+        var deskStrip = ui.Main.Devices[1];
+        ui.ShowPage(AppPage.Lights);
+
+        // 1. Active filter hides Desk Bars (room-grouped mode).
+        page.SearchQuery = "Bedroom";
+        UiHarness.Pump();
+        Assert.True(page.HasSearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+
+        ui.ShowPage(AppPage.Sync);
+        ui.Main.OpenLightCommand.Execute(deskBars);
+        UiHarness.Pump();
+
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Equal($"Cleared filter \"Bedroom\" to show {deskBars.Title}.", page.FilterClearedNoticeText);
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Contains(page.FilteredRoomGroups.SelectMany(g => g.Devices), d => ReferenceEquals(d, deskBars));
+        var banner = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FilterClearedNoticeBanner");
+        Assert.True(banner.IsEffectivelyVisible);
+        Assert.DoesNotContain("No matching lights", ui.VisibleTexts());
+        ui.Screenshot("lights-open-light-filter-cleared");
+
+        // 2. Active unmatched filter (ShowNoMatches == true) in flat-list mode.
+        foreach (var d in ui.Main.Devices)
+        {
+            d.Room = string.Empty;
+        }
+
+        page.SearchQuery = "DoesNotExist";
+        UiHarness.Pump();
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowEditor);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Contains("No matching lights", ui.VisibleTexts());
+
+        ui.ShowPage(AppPage.Ambient);
+        ui.Main.OpenLightCommand.Execute(deskBars);
+        UiHarness.Pump();
+
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.False(page.HasSearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Contains("DoesNotExist", page.FilterClearedNoticeText, StringComparison.Ordinal);
+        Assert.Same(deskBars, page.SelectedDevice);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, deskBars));
+        Assert.DoesNotContain("No matching lights", ui.VisibleTexts());
+
+        // 3. Active filter that already matches the opened light stays intact with no notice.
+        page.SearchQuery = deskStrip.Title;
+        UiHarness.Pump();
+        Assert.False(page.HasFilterClearedNotice);
+
+        ui.ShowPage(AppPage.Sync);
+        ui.Main.OpenLightCommand.Execute(deskStrip);
+        UiHarness.Pump();
+
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.Equal(deskStrip.Title, page.SearchQuery);
+        Assert.True(page.HasSearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.Same(deskStrip, page.SelectedDevice);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task UndoRemove_clears_unmatched_filter_and_restores_selection_cleanly()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        var target = ui.Main.Devices[0];
+        var targetId = target.Id;
+        var targetTitle = target.Title;
+        page.SelectedDevice = target;
+        await page.ConfirmRemoveSelectedCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        page.SearchQuery = "NoMatchQuery";
+        UiHarness.Pump();
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowEditor);
+        Assert.False(page.ShowSelectPrompt);
+
+        page.UndoRemoveCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.True(page.HasFilterClearedNotice);
+        Assert.Equal($"Cleared filter \"NoMatchQuery\" to show {targetTitle}.", page.FilterClearedNoticeText);
+        Assert.NotNull(page.SelectedDevice);
+        Assert.Equal(targetId, page.SelectedDevice.Id);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.Contains(page.FilteredDevices, d => d.Id == targetId);
+        Assert.DoesNotContain("No matching lights", ui.VisibleTexts());
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ReloadFromConfig_clears_stale_filter_and_notice_and_keeps_detail_pane_exclusive()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var page = ui.Main.LightsPage;
+        ui.ShowPage(AppPage.Lights);
+
+        var editorHost = ui.Window.GetVisualDescendants().OfType<ContentControl>()
+            .Single(c => c.Content is DeviceEditorViewModel);
+        var noMatchesPanel = ui.Window.GetVisualDescendants().OfType<StackPanel>()
+            .Single(s => s.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "No matching lights"));
+
+        // Enter an unmatched query so ShowNoMatches becomes active.
+        page.SearchQuery = "NoMatchBeforeReload";
+        UiHarness.Pump();
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowEditor);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.False(editorHost.IsEffectivelyVisible);
+        Assert.True(noMatchesPanel.IsEffectivelyVisible);
+
+        // Even if SelectedDevice is assigned while ShowNoMatches is active, editor and no-matches never overlap.
+        page.SelectedDevice = ui.Main.Devices[0];
+        UiHarness.Pump();
+        Assert.True(page.ShowNoMatches);
+        Assert.False(page.ShowEditor);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.False(editorHost.IsEffectivelyVisible);
+        Assert.True(noMatchesPanel.IsEffectivelyVisible);
+
+        // ReloadFromConfig clears the stale filter, refreshes projection, and selects the first light.
+        page.ReloadFromConfig();
+        UiHarness.Pump();
+
+        Assert.False(page.HasSearchQuery);
+        Assert.Equal(string.Empty, page.SearchQuery);
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.Equal(string.Empty, page.FilterClearedNoticeText);
+        Assert.Same(ui.Main.Devices[0], page.SelectedDevice);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
+        Assert.False(page.ShowSelectPrompt);
+        Assert.True(editorHost.IsEffectivelyVisible);
+        Assert.False(noMatchesPanel.IsEffectivelyVisible);
+        Assert.Contains(page.FilteredDevices, d => ReferenceEquals(d, ui.Main.Devices[0]));
+        Assert.DoesNotContain("No matching lights", ui.VisibleTexts());
+
+        // ReloadFromConfig also clears a lingering FilterClearedNoticeBanner even when SearchQuery is already empty.
+        page.SearchQuery = "NoMatchBeforeOpen";
+        UiHarness.Pump();
+        ui.Main.OpenLightCommand.Execute(ui.Main.Devices[0]);
+        UiHarness.Pump();
+        Assert.True(page.HasFilterClearedNotice);
+
+        page.ReloadFromConfig();
+        UiHarness.Pump();
+        Assert.False(page.HasFilterClearedNotice);
+        Assert.Equal(string.Empty, page.FilterClearedNoticeText);
+        Assert.True(page.ShowEditor);
+        Assert.False(page.ShowNoMatches);
         AssertNoBindingErrors(ui);
     }
 

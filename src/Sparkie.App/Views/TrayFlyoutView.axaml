@@ -21,10 +21,6 @@
                        Text="Powering off…"
                        IsVisible="{Binding IsPoweringOff}"
                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-            <TextBlock Classes="caption error"
-                       Text="{Binding PowerOffErrorText}"
-                       IsVisible="{Binding HasPowerOffError}"
-                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
           </StackPanel>
           <Button Grid.Column="2" Classes="overrideBadge" IsVisible="{Binding HasLightingOverride}"
                   ToolTip.Tip="{Binding LightingModeToolTip}"
@@ -43,6 +39,9 @@
                 <MenuItem Header="Solid colour"
                           Command="{Binding SetLightingModeCommand}"
                           CommandParameter="{x:Static lighting:LightingMode.SolidColor}" />
+                <MenuItem Header="Gradient"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.Gradient}" />
                 <MenuItem Header="Scene"
                           Command="{Binding SetLightingModeCommand}"
                           CommandParameter="{x:Static lighting:LightingMode.Scene}" />
@@ -55,6 +54,7 @@
           </Button>
           <Button Grid.Column="3" Classes="powerOffIcon compact"
                   Classes.pending="{Binding IsPoweringOff}"
+                  Classes.error="{Binding HasPowerOffError}"
                   VerticalAlignment="Center"
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
@@ -92,7 +92,7 @@
   </UserControl.Styles>
 
   <!-- The window around this view supplies the Windows 11 system border and rounded corners, so the card is square here. -->
-  <Border Background="{StaticResource CardBrush}" Padding="18">
+  <Border Background="{StaticResource CardBrush}" Padding="18,14">
     <Grid RowDefinitions="Auto,*,Auto">
 
       <!-- Pinned top header: logo, name/status, mode-aware power button, and live color strip. -->
@@ -100,8 +100,8 @@
               Grid.Row="0"
               Classes="flyoutSeparator"
               BorderThickness="0,0,0,1"
-              Padding="0,0,0,10">
-        <StackPanel Spacing="10">
+              Padding="0,0,0,8">
+        <StackPanel Spacing="8">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
             <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource SubtleFill2Brush}" VerticalAlignment="Center">
               <Image Source="/Assets/sparkie-256.png" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -112,6 +112,29 @@
                          ToolTip.Tip="{Binding Main.TrayHeadline}" />
             </StackPanel>
           </Grid>
+
+          <Border x:Name="TrayCaptureAlertBar"
+                  Classes="banner"
+                  Classes.warning="{Binding IsCaptureAlertWarning}"
+                  Classes.error="{Binding IsCaptureAlertError}"
+                  Padding="10,8"
+                  IsVisible="{Binding ShowCaptureAlert}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+              <Border Classes="bannerAccent" />
+              <StackPanel Grid.Column="1" Spacing="6">
+                <TextBlock Classes="caption" Foreground="{StaticResource TextBrush}"
+                           Text="{Binding CaptureAlertText}" TextWrapping="Wrap" />
+                <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
+                  <Button x:Name="TrayChooseTargetButton" Classes="accent queuedAction"
+                          Content="Choose target"
+                          Command="{Binding ChooseCaptureTargetCommand}" />
+                  <Button x:Name="TrayRetryCaptureButton" Classes="queuedAction"
+                          Content="Retry capture"
+                          Command="{Binding RetryCaptureCommand}" />
+                </WrapPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
 
           <StackPanel Spacing="6">
             <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
@@ -174,26 +197,33 @@
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto"
                     Margin="0,0,-12,0">
-        <StackPanel Spacing="14" Margin="0,6,12,6">
+        <StackPanel Spacing="10" Margin="0,4,12,4">
 
-      <!-- Lighting mode switcher + mode-specific quick controls. -->
+      <!-- Lighting mode switcher + inline override undo banner + mode-specific quick controls. -->
       <StackPanel Spacing="8">
-        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
-          <RadioButton Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6">
+          <RadioButton Grid.Row="0" Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsScreenSyncMode}"
                        AutomationProperties.Name="Live sync"
                        ToolTip.Tip="Follow colours from your screen in real time">
             <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
-          <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+          <RadioButton Grid.Row="0" Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidColorMode}"
                        AutomationProperties.Name="Solid"
                        ToolTip.Tip="Set every light to one steady colour or white warmth">
             <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </RadioButton>
-          <RadioButton Grid.Column="2" Classes="segment" GroupName="TrayLightingMode" Padding="8,7" CornerRadius="8"
+          <RadioButton Grid.Row="1" Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsGradientMode}"
+                       AutomationProperties.Name="Gradient"
+                       ToolTip.Tip="Blend a static multi-stop colour gradient across your lights">
+            <TextBlock Text="Gradient" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </RadioButton>
+          <RadioButton Grid.Row="1" Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSceneMode}"
                        AutomationProperties.Name="Scenes"
@@ -202,7 +232,26 @@
           </RadioButton>
         </Grid>
 
-        <!-- Contextual controls: mixed summary strip, Part/All in ScreenSync, quick swatches in Solid, scene pills in Scenes. -->
+        <!-- Non-blocking inline undo banner after clearing per-light overrides. -->
+        <Border Name="TrayClearedOverridesUndoBar" Classes="banner info" Padding="10,8"
+                IsVisible="{Binding IsOverrideUndoVisible}">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+            <Border Classes="bannerAccent" />
+            <TextBlock Grid.Column="1" Text="{Binding OverrideUndoText}" FontSize="12"
+                       TextWrapping="Wrap" VerticalAlignment="Center" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Button Name="TrayUndoClearedOverridesButton" Classes="accent"
+                      Padding="8,4" MinHeight="26" FontSize="11" Content="Undo"
+                      Command="{Binding UndoClearedOverridesCommand}"
+                      IsEnabled="{Binding !Main.IsBusy}" />
+              <Button Name="TrayDismissClearedOverridesButton"
+                      Padding="8,4" MinHeight="26" FontSize="11" Content="Dismiss"
+                      Command="{Binding DismissOverrideUndoCommand}" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Contextual controls: mixed summary strip, Part/All in ScreenSync, quick swatches in Solid, gradient presets in Gradient, scene pills in Scenes. -->
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding IsMixedMode}">
           <TextBlock Classes="caption" Text="{Binding MixedModeSummaryText}" VerticalAlignment="Center"
                      TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
@@ -242,6 +291,45 @@
                   ToolTip.Tip="Open the Ambient page for custom hex colours and white temperature">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <TextBlock Text="More colour controls" FontSize="12" VerticalAlignment="Center" />
+              <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <StackPanel Spacing="8" IsVisible="{Binding IsGradientMode}">
+          <ItemsControl ItemsSource="{Binding QuickGradients}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="2" ColumnSpacing="6" RowSpacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:GradientPresetItemViewModel">
+                <Button Classes="trayPill" Classes.selected="{Binding IsSelected}"
+                        Padding="8,5" HorizontalContentAlignment="Stretch"
+                        Command="{Binding SelectCommand}"
+                        ToolTip.Tip="{Binding Name}"
+                        AutomationProperties.Name="{Binding Name}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <Border Width="24" Height="12" CornerRadius="3"
+                            Background="{Binding PreviewBrush}"
+                            BorderBrush="{StaticResource ControlBorderBrush}"
+                            BorderThickness="1"
+                            VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding Name}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="link" HorizontalAlignment="Right"
+                  Command="{Binding OpenAmbientCommand}"
+                  CommandParameter="{x:Static lighting:LightingMode.Gradient}"
+                  ToolTip.Tip="Open the Ambient page to customise gradient stops and spatial direction">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="More gradient controls" FontSize="12" VerticalAlignment="Center" />
               <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
             </StackPanel>
           </Button>

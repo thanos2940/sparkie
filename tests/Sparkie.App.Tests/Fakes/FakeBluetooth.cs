@@ -16,15 +16,20 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
     /// <summary>Every light answers segment readback (AA A5) with this many segments; null leaves it unanswered.</summary>
     public int? SegmentReadbackCount { get; set; }
 
+    /// <summary>Optional delay injected when disposing a BLE link (simulates slow active teardown).</summary>
+    public TimeSpan DisposeDelay { get; set; }
+
     /// <summary>Plain frames written to any light, in order.</summary>
     public ConcurrentQueue<byte[]> Frames { get; } = new();
 
-    /// <summary>Optional hook invoked before a simulated BLE link connects (for holding or failing power-off in tests).</summary>
+    /// <summary>Addresses passed to ConnectAsync, in order.</summary>
+    public ConcurrentQueue<string> ConnectedAddresses { get; } = new();
+
+    /// <summary>Optional hook invoked during ConnectAsync(address, ct) to simulate delays, timeouts, or errors.</summary>
     public Func<string, CancellationToken, Task>? OnConnectAsync { get; set; }
 
     /// <summary>Optional hook invoked before a simulated BLE frame write completes (for simulating transport errors in tests).</summary>
     public Func<string, ReadOnlyMemory<byte>, CancellationToken, Task>? OnWriteAsync { get; set; }
-
     public IBleLinkFactory Links => this;
 
     public IBleLink Create(string address, bool highThroughput) => new Link(this, address);
@@ -89,9 +94,10 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
 
         public async Task ConnectAsync(CancellationToken ct)
         {
-            if (_owner.OnConnectAsync is { } hook)
+            _owner.ConnectedAddresses.Enqueue(Address);
+            if (_owner.OnConnectAsync is { } onConnect)
             {
-                await hook(Address, ct).ConfigureAwait(false);
+                await onConnect(Address, ct).ConfigureAwait(false);
             }
 
             await _inner.ConnectAsync(ct).ConfigureAwait(false);
@@ -115,6 +121,15 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
             }
         }
 
-        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            var delay = _owner.DisposeDelay;
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay).ConfigureAwait(false);
+            }
+
+            await _inner.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }
