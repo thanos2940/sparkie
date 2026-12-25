@@ -2061,6 +2061,126 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_room_state_ignores_disabled_and_unaddressed_lights_and_unifies_mixed_headline_power_and_effective_range()
+    {
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.ScreenSync,
+                Brightness = 0.80,
+            },
+            Devices =
+            [
+                new DeviceConfig { Id = "lr-1", Name = "Floor Lamp", Room = "Living Room", Sku = "H6056", Transport = TransportKind.Lan, Address = "192.168.1.30", Brightness = 0.60, SegmentCount = 12, Enabled = true },
+                new DeviceConfig { Id = "lr-2", Name = "TV Backlight", Room = "Living Room", Sku = "H6199", Transport = TransportKind.Lan, Address = "192.168.1.31", Brightness = 0.90, SegmentCount = 15, Enabled = true },
+                new DeviceConfig { Id = "lr-3", Name = "Shelf Strip", Room = "Living Room", Sku = "H617C", Transport = TransportKind.Lan, Address = "192.168.1.32", Brightness = 0.80, SegmentCount = 15, Enabled = false },
+                new DeviceConfig { Id = "lr-4", Name = "Unaddressed Lamp", Room = "Living Room", Sku = "H6008", Transport = TransportKind.Lan, Address = "", Brightness = 0.50, SegmentCount = 1, Enabled = true },
+                new DeviceConfig { Id = "off-1", Name = "Off Lamp", Room = "Spare", Sku = "H6008", Transport = TransportKind.Lan, Address = "192.168.1.40", Brightness = 0.70, SegmentCount = 1, Enabled = false },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+
+        var vm = ui.Main.AmbientPage;
+        var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientPowerButton");
+        var solidEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SolidEffectiveBrightnessText");
+        var sceneEffective = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "SceneEffectiveBrightnessText");
+
+        var floorLamp = ui.Main.Devices[0];
+        var tvBacklight = ui.Main.Devices[1];
+        var shelfStrip = ui.Main.Devices[2];
+
+        // 1. All lights hides effective-brightness column completely.
+        Assert.False(vm.HasEffectiveBrightnessText);
+        Assert.False(solidEffective.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        // 2. Room with two active ambient lights + one disabled light + one unaddressed light -> Ambient on + active headline + effective range.
+        var livingRoomTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Living Room");
+        vm.SelectedTarget = livingRoomTarget;
+        UiHarness.Pump();
+
+        // Both active lights are currently on ScreenSync -> Switch to ambient + range 48%–72% (80% x 60% = 48%, 80% x 90% = 72%).
+        Assert.False(vm.IsAmbientActive);
+        Assert.Equal("Switch to ambient", vm.AmbientPowerText);
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Equal("Living Room: Screen sync is running — pick a colour or scene to switch", vm.AmbientHeadline);
+        Assert.True(vm.HasEffectiveBrightnessText);
+        Assert.True(solidEffective.IsVisible);
+        Assert.Equal("Effective: 48%–72%", solidEffective.Text);
+
+        // Scenes & effects tab also displays the room effective-brightness range without an empty gap.
+        vm.IsSceneMode = true;
+        UiHarness.Pump();
+        Assert.True(sceneEffective.IsVisible);
+        Assert.Equal("Effective: 48%–72%", sceneEffective.Text);
+        ui.Screenshot("ambient-room-scenes-range");
+
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+
+        // Switch both active lights to SolidColor (disabled light stays off/screen-sync) -> Ambient on + solid headline.
+        floorLamp.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        tvBacklight.SetLightingModeCommand.Execute(LightingMode.SolidColor);
+        UiHarness.Pump();
+
+        Assert.True(vm.IsAmbientActive);
+        Assert.Equal("Ambient on", vm.AmbientPowerText);
+        Assert.Contains("on", power.Classes);
+        Assert.StartsWith("Living Room: Showing ", vm.AmbientHeadline, StringComparison.Ordinal);
+
+        // 3. Enable shelfStrip (on ScreenSync) -> 2 ambient, 1 screen sync -> Mixed on + explicit mixed headline.
+        shelfStrip.Enabled = true;
+        UiHarness.Pump();
+
+        Assert.True(vm.IsAmbientActive);
+        Assert.Equal("Mixed on", vm.AmbientPowerText);
+        Assert.Contains("on", power.Classes);
+        Assert.Equal("Living Room: 2 ambient, 1 screen sync", vm.AmbientHeadline);
+        Assert.Equal("Effective: 48%–72%", solidEffective.Text);
+        ui.Screenshot("ambient-room-mixed-and-range");
+
+        // Clicking Mixed on toggles active room lights back to ScreenSync.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(vm.IsAmbientActive);
+        Assert.Equal("Switch to ambient", vm.AmbientPowerText);
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Equal("Living Room: Screen sync is running — pick a colour or scene to switch", vm.AmbientHeadline);
+
+        // 4. Matching caps collapse the range to a single effective percentage.
+        floorLamp.BrightnessPercent = 75;
+        tvBacklight.BrightnessPercent = 75;
+        shelfStrip.BrightnessPercent = 75;
+        UiHarness.Pump();
+        Assert.Equal("Effective: 60%", solidEffective.Text);
+
+        // 5. Selecting a room with no enabled lights shows no-enabled-lights headline, Ambient off, and hides effective brightness.
+        var spareTarget = Assert.Single(vm.Targets, t => t.IsRoom && t.RoomKey == "Spare");
+        vm.SelectedTarget = spareTarget;
+        UiHarness.Pump();
+
+        Assert.False(vm.IsAmbientActive);
+        Assert.Equal("Ambient off", vm.AmbientPowerText);
+        Assert.DoesNotContain("on", power.Classes);
+        Assert.Equal("Spare: No enabled lights", vm.AmbientHeadline);
+        Assert.False(vm.HasEffectiveBrightnessText);
+        Assert.Equal(string.Empty, vm.EffectiveBrightnessText);
+        Assert.False(solidEffective.IsVisible);
+        Assert.False(sceneEffective.IsVisible);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_scene_direction_drag_skips_layer_rebuilds_and_fires_override_notifications_only_on_creation()
     {
         var config = new AppConfig

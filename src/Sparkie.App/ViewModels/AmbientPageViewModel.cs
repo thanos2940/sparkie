@@ -724,8 +724,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.RoomName is { } roomName)
             {
+                var summary = GetSelectedRoomSummary();
+                if (summary.TotalCount == 0)
+                {
+                    return $"No enabled lights in {roomName}.";
+                }
+
                 return !_main.IsSyncing ? $"Turn ambient lighting on for {roomName}."
-                    : IsAmbientActive ? $"Switch {roomName} from ambient lighting back to live screen sync."
+                    : summary.AmbientCount > 0 ? $"Switch {roomName} from ambient lighting back to live screen sync."
                     : $"Switch {roomName} to ambient lighting.";
             }
 
@@ -1556,6 +1562,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
 
         SetSolidColor(color, activate: false, solidKelvin: kelvin);
+
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
