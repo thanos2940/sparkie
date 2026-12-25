@@ -31,11 +31,11 @@
                 Command="{Binding RequestSyncAllCommand}" IsEnabled="{Binding !Main.IsBusy}"
                 Content="Sync all"
                 ToolTip.Tip="Switch all lights to live screen sync and clear per-light overrides" />
-        <Button Grid.Column="3" VerticalAlignment="Center" Margin="0,0,10,0"
+        <Button Grid.Column="3" Name="StopLightingButton" VerticalAlignment="Center" Margin="0,0,10,0"
                 IsVisible="{Binding Main.IsAmbientOnlyActive}"
                 Command="{Binding Main.TurnOffCommand}" IsEnabled="{Binding !Main.IsBusy}"
-                Content="Turn off"
-                ToolTip.Tip="Turn all lights off and return them to normal" />
+                Content="Stop lighting"
+                ToolTip.Tip="Stop ambient lighting and return lights to their normal mode" />
         <c:SyncPowerButton Grid.Column="4" DataContext="{Binding Main}" VerticalAlignment="Center" />
       </Grid>
 
@@ -51,10 +51,9 @@
         </Grid>
       </Border>
 
-      <!-- Problems are always shown, never hidden behind Details. -->
-      <TextBlock Classes="error" TextWrapping="Wrap" Text="{Binding Main.CaptureError, StringFormat='Screen capture problem: {0}'}"
-                 IsVisible="{Binding Main.HasCaptureError}" />
-      <TextBlock Classes="caption" Text="{Binding Main.CaptureNotice}" IsVisible="{Binding Main.HasCaptureNotice}" />
+      <!-- Informational picture notices (such as DRM blackouts) while live capture continues normally. -->
+      <TextBlock Name="InformationalCaptureNoticeText" Classes="caption" TextWrapping="Wrap"
+                 Text="{Binding Main.CaptureNotice}" IsVisible="{Binding Main.HasInformationalCaptureNotice}" />
 
       <!-- Details: only facts the engine really measures. -->
       <Border Classes="card" Padding="14" IsVisible="{Binding ShowDetails}">
@@ -110,13 +109,14 @@
                         AutomationProperties.Name="Capture window" />
             </Grid>
             <Button Grid.Column="3" Name="SyncCaptureRefreshButton" VerticalAlignment="Center" Padding="10,6"
+                    Classes.busy="{Binding Main.SettingsPage.IsRefreshingActiveTarget}"
                     Command="{Binding Main.SettingsPage.RefreshActiveTargetCommand}"
                     IsEnabled="{Binding Main.SettingsPage.IsCaptureSourceEnabled}"
                     AutomationProperties.Name="Refresh capture source"
                     ToolTip.Tip="Refresh available displays or open windows">
               <StackPanel Orientation="Horizontal" Spacing="6">
-                <PathIcon Width="13" Height="13" Data="{StaticResource IconRefresh}" />
-                <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                <TextBlock Text="{Binding Main.SettingsPage.ActiveTargetRefreshButtonText}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
             <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">
@@ -150,7 +150,9 @@
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
                          Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
-              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
+              <Button Grid.Column="1" VerticalAlignment="Center"
+                      Classes.busy="{Binding Main.SettingsPage.IsRefreshingWindows}"
+                      Content="{Binding Main.SettingsPage.WindowRefreshButtonText}"
                       Command="{Binding Main.SettingsPage.RefreshWindowsCommand}"
                       IsEnabled="{Binding Main.SettingsPage.IsCaptureSourceEnabled}"
                       AutomationProperties.Name="Refresh windows" />
@@ -169,7 +171,15 @@
           <StackPanel Spacing="16">
             <TextBlock Classes="h2" Text="Sync settings" />
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-              <TextBlock Classes="label" Text="Sync profile" VerticalAlignment="Center" Margin="0" />
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Classes="label" Text="Sync profile" VerticalAlignment="Center" Margin="0" />
+                <Border Name="CustomPresetBadge" Classes="badge"
+                        IsVisible="{Binding Main.SettingsPage.IsCustomPreset}"
+                        VerticalAlignment="Center"
+                        ToolTip.Tip="Settings have been customised away from the built-in sync profiles">
+                  <TextBlock Text="Custom" />
+                </Border>
+              </StackPanel>
               <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Margin="0,0,6,4" Padding="10,5" Classes.accent="{Binding Main.SettingsPage.IsMoviePreset}"
                         Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
@@ -216,8 +226,9 @@
                              Text="{Binding Main.SettingsPage.BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="5" Maximum="100" Value="{Binding Main.SettingsPage.BrightnessPercent}"
+                        c:SliderReset.DefaultValue="100"
                         AutomationProperties.Name="Brightness"
-                        ToolTip.Tip="How bright the synced colours are" />
+                        ToolTip.Tip="How bright the synced colours are (double-click to reset)" />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Dim" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Full" HorizontalAlignment="Right" />
@@ -230,8 +241,9 @@
                              Text="{Binding Main.SettingsPage.RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.RelativeBrightnessPercent}"
+                        c:SliderReset.DefaultValue="0"
                         AutomationProperties.Name="Relative brightness"
-                        ToolTip.Tip="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness)." />
+                        ToolTip.Tip="Boosts dim and mid-tone colours so dark scenes still glow richly while keeping black off (similar to Govee's Relative Brightness; double-click to reset)." />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="True to screen" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Lift dark scenes" HorizontalAlignment="Right" />
@@ -244,8 +256,9 @@
                              Text="{Binding Main.SettingsPage.SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <Slider Minimum="50" Maximum="200" Value="{Binding Main.SettingsPage.SaturationPercent}"
+                        c:SliderReset.DefaultValue="125"
                         AutomationProperties.Name="Saturation"
-                        ToolTip.Tip="How rich the colours are: lower is more muted, higher is more vivid" />
+                        ToolTip.Tip="How rich the colours are: lower is more muted, higher is more vivid (double-click to reset)" />
                 <Grid ColumnDefinitions="*,*">
                   <TextBlock Classes="caption" Text="Muted" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="Vivid" HorizontalAlignment="Right" />
@@ -290,8 +303,8 @@
           <StackPanel Spacing="12">
             <TextBlock Classes="h2" Text="Live preview" />
             <Grid>
-              <!-- While screen sync is inactive the layout zones are dimmed so the status note reads clearly over them. -->
-              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding !Main.IsScreenSyncActive}"
+              <!-- While screen sync is inactive or capture is paused/errored, dim layout zones so the status card reads clearly over them. -->
+              <c:ScreenPreview MaxHeight="340" ShowGlow="True" Classes.off="{Binding Main.IsPreviewDimmed}"
                                ShowZones="{Binding Main.SettingsPage.IsPartMode}"
                                ShowAverageGlow="{Binding Main.SettingsPage.IsAllMode}"
                                AverageGlowColor="{Binding Main.Preview.ScreenAverage}"
@@ -320,6 +333,36 @@
                   <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,2,0,0"
                           Padding="10,4" FontSize="11.5" FontWeight="SemiBold"
                           Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+                </StackPanel>
+              </Border>
+              <Border Name="CaptureStatePreviewOverlay"
+                      Background="#F214171F" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
+                      CornerRadius="12" Padding="16,14" Margin="32,24" MaxWidth="260"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      IsVisible="{Binding Main.IsCaptureInterrupted}">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                  <Border Width="34" Height="34" CornerRadius="17" Background="{StaticResource SubtleFillBrush}"
+                          HorizontalAlignment="Center">
+                    <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <PathIcon Width="16" Height="16" Foreground="{StaticResource WarningBrush}"
+                                Data="{StaticResource IconPause}" IsVisible="{Binding Main.IsCapturePaused}" />
+                      <PathIcon Width="16" Height="16" Foreground="{StaticResource ErrorBrush}"
+                                Data="{StaticResource IconWarning}" IsVisible="{Binding Main.IsCaptureError}" />
+                    </Panel>
+                  </Border>
+                  <TextBlock Text="{Binding Main.CapturePreviewOverlayTitle}" FontSize="14" FontWeight="SemiBold"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <TextBlock Classes="caption" Text="{Binding Main.CapturePreviewOverlayCaption}"
+                             HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                  <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center" ItemSpacing="8" LineSpacing="6" Margin="0,4,0,0">
+                    <Button Name="PreviewRetryCaptureButton" Content="Retry capture"
+                            Padding="10,5" FontSize="12"
+                            IsVisible="{Binding Main.IsCaptureError}"
+                            Command="{Binding Main.RetryCaptureCommand}" />
+                    <Button Name="PreviewChooseTargetButton" Classes="accent" Content="Choose target"
+                            Padding="12,5" FontSize="12" FontWeight="SemiBold"
+                            Command="{Binding Main.ChooseCaptureTargetCommand}" />
+                  </WrapPanel>
                 </StackPanel>
               </Border>
             </Grid>

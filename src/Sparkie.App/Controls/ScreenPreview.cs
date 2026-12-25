@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -16,6 +17,7 @@ using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
+using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
 namespace Sparkie.App.Controls;
 
@@ -26,7 +28,73 @@ public readonly record struct PreviewLightingState(
     string SceneId,
     float Brightness,
     bool SpatialScenes,
-    float DirectionDegrees);
+    float DirectionDegrees,
+    ImmutableArray<CoreGradientStop> GradientStops = default,
+    bool GradientSpatial = true,
+    float GradientAngleDegrees = 0f)
+{
+    public bool Equals(PreviewLightingState other) =>
+        Mode == other.Mode
+        && SolidColor == other.SolidColor
+        && string.Equals(SceneId, other.SceneId, StringComparison.Ordinal)
+        && Brightness.Equals(other.Brightness)
+        && SpatialScenes == other.SpatialScenes
+        && DirectionDegrees.Equals(other.DirectionDegrees)
+        && GradientSpatial == other.GradientSpatial
+        && GradientAngleDegrees.Equals(other.GradientAngleDegrees)
+        && GradientStopsEqual(GradientStops, other.GradientStops);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Mode);
+        hash.Add(SolidColor);
+        hash.Add(SceneId, StringComparer.Ordinal);
+        hash.Add(Brightness);
+        hash.Add(SpatialScenes);
+        hash.Add(DirectionDegrees);
+        hash.Add(GradientSpatial);
+        hash.Add(GradientAngleDegrees);
+
+        if (GradientStops.IsDefaultOrEmpty)
+        {
+            hash.Add(0);
+        }
+        else
+        {
+            hash.Add(GradientStops.Length);
+            for (var i = 0; i < GradientStops.Length; i++)
+            {
+                hash.Add(GradientStops[i]);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
+
+    private static bool GradientStopsEqual(ImmutableArray<CoreGradientStop> left, ImmutableArray<CoreGradientStop> right)
+    {
+        if (left.IsDefaultOrEmpty)
+        {
+            return right.IsDefaultOrEmpty;
+        }
+
+        if (right.IsDefaultOrEmpty || left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (left[i] != right[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
 
 /// <summary>
 /// One light's zones on the screen and, while syncing, the colours being sent to them. <paramref name="Leaders"/>
@@ -42,7 +110,8 @@ public sealed record PreviewLayer(
     RoomTransform? RoomTransform = null,
     DevicePhysicalLayout? PhysicalLayout = null,
     PreviewLightingState? LightingState = null,
-    IReadOnlyList<int>? ExcludedSegments = null);
+    IReadOnlyList<int>? ExcludedSegments = null,
+    IReadOnlyList<RectN?>? PlacementZones = null);
 
 /// <summary>
 /// Draws a monitor: the latest captured frame (if any) with every light's sampling zones on top. Over a live frame
@@ -225,7 +294,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     private Rect _glowCacheContent;
     private bool _glowCacheShowGlow;
     private bool _glowCacheShowAverageGlow;
-    private IReadOnlyList<PreviewLayer>? _glowCacheLayers;
+    private Rgb _glowCacheAverageColor;
     private bool _glowCacheValid;
     private bool _glowCacheHasImage;
     private ScreenFrame? _bitmapFrame;
@@ -235,6 +304,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     private readonly BrushCache _brushes = new();
     private readonly List<LayerLanes> _lanes = [];
     private bool[] _selectedMask = [];
+    private bool[] _excludedMask = [];
     // Which edge each zone of a light sits along, worked out once per zone list (a light's zones only change when its
     // layout does, and the stage redraws them with every preview frame).
     private static readonly ConditionalWeakTable<IReadOnlyList<RectN?>, int[]> ZoneEdges = new();
@@ -268,6 +338,8 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     internal int LastGlowDrawCallCountForTesting { get; private set; }
 
     internal long GlowRecomputeCountForTesting { get; private set; }
+
+    internal long AverageGlowRecomputeCountForTesting { get; private set; }
 
     /// <summary>What a press on the preview turned into.</summary>
     private enum DragMode
@@ -1548,7 +1620,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            var zones = layers[li].Zones;
+            var zones = layers[li].PlacementZones ?? layers[li].Zones;
             var mask = 0;
             var detached = 0;
             for (var i = 0; i < zones.Count; i++)
@@ -1614,11 +1686,12 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
 
     private void DrawLightAround(DrawingContext context, PreviewLayer layer, LayerLanes lanes, Rect screen, Rect content, bool isHighlighted)
     {
-        var zones = layer.Zones;
+        var zones = layer.PlacementZones ?? layer.Zones;
         var colors = layer.Colors;
         var count = zones.Count;
         var walk = isHighlighted && HighlightSegment is int w && (uint)w < (uint)count ? HighlightSegment : null;
         var selected = isHighlighted ? MarkSelected(count) : null;
+        var excluded = walk is null ? MarkExcluded(count, layer.ExcludedSegments) : null;
         var slots = Math.Min(lanes.DetachedCount, MaxDetachedSquares);
         var detachedIndex = 0;
         var lastSlot = -1;
@@ -1656,22 +1729,31 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
                 continue;
             }
 
-            Rgb rgb;
-            IPen? pen = null;
-            if (walk is int lit)
+            if (excluded is not null && excluded[i])
             {
-                rgb = i == lit ? (i == 0 ? WalkFirst : Rgb.White) : WalkDark;
-                if (i == lit)
-                {
-                    pen = WalkBlockPen;
-                }
+                context.DrawRectangle(PreviewDrawing.ExcludedFillBrush, PreviewDrawing.ExcludedOutlinePen, block, 2, 2);
+                PreviewDrawing.DrawExcludedHatch(context, block, isCircle: false);
             }
             else
             {
-                rgb = colors is not null && i < colors.Count ? colors[i] : PlaceholderColor(i, count);
+                Rgb rgb;
+                IPen? pen = null;
+                if (walk is int lit)
+                {
+                    rgb = i == lit ? (i == 0 ? WalkFirst : Rgb.White) : WalkDark;
+                    if (i == lit)
+                    {
+                        pen = WalkBlockPen;
+                    }
+                }
+                else
+                {
+                    rgb = colors is not null && i < colors.Count ? colors[i] : PlaceholderColor(i, count);
+                }
+
+                context.DrawRectangle(_brushes.Get(rgb), pen, block, 2, 2);
             }
 
-            context.DrawRectangle(_brushes.Get(rgb), pen, block, 2, 2);
             _blockHits.Add((layer.Id, i, block));
             if (selected is not null && selected[i])
             {
@@ -1689,6 +1771,34 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             context.DrawRectangle(FirstBlockPen, first.Inflate(1.5), 3);
             DrawFirstBadge(context, first);
         }
+    }
+
+    /// <summary>Marks the excluded visual segments in a reused buffer (null when none are excluded).</summary>
+    private bool[]? MarkExcluded(int count, IReadOnlyList<int>? excluded)
+    {
+        if (excluded is not { Count: > 0 } || count == 0)
+        {
+            return null;
+        }
+
+        if (_excludedMask.Length < count)
+        {
+            _excludedMask = new bool[count];
+        }
+        else
+        {
+            Array.Clear(_excludedMask, 0, count);
+        }
+
+        for (var i = 0; i < excluded.Count; i++)
+        {
+            if ((uint)excluded[i] < (uint)count)
+            {
+                _excludedMask[excluded[i]] = true;
+            }
+        }
+
+        return _excludedMask;
     }
 
     /// <summary>Marks the selected visual segments in a reused buffer (null when nothing is selected).</summary>
@@ -1761,7 +1871,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     {
         _glowCacheValid = false;
         _glowCacheHasImage = false;
-        _glowCacheLayers = null;
+        _glowCacheAverageColor = default;
         _glowCacheEntries.Clear();
     }
 
@@ -1772,8 +1882,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
             || _glowCacheScreen != screen
             || _glowCacheContent != content
             || _glowCacheShowGlow != ShowGlow
-            || _glowCacheShowAverageGlow != ShowAverageGlow
-            || !ReferenceEquals(_glowCacheLayers, layers))
+            || _glowCacheShowAverageGlow != ShowAverageGlow)
         {
             return false;
         }
@@ -1819,7 +1928,7 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
         _glowCacheContent = content;
         _glowCacheShowGlow = ShowGlow;
         _glowCacheShowAverageGlow = ShowAverageGlow;
-        _glowCacheLayers = layers;
+        _glowCacheAverageColor = default;
         _glowCacheHasImage = hasImage;
         _glowCacheValid = true;
         _glowCacheEntries.Clear();
@@ -2152,16 +2261,123 @@ public sealed partial class ScreenPreview : Control, ICustomHitTest
     /// <summary>One even glow all round the monitor in the screen's average colour (a dim neutral when idle).</summary>
     private void DrawAverageGlow(DrawingContext context, Rect screen)
     {
-        var rgb = AverageGlowColor ?? IdleAverageGlow;
-        if (rgb.Max < 6)
+        var glowBounds = screen.Inflate(GlowMargin);
+        if (glowBounds.Width <= 0 || glowBounds.Height <= 0)
         {
+            LastGlowDrawCallCountForTesting = 0;
             return;
         }
 
+        var rgb = AverageGlowColor ?? IdleAverageGlow;
+        if (rgb.Max < 6)
+        {
+            _glowCacheScreen = screen;
+            _glowCacheShowGlow = ShowGlow;
+            _glowCacheShowAverageGlow = true;
+            _glowCacheAverageColor = rgb;
+            _glowCacheHasImage = false;
+            _glowCacheValid = true;
+            _glowCacheEntries.Clear();
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        if (_glowCacheValid
+            && _glowCacheShowGlow == ShowGlow
+            && _glowCacheShowAverageGlow
+            && _glowCacheHasImage
+            && _glowBitmap is not null
+            && _glowCacheScreen == screen
+            && _glowCacheAverageColor == rgb)
+        {
+            using var cachedClip = context.PushClip(new Rect(Bounds.Size));
+            context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+            LastGlowDrawCallCountForTesting = 1;
+            return;
+        }
+
+        var scaleX = GlowBufferWidth / glowBounds.Width;
+        var scaleY = GlowBufferHeight / glowBounds.Height;
+        var spread = screen.Inflate(GlowSpread);
+        var x0 = Math.Clamp((int)Math.Floor((spread.Left - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+        var x1 = Math.Clamp((int)Math.Ceiling((spread.Right - glowBounds.Left) * scaleX), 0, GlowBufferWidth);
+        var y0 = Math.Clamp((int)Math.Floor((spread.Top - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+        var y1 = Math.Clamp((int)Math.Ceiling((spread.Bottom - glowBounds.Top) * scaleY), 0, GlowBufferHeight);
+        if (x1 <= x0 || y1 <= y0)
+        {
+            LastGlowDrawCallCountForTesting = 0;
+            return;
+        }
+
+        const int pixelCount = GlowBufferWidth * GlowBufferHeight;
+        var blurA = _glowBlurA ??= new float[pixelCount * 4];
+        var blurB = _glowBlurB ??= new float[pixelCount * 4];
+        var pixels = _glowPixels ??= new byte[pixelCount * 4];
+        Array.Clear(blurA);
+
+        const float alphaScale = GlowAlpha / 255f;
+        var pb = rgb.B * alphaScale;
+        var pg = rgb.G * alphaScale;
+        var pr = rgb.R * alphaScale;
+        for (var y = y0; y < y1; y++)
+        {
+            var idx = ((y * GlowBufferWidth) + x0) * 4;
+            for (var x = x0; x < x1; x++)
+            {
+                blurA[idx] = pb;
+                blurA[idx + 1] = pg;
+                blurA[idx + 2] = pr;
+                blurA[idx + 3] = GlowAlpha;
+                idx += 4;
+            }
+        }
+
+        var sigmaDip = GlowBlur * 0.5;
+        var radiusX = Math.Clamp((int)Math.Round((sigmaDip * scaleX) - 0.5), 1, 16);
+        var radiusY = Math.Clamp((int)Math.Round((sigmaDip * scaleY) - 0.5), 1, 16);
+
+        for (var pass = 0; pass < GlowBlurPasses; pass++)
+        {
+            BoxBlurHorizontal(blurA, blurB, GlowBufferWidth, GlowBufferHeight, radiusX);
+            BoxBlurVertical(blurB, blurA, GlowBufferWidth, GlowBufferHeight, radiusY);
+        }
+
+        for (var i = 0; i < pixelCount * 4; i += 4)
+        {
+            var a = (byte)Math.Clamp((int)MathF.Round(blurA[i + 3]), 0, 255);
+            pixels[i] = (byte)Math.Clamp((int)MathF.Round(blurA[i]), 0, a);
+            pixels[i + 1] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 1]), 0, a);
+            pixels[i + 2] = (byte)Math.Clamp((int)MathF.Round(blurA[i + 2]), 0, a);
+            pixels[i + 3] = a;
+        }
+
+        _glowBitmap ??= new WriteableBitmap(
+            new PixelSize(GlowBufferWidth, GlowBufferHeight),
+            new Vector(96, 96),
+            PixelFormat.Bgra8888,
+            AlphaFormat.Premul);
+
+        using (var locked = _glowBitmap.Lock())
+        {
+            const int rowBytes = GlowBufferWidth * 4;
+            for (var y = 0; y < GlowBufferHeight; y++)
+            {
+                Marshal.Copy(pixels, y * rowBytes, locked.Address + (y * locked.RowBytes), rowBytes);
+            }
+        }
+
+        _glowCacheScreen = screen;
+        _glowCacheShowGlow = ShowGlow;
+        _glowCacheShowAverageGlow = true;
+        _glowCacheAverageColor = rgb;
+        _glowCacheHasImage = true;
+        _glowCacheValid = true;
+        _glowCacheEntries.Clear();
+        AverageGlowRecomputeCountForTesting++;
+
         using var clip = context.PushClip(new Rect(Bounds.Size));
-        var colour = Color.FromArgb(235, rgb.R, rgb.G, rgb.B);
-        var glow = new BoxShadows(new BoxShadow { Blur = GlowMargin + 6, Spread = 8, Color = colour });
-        context.DrawRectangle(_brushes.Get(235, rgb.R, rgb.G, rgb.B), null, new RoundedRect(screen, 6), glow);
+        context.DrawImage(_glowBitmap, new Rect(0, 0, GlowBufferWidth, GlowBufferHeight), glowBounds);
+        LastGlowDrawCallCountForTesting = 1;
     }
 
     private void DrawLayer(DrawingContext context, PreviewLayer layer, Rect content, bool labels, bool live, bool isHighlightedLayer)

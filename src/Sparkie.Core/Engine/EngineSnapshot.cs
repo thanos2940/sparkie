@@ -23,6 +23,7 @@ public sealed record DeviceSnapshot(
 /// <param name="Frame">A copy of the newest frame, or null when there is none or nobody is watching the preview.</param>
 /// <param name="CaptureNotice">Something about the picture worth knowing, such as protected video being blacked out.</param>
 /// <param name="ScreenAverage">The average colour of the whole picture with black bars trimmed, or null before any frame.</param>
+/// <param name="CaptureState">Explicit health state of screen capture (Active, Paused, or Error).</param>
 public sealed record EngineSnapshot(
     ScreenFrame? Frame,
     RectN Content,
@@ -33,4 +34,5 @@ public sealed record EngineSnapshot(
     string CaptureDescription,
     string? CaptureError,
     string? CaptureNotice = null,
-    Rgb? ScreenAverage = null);
+    Rgb? ScreenAverage = null,
+    CaptureHealthState CaptureState = CaptureHealthState.Active);

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
@@ -464,7 +465,7 @@ public sealed class LayoutStepsTests
         layout.ShapePreset = ShapePresetKind.SideBars;
         layout.ApplyShapeAndContinueCommand.Execute(null);
 
-        layout.SaveLayoutCommand.Execute(null);
+        await layout.SaveLayoutCommand.ExecuteAsync(null);
         Assert.Equal("Layout saved.", layout.SaveStatus);
         Assert.True(layout.HasSaveStatus);
         var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
@@ -683,7 +684,7 @@ public sealed class LayoutStepsTests
         layout.ApplyRegionPresetCommand.Execute("LeftEdge");
         Assert.True(ui.Main.IsSavePending);
         Assert.Equal("Saving changes…", layout.FooterSaveStatus);
-        layout.SaveLayoutCommand.Execute(null);
+        await layout.SaveLayoutCommand.ExecuteAsync(null);
         Assert.False(ui.Main.IsSavePending);
         Assert.Equal("Layout saved.", layout.FooterSaveStatus);
 
@@ -1396,6 +1397,186 @@ public sealed class LayoutStepsTests
         UiHarness.Pump();
         preview.HighlightSegment = null;
         UiHarness.Pump();
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ExcludedSegments_LightsPage_BindsThumbnailAndDetailPreviews_AndUpdatesLive()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var tv = ui.Main.Devices[1];
+
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDevice = tv;
+        UiHarness.Pump();
+
+        var shapeViews = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Where(v => v.IsEffectivelyVisible).ToList();
+        var detailShape = Assert.Single(shapeViews, v => !v.Compact);
+        var tvThumbnail = Assert.Single(shapeViews, v => v.Compact && ReferenceEquals(v.DataContext, tv));
+
+        Assert.Empty(tv.ExcludedSegments);
+        Assert.Empty(ui.Main.LightsPage.SelectedDeviceExcludedSegments);
+        Assert.Empty(detailShape.ExcludedSegments ?? []);
+        Assert.Empty(tvThumbnail.ExcludedSegments ?? []);
+
+        // Exclude 3 top-edge segments on the TV light from Layout.
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        layout.SelectedDevice = tv;
+        layout.SelectedSegments = [4, 5, 6];
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        // Returning to Lights shows the hatched off-state segments on both list thumbnail and detail preview.
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+
+        Assert.Equal([4, 5, 6], tv.ExcludedSegments);
+        Assert.Equal([4, 5, 6], ui.Main.LightsPage.SelectedDeviceExcludedSegments);
+
+        shapeViews = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Where(v => v.IsEffectivelyVisible).ToList();
+        detailShape = Assert.Single(shapeViews, v => !v.Compact);
+        tvThumbnail = Assert.Single(shapeViews, v => v.Compact && ReferenceEquals(v.DataContext, tv));
+        Assert.Equal([4, 5, 6], detailShape.ExcludedSegments);
+        Assert.Equal([4, 5, 6], tvThumbnail.ExcludedSegments);
+        ui.Screenshot("lights-page-excluded-hatched");
+
+        // Re-enabling those segments clears ExcludedSegments on both previews.
+        ui.ShowPage(AppPage.Layout);
+        layout.SelectedSegments = [4, 5, 6];
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        ui.ShowPage(AppPage.Lights);
+        UiHarness.Pump();
+        Assert.Empty(tv.ExcludedSegments);
+        Assert.Empty(ui.Main.LightsPage.SelectedDeviceExcludedSegments);
+        Assert.Empty(detailShape.ExcludedSegments ?? []);
+        Assert.Empty(tvThumbnail.ExcludedSegments ?? []);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ExcludedSegments_MonitorStage_RendersInSameLane_SupportsHoverClickDoubleClick_AndCastsNoGlow()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.IsRoomPlacementMode = false;
+        layout.ShowSelectionOnLight = false;
+        UiHarness.Pump();
+
+        // Exclude three top-edge segments (indices 4, 5, 6) while keeping adjacent top-edge segments active.
+        layout.SelectedSegments = [4, 5, 6];
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        var tvLayer = Assert.Single(ui.Main.Preview.Layers, l => l.Id == tv.Id);
+        Assert.Equal([4, 5, 6], tvLayer.ExcludedSegments);
+        Assert.Null(tvLayer.Zones[4]);
+        Assert.Null(tvLayer.Zones[5]);
+        Assert.Null(tvLayer.Zones[6]);
+        Assert.NotNull(tvLayer.PlacementZones);
+        Assert.NotNull(tvLayer.PlacementZones![4]);
+        Assert.NotNull(tvLayer.PlacementZones[5]);
+        Assert.NotNull(tvLayer.PlacementZones[6]);
+
+        var preview = Assert.Single(ui.Window.GetVisualDescendants().OfType<ScreenPreview>());
+        var excludedBlock = preview.GetLightBlockRect(tv.Id, 5);
+        var activeTopBlock = preview.GetLightBlockRect(tv.Id, 7);
+        Assert.NotNull(excludedBlock);
+        Assert.NotNull(activeTopBlock);
+        // Active and excluded segments on the top edge share the exact same edge lane.
+        Assert.Equal(activeTopBlock!.Value.Y, excludedBlock!.Value.Y, 3);
+        Assert.Equal(activeTopBlock.Value.Height, excludedBlock.Value.Height, 3);
+
+        var hitPoint = preview.TranslatePoint(excludedBlock.Value.Center, ui.Window)!.Value;
+
+        // Hovering over an excluded perimeter block shows the pointer (hand) cursor.
+        ui.Window.MouseMove(hitPoint);
+        UiHarness.Pump();
+        Assert.Equal(new Cursor(StandardCursorType.Hand).ToString(), preview.Cursor?.ToString());
+
+        // Single-clicking the excluded perimeter block selects that segment.
+        ui.Window.MouseDown(hitPoint, MouseButton.Left);
+        ui.Window.MouseUp(hitPoint, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.Equal([5], layout.SelectedSegments);
+        ui.Screenshot("layout-monitor-stage-excluded-selected");
+
+        // Double-clicking the excluded perimeter block opens segment settings (Exact position).
+        Assert.False(layout.ShowAreaDetails);
+        ui.Window.MouseDown(hitPoint, MouseButton.Left);
+        ui.Window.MouseUp(hitPoint, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.Equal([5], layout.SelectedSegments);
+        Assert.True(layout.ShowAreaDetails);
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ExcludedSegments_ArrangeModeCompactToolbar_ShowsOffButton_SelectsAll_AndFitsSingleRowAt1280x800()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.Window.Width = 1280;
+        ui.Window.Height = 800;
+        UiHarness.Pump();
+
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var tv = ui.Main.Devices[1];
+        layout.SelectedDevice = tv;
+        layout.SelectedSegments = [4, 5, 6];
+        layout.ToggleExcludeSelectionCommand.Execute(null);
+        layout.ClearSegmentSelectionCommand.Execute(null);
+        UiHarness.Pump();
+
+        await layout.StartArrangeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var compactBar = Assert.Single(
+            ui.Window.GetVisualDescendants().OfType<SegmentPickerBar>(),
+            b => b.Compact && b.IsEffectivelyVisible);
+
+        var offButton = Assert.Single(
+            compactBar.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && string.Equals(b.Content as string, layout.SelectExcludedText, StringComparison.Ordinal));
+        var allButton = Assert.Single(
+            compactBar.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && string.Equals(b.Content as string, "All", StringComparison.Ordinal));
+        var rangeBox = Assert.Single(
+            compactBar.GetVisualDescendants().OfType<TextBox>(),
+            tb => tb.IsEffectivelyVisible);
+        var selectButton = Assert.Single(
+            compactBar.GetVisualDescendants().OfType<Button>(),
+            b => b.IsEffectivelyVisible && string.Equals(b.Content as string, "Select", StringComparison.Ordinal));
+
+        // Single primary control row at 1280x800 without clipping the range input.
+        var allTop = allButton.TranslatePoint(default, compactBar)!.Value.Y;
+        var offTop = offButton.TranslatePoint(default, compactBar)!.Value.Y;
+        var rangePos = rangeBox.TranslatePoint(default, compactBar)!.Value;
+        var selectPos = selectButton.TranslatePoint(default, compactBar)!.Value;
+        var offRight = offButton.TranslatePoint(new Point(offButton.Bounds.Width, 0), compactBar)!.Value.X;
+
+        Assert.InRange(Math.Abs(offTop - allTop), 0, 2);
+        Assert.InRange(Math.Abs(rangePos.Y - allTop), 0, 4);
+        Assert.InRange(Math.Abs(selectPos.Y - allTop), 0, 2);
+        Assert.True(offRight <= rangePos.X, $"Off button right ({offRight:F1}) overlapped range input ({rangePos.X:F1}).");
+        Assert.True(rangeBox.Bounds.Width >= 140, $"Range input was clipped too narrow ({rangeBox.Bounds.Width:F1}px).");
+        Assert.True(rangePos.X + rangeBox.Bounds.Width <= selectPos.X, "Range input overlapped Select button.");
+
+        // Clicking the inline Off (3) button selects all excluded segments.
+        Assert.Empty(layout.SelectedSegments);
+        offButton.Command!.Execute(offButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Equal([4, 5, 6], layout.SelectedSegments);
+        ui.Screenshot("layout-arrange-compact-off-button");
 
         AssertNoBindingErrors(ui);
     }

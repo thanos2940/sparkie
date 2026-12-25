@@ -539,6 +539,168 @@ public sealed class ScreenPreviewGlowTests
         }
     }
 
+    [AvaloniaFact]
+    public void New_layers_list_with_identical_edge_colors_hits_glow_cache()
+    {
+        var initialLayers = Build15SegmentPerimeterLayers();
+        var (preview, window) = CreatePreviewWindow(initialLayers, showZones: false);
+        try
+        {
+            var initialRecomputes = preview.GlowRecomputeCountForTesting;
+            Assert.True(initialRecomputes >= 1);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            // Replace Layers with a brand-new List<PreviewLayer> containing identical edge zones/colors plus a disabled extra light.
+            var cloned = new List<PreviewLayer>
+            {
+                new(
+                    initialLayers[0].Id,
+                    initialLayers[0].Name,
+                    [.. initialLayers[0].Zones],
+                    [.. initialLayers[0].Colors!],
+                    Enabled: true),
+                new("disabled-bulb", "Disabled Bulb", [RectN.Full], [new Rgb(255, 128, 0)], Enabled: false),
+            };
+            preview.Layers = cloned;
+            UiHarness.Pump();
+
+            Assert.Equal(initialRecomputes, preview.GlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Average_glow_mode_uses_cached_low_res_bitmap_and_invalidates_on_color_change()
+    {
+        var preview = new ScreenPreview
+        {
+            Width = 640,
+            Height = 400,
+            ShowGlow = true,
+            ShowZones = false,
+            ShowAverageGlow = true,
+            AverageGlowColor = new Rgb(255, 60, 20),
+        };
+        var window = new Window
+        {
+            Width = 640,
+            Height = 400,
+            Background = new SolidColorBrush(BackgroundColor),
+            Content = preview,
+        };
+        window.Show();
+        UiHarness.Pump();
+        try
+        {
+            Assert.True(preview.TryGetScreenRect(out var screen, out _));
+            Assert.True(preview.HasGlowBitmapForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+            var recomputes = preview.AverageGlowRecomputeCountForTesting;
+            Assert.Equal(1, recomputes);
+
+            using (var redFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered."))
+            {
+                var leftPx = ReadPixel(redFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+                var rightPx = ReadPixel(redFrame, (int)(screen.Right + 14), (int)screen.Center.Y);
+                Assert.True(leftPx.R > BackgroundColor.R + 40 && leftPx.R > leftPx.B + 30, $"Expected orange-red average glow on left, got {leftPx}");
+                Assert.True(rightPx.R > BackgroundColor.R + 40 && rightPx.R > rightPx.B + 30, $"Expected orange-red average glow on right, got {rightPx}");
+            }
+
+            // Repeated redraws with the same AverageGlowColor must reuse the cached low-res bitmap.
+            for (var i = 0; i < 4; i++)
+            {
+                preview.Frame = CreateSolidFrame(16, 9, new Rgb((byte)(20 + (i * 30)), 80, 140), sequence: i + 1);
+                UiHarness.Pump();
+            }
+
+            Assert.Equal(recomputes, preview.AverageGlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            // Changing AverageGlowColor must recompute once and update the glow color.
+            preview.AverageGlowColor = new Rgb(20, 80, 255);
+            UiHarness.Pump();
+            Assert.Equal(recomputes + 1, preview.AverageGlowRecomputeCountForTesting);
+            Assert.Equal(1, preview.LastGlowDrawCallCountForTesting);
+
+            using var blueFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Nothing was rendered.");
+            var bluePx = ReadPixel(blueFrame, (int)(screen.Left - 14), (int)screen.Center.Y);
+            Assert.True(bluePx.B > BackgroundColor.B + 40 && bluePx.B > bluePx.R + 30, $"Expected blue average glow after change, got {bluePx}");
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
+    [AvaloniaFact]
+    public void DeviceShapeView_steady_state_render_allocates_zero_bytes_with_selection_and_masks()
+    {
+        var layout = Sparkie.Core.Layout.DeviceGeometryBuilder.Build(new Sparkie.Core.Devices.DeviceConfig
+        {
+            Id = "bars",
+            Name = "Flow Pro",
+            Sku = "H6054",
+            SegmentCount = 12,
+        });
+
+        var colors = Enumerable.Range(0, 12).Select(i => new Rgb((byte)(40 + (i * 15)), 120, 220)).ToArray();
+
+        // Measure steady-state DeviceShapeView.Render (DualLightBars backdrop + selected segments mask + solid pens)
+        // without Skia's per-call text/dashed-pen backend allocations.
+        var view = new DeviceShapeView
+        {
+            Width = 320,
+            Height = 200,
+            Layout = layout,
+            Colors = colors,
+            SelectedSegments = [0, 1, 2],
+            ShowLabels = false,
+            ShowFirstSegmentMarker = false,
+        };
+        var window = new Window { Width = 320, Height = 200, Content = view };
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+
+            using var rtb = new RenderTargetBitmap(new PixelSize(320, 200));
+            using var dc = rtb.CreateDrawingContext();
+
+            // Warm up brush cache, reusable bool[] masks, and JIT.
+            for (var i = 0; i < 60; i++)
+            {
+                view.Render(dc);
+            }
+
+            const int frames = 100;
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < frames; i++)
+            {
+                view.Render(dc);
+            }
+
+            var alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            _output.WriteLine($"DeviceShapeView steady-state render: {alloc} B across {frames} frames ({alloc / frames} B/frame)");
+            Assert.Equal(0L, alloc / frames);
+
+            // Also verify ExcludedSegments and UnplacedSegments masks render cleanly without throwing.
+            view.ExcludedSegments = [11];
+            view.UnplacedSegments = [10];
+            view.Render(dc);
+        }
+        finally
+        {
+            window.Close();
+            UiHarness.Pump();
+        }
+    }
+
     private static (ScreenPreview Preview, Window Window) CreatePreviewWindow(
         IReadOnlyList<PreviewLayer> layers,
         bool showZones = true)

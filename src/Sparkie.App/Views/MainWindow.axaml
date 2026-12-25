@@ -69,6 +69,16 @@
                       IsEnabled="{Binding !IsRetrying}"
                       Command="{Binding Owner.RetryNoticeKindCommand}"
                       CommandParameter="{Binding Kind}" />
+              <Button Classes="accent queuedAction"
+                      Content="Choose target"
+                      IsVisible="{Binding ShowChooseTargetAction}"
+                      Command="{Binding Owner.ChooseCaptureTargetFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+              <Button Classes="queuedAction"
+                      Content="Open Lights"
+                      IsVisible="{Binding ShowOpenLightsAction}"
+                      Command="{Binding Owner.OpenLightsFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="View log"
                       IsVisible="{Binding ShowLogAction}"
@@ -100,6 +110,21 @@
                 HorizontalAlignment="Center" Margin="0,0,0,18" ToolTip.Tip="Sparkie">
           <Image Source="/Assets/sparkie-256.png" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
+
+        <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,12,0,0">
+          <Border Height="1" Margin="14,0" Background="{StaticResource LineBrush}" />
+          <Button Name="NavPowerOffAllButton"
+                  Classes="navUtility"
+                  Command="{Binding PowerOffAllLightsCommand}"
+                  IsEnabled="{Binding CanPowerOffAllLights}"
+                  AutomationProperties.Name="Power off all lights"
+                  ToolTip.Tip="{Binding PowerOffAllToolTip}">
+            <StackPanel Spacing="4" HorizontalAlignment="Center">
+              <PathIcon Width="18" Height="18" HorizontalAlignment="Center" Data="{StaticResource IconPower}" />
+              <TextBlock Text="Power off all" FontSize="11" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
 
         <ListBox Classes="nav" SelectedIndex="{Binding CurrentPageIndex}" AutomationProperties.Name="Navigation">
           <ListBoxItem AutomationProperties.Name="Sync" ToolTip.Tip="Live sync: turn sync on or off and adjust it (Ctrl+1)">
@@ -216,7 +241,7 @@
 
           <!-- Runtime notice / update outcome banner content -->
           <StackPanel Grid.Column="1" Spacing="6" IsVisible="{Binding IsNoticeBannerActive}">
-            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
               <Button Grid.Column="1"
                       Name="NoticeQueuedBadge"
@@ -247,14 +272,22 @@
                   </Flyout>
                 </Button.Flyout>
               </Button>
-              <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
-                      IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
-                      Command="{Binding RetryNoticeCommand}" />
-              <Button Grid.Column="3" Content="View log" VerticalAlignment="Center"
-                      IsVisible="{Binding ShowNoticeLogAction}"
-                      Command="{Binding ViewLogFromNoticeCommand}" />
-              <Button Grid.Column="4" Content="Dismiss" VerticalAlignment="Center"
-                      Command="{Binding DismissNoticeCommand}" />
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
+                        IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
+                        Command="{Binding RetryNoticeCommand}" />
+                <Button Name="NoticeChooseTargetButton" Classes="accent" Content="Choose target" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeChooseTargetAction}"
+                        Command="{Binding ChooseCaptureTargetCommand}" />
+                <Button Content="Open Lights" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeOpenLightsAction}"
+                        Command="{Binding OpenLightsFromNoticeCommand}" />
+                <Button Content="View log" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeLogAction}"
+                        Command="{Binding ViewLogFromNoticeCommand}" />
+                <Button Content="Dismiss" VerticalAlignment="Center"
+                        Command="{Binding DismissNoticeCommand}" />
+              </StackPanel>
             </Grid>
             <TextBlock Name="NoticeUpdateErrorText"
                        Classes="caption error"
@@ -262,6 +295,21 @@
                        IsVisible="{Binding ShowNoticeUpdateError}"
                        TextWrapping="Wrap" />
           </StackPanel>
+        </Grid>
+      </Border>
+      <!-- Inline override-clear confirmation bar for ToggleSyncCommand -->
+      <Border Name="SyncOverrideConfirmationBar"
+              DockPanel.Dock="Top"
+              Classes="banner warning"
+              Margin="32,18,32,0"
+              IsVisible="{Binding IsSyncOverrideConfirmationOpen}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding SyncOverrideConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="ConfirmSyncOverrideClearButton" Classes="accent" Content="Sync all &amp; clear" VerticalAlignment="Center"
+                  Command="{Binding ConfirmSyncOverrideClearCommand}" IsEnabled="{Binding !IsBusy}" />
+          <Button Grid.Column="3" Name="CancelSyncOverrideClearButton" Content="Cancel" VerticalAlignment="Center"
+                  Command="{Binding CancelSyncOverrideClearCommand}" />
         </Grid>
       </Border>
       <ContentControl Content="{Binding CurrentPageViewModel}" />

@@ -63,7 +63,8 @@ public sealed class AccessibilityAndShortcutsTests
         AssertFocusVisibleOnTemplatedControl(cardIcon, focusRingBrush, expectBorderBrush: true);
 
         var linkButton = ui.Window.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("link"));
-        AssertFocusVisibleOnTemplatedControl(linkButton, focusRingBrush, expectBorderBrush: false);
+        AssertFocusVisibleOnTemplatedControl(linkButton, focusRingBrush, expectBorderBrush: false, expectedShadow: outerFocusRingShadow);
+        ui.Screenshot("a11y-focus-sync-link-button");
 
         ui.Main.SettingsPage.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
         UiHarness.Pump();
@@ -176,6 +177,10 @@ public sealed class AccessibilityAndShortcutsTests
             AssertFocusVisibleOnTemplatedControl(unselectedSwatch, focusRingBrush, expectBorderBrush: true, expectedShadow: focusRingShadow);
             AssertFocusVisibleOnTemplatedControl(selectedSwatch, focusRingBrush, expectBorderBrush: true, expectedShadow: outerFocusRingShadow);
 
+            var trayLink = flyoutView.GetVisualDescendants().OfType<Button>()
+                .First(b => b.Classes.Contains("link") && b.IsEffectivelyVisible);
+            AssertFocusVisibleOnTemplatedControl(trayLink, focusRingBrush, expectBorderBrush: false, expectedShadow: outerFocusRingShadow);
+
             flyoutVm.IsSceneMode = true;
             UiHarness.Pump();
             var trayPills = flyoutView.GetVisualDescendants().OfType<Button>()
@@ -193,6 +198,81 @@ public sealed class AccessibilityAndShortcutsTests
         {
             flyoutWindow.Close();
         }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Danger_button_preserves_error_foreground_and_surface_feedback_on_pointer_states()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        var app = Application.Current!;
+        Assert.True(app.TryFindResource("ErrorBrush", out var errorResource));
+        var errorBrush = Assert.IsType<SolidColorBrush>(errorResource);
+        Assert.True(app.TryFindResource("BannerErrorBackgroundBrush", out var errorBgResource));
+        var errorBgBrush = Assert.IsType<SolidColorBrush>(errorBgResource);
+        Assert.True(app.TryFindResource("BannerErrorBorderBrush", out var errorBorderResource));
+        var errorBorderBrush = Assert.IsType<SolidColorBrush>(errorBorderResource);
+
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.LightsPage.SelectedDetailTab = 1;
+        UiHarness.Pump();
+
+        var dangerButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Classes.Contains("danger") && b.IsEffectivelyVisible);
+        var presenter = dangerButton.GetTemplateDescendants().OfType<ContentPresenter>()
+            .Single(p => p.Name == "PART_ContentPresenter");
+
+        // Rest state: red text with neutral button surface
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Foreground).Color);
+        var restBackground = Assert.IsType<SolidColorBrush>(presenter.Background).Color;
+        var restBorder = Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color;
+        Assert.NotEqual(errorBgBrush.Color, restBackground);
+        Assert.NotEqual(errorBorderBrush.Color, restBorder);
+
+        dangerButton.BringIntoView();
+        UiHarness.Pump();
+
+        var center = dangerButton.TranslatePoint(
+            new Point(dangerButton.Bounds.Width / 2, dangerButton.Bounds.Height / 2),
+            ui.Window)!.Value;
+
+        // Pointerover state: keeps ErrorBrush foreground and applies subtle error-tinted surface
+        ui.Window.MouseMove(center);
+        UiHarness.Pump();
+        Assert.True(dangerButton.IsPointerOver);
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Foreground).Color);
+        Assert.Equal(errorBgBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Background).Color);
+        Assert.Equal(errorBorderBrush.Color, Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color);
+        ui.Screenshot("a11y-danger-button-hover");
+
+        // Pressed state: keeps ErrorBrush foreground and error-tinted surface with stronger border
+        ui.Window.MouseDown(center, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.True(dangerButton.IsPressed);
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Foreground).Color);
+        Assert.Equal(errorBgBrush.Color, Assert.IsType<SolidColorBrush>(presenter.Background).Color);
+        Assert.Equal(errorBrush.Color, Assert.IsType<SolidColorBrush>(presenter.BorderBrush).Color);
+        ui.Screenshot("a11y-danger-button-pressed");
+
+        // Releasing pointer click must not leave :focus-visible active
+        ui.Window.MouseUp(center, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.DoesNotContain(":focus-visible", dangerButton.Classes);
+
+        // Also verify pointer click on Button.link does not leave :focus-visible active
+        ui.ShowPage(AppPage.Sync);
+        var linkButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Classes.Contains("link") && b.IsEffectivelyVisible);
+        var linkCenter = linkButton.TranslatePoint(
+            new Point(linkButton.Bounds.Width / 2, linkButton.Bounds.Height / 2),
+            ui.Window)!.Value;
+        ui.Window.MouseMove(linkCenter);
+        ui.Window.MouseDown(linkCenter, MouseButton.Left);
+        ui.Window.MouseUp(linkCenter, MouseButton.Left);
+        UiHarness.Pump();
+        Assert.DoesNotContain(":focus-visible", linkButton.Classes);
 
         Assert.Empty(ui.BindingErrors);
     }
@@ -218,14 +298,20 @@ public sealed class AccessibilityAndShortcutsTests
         UiHarness.Pump();
         AssertAllInteractiveInputsNamed(ui.Window, "SyncPage");
 
-        // 2. AmbientPage (Solid colour + Scenes & effects)
+        // 2. AmbientPage (Solid colour + Gradient + Scenes & effects + Hardware)
         ui.ShowPage(AppPage.Ambient);
         ui.Main.AmbientPage.IsSolidMode = true;
         UiHarness.Pump();
         AssertAllInteractiveInputsNamed(ui.Window, "AmbientPage (Solid)");
+        ui.Main.AmbientPage.IsGradientMode = true;
+        UiHarness.Pump();
+        AssertAllInteractiveInputsNamed(ui.Window, "AmbientPage (Gradient)");
         ui.Main.AmbientPage.IsSceneMode = true;
         UiHarness.Pump();
         AssertAllInteractiveInputsNamed(ui.Window, "AmbientPage (Scenes)");
+        ui.Main.AmbientPage.IsHardwareMode = true;
+        UiHarness.Pump();
+        AssertAllInteractiveInputsNamed(ui.Window, "AmbientPage (Hardware)");
 
         // 3. DevicesPage (Overview + NameImport, Connection LAN + BLE, Colour + GuidedCalibration)
         ui.ShowPage(AppPage.Lights);
@@ -420,6 +506,92 @@ public sealed class AccessibilityAndShortcutsTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task DevicesPage_CtrlF_focuses_search_box_SyncPage_shows_Custom_badge_and_sliders_double_click_reset()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+
+        // 1. Ctrl+F on DevicesPage focuses LightsSearchBox even when focus starts on the nav rail.
+        ui.ShowPage(AppPage.Lights);
+        var navList = ui.Window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("nav"));
+        navList.Focus();
+        UiHarness.Pump();
+
+        var searchBox = ui.Window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "LightsSearchBox");
+        Assert.False(searchBox.IsFocused);
+        ui.Window.KeyPress(Key.F, RawInputModifiers.Control, PhysicalKey.F, null);
+        UiHarness.Pump();
+        Assert.True(searchBox.IsFocused);
+
+        // 2. Double-clicking calibration sliders resets them to their defaults.
+        ui.Main.LightsPage.SelectedDetailTab = 2;
+        UiHarness.Pump();
+        var device = ui.Main.LightsPage.SelectedDevice!;
+        device.ColorTemperatureK = 3500;
+        device.Gamma = 2.1;
+        device.RedGainPercent = 65;
+        UiHarness.Pump();
+
+        var calSliders = ui.Window.GetVisualDescendants().OfType<Controls.DeviceCalibrationSliders>().First();
+        var warmthSlider = calSliders.GetVisualDescendants().OfType<Slider>()
+            .Single(s => AutomationProperties.GetName(s) == "Warmth");
+        var gammaSlider = calSliders.GetVisualDescendants().OfType<Slider>()
+            .Single(s => AutomationProperties.GetName(s) == "Gamma");
+        var redSlider = calSliders.GetVisualDescendants().OfType<Slider>()
+            .Single(s => AutomationProperties.GetName(s) == "Red");
+
+        RaiseDoubleTapped(warmthSlider);
+        RaiseDoubleTapped(gammaSlider);
+        RaiseDoubleTapped(redSlider);
+        UiHarness.Pump();
+
+        Assert.Equal(6500, device.ColorTemperatureK);
+        Assert.Equal(1.0, device.Gamma, precision: 2);
+        Assert.Equal(100, device.RedGainPercent);
+
+        // 3. SyncPage shows the Custom badge when tweaking away from a built-in preset and hides it when reapplying a preset.
+        ui.ShowPage(AppPage.Sync);
+        ui.Main.SettingsPage.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
+        UiHarness.Pump();
+        var customBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "CustomPresetBadge");
+        Assert.False(ui.Main.SettingsPage.IsCustomPreset);
+        Assert.False(customBadge.IsVisible);
+
+        ui.Main.SettingsPage.SaturationPercent = 180;
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.IsCustomPreset);
+        Assert.True(customBadge.IsVisible);
+
+        // Double-clicking SyncPage Saturation slider resets it to 125%.
+        var syncSaturationSlider = ui.Window.GetVisualDescendants().OfType<Slider>()
+            .Single(s => AutomationProperties.GetName(s) == "Saturation");
+        RaiseDoubleTapped(syncSaturationSlider);
+        UiHarness.Pump();
+        Assert.Equal(125, ui.Main.SettingsPage.SaturationPercent);
+
+        ui.Main.SettingsPage.ApplyPresetCommand.Execute(SyncPresetKind.Game);
+        UiHarness.Pump();
+        Assert.False(ui.Main.SettingsPage.IsCustomPreset);
+        Assert.False(customBadge.IsVisible);
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static void RaiseDoubleTapped(Slider slider)
+    {
+        var pointer = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+        var args = new TappedEventArgs(InputElement.DoubleTappedEvent, new PointerPressedEventArgs(
+            slider,
+            pointer,
+            slider,
+            new Point(slider.Bounds.Width / 2, slider.Bounds.Height / 2),
+            0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+            KeyModifiers.None,
+            clickCount: 2));
+        slider.RaiseEvent(args);
+    }
+
     private static void ClearControlFocus(Control control)
     {
         TopLevel.GetTopLevel(control)?.FocusManager?.Focus(null);
@@ -490,7 +662,7 @@ public sealed class AccessibilityAndShortcutsTests
     private static void AssertAllInteractiveInputsNamed(Visual root, string context)
     {
         var controls = root.GetVisualDescendants().OfType<Control>()
-            .Where(c => c is Slider or ComboBox or TextBox or ListBox
+            .Where(c => c is Slider or ComboBox or TextBox or ListBox or NumericUpDown
                         || (c is RadioButton rb && rb.Classes.Contains("segment")))
             .ToList();
 

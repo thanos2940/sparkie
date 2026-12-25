@@ -306,7 +306,149 @@ public sealed class WindowCaptureSettingsUiTests
             .Single(t => Equals(t.OnContent, "Ignore black bars (letterbox)"));
         Assert.True(letterboxToggle.IsEffectivelyEnabled);
         Assert.True(FindRadioByAutomationName(ui.Window, "Display capture source")!.IsEffectivelyEnabled);
+        Assert.Empty(ui.BindingErrors);
+    }
 
+    [AvaloniaFact]
+    public async Task SettingsPage_PersistsDisplayBackendAcrossWindowModeRestart()
+    {
+        foreach (var expectedDisplayBackend in new[]
+                 {
+                     CaptureBackendKind.Auto,
+                     CaptureBackendKind.DesktopDuplication,
+                     CaptureBackendKind.Gdi,
+                     CaptureBackendKind.WindowsGraphicsCapture,
+                 })
+        {
+            var initialProvider = new FakeWgcCaptureProvider();
+            var initialConfig = new AppConfig();
+            initialConfig.Capture.Backend = expectedDisplayBackend;
+            initialConfig.Capture.TargetKind = CaptureTargetKind.Display;
+
+            string persistedJson;
+            await using (var firstSession = UiHarness.Create(initialConfig, captureProvider: initialProvider))
+            {
+                firstSession.ShowPage(AppPage.Settings);
+                var settings = firstSession.Main.SettingsPage;
+
+                settings.IsWindowTarget = true;
+                Assert.True(await UiHarness.WaitUntilAsync(() => settings.Windows.Any(w => w.Value?.Handle == 101), AsyncTimeout));
+                UiHarness.Pump();
+
+                Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, firstSession.Host.Config.Capture.Backend);
+                Assert.Equal(expectedDisplayBackend, firstSession.Host.Config.Capture.DisplayBackend);
+
+                persistedJson = ConfigStore.Serialize(firstSession.Host.Config);
+                Assert.Empty(firstSession.BindingErrors);
+            }
+
+            // Simulate a restart in Window mode from the serialized config.
+            var restartedConfig = ConfigStore.Deserialize(persistedJson);
+            ConfigStore.Normalize(restartedConfig);
+
+            var restartedProvider = new FakeWgcCaptureProvider();
+            await using var secondSession = UiHarness.Create(restartedConfig, captureProvider: restartedProvider);
+            secondSession.ShowPage(AppPage.Settings);
+
+            var restartedSettings = secondSession.Main.SettingsPage;
+            Assert.True(restartedSettings.IsWindowTarget);
+            Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, restartedSettings.Backend.Value);
+            Assert.Equal(expectedDisplayBackend, secondSession.Host.Config.Capture.DisplayBackend);
+
+            restartedSettings.IsDisplayTarget = true;
+            UiHarness.Pump();
+
+            Assert.True(restartedSettings.IsDisplayTarget);
+            Assert.Equal(expectedDisplayBackend, restartedSettings.Backend.Value);
+            Assert.Equal(expectedDisplayBackend, secondSession.Host.Config.Capture.Backend);
+            Assert.Equal(expectedDisplayBackend, secondSession.Host.Config.Capture.DisplayBackend);
+            Assert.Empty(secondSession.BindingErrors);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_LegacyWindowModeRestart_FallsBackToAutoOnReturnToDisplay()
+    {
+        var provider = new FakeWgcCaptureProvider();
+        var legacyConfig = new AppConfig();
+        legacyConfig.Capture.TargetKind = CaptureTargetKind.Window;
+        legacyConfig.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        legacyConfig.Capture.DisplayBackend = null;
+
+        await using var ui = UiHarness.Create(legacyConfig, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        Assert.True(settings.IsWindowTarget);
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.True(settings.IsDisplayTarget);
+        Assert.Equal(CaptureBackendKind.Auto, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.Auto, ui.Host.Config.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.Auto, ui.Host.Config.Capture.DisplayBackend);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_WindowModeRestart_WithUnsupportedDisplayBackend_FallsBackToFirstSupportedBackend()
+    {
+        var provider = new PortableCaptureProvider();
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Window;
+        config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        config.Capture.DisplayBackend = CaptureBackendKind.DesktopDuplication;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.Equal(CaptureBackendKind.TestRainbow, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.TestRainbow, ui.Host.Config.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.TestRainbow, ui.Host.Config.Capture.DisplayBackend);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_ReloadFromConfig_RestoresPersistedDisplayBackendAndSyncsBackends()
+    {
+        var provider = new FakeWgcCaptureProvider();
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+        config.Capture.Backend = CaptureBackendKind.Auto;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.ShowAdvancedCapture = true;
+        UiHarness.Pump();
+
+        // Simulate importing/reloading a Window-mode config with a persisted DesktopDuplication DisplayBackend.
+        ui.Host.Config.Capture.TargetKind = CaptureTargetKind.Window;
+        ui.Host.Config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        ui.Host.Config.Capture.DisplayBackend = CaptureBackendKind.DesktopDuplication;
+        settings.ReloadFromConfig();
+        UiHarness.Pump();
+
+        Assert.True(settings.IsWindowTarget);
+        Assert.Equal(
+            [CaptureBackendKind.WindowsGraphicsCapture, CaptureBackendKind.TestRainbow, CaptureBackendKind.TestEdges],
+            settings.Backends.Select(b => b.Value).ToArray());
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, settings.Backend.Value);
+
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+
+        Assert.Contains(settings.Backends, b => b.Value == CaptureBackendKind.DesktopDuplication);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, settings.Backend.Value);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, ui.Host.Config.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, ui.Host.Config.Capture.DisplayBackend);
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -354,6 +496,7 @@ public sealed class WindowCaptureSettingsUiTests
         var provider = new FakeWgcCaptureProvider();
         var config = UiTests.DemoConfig();
         config.Capture.TargetKind = CaptureTargetKind.Display;
+        config.Capture.Backend = CaptureBackendKind.Auto;
 
         await using var ui = UiHarness.Create(config, captureProvider: provider);
         ui.ShowPage(AppPage.Sync);
@@ -396,8 +539,8 @@ public sealed class WindowCaptureSettingsUiTests
         var provider = new FakeWgcCaptureProvider();
         provider.ClearWindows();
         var config = UiTests.DemoConfig();
-        config.Capture.Backend = CaptureBackendKind.Auto;
         config.Capture.TargetKind = CaptureTargetKind.Window;
+        config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
 
         await using var ui = UiHarness.Create(config, captureProvider: provider);
         ui.ShowPage(AppPage.Settings);
@@ -582,9 +725,329 @@ public sealed class WindowCaptureSettingsUiTests
 
         // Late results must be discarded and further Refresh commands must be ignored.
         Assert.False(settings.HasWindows);
+        Assert.False(settings.IsRefreshingWindows);
         Assert.Equal(0, ui.Host.Config.Capture.WindowHandle);
         settings.RefreshWindowsCommand.Execute(null);
         Assert.Equal(1, provider.GetWindowsCalls);
+    }
+
+    [AvaloniaFact]
+    public async Task WindowModeSwitch_ShowsScanningFeedback_WithoutFlashingEmptyBannerOrLayoutShift_OnLiveSyncAndSettings()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scanStarted = new ManualResetEventSlim(false);
+        using var releaseScan = new ManualResetEventSlim(false);
+
+        var provider = new FakeWgcCaptureProvider
+        {
+            OnGetWindows = () =>
+            {
+                scanStarted.Set();
+                releaseScan.Wait(AsyncTimeout, ct);
+            },
+        };
+
+        var config = UiTests.DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.Auto;
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.Window.Width = 1280;
+        ui.Window.Height = 800;
+        ui.ShowPage(AppPage.Sync);
+
+        var settings = ui.Main.SettingsPage;
+        var sawEmptyState = false;
+        settings.PropertyChanged += (_, _) =>
+        {
+            if (settings.ShowWindowEmptyState)
+            {
+                sawEmptyState = true;
+            }
+        };
+
+        var bar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "CaptureSourceBar");
+        var displayBarRect = WindowRect(ui.Window, bar);
+        var syncEmptyBanner = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncWindowEmptyState");
+        var syncRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SyncCaptureRefreshButton");
+        var syncWindowCombo = FindComboByAutomationName(ui.Window, "Capture window");
+        Assert.NotNull(syncWindowCombo);
+
+        // Switch from Display to Window while enumeration is blocked.
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(scanStarted.Wait(AsyncTimeout, ct), "Window scan did not start.");
+
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.HasCompletedWindowScan);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.False(sawEmptyState);
+        Assert.False(syncEmptyBanner.IsEffectivelyVisible);
+        Assert.False(syncWindowCombo.IsEnabled);
+        Assert.Equal("Scanning open windows...", (syncWindowCombo.SelectedItem as Choice<WindowDescriptor?>)?.Label);
+        Assert.Contains("busy", syncRefreshButton.Classes);
+        Assert.Contains("Scanning...", ui.VisibleTexts());
+
+        var scanningBarRect = WindowRect(ui.Window, bar);
+        Assert.True(
+            Math.Abs(scanningBarRect.Height - displayBarRect.Height) < 0.5,
+            $"Expected zero vertical height change during scanning: display={displayBarRect.Height:F1}px, scanning={scanningBarRect.Height:F1}px.");
+
+        ui.Screenshot("live-sync-window-scanning");
+
+        // Navigate to Settings while scan is still running: banner stays hidden and controls show scanning feedback.
+        ui.ShowPage(AppPage.Settings);
+        var settingsEmptyBanner = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SettingsWindowEmptyState");
+        var settingsRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SettingsWindowRefreshButton");
+        var settingsWindowCombo = FindComboByAutomationName(ui.Window, "Window");
+        Assert.NotNull(settingsWindowCombo);
+
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.False(settingsEmptyBanner.IsEffectivelyVisible);
+        Assert.False(settingsWindowCombo.IsEnabled);
+        Assert.Equal("Scanning open windows...", (settingsWindowCombo.SelectedItem as Choice<WindowDescriptor?>)?.Label);
+        Assert.Contains("busy", settingsRefreshButton.Classes);
+        Assert.Equal("Scanning...", settingsRefreshButton.Content);
+
+        ui.Screenshot("settings-window-scanning");
+
+        // Complete the scan with populated windows: picker enables, auto-selects first window, never flashed empty state.
+        releaseScan.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasCompletedWindowScan && settings.HasWindows, AsyncTimeout),
+            "Timed out waiting for window scan to complete.");
+        UiHarness.Pump();
+
+        Assert.False(sawEmptyState);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.False(settingsEmptyBanner.IsEffectivelyVisible);
+        Assert.True(settingsWindowCombo.IsEnabled);
+        Assert.Equal(101, ui.Host.Config.Capture.WindowHandle);
+        Assert.Equal(101, (settingsWindowCombo.SelectedItem as Choice<WindowDescriptor?>)?.Value?.Handle);
+        Assert.DoesNotContain("busy", settingsRefreshButton.Classes);
+        Assert.Equal("Refresh", settingsRefreshButton.Content);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task WindowModeSwitch_CompletedEmptyScan_TransitionsCleanlyFromScanningToEmptyState_AndRetryShowsScanning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scan1Started = new ManualResetEventSlim(false);
+        using var releaseScan1 = new ManualResetEventSlim(false);
+        using var scan2Started = new ManualResetEventSlim(false);
+        using var releaseScan2 = new ManualResetEventSlim(false);
+        var callCount = 0;
+
+        var provider = new FakeWgcCaptureProvider();
+        provider.ClearWindows();
+        provider.OnGetWindows = () =>
+        {
+            var call = Interlocked.Increment(ref callCount);
+            if (call == 1)
+            {
+                scan1Started.Set();
+                releaseScan1.Wait(AsyncTimeout, ct);
+            }
+            else if (call == 2)
+            {
+                scan2Started.Set();
+                releaseScan2.Wait(AsyncTimeout, ct);
+            }
+        };
+
+        var config = UiTests.DemoConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+        config.Capture.Backend = CaptureBackendKind.Auto;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Sync);
+
+        var settings = ui.Main.SettingsPage;
+        var syncEmptyBanner = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncWindowEmptyState");
+        var syncRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SyncCaptureRefreshButton");
+        var syncWindowCombo = FindComboByAutomationName(ui.Window, "Capture window");
+        Assert.NotNull(syncWindowCombo);
+
+        // First switch: holds empty state false while scanning.
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(scan1Started.Wait(AsyncTimeout, ct), "First window scan did not start.");
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.False(syncEmptyBanner.IsEffectivelyVisible);
+        Assert.Equal("Scanning open windows...", (syncWindowCombo.SelectedItem as Choice<WindowDescriptor?>)?.Label);
+
+        // Release empty scan: transitions cleanly to empty state banner and placeholder.
+        releaseScan1.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasCompletedWindowScan, AsyncTimeout),
+            "Timed out waiting for empty window scan to complete.");
+        UiHarness.Pump();
+
+        Assert.False(settings.HasWindows);
+        Assert.True(settings.ShowWindowEmptyState);
+        Assert.True(syncEmptyBanner.IsEffectivelyVisible);
+        Assert.False(syncWindowCombo.IsEnabled);
+        Assert.Equal("No capturable windows found", (syncWindowCombo.SelectedItem as Choice<WindowDescriptor?>)?.Label);
+        Assert.DoesNotContain("busy", syncRefreshButton.Classes);
+        Assert.Contains("Switch to Display", ui.VisibleTexts());
+
+        // Clicking Refresh from the empty state hides the banner and shows scanning feedback again.
+        provider.AddWindow(new WindowDescriptor(201, "VLC media player", "vlc.exe", 1920, 1080));
+        settings.RefreshWindowsCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(scan2Started.Wait(AsyncTimeout, ct), "Second window scan did not start.");
+
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.False(syncEmptyBanner.IsEffectivelyVisible);
+        Assert.Equal("Scanning open windows...", (syncWindowCombo.SelectedItem as Choice<WindowDescriptor?>)?.Label);
+        Assert.Contains("busy", syncRefreshButton.Classes);
+        Assert.Contains("Scanning...", ui.VisibleTexts());
+
+        // Release retry scan with discovered window: picker enables and busy state clears.
+        releaseScan2.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasWindows, AsyncTimeout),
+            "Timed out waiting for retry window scan to complete.");
+        UiHarness.Pump();
+
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.True(syncWindowCombo.IsEnabled);
+        Assert.Contains(settings.Windows, w => w.Value?.Handle == 201);
+        Assert.DoesNotContain("busy", syncRefreshButton.Classes);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task ManualRefresh_WhileWindowsListed_PreservesExistingSelectionAndShowsBusyFeedback()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var refreshStarted = new ManualResetEventSlim(false);
+        using var releaseRefresh = new ManualResetEventSlim(false);
+        var blockNext = 0;
+
+        var provider = new FakeWgcCaptureProvider
+        {
+            OnGetWindows = () =>
+            {
+                if (Volatile.Read(ref blockNext) == 1)
+                {
+                    refreshStarted.Set();
+                    releaseRefresh.Wait(AsyncTimeout, ct);
+                }
+            },
+        };
+
+        var config = UiTests.DemoConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Window;
+        config.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Sync);
+
+        var settings = ui.Main.SettingsPage;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasWindows, AsyncTimeout),
+            "Timed out waiting for initial window scan.");
+        UiHarness.Pump();
+
+        var vscodeChoice = Assert.Single(settings.Windows, w => w.Value?.Handle == 102);
+        settings.Window = vscodeChoice;
+        UiHarness.Pump();
+
+        var syncRefreshButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SyncCaptureRefreshButton");
+        var syncWindowCombo = FindComboByAutomationName(ui.Window, "Capture window");
+        Assert.NotNull(syncWindowCombo);
+
+        // Trigger a blocked manual refresh: existing choices and selection must stay intact.
+        Volatile.Write(ref blockNext, 1);
+        provider.AddWindow(new WindowDescriptor(104, "VLC media player", "vlc.exe", 1920, 1080));
+        settings.RefreshActiveTargetCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(refreshStarted.Wait(AsyncTimeout, ct), "Manual refresh did not start.");
+
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.True(settings.HasWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.True(syncWindowCombo.IsEnabled);
+        Assert.Equal(3, settings.Windows.Count);
+        Assert.Equal(102, settings.Window.Value?.Handle);
+        Assert.Contains("busy", syncRefreshButton.Classes);
+        Assert.Contains("Scanning...", ui.VisibleTexts());
+
+        // Release manual refresh: new window appears, selection remains 102, busy clears.
+        releaseRefresh.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.Windows.Any(w => w.Value?.Handle == 104), AsyncTimeout),
+            "Timed out waiting for manual refresh to finish.");
+        UiHarness.Pump();
+
+        Assert.Equal(102, settings.Window.Value?.Handle);
+        Assert.DoesNotContain("busy", syncRefreshButton.Classes);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task WindowRefresh_ClearsScanningState_OnSwitchBackToDisplay_AndOnProviderException()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var scanStarted = new ManualResetEventSlim(false);
+        using var releaseScan = new ManualResetEventSlim(false);
+        var throwOnNext = 0;
+
+        var provider = new FakeWgcCaptureProvider
+        {
+            OnGetWindows = () =>
+            {
+                if (Volatile.Read(ref throwOnNext) == 1)
+                {
+                    throw new InvalidOperationException("Simulated enumeration error");
+                }
+
+                scanStarted.Set();
+                releaseScan.Wait(AsyncTimeout, ct);
+            },
+        };
+
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(scanStarted.Wait(AsyncTimeout, ct), "Window scan did not start.");
+        Assert.True(settings.IsRefreshingWindows);
+
+        // Switching back to Display clears IsRefreshingWindows immediately.
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.Equal("Refresh", settings.ActiveTargetRefreshButtonText);
+
+        // Release blocked scan, then switch back to Window with provider throwing an exception.
+        Volatile.Write(ref throwOnNext, 1);
+        releaseScan.Set();
+        await Task.Delay(50, ct);
+        UiHarness.Pump();
+
+        settings.IsWindowTarget = true;
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasCompletedWindowScan, AsyncTimeout),
+            "Timed out waiting for failing window scan to clear scanning state.");
+        UiHarness.Pump();
+
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.True(settings.HasCompletedWindowScan);
+        Assert.False(settings.HasWindows);
+        Assert.True(settings.ShowWindowEmptyState);
+        Assert.Equal("No capturable windows found", settings.Window.Label);
+        Assert.Empty(ui.BindingErrors);
     }
 
     private static void InterlockedMax(ref int target, int value)
