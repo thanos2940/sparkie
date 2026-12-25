@@ -974,7 +974,7 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             {
                 if (rect.Width >= 14 && rect.Height >= 12)
                 {
-                    DrawNodeLabel(context, node, rect, isCalMode, isExcluded, assignments);
+                    DrawNodeLabel(context, node, rect, isCalMode, isExcluded && !isHighlighted, assignments);
                 }
                 else if (!isCalMode)
                 {

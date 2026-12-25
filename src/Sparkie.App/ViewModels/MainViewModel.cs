@@ -3942,7 +3942,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             var resolvedZones = LayoutBuilder.ResolveVisualZones(device.Model);
             var physicalLayout = DeviceGeometryBuilder.Build(device.Model);
-            var excluded = device.Model.ExcludedSegments.Count > 0 ? device.Model.ExcludedSegments.ToArray() : null;
+            var excluded = device.Model.ExcludedSegments is { Count: > 0 } rawExcluded
+                ? rawExcluded.Where(i => i >= 0 && i < resolvedZones.Length).Distinct().OrderBy(i => i).ToArray()
+                : null;
+            if (excluded is { Length: 0 })
+            {
+                excluded = null;
+            }
             var placementZones = excluded is not null ? LayoutBuilder.ResolvePlacementZones(device.Model) : null;
             placed = (resolvedZones, placementZones, SegmentGroups.Leaders(resolvedZones.Length, device.Model.Groups), physicalLayout, excluded);
             _zones[device.Id] = placed;
