@@ -7,7 +7,7 @@
              x:Name="Root"
              x:DataType="vm:DeviceViewModel">
   <!-- The upper toggle controls whether the light is used; the gear, mode row, and Light cap row are siblings, never nested inside ToggleButton. -->
-  <Border Classes="lightCardFrame" Classes.disabled="{Binding !Enabled}">
+  <Border Classes="lightCardFrame" Classes.disabled="{Binding !Enabled}" Classes.error="{Binding HasPowerOffError}">
     <Grid RowDefinitions="Auto,Auto,Auto">
       <Panel Grid.Row="0">
         <ToggleButton Classes="lightCard" IsChecked="{Binding Enabled}"
@@ -26,7 +26,9 @@
         </ToggleButton>
         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0">
           <Button Classes="powerOffIcon"
+                  Classes.error="{Binding HasPowerOffError}"
                   Command="{Binding PowerOffCommand}"
+                  IsEnabled="{Binding CanPowerOff}"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
             <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />

@@ -292,7 +292,7 @@ public class CaptureLifecycleTests
         engine.Start(config);
 
         // Wait for 3 failures so capture enters the 2000 ms escalated backoff.
-        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3, 5000));
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 3 && Volatile.Read(ref attempt3Timestamp) != 0, 5000));
 
         // Non-source config edit (only brightness changes; Backend, MonitorId, SampleWidth are unchanged).
         var editedConfig = CreateTestConfig();
@@ -303,7 +303,7 @@ public class CaptureLifecycleTests
         Assert.Equal(3, provider.CreateCount);
 
         // Wait for the 4th attempt after the remaining 2000 ms backoff elapses.
-        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 4, 5000));
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount >= 4 && Volatile.Read(ref attempt4Timestamp) != 0, 5000));
 
         var elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref attempt3Timestamp), Volatile.Read(ref attempt4Timestamp));
         Assert.True(elapsed >= TimeSpan.FromMilliseconds(1500), $"Expected preserved ~2000 ms backoff, got {elapsed.TotalMilliseconds:F0} ms.");
@@ -418,5 +418,284 @@ public class CaptureLifecycleTests
         }
 
         public void Dispose() => Interlocked.Increment(ref _disposes);
+    }
+
+    [Fact]
+    public async Task SyncEngine_PublishesPausedHealthState_ClearsStaleFrame_AndRecoversOnFreshFrame()
+    {
+        var link = new FakeBleLink();
+        var capture = new PausableCapture();
+        var provider = new FakeScreenCaptureProvider(_ => capture);
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+        engine.PreviewFrames = true;
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        engine.Start(CreateTestConfig());
+
+        // Active state with live frames first.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Active, CaptureError: null, Frame: not null };
+        }, 5000));
+
+        // Minimize / pause the target window.
+        capture.Pause("The selected window is minimised — lights are paused until it is restored.");
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Paused, CaptureError: null, Frame: null }
+                && s.CaptureNotice is not null
+                && s.CaptureNotice.Contains("minimised", StringComparison.OrdinalIgnoreCase);
+        }, 5000));
+
+        // Restore the window: fresh frame immediately returns health state to Active and clears notice.
+        capture.Resume();
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Active, CaptureError: null, CaptureNotice: null, Frame: not null };
+        }, 5000));
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_RetryCapture_ImmediatelyRecreatesCaptureWithoutWaitingForBackoff()
+    {
+        var link = new FakeBleLink();
+        var failing = new AlwaysFailingCapture("Graphics device lost.");
+        var healthy = FakeScreenCapture.Solid(new Rgb(0, 200, 120), width: 160, height: 90, description: "WGC · Display 1 · 1920×1080 → 160×90", incrementSequence: true);
+        var failAttempts = 1;
+        var provider = new FakeScreenCaptureProvider(attempt =>
+        {
+            if (attempt <= Volatile.Read(ref failAttempts))
+            {
+                return failing;
+            }
+
+            return healthy;
+        });
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        // Keep failing until we explicitly allow attempt #N+1 so the engine enters a multi-second backoff.
+        Volatile.Write(ref failAttempts, 100);
+        engine.Start(CreateTestConfig());
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { CaptureState: CaptureHealthState.Error }
+                && s.CaptureError == "Graphics device lost."
+                && provider.CreateCount >= 1;
+        }, 5000));
+
+        // Allow the next create attempt to succeed and call RetryCapture() to bypass backoff immediately.
+        var createsBeforeRetry = provider.CreateCount;
+        Volatile.Write(ref failAttempts, createsBeforeRetry);
+        var sw = Stopwatch.StartNew();
+        engine.RetryCapture();
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return provider.CreateCount > createsBeforeRetry
+                && s is { CaptureState: CaptureHealthState.Active, CaptureError: null };
+        }, 1500), $"Expected RetryCapture to recreate capture immediately; elapsed={sw.ElapsedMilliseconds}ms, creates={provider.CreateCount}");
+
+        await engine.StopAsync();
+    }
+
+    private sealed class PausableCapture : IScreenCapture
+    {
+        private readonly byte[] _blue = SolidBgra(160, 90, new Rgb(40, 120, 255));
+        private long _sequence;
+        private volatile bool _paused;
+        private volatile string? _notice;
+
+        public string Description => "Windows Graphics Capture · VLC Media Player · 1920×1080 → 160×90";
+
+        public string? Notice => _notice;
+
+        public CaptureHealthState HealthState => _paused ? CaptureHealthState.Paused : CaptureHealthState.Active;
+
+        public void Pause(string notice)
+        {
+            _notice = notice;
+            _paused = true;
+        }
+
+        public void Resume()
+        {
+            _notice = null;
+            _paused = false;
+        }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs)
+        {
+            if (_paused)
+            {
+                return null;
+            }
+
+            return new ScreenFrame(160, 90, _blue, Interlocked.Increment(ref _sequence));
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class AlwaysFailingCapture(string message) : IScreenCapture
+    {
+        public string Description => "Desktop Duplication · Display 1";
+
+        public ScreenFrame? CaptureFrame(int timeoutMs) => throw new InvalidOperationException(message);
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Fact]
+    public async Task SyncEngine_StillScreenIdleWait_UsesLongerTimeoutAndWakesImmediatelyOnNextFrame()
+    {
+        var link = new FakeBleLink();
+        var capture = new SignalledStillScreenCapture(new Rgb(220, 30, 30));
+        var provider = new FakeScreenCaptureProvider(_ => capture);
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions { UseMulticast = false, UseBroadcast = false, ListenPort = LanTransportTests.FreeUdpPort() });
+        await using var engine = new SyncEngine(provider, new LightOutputFactory(lan, new DelegateBluetoothPlatform(link), NullLog.Instance), NullLog.Instance);
+
+        EngineSnapshot? latestSnapshot = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latestSnapshot, s);
+
+        var config = CreateTestConfig();
+        config.Capture.TargetFps = 60;
+        config.Color.SmoothingMs = 0;
+        engine.Start(config);
+
+        // Wait until the engine settles on the initial Red frame and enters idle wait (timeout >= IdleCaptureWaitMs, settled == true).
+        Assert.True(SpinWait.SpinUntil(() => capture.InIdleWait, 5000), "Expected SyncEngine to enter still-screen idle capture wait once settled.");
+        Assert.True(capture.LastTimeoutMs >= SyncEngine.IdleCaptureWaitMs, $"Expected idle timeout >= {SyncEngine.IdleCaptureWaitMs} ms, got {capture.LastTimeoutMs} ms.");
+        Assert.True(capture.LastSettled);
+
+        // Signal a brand-new Green frame while parked inside CaptureFrame(75, settled: true); must wake immediately.
+        var sw = Stopwatch.StartNew();
+        capture.PublishNextFrame(new Rgb(20, 230, 40));
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var s = Volatile.Read(ref latestSnapshot);
+            return s is { ScreenAverage: { G: > 200, R: < 40, B: < 60 } }
+                && s.Devices.Count > 0
+                && s.Devices[0].Colors.Count > 0
+                && s.Devices[0].Colors[0] is { G: > 180, R: < 50 };
+        }, 1000), $"Expected instant wakeup on next frame after idle wait (elapsed={sw.ElapsedMilliseconds} ms).");
+
+        // After the new frame arrives, the very next capture call must drop out of settled/idle wait.
+        Assert.True(SpinWait.SpinUntil(() => capture.ActiveCallsAfterLastFrame >= 1, 2000), "Expected capture to exit settled wait on new frame.");
+
+        await engine.StopAsync();
+    }
+
+    private sealed class SignalledStillScreenCapture : IScreenCapture
+    {
+        private readonly ManualResetEventSlim _frameReady = new(true);
+        private readonly Lock _lock = new();
+        private byte[] _pixels;
+        private long _sequence = 1;
+        private long _deliveredSequence;
+        private int _lastTimeoutMs;
+        private int _lastSettled;
+        private int _inIdleWait;
+        private int _activeCallsAfterLastFrame;
+
+        public SignalledStillScreenCapture(Rgb initialColor)
+        {
+            _pixels = SolidBgra(160, 90, initialColor);
+        }
+
+        public string Description => "Desktop Duplication · Display 1 · 1920×1080 → 160×90";
+
+        public int LastTimeoutMs => Volatile.Read(ref _lastTimeoutMs);
+
+        public bool LastSettled => Volatile.Read(ref _lastSettled) != 0;
+
+        public bool InIdleWait => Volatile.Read(ref _inIdleWait) != 0;
+
+        public int ActiveCallsAfterLastFrame => Volatile.Read(ref _activeCallsAfterLastFrame);
+
+        public void PublishNextFrame(Rgb color)
+        {
+            lock (_lock)
+            {
+                _pixels = SolidBgra(160, 90, color);
+                _sequence++;
+                Volatile.Write(ref _activeCallsAfterLastFrame, 0);
+                _frameReady.Set();
+            }
+        }
+
+        public ScreenFrame? CaptureFrame(int timeoutMs) => CaptureFrame(timeoutMs, settled: false);
+
+        public ScreenFrame? CaptureFrame(int timeoutMs, bool settled)
+        {
+            Volatile.Write(ref _lastTimeoutMs, timeoutMs);
+            Volatile.Write(ref _lastSettled, settled ? 1 : 0);
+            if (!settled)
+            {
+                Interlocked.Increment(ref _activeCallsAfterLastFrame);
+            }
+
+            if (TryTakeFrame() is { } immediate)
+            {
+                return immediate;
+            }
+
+            if (settled)
+            {
+                Volatile.Write(ref _inIdleWait, 1);
+            }
+
+            try
+            {
+                _frameReady.Wait(Math.Max(1, timeoutMs));
+            }
+            finally
+            {
+                Volatile.Write(ref _inIdleWait, 0);
+            }
+
+            return TryTakeFrame();
+        }
+
+        private ScreenFrame? TryTakeFrame()
+        {
+            lock (_lock)
+            {
+                if (_sequence == _deliveredSequence)
+                {
+                    return null;
+                }
+
+                _deliveredSequence = _sequence;
+                _frameReady.Reset();
+                return new ScreenFrame(160, 90, _pixels, _sequence);
+            }
+        }
+
+        public void Dispose() => _frameReady.Dispose();
     }
 }

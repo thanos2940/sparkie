@@ -303,6 +303,56 @@ public sealed class BleFlowControlTests
     }
 
     [Fact]
+    public void Slow_60ms_bulb_restores_remembered_rate_after_transient_15ms_connect_interval()
+    {
+        // Models real Windows BLE behavior on H6008 (E14F): Windows reports 15 ms for ~1.2 s after each connect
+        // before settling to the Balanced 60 ms interval.
+        var slowBulb = BalancedBulb with
+        {
+            ReportedIntervalSinceConnect = static ms => ms < 1200 ? 15 : 60,
+            MessagesPerEvent = 1,
+            MaxRate = 3.5,
+            DropAtQueueDepth = 40,
+            Drops = [15_000],
+            ReconnectMs = 1500,
+        };
+        var scenario = new BleScenario
+        {
+            Links = [BalancedStrip, BalancedStrip with { Segments = 15 }, slowBulb],
+            AdapterRate = static _ => 300,
+        };
+
+        for (var seed = 1; seed <= 3; seed++)
+        {
+            var log = new MemoryLog { MinimumLevel = LogLevel.Debug };
+            var reports = BleSimulation.Run(scenario, seed, seconds: 45, messagesPerSecond: 20, log: log);
+            foreach (var report in reports)
+            {
+                TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}: {report}");
+            }
+
+            var bulbSummaries = log.Snapshot()
+                .Where(e => e.Source == "Bulb 3" && e.Message.StartsWith("Last 10 s: ", StringComparison.Ordinal))
+                .Select(e => e.Message)
+                .ToList();
+            Assert.NotEmpty(bulbSummaries);
+            Assert.DoesNotContain("(limit 10,", bulbSummaries[^1], StringComparison.Ordinal);
+            Assert.DoesNotContain("(limit 17,", bulbSummaries[^1], StringComparison.Ordinal);
+            Assert.DoesNotContain("(limit 20,", bulbSummaries[^1], StringComparison.Ordinal);
+
+            var bulb = reports[2];
+            Assert.InRange(bulb.Drops, 1, 2);
+            Assert.InRange(bulb.MessagesPerSecond, 2.5, 4.0);
+
+            foreach (var strip in reports.Take(2))
+            {
+                Assert.InRange(strip.MessagesPerSecond, 16, 20);
+                Assert.InRange(strip.LongestFreeze, 0, 400);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Stopping_a_ble_output_marks_intentional_close_while_unexpected_drops_do_not()
     {
         var createdLinks = new List<IntentionalCloseTrackingLink>();

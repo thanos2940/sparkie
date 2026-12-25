@@ -1081,6 +1081,116 @@ public class ConnectivityAndLifecycleTests
     }
 
     [Fact]
+    public async Task BleNegotiateTimeout_InvalidatesCachedServices()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var invalidated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var link = new SlowReadVersionBleLink(() => invalidated.TrySetResult());
+
+        await using var output = new BleLightOutput(
+            new DeviceConfig { Transport = TransportKind.Ble, Address = "A4:C1:38:00:00:23", BleEncryption = BleEncryptionMode.Auto, TurnOnWhenSyncStarts = false },
+            link,
+            NullLog.Instance)
+        {
+            NegotiateTimeout = TimeSpan.FromMilliseconds(100),
+        };
+
+        output.Start();
+
+        await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(link.InvalidateCachedServicesCalls >= 1);
+    }
+
+    [Fact]
+    public Task BleNoReplyDisconnect_InvalidatesCachedServices() => SimulatedBle.Run(simulation =>
+    {
+        var time = simulation.Clock;
+        var link = new SilentBleLink();
+        var device = new DeviceConfig
+        {
+            Transport = TransportKind.Ble,
+            Address = "A4:C1:38:00:00:24",
+            BleEncryption = BleEncryptionMode.Off,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        var output = new BleLightOutput(device, link, NullLog.Instance)
+        {
+            TimeProvider = time,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+            NegotiateTimeout = SimulatedBle.NoTimeout,
+            KeepAliveInterval = TimeSpan.FromMilliseconds(200),
+        };
+        var sawNoReply = false;
+        output.StatusChanged += (_, _) =>
+        {
+            if (output.Status.Contains(BleLightOutput.NoReplyMessage, StringComparison.Ordinal))
+            {
+                Volatile.Write(ref sawNoReply, true);
+            }
+        };
+
+        simulation.Start(output);
+
+        // Wait for SilentKeepAliveLimit (3) unanswered keep-alives to finish writing and increment SilentKeepAlives, then disconnect.
+        simulation.StepUntil(() => link.KeepAlives >= 3, TimeSpan.FromSeconds(2));
+        simulation.Step(TimeSpan.FromMilliseconds(10));
+        link.SimulateDisconnect();
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            simulation.Clock.FireDue();
+            return Volatile.Read(ref sawNoReply);
+        }, 5000), $"Expected NoReplyMessage status, got '{output.Status}'.");
+        Assert.True(link.InvalidateCachedServicesCalls >= 1);
+        simulation.Stop(output);
+    });
+
+    private sealed class SlowReadVersionBleLink(Action onInvalidated) : BleLinkStubBase
+    {
+        private int _invalidations;
+
+        public int InvalidateCachedServicesCalls => Volatile.Read(ref _invalidations);
+
+        public override void InvalidateCachedServices()
+        {
+            Interlocked.Increment(ref _invalidations);
+            onInvalidated();
+        }
+
+        public override async Task<byte[]?> ReadVersionAsync(CancellationToken ct)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    private sealed class SilentBleLink : BleLinkStubBase
+    {
+        private int _invalidations;
+        private int _keepAlives;
+
+        public int InvalidateCachedServicesCalls => Volatile.Read(ref _invalidations);
+
+        public int KeepAlives => Volatile.Read(ref _keepAlives);
+
+        public override void InvalidateCachedServices() => Interlocked.Increment(ref _invalidations);
+
+        public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        {
+            if (data.Length >= 2 && data.Span[0] == GoveeBle.HeadQuery && data.Span[1] == GoveeBle.CmdKeepAlive)
+            {
+                Interlocked.Increment(ref _keepAlives);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public void SimulateDisconnect() => RaiseDisconnected();
+    }
+
+    [Fact]
     public async Task BleConnectGate_PrepareAsyncRunsOutsideGate_SoOfflineLightNeverBlocksHealthyLight()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -1779,10 +1889,10 @@ public class ConnectivityAndLifecycleTests
     });
 
     [Fact]
-    public async Task BleLightOutput_SlowWriteBackpressureAndConnectionInterval_SpaceNextSlotAfterWriteCompletes()
+    public Task BleLightOutput_SlowWriteBackpressureAndConnectionInterval_SpaceNextSlotAfterWriteCompletes() => SimulatedBle.Run(simulation =>
     {
-        var ct = TestContext.Current.CancellationToken;
-        var slowLink = new SlowWriteBleLink(writeDelay: TimeSpan.FromMilliseconds(50));
+        var time = simulation.Clock;
+        var slowLink = new SlowWriteBleLink(time, writeDelay: TimeSpan.FromMilliseconds(50));
         var device = new DeviceConfig
         {
             Transport = TransportKind.Ble,
@@ -1794,55 +1904,67 @@ public class ConnectivityAndLifecycleTests
             TurnOnWhenSyncStarts = false,
         };
 
-        await using var output = new BleLightOutput(device, slowLink, NullLog.Instance);
-        output.Start();
+        var output = new BleLightOutput(device, slowLink, NullLog.Instance)
+        {
+            TimeProvider = time,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+        };
+        simulation.Start(output);
 
         var step = 0;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
-        while (DateTime.UtcNow < deadline && slowLink.WriteSpans.Count < 4)
+        for (var elapsedMs = 0; elapsedMs < 3000 && slowLink.WriteSpans.Count < 4; elapsedMs += 15)
         {
             step++;
             var b = (byte)(step * 43 % 256);
             output.Submit([new Rgb(b, 0, 0), new Rgb(0, b, 0)]);
-            await Task.Delay(15, ct);
+            simulation.Step(TimeSpan.FromMilliseconds(15));
         }
+
+        simulation.Stop(output);
 
         var spans = slowLink.WriteSpans.ToArray();
         Assert.True(spans.Length >= 4, $"expected >= 4 slow writes, got {spans.Length}");
 
-        // Post-write backpressure spacing (writeDuration > 20 ms -> Max(slot, writeDuration * 1.5) = ~75+ ms AFTER end of write),
+        // Post-write backpressure spacing (writeDuration > 20 ms -> Max(slot, writeDuration * 1.5) = 75 ms AFTER end of write),
         // rather than bursting with 0 ms delay because pre-booked nextSlot was already in the past.
         for (var i = 1; i < spans.Length; i++)
         {
-            var postWriteGap = Stopwatch.GetElapsedTime(spans[i - 1].End, spans[i].Start);
+            var postWriteGap = time.GetElapsedTime(spans[i - 1].End, spans[i].Start);
             Assert.True(
                 postWriteGap >= TimeSpan.FromMilliseconds(60),
                 $"expected post-write backpressure gap >= 60 ms after slow write, got {postWriteGap.TotalMilliseconds:0.0} ms");
         }
 
         // Also verify negotiated ConnectionIntervalMs caps effective packet rate conservatively.
-        var intervalLink = new SlowWriteBleLink(writeDelay: TimeSpan.Zero) { ConnectionIntervalMs = 80.0 };
-        await using var intervalOutput = new BleLightOutput(device, intervalLink, NullLog.Instance);
-        intervalOutput.Start();
+        var intervalLink = new SlowWriteBleLink(time, writeDelay: TimeSpan.Zero) { ConnectionIntervalMs = 80.0 };
+        var intervalOutput = new BleLightOutput(device, intervalLink, NullLog.Instance)
+        {
+            TimeProvider = time,
+            WriteTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+        };
+        simulation.Start(intervalOutput);
 
-        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline && intervalLink.WriteSpans.Count < 5)
+        for (var elapsedMs = 0; elapsedMs < 2000 && intervalLink.WriteSpans.Count < 5; elapsedMs += 15)
         {
             step++;
             var b = (byte)(step * 29 % 256);
             intervalOutput.Submit([new Rgb(b, 20, 0), new Rgb(0, 20, b)]);
-            await Task.Delay(15, ct);
+            simulation.Step(TimeSpan.FromMilliseconds(15));
         }
+
+        simulation.Stop(intervalOutput);
 
         var intervalSpans = intervalLink.WriteSpans.ToArray();
         Assert.True(intervalSpans.Length >= 5, $"expected >= 5 interval-capped writes, got {intervalSpans.Length}");
         for (var i = 1; i < intervalSpans.Length; i++)
         {
             // 80 ms * 0.75 = 60 ms minimum slot (~16.7 pkt/s cap vs configured 50 pkt/s).
-            var gap = Stopwatch.GetElapsedTime(intervalSpans[i - 1].End, intervalSpans[i].Start);
+            var gap = time.GetElapsedTime(intervalSpans[i - 1].End, intervalSpans[i].Start);
             Assert.True(gap >= TimeSpan.FromMilliseconds(50), $"expected >= 50 ms interval-capped gap, got {gap.TotalMilliseconds:0.0} ms");
         }
-    }
+    });
 
     [Fact]
     public async Task BleLightOutput_SingleColorAlt_CapsRgb255At254AndPreservesLowerValues()
@@ -2291,19 +2413,19 @@ public class ConnectivityAndLifecycleTests
         }
     }
 
-    private sealed class SlowWriteBleLink(TimeSpan writeDelay) : BleLinkStubBase
+    private sealed class SlowWriteBleLink(SimulatedClock time, TimeSpan writeDelay) : BleLinkStubBase
     {
         public ConcurrentQueue<(long Start, long End)> WriteSpans { get; } = new();
 
         public override async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
-            var start = Stopwatch.GetTimestamp();
+            var start = time.GetTimestamp();
             if (writeDelay > TimeSpan.Zero)
             {
-                await Task.Delay(writeDelay, ct);
+                await Task.Delay(writeDelay, time, ct).ConfigureAwait(false);
             }
 
-            var end = Stopwatch.GetTimestamp();
+            var end = time.GetTimestamp();
             WriteSpans.Enqueue((start, end));
         }
     }

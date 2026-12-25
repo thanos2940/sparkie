@@ -4,7 +4,7 @@
              xmlns:c="using:Sparkie.App.Controls"
              x:Class="Sparkie.App.Views.SettingsPage"
              x:DataType="vm:SettingsPageViewModel">
-  <ScrollViewer>
+  <ScrollViewer x:Name="SettingsScrollViewer">
     <StackPanel Margin="32,26,32,32" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
       <TextBlock Classes="h1" Text="Settings" />
 
@@ -17,9 +17,11 @@
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <RadioButton Classes="segment" GroupName="CaptureSource" Padding="14,4" CornerRadius="8"
                              Content="Display" IsChecked="{Binding IsDisplayTarget}"
+                             IsEnabled="{Binding IsCaptureSourceEnabled}"
                              AutomationProperties.Name="Display capture source" />
                 <RadioButton Classes="segment" GroupName="CaptureSource" Padding="14,4" CornerRadius="8"
                              Content="Window" IsChecked="{Binding IsWindowTarget}"
+                             IsEnabled="{Binding IsCaptureSourceEnabled}"
                              AutomationProperties.Name="Window capture source" />
               </StackPanel>
             </Border>
@@ -29,30 +31,43 @@
               <TextBlock Classes="label" Text="Display" />
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}"
-                          AutomationProperties.Name="Display" />
-                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" />
+                          IsEnabled="{Binding IsCaptureSourceEnabled}" AutomationProperties.Name="Display" />
+                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}"
+                        IsEnabled="{Binding IsCaptureSourceEnabled}" AutomationProperties.Name="Refresh displays" />
               </Grid>
             </StackPanel>
             <StackPanel IsVisible="{Binding IsWindowTarget}">
               <TextBlock Classes="label" Text="Window" />
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Windows}" SelectedItem="{Binding Window}"
-                          IsEnabled="{Binding HasWindows}" AutomationProperties.Name="Window" />
-                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshWindowsCommand}" />
+                          IsEnabled="{Binding CanSelectWindow}" AutomationProperties.Name="Window" />
+                <Button Grid.Column="1" Name="SettingsWindowRefreshButton" Margin="8,0,0,0"
+                        Classes.busy="{Binding IsRefreshingWindows}"
+                        Content="{Binding WindowRefreshButtonText}"
+                        Command="{Binding RefreshWindowsCommand}"
+                        IsEnabled="{Binding IsCaptureSourceEnabled}"
+                        AutomationProperties.Name="Refresh windows" />
               </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
-              <ToggleSwitch IsChecked="{Binding LetterboxDetection}" OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
+              <ToggleSwitch IsChecked="{Binding LetterboxDetection}" IsEnabled="{Binding IsCaptureSourceEnabled}"
+                            OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
             </StackPanel>
           </Grid>
           <Border Name="SettingsWindowEmptyState" Classes="notice" IsVisible="{Binding ShowWindowEmptyState}">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
                          Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
-              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
-                      Command="{Binding RefreshWindowsCommand}" />
+              <Button Grid.Column="1" VerticalAlignment="Center"
+                      Classes.busy="{Binding IsRefreshingWindows}"
+                      Content="{Binding WindowRefreshButtonText}"
+                      Command="{Binding RefreshWindowsCommand}"
+                      IsEnabled="{Binding IsCaptureSourceEnabled}"
+                      AutomationProperties.Name="Refresh windows" />
               <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
-                      Command="{Binding SwitchToDisplayCommand}" />
+                      Command="{Binding SwitchToDisplayCommand}"
+                      IsEnabled="{Binding IsCaptureSourceEnabled}"
+                      AutomationProperties.Name="Switch to Display" />
             </Grid>
           </Border>
           <Grid ColumnDefinitions="150,*,52">
@@ -66,7 +81,8 @@
                          Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
               <Button Grid.Column="1" Content="Use live screen" VerticalAlignment="Center"
                       IsVisible="{Binding CanExitTestPattern}"
-                      Command="{Binding UseLiveScreenCommand}" />
+                      Command="{Binding UseLiveScreenCommand}"
+                      AutomationProperties.Name="Use live screen" />
             </Grid>
           </Border>
           <Expander Header="Advanced capture and test patterns" HorizontalAlignment="Stretch"
@@ -129,7 +145,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Gamma" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" AutomationProperties.Name="Gamma" />
+                  <Slider Grid.Column="1" Minimum="0.6" Maximum="2.4" Value="{Binding Gamma}" c:SliderReset.DefaultValue="1.2" AutomationProperties.Name="Gamma" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Mid-tone brightness curve (0.6 brighter mid-tones to 2.4 deeper shadows; 1.0 is neutral)." />
@@ -138,7 +154,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Black level" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" AutomationProperties.Name="Black level" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding BlackThreshold}" c:SliderReset.DefaultValue="10" AutomationProperties.Name="Black level" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BlackThreshold, Converter={x:Static c:Converters.Whole}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Fades very dark pixels smoothly to off (0 off to 60 on a 0–255 brightness scale; higher cuts dark greys sooner)." />
@@ -147,7 +163,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Minimum brightness" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" AutomationProperties.Name="Minimum brightness" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding MinBrightnessPercent}" c:SliderReset.DefaultValue="0" AutomationProperties.Name="Minimum brightness" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Keeps a gentle ambient glow during dark or black scenes (0% lets lights turn off)." />
@@ -156,7 +172,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Snap on scene change" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" IsEnabled="{Binding IsResponsiveTransition}" AutomationProperties.Name="Snap on scene change" />
+                  <Slider Grid.Column="1" Minimum="30" Maximum="255" Value="{Binding FastChangeThreshold}" c:SliderReset.DefaultValue="110" IsEnabled="{Binding IsResponsiveTransition}" AutomationProperties.Name="Snap on scene change" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding FastChangeThreshold, Converter={x:Static c:Converters.Whole}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Colour jump size (30–255) that skips smoothing for instant scene cuts; lower snaps more easily. Applies when Smooth blend is off." />
@@ -165,7 +181,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Chroma-weighted sampling" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}" AutomationProperties.Name="Chroma-weighted sampling" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ChromaWeightPercent}" c:SliderReset.DefaultValue="35" AutomationProperties.Name="Chroma-weighted sampling" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding ChromaWeightPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Favours vivid, saturated accents over neutral greys inside each screen zone." />
@@ -174,7 +190,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Spatial segment blend" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}" AutomationProperties.Name="Spatial segment blend" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SpatialBlendPercent}" c:SliderReset.DefaultValue="25" AutomationProperties.Name="Spatial segment blend" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding SpatialBlendPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Blends neighbouring segments slightly so colours flow smoothly across a strip." />
@@ -183,7 +199,7 @@
               <StackPanel Spacing="2">
                 <Grid ColumnDefinitions="180,*,64">
                   <TextBlock Text="Screen edge inset" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}" AutomationProperties.Name="Screen edge inset" />
+                  <Slider Grid.Column="1" Minimum="0" Maximum="10" Value="{Binding EdgeInsetPercent}" c:SliderReset.DefaultValue="2" AutomationProperties.Name="Screen edge inset" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding EdgeInsetPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
                 <TextBlock Classes="caption" Text="Trims outer screen margins before sampling to skip thin window borders or overscan." />
@@ -275,6 +291,11 @@
             <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
             <Button Margin="0,0,8,6" Content="Export settings…" Command="{Binding ExportSettingsCommand}" />
             <Button Margin="0,0,8,6" Content="Import settings…" Command="{Binding ImportSettingsCommand}" />
+            <Button x:Name="RestoreBackupButton"
+                    Margin="0,0,8,6"
+                    Content="Restore previous settings"
+                    IsVisible="{Binding ShowActionBarRestoreButton}"
+                    Command="{Binding RestoreBackupSettingsCommand}" />
           </WrapPanel>
           <Border x:Name="ImportConfirmBanner"
                   Classes="notice"

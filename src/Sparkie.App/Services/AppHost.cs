@@ -5,6 +5,7 @@ using Sparkie.Core.Config;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Logging;
+using Sparkie.Core.Telemetry;
 using Sparkie.Core.Updates;
 
 namespace Sparkie.App.Services;
@@ -55,6 +56,8 @@ public sealed class AppHost : IAsyncDisposable
     private readonly HttpClient _updateHttp;
     private readonly Lock _saveGate = new();
 
+    internal Lock SaveGate => _saveGate;
+
     private AppHost(AppHostOptions options)
     {
         ConfigPath = options.ConfigPath;
@@ -104,8 +107,9 @@ public sealed class AppHost : IAsyncDisposable
         _updateHttp.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         Updates = new GitHubReleaseClient(_updateHttp);
         Updater = options.Updater ?? AppUpdater.CreateDefault();
+        Telemetry = Platform.Telemetry ?? NullHardwareTelemetryProvider.Instance;
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
-        Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing);
+        Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing, Telemetry);
         Tests = new DeviceTestRunner(Factory);
         Log.Info("App", $"Sparkie {typeof(AppHost).Assembly.GetName().Version?.ToString(3)} started. Settings: {ConfigPath}");
     }
@@ -125,6 +129,8 @@ public sealed class AppHost : IAsyncDisposable
     public string? ConfigProblem { get; }
 
     public PlatformServices Platform { get; }
+
+    public IHardwareTelemetryProvider Telemetry { get; }
 
     public GoveeLanClient Lan { get; }
 
@@ -167,7 +173,7 @@ public sealed class AppHost : IAsyncDisposable
 
     public bool SaveConfig() => SaveConfig(out _);
 
-    public bool SaveConfig(out string? error) => SaveConfigSnapshot(Config, out error);
+    public bool SaveConfig(out string? error) => SaveConfigSnapshot(Config.Clone(), out error);
 
     internal bool SaveConfigSnapshot(AppConfig snapshot, out string? error)
     {
@@ -220,6 +226,16 @@ public sealed class AppHost : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>Path to the legacy backup file written before importing settings (<c>config.json.bak</c>).</summary>
+    public string BackupConfigPath => ConfigPath + ".bak";
+
+    /// <summary>Path to the most recent pre-import backup file (timestamped <c>config.backup-*.json</c>, or legacy <c>config.json.bak</c>), if any.</summary>
+    public string? LatestBackupConfigPath => FindLatestBackupPath();
+
+    /// <summary>Returns true when a latest pre-import backup exists and contains a valid Sparkie config.</summary>
+    public bool HasValidBackupConfig() =>
+        FindLatestBackupPath() is { } backupPath && ConfigStore.TryLoadForImport(backupPath, out _, out _);
 
     /// <summary>
     /// Validates <paramref name="sourcePath"/>, saves a rotating timestamped backup of the active config, writes the
@@ -309,6 +325,68 @@ public sealed class AppHost : IAsyncDisposable
         return true;
     }
 
+    /// <summary>
+    /// Validates the most recent pre-import backup (timestamped <c>config.backup-*.json</c> or legacy
+    /// <see cref="BackupConfigPath"/>), restores it atomically into <see cref="ConfigPath"/>, replaces
+    /// <see cref="Config"/>, and updates LAN scan targets.
+    /// </summary>
+    public bool RestoreBackupConfig(out string? error)
+    {
+        var backupPath = FindLatestBackupPath();
+        if (backupPath is null || !File.Exists(backupPath))
+        {
+            error = "No previous settings backup was found.";
+            return false;
+        }
+
+        if (!ConfigStore.TryLoadForImport(backupPath, out var restored, out error))
+        {
+            error = $"Previous settings backup is invalid: {error}";
+            return false;
+        }
+
+        lock (_saveGate)
+        {
+            try
+            {
+                ConfigStore.Save(restored, ConfigPath);
+                Config = restored;
+                ApplyLanScanTargets();
+                LastConfigSaveError = null;
+                error = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Log.Error("Config", $"Couldn't restore settings from {backupPath}", ex);
+                error = $"Couldn't restore previous settings: {ex.Message}";
+                return false;
+            }
+        }
+
+        Log.Info("Config", $"Restored previous settings from {backupPath}");
+        ConfigSaveResult?.Invoke(null);
+        return true;
+    }
+
+    private string? FindLatestBackupPath()
+    {
+        var directory = Path.GetDirectoryName(ConfigPath);
+        if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
+        {
+            var baseName = Path.GetFileNameWithoutExtension(ConfigPath);
+            var prefix = $"{baseName}.backup-";
+            var latestTimestamped = Directory.GetFiles(directory, $"{prefix}*.json")
+                .OrderByDescending(path => ParseBackupOrderKey(path, prefix))
+                .FirstOrDefault();
+            if (latestTimestamped is not null)
+            {
+                return latestTimestamped;
+            }
+        }
+
+        return File.Exists(BackupConfigPath) ? BackupConfigPath : null;
+    }
+
     private static string CreateTimestampedBackup(string configPath)
     {
         var directory = Path.GetDirectoryName(configPath) ?? ".";
@@ -389,11 +467,11 @@ public sealed class AppHost : IAsyncDisposable
 
         return (remainder, 0);
     }
-
     public async ValueTask DisposeAsync()
     {
         await Tests.DisposeAsync().ConfigureAwait(false);
         await Engine.DisposeAsync().ConfigureAwait(false);
+        Telemetry.Dispose();
         Lan.Dispose();
         _http.Dispose();
         _updateHttp.Dispose();

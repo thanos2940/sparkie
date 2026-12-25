@@ -139,16 +139,59 @@ public sealed class LanLightOutput : LightOutputBase
         var pendingPtRealDrain = false;
         var answering = false;
         var initialProbePending = true;
+        var lastNetworkGeneration = _lan.NetworkChangeGeneration;
+        var networkChangeProbePending = false;
+        var networkWakeGate = new Lock();
+        CancellationTokenSource? networkWakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task<bool?>? statusPoll = null;
         Task<LanDeviceStatus?>? alivePoll = _lan.QueryStatusAsync(ip, StartReplyTimeout, ct);
         Task<IPAddress?>? relocation = null;
         Task? learning = null;
+
+        void OnNetworkChanged()
+        {
+            lock (networkWakeGate)
+            {
+                try
+                {
+                    networkWakeCts?.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        CancellationToken GetWaitToken()
+        {
+            lock (networkWakeGate)
+            {
+                if (_lan.NetworkChangeGeneration != lastNetworkGeneration)
+                {
+                    return new CancellationToken(canceled: true);
+                }
+
+                if (networkWakeCts is null || networkWakeCts.IsCancellationRequested)
+                {
+                    networkWakeCts?.Dispose();
+                    networkWakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                }
+
+                if (_lan.NetworkChangeGeneration != lastNetworkGeneration)
+                {
+                    return new CancellationToken(canceled: true);
+                }
+
+                return networkWakeCts.Token;
+            }
+        }
 
         // Replies keep the status honest: it says when the light isn't answering, and stops saying so once it does.
         void Heard(TimeSpan at)
         {
             lastReply = at;
             initialProbePending = false;
+            networkChangeProbePending = false;
             if (!answering)
             {
                 answering = true;
@@ -167,6 +210,7 @@ public sealed class LanLightOutput : LightOutputBase
             }
         }
 
+        _lan.NetworkChanged += OnNetworkChanged;
         try
         {
             if (mode == LanStreamMode.Razer)
@@ -220,12 +264,24 @@ public sealed class LanLightOutput : LightOutputBase
                         : TimeSpan.FromMilliseconds(Math.Ceiling(remainingKeepAlive.TotalMilliseconds));
                 }
 
-                if ((initialProbePending || relocation is not null) && waitTimeout > StartupPollWakeInterval)
+                if (_lan.NetworkChangeGeneration != lastNetworkGeneration)
+                {
+                    waitTimeout = TimeSpan.Zero;
+                }
+                else if ((initialProbePending || networkChangeProbePending || relocation is not null) && waitTimeout > StartupPollWakeInterval)
                 {
                     waitTimeout = StartupPollWakeInterval;
                 }
 
-                var got = await WaitForFrameAsync(waitTimeout, ct).ConfigureAwait(false);
+                var got = false;
+                try
+                {
+                    got = await WaitForFrameAsync(waitTimeout, GetWaitToken()).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // Woken early by a network address change so we probe/relocate promptly.
+                }
 
                 // Respect the frame-rate cap (read live, so changing it needs no reconnect).
                 var device = Device;
@@ -280,6 +336,20 @@ public sealed class LanLightOutput : LightOutputBase
                                     lastRelocate = now;
                                     relocation = RelocateAsync(ip, knownId, ct);
                                 }
+                            }
+                        }
+
+                        if (networkChangeProbePending)
+                        {
+                            networkChangeProbePending = false;
+                            if (DeviceId is { Length: > 0 } knownId && relocation is null)
+                            {
+                                lastRelocate = now;
+                                relocation = RelocateAsync(ip, knownId, ct);
+                            }
+                            else if (DeviceId.Length == 0)
+                            {
+                                Silent();
                             }
                         }
                     }
@@ -354,6 +424,33 @@ public sealed class LanLightOutput : LightOutputBase
 
                             now = Elapsed;
                             lastReply = now;
+                        }
+                    }
+                }
+
+                // A network change (sleep/resume or Wi-Fi roam) may have re-assigned the light's IP or
+                // dropped Razer mode: probe right away instead of waiting the full 20 s SilenceBeforeRelocate.
+                var currentNetworkGeneration = _lan.NetworkChangeGeneration;
+                if (currentNetworkGeneration != lastNetworkGeneration)
+                {
+                    lastNetworkGeneration = currentNetworkGeneration;
+                    networkChangeProbePending = true;
+                    if (alivePoll is null)
+                    {
+                        lastAlivePoll = now;
+                        alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeoutDuration, ct);
+                    }
+
+                    if (mode == LanStreamMode.Razer)
+                    {
+                        if (statusSupported == false)
+                        {
+                            pendingRearm = true;
+                        }
+                        else if (statusPoll is null && !pendingStatusSupportCheck)
+                        {
+                            lastStatusPoll = now;
+                            statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeoutDuration, ct);
                         }
                     }
                 }
@@ -522,6 +619,13 @@ public sealed class LanLightOutput : LightOutputBase
         }
         finally
         {
+            _lan.NetworkChanged -= OnNetworkChanged;
+            lock (networkWakeGate)
+            {
+                networkWakeCts?.Dispose();
+                networkWakeCts = null;
+            }
+
             if (mode == LanStreamMode.Razer)
             {
                 // Hands the light back to whatever it was showing before.
