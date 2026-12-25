@@ -49,6 +49,9 @@ public sealed class CaptureSettings
 {
     public CaptureBackendKind Backend { get; set; } = CaptureBackendKind.Auto;
 
+    /// <summary>Preferred capture backend for <see cref="CaptureTargetKind.Display"/>; preserved across Window-mode sessions and restarts.</summary>
+    public CaptureBackendKind? DisplayBackend { get; set; }
+
     /// <summary>Whether to capture a full display or a single application window.</summary>
     public CaptureTargetKind TargetKind { get; set; } = CaptureTargetKind.Display;
 

@@ -28,7 +28,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private bool _disposed;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
-    private readonly IReadOnlyList<Choice<CaptureBackendKind>> _allSupportedBackends;
+    private readonly List<Choice<CaptureBackendKind>> _allSupportedBackends;
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
     private CaptureBackendKind _savedDisplayBackend;
     private bool _isUpdatingTargetKind;
@@ -42,7 +42,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         _allSupportedBackends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
-        _savedDisplayBackend = Capture.Backend;
+        _savedDisplayBackend = ResolveSavedDisplayBackend();
         Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
@@ -116,6 +116,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 if (value == CaptureTargetKind.Window)
                 {
                     _savedDisplayBackend = Capture.Backend;
+                    Capture.DisplayBackend = Capture.Backend;
                     if (!IsWindowSupportedBackend(Capture.Backend) &&
                         _allSupportedBackends.Any(b => b.Value == CaptureBackendKind.WindowsGraphicsCapture))
                     {
@@ -131,6 +132,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                     CancelPendingWindowRefresh();
                     SyncBackendsCollection(BuildBackendsForTarget(value));
                     Capture.Backend = _savedDisplayBackend;
+                    Capture.DisplayBackend = _savedDisplayBackend;
                     OnPropertyChanged(nameof(Backend));
                 }
 
@@ -243,6 +245,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             if (TargetKind == CaptureTargetKind.Display)
             {
                 _savedDisplayBackend = next;
+                Capture.DisplayBackend = next;
             }
 
             Set(
@@ -269,7 +272,32 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private static bool IsWindowSupportedBackend(CaptureBackendKind kind) =>
         kind is CaptureBackendKind.WindowsGraphicsCapture or CaptureBackendKind.TestRainbow or CaptureBackendKind.TestEdges;
 
-    private IReadOnlyList<Choice<CaptureBackendKind>> BuildBackendsForTarget(CaptureTargetKind targetKind)
+    private bool IsSupportedBackend(CaptureBackendKind kind) =>
+        _allSupportedBackends.Any(b => b.Value == kind);
+
+    private CaptureBackendKind ResolveSavedDisplayBackend()
+    {
+        if (Capture.DisplayBackend is { } saved && IsSupportedBackend(saved))
+        {
+            return saved;
+        }
+
+        if (Capture.TargetKind == CaptureTargetKind.Display)
+        {
+            return Capture.Backend;
+        }
+
+        if (IsSupportedBackend(CaptureBackendKind.Auto))
+        {
+            return CaptureBackendKind.Auto;
+        }
+
+        return _allSupportedBackends.Count > 0
+            ? _allSupportedBackends[0].Value
+            : Capture.Backend;
+    }
+
+    private List<Choice<CaptureBackendKind>> BuildBackendsForTarget(CaptureTargetKind targetKind)
     {
         if (targetKind != CaptureTargetKind.Window)
         {
@@ -280,7 +308,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         return windowBackends.Count > 0 ? windowBackends : _allSupportedBackends;
     }
 
-    private void SyncBackendsCollection(IReadOnlyList<Choice<CaptureBackendKind>> desired)
+    private void SyncBackendsCollection(List<Choice<CaptureBackendKind>> desired)
     {
         for (var i = Backends.Count - 1; i >= 0; i--)
         {
@@ -693,6 +721,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         if (TargetKind == CaptureTargetKind.Display)
         {
             _savedDisplayBackend = target;
+            Capture.DisplayBackend = target;
         }
 
         Set(
@@ -1139,6 +1168,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _colorResetSnapshot = null;
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
+        _savedDisplayBackend = ResolveSavedDisplayBackend();
+        _isUpdatingTargetKind = true;
+        try
+        {
+            SyncBackendsCollection(BuildBackendsForTarget(Capture.TargetKind));
+        }
+        finally
+        {
+            _isUpdatingTargetKind = false;
+        }
+
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         RefreshMonitors();
         RefreshWindows();
