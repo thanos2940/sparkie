@@ -2157,6 +2157,242 @@ public sealed class TrayFlyoutTests
             window.Close();
         }
     }
+
+    [AvaloniaFact]
+    public async Task Hidden_tray_flyout_ignores_sync_ticks_and_ambient_edits_then_catches_up_on_reopen()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        config.Lighting.Brightness = 0.70;
+        config.Lighting.SceneId = "aurora";
+        config.Lighting.SolidColor = new Rgb(255, 118, 92);
+        config.Lighting.SolidKelvin = null;
+
+        await using var ui = UiHarness.Create(config);
+        using var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        try
+        {
+            // Attaching to an initially hidden TrayFlyoutWindow deactivates the view model.
+            Assert.False(flyout.IsVisible);
+
+            flyout.Show();
+            UiHarness.Pump();
+            Assert.True(flyout.IsVisible);
+            Assert.True(ui.Main.IsTrayFlyoutVisible);
+
+            // Hide the flyout; subsequent sync ticks and ambient slider edits must do zero work.
+            flyout.HideFlyout();
+            UiHarness.Pump();
+            Assert.False(flyout.IsVisible);
+            Assert.False(ui.Main.IsTrayFlyoutVisible);
+
+            var updateSyncSummary = typeof(MainViewModel).GetMethod(
+                "UpdateSyncSummary",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(updateSyncSummary);
+
+            var refreshBefore = vm.RefreshSelectionsCount;
+            var changedWhileHidden = new List<string?>();
+            vm.PropertyChanged += OnVmPropertyChanged;
+            try
+            {
+                // Repeated sync summary ticks while hidden.
+                for (var i = 0; i < 10; i++)
+                {
+                    updateSyncSummary!.Invoke(ui.Main, null);
+                }
+
+                // Ambient brightness & scene speed edits while hidden.
+                ui.Main.AmbientPage.BrightnessPercent = 45;
+                ui.Main.AmbientPage.SceneSpeedPercent = 160;
+                ui.Main.SettingsPage.BrightnessPercent = 65;
+
+                // Mode, swatch, and scene edits while hidden.
+                await ui.Main.SetLightingModeAsync(LightingMode.SolidColor, startIfStopped: true);
+                Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+                var warmWhite = LightingScenes.WhiteSwatches.Single(s => s.Name == "Warm White");
+                ui.Main.AmbientPage.SelectSwatch(warmWhite);
+                UiHarness.Pump();
+
+                for (var i = 0; i < 5; i++)
+                {
+                    updateSyncSummary!.Invoke(ui.Main, null);
+                }
+
+                Assert.Equal(refreshBefore, vm.RefreshSelectionsCount);
+                Assert.Empty(changedWhileHidden);
+            }
+            finally
+            {
+                vm.PropertyChanged -= OnVmPropertyChanged;
+            }
+
+            // Reopening the flyout performs a catch-up refresh so every bound control matches latest state.
+            flyout.Show();
+            UiHarness.Pump();
+            Assert.True(flyout.IsVisible);
+            Assert.True(vm.RefreshSelectionsCount > refreshBefore);
+            Assert.True(vm.IsSolidColorMode);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.Equal(45, vm.BrightnessPercent);
+            Assert.Equal(45, vm.AmbientBrightnessPercent);
+            Assert.True(vm.QuickSwatches.Single(s => s.Name == "Warm White").IsSelected);
+            Assert.Equal(1, vm.QuickSwatches.Count(s => s.IsSelected));
+
+            // Hide again, switch to Scene mode with a different scene and brightness, then reopen.
+            flyout.HideFlyout();
+            UiHarness.Pump();
+            var refreshBeforeScene = vm.RefreshSelectionsCount;
+            changedWhileHidden.Clear();
+            vm.PropertyChanged += OnVmPropertyChanged;
+            try
+            {
+                ui.Main.AmbientPage.SelectScene("cyberpunk");
+                Assert.True(await UiHarness.WaitUntilAsync(
+                    () => ui.Main.IsAmbientActive && string.Equals(ui.Host.Config.Lighting.SceneId, "cyberpunk", StringComparison.OrdinalIgnoreCase),
+                    Timeout));
+                ui.Main.AmbientPage.BrightnessPercent = 82;
+                updateSyncSummary!.Invoke(ui.Main, null);
+                UiHarness.Pump();
+
+                Assert.Equal(refreshBeforeScene, vm.RefreshSelectionsCount);
+                Assert.Empty(changedWhileHidden);
+            }
+            finally
+            {
+                vm.PropertyChanged -= OnVmPropertyChanged;
+            }
+
+            flyout.Show();
+            UiHarness.Pump();
+            Assert.True(vm.IsSceneMode);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.Equal(82, vm.BrightnessPercent);
+            Assert.Equal(82, vm.AmbientBrightnessPercent);
+            Assert.True(vm.QuickScenes.Single(s => s.Id == "cyberpunk").IsSelected);
+            Assert.Equal(1, vm.QuickScenes.Count(s => s.IsSelected));
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+
+            void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) =>
+                changedWhileHidden.Add(e.PropertyName);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Visible_tray_flyout_filters_ambient_slider_edits_without_refreshing_selections()
+    {
+        var config = UiTests.DemoConfig();
+        config.Lighting.Mode = LightingMode.Scene;
+        config.Lighting.SceneId = "aurora";
+        config.Lighting.Brightness = 0.60;
+        config.Lighting.SceneSpeed = 1.0;
+
+        await using var ui = UiHarness.Create(config);
+        using var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        try
+        {
+            await ui.Main.StartSyncAsync();
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+
+            flyout.Show();
+            UiHarness.Pump();
+            Assert.True(flyout.IsVisible);
+
+            var changedProperties = new List<string?>();
+            vm.PropertyChanged += (_, e) => changedProperties.Add(e.PropertyName);
+
+            // Brightness slider edit propagates brightness properties with 0 RefreshSelections calls.
+            var refreshBeforeBrightness = vm.RefreshSelectionsCount;
+            ui.Main.AmbientPage.BrightnessPercent = 75;
+
+            Assert.Equal(refreshBeforeBrightness, vm.RefreshSelectionsCount);
+            Assert.Contains(nameof(TrayFlyoutViewModel.BrightnessPercent), changedProperties);
+            Assert.Contains(nameof(TrayFlyoutViewModel.AmbientBrightnessPercent), changedProperties);
+            Assert.Equal(75, vm.BrightnessPercent);
+            Assert.Equal(75, vm.AmbientBrightnessPercent);
+
+            // SceneSpeedPercent edit triggers 0 RefreshSelections calls and 0 tray property notifications.
+            changedProperties.Clear();
+            var refreshBeforeSpeed = vm.RefreshSelectionsCount;
+            ui.Main.AmbientPage.SceneSpeedPercent = 140;
+
+            Assert.Equal(refreshBeforeSpeed, vm.RefreshSelectionsCount);
+            Assert.Empty(changedProperties);
+
+            // Live scene selection change still triggers RefreshSelections and updates highlight immediately.
+            var refreshBeforeScene = vm.RefreshSelectionsCount;
+            ui.Main.AmbientPage.SelectScene("sunset");
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => string.Equals(ui.Host.Config.Lighting.SceneId, "sunset", StringComparison.OrdinalIgnoreCase),
+                Timeout));
+            UiHarness.Pump();
+
+            Assert.True(vm.RefreshSelectionsCount > refreshBeforeScene);
+            Assert.True(vm.QuickScenes.Single(s => s.Id == "sunset").IsSelected);
+
+            await ui.Main.StopSyncAsync();
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(10)]
+    [InlineData(25)]
+    public async Task RefreshSelections_allocates_zero_bytes_across_modes_and_light_counts(int lightCount)
+    {
+        var config = new AppConfig();
+        for (var i = 0; i < lightCount; i++)
+        {
+            config.Devices.Add(new DeviceConfig
+            {
+                Id = $"light-{i}",
+                Name = $"Light {i}",
+                Sku = "H6056",
+                Transport = TransportKind.Lan,
+                Address = $"192.168.1.{10 + i}",
+                Enabled = true,
+            });
+        }
+
+        await using var ui = UiHarness.Create(config);
+        using var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+
+        foreach (var mode in new[] { LightingMode.ScreenSync, LightingMode.SolidColor, LightingMode.Scene })
+        {
+            config.Lighting.Mode = mode;
+            config.Lighting.SolidColor = new Rgb(255, 118, 92);
+            config.Lighting.SolidKelvin = null;
+            config.Lighting.SceneId = "cyberpunk";
+
+            // Warm up JIT and settle selection state before measuring steady-state allocations.
+            vm.RefreshSelections();
+            vm.RefreshSelections();
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            vm.RefreshSelections();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(0, allocated);
+        }
+    }
 }
 
 internal static class TrayFlyoutWindowTestExtensions

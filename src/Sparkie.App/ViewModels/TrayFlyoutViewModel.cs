@@ -15,6 +15,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private readonly Action _openWindow;
     private readonly Action _quit;
     private bool _disposed;
+    private bool _isActive = true;
+    private bool _dirtyWhileInactive;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
     {
@@ -29,6 +31,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged += OnAmbientPropertyChanged;
+    }
+
+    internal int RefreshSelectionsCount { get; private set; }
+
+    public void SetActive(bool active)
+    {
+        if (_disposed || _isActive == active)
+        {
+            return;
+        }
+
+        _isActive = active;
+        if (active && _dirtyWhileInactive)
+        {
+            _dirtyWhileInactive = false;
+            NotifyModeState();
+        }
     }
 
     public MainViewModel Main { get; }
@@ -300,6 +319,12 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            _dirtyWhileInactive = true;
+            return;
+        }
+
         if (string.IsNullOrEmpty(e.PropertyName)
             || e.PropertyName is nameof(MainViewModel.IsSyncing)
                 or nameof(MainViewModel.LightingMode)
@@ -319,6 +344,12 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            _dirtyWhileInactive = true;
+            return;
+        }
+
         if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(SettingsPageViewModel.BrightnessPercent))
             && UsesScreenSyncBrightness)
         {
@@ -328,7 +359,14 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
+        if (!_isActive)
+        {
+            _dirtyWhileInactive = true;
+            return;
+        }
+
+        var propertyName = e.PropertyName;
+        if (string.IsNullOrEmpty(propertyName) || propertyName == nameof(AmbientPageViewModel.BrightnessPercent))
         {
             OnPropertyChanged(nameof(AmbientBrightnessPercent));
             if (!UsesScreenSyncBrightness)
@@ -337,7 +375,15 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             }
         }
 
-        RefreshSelections();
+        if (string.IsNullOrEmpty(propertyName)
+            || propertyName is nameof(AmbientPageViewModel.ActiveSceneId)
+                or nameof(AmbientPageViewModel.IsSolidMode)
+                or nameof(AmbientPageViewModel.IsSceneMode)
+                or nameof(AmbientPageViewModel.HexColor)
+                or nameof(AmbientPageViewModel.KelvinText))
+        {
+            RefreshSelections();
+        }
     }
 
     private void NotifyModeState()
@@ -357,43 +403,97 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         RefreshSelections();
     }
 
-    private void RefreshSelections()
+    internal void RefreshSelections()
     {
-        var active = Main.Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
+        RefreshSelectionsCount++;
+
+        var summary = Main.EffectiveLightingSummary;
+        var devices = Main.Devices;
 
         var solidColor = Main.Host.Config.Lighting.SolidColor;
         var solidKelvin = Main.Host.Config.Lighting.SolidKelvin;
-        if (IsSolidColorMode && active.Count > 0)
+        if (summary.IsUniformSolidColor)
         {
-            var firstSolid = active[0].EffectiveLighting.SolidColor;
-            var firstKelvin = active[0].EffectiveLighting.SolidKelvin;
-            if (active.All(d => d.EffectiveLighting.SolidColor == firstSolid && d.EffectiveLighting.SolidKelvin == firstKelvin))
+            var foundActive = false;
+            var allMatch = true;
+            Rgb firstSolid = default;
+            int? firstKelvin = null;
+
+            for (var i = 0; i < devices.Count; i++)
+            {
+                var d = devices[i];
+                if (!d.Enabled || string.IsNullOrWhiteSpace(d.Address))
+                {
+                    continue;
+                }
+
+                var effective = d.EffectiveLighting;
+                if (!foundActive)
+                {
+                    foundActive = true;
+                    firstSolid = effective.SolidColor;
+                    firstKelvin = effective.SolidKelvin;
+                }
+                else if (effective.SolidColor != firstSolid || effective.SolidKelvin != firstKelvin)
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+
+            if (foundActive && allMatch)
             {
                 solidColor = firstSolid;
                 solidKelvin = firstKelvin;
             }
         }
 
-        foreach (var swatch in QuickSwatches)
+        for (var i = 0; i < QuickSwatches.Count; i++)
         {
+            var swatch = QuickSwatches[i];
             swatch.IsSelected = solidKelvin is int kelvin
                 ? swatch.Kelvin == kelvin
                 : swatch.Rgb == solidColor;
         }
 
-        var sceneId = LightingScenes.Find(Main.Host.Config.Lighting.SceneId).Id;
-        if (IsSceneMode && active.Count > 0)
+        if (summary.IsUniformScene)
         {
-            var firstScene = LightingScenes.Find(active[0].EffectiveLighting.SceneId).Id;
-            if (active.All(d => string.Equals(LightingScenes.Find(d.EffectiveLighting.SceneId).Id, firstScene, StringComparison.OrdinalIgnoreCase)))
+            var sceneId = LightingScenes.Find(Main.Host.Config.Lighting.SceneId).Id;
+            var foundActive = false;
+            var allMatch = true;
+            string? firstScene = null;
+
+            for (var i = 0; i < devices.Count; i++)
+            {
+                var d = devices[i];
+                if (!d.Enabled || string.IsNullOrWhiteSpace(d.Address))
+                {
+                    continue;
+                }
+
+                var deviceScene = LightingScenes.Find(d.EffectiveLighting.SceneId).Id;
+                if (!foundActive)
+                {
+                    foundActive = true;
+                    firstScene = deviceScene;
+                }
+                else if (!string.Equals(deviceScene, firstScene, StringComparison.OrdinalIgnoreCase))
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+
+            if (foundActive && allMatch && firstScene is not null)
             {
                 sceneId = firstScene;
             }
-        }
 
-        foreach (var scene in QuickScenes)
-        {
-            scene.IsSelected = string.Equals(scene.Id, sceneId, StringComparison.OrdinalIgnoreCase);
+            for (var i = 0; i < QuickScenes.Count; i++)
+            {
+                var scene = QuickScenes[i];
+                scene.IsSelected = string.Equals(scene.Id, sceneId, StringComparison.OrdinalIgnoreCase);
+            }
         }
     }
 
