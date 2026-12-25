@@ -218,6 +218,13 @@ public sealed class AppHost : IAsyncDisposable
         }
     }
 
+    /// <summary>Path to the backup file written before importing settings (<c>config.json.bak</c>).</summary>
+    public string BackupConfigPath => ConfigPath + ".bak";
+
+    /// <summary>Returns true when <see cref="BackupConfigPath"/> exists and contains a valid Sparkie config.</summary>
+    public bool HasValidBackupConfig() =>
+        ConfigStore.TryLoadForImport(BackupConfigPath, out _, out _);
+
     /// <summary>
     /// Validates <paramref name="sourcePath"/>, backs up the active config to <c>config.json.bak</c>, writes the
     /// imported settings atomically, replaces <see cref="Config"/>, and updates LAN scan targets.
@@ -236,7 +243,7 @@ public sealed class AppHost : IAsyncDisposable
             {
                 if (File.Exists(ConfigPath))
                 {
-                    var bak = ConfigPath + ".bak";
+                    var bak = BackupConfigPath;
                     File.Copy(ConfigPath, bak, overwrite: true);
                     backupPath = bak;
                 }
@@ -258,6 +265,48 @@ public sealed class AppHost : IAsyncDisposable
         Log.Info("Config", backupPath is not null
             ? $"Imported settings from {sourcePath} (previous settings backed up to {backupPath})"
             : $"Imported settings from {sourcePath}");
+        ConfigSaveResult?.Invoke(null);
+        return true;
+    }
+
+    /// <summary>
+    /// Validates <see cref="BackupConfigPath"/> (<c>config.json.bak</c>), restores it atomically into
+    /// <see cref="ConfigPath"/>, replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// </summary>
+    public bool RestoreBackupConfig(out string? error)
+    {
+        var backupPath = BackupConfigPath;
+        if (!File.Exists(backupPath))
+        {
+            error = "No previous settings backup was found.";
+            return false;
+        }
+
+        if (!ConfigStore.TryLoadForImport(backupPath, out var restored, out error))
+        {
+            error = $"Previous settings backup is invalid: {error}";
+            return false;
+        }
+
+        lock (_saveGate)
+        {
+            try
+            {
+                ConfigStore.Save(restored, ConfigPath);
+                Config = restored;
+                ApplyLanScanTargets();
+                LastConfigSaveError = null;
+                error = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Log.Error("Config", $"Couldn't restore settings from {backupPath}", ex);
+                error = $"Couldn't restore previous settings: {ex.Message}";
+                return false;
+            }
+        }
+
+        Log.Info("Config", $"Restored previous settings from {backupPath}");
         ConfigSaveResult?.Invoke(null);
         return true;
     }

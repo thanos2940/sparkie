@@ -154,7 +154,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             var device = host.Config.Devices[i];
             device.SortOrder = i;
-            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d)));
+            Devices.Add(CreateDeviceViewModel(device));
         }
 
         SyncRoomGroups();
@@ -1731,11 +1731,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         output.Submit(buffer);
     }
 
+    private DeviceViewModel CreateDeviceViewModel(DeviceConfig device) =>
+        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d));
+
     public DeviceViewModel AddDevice(DeviceConfig device)
     {
         device.SortOrder = Devices.Count;
         Host.Config.Devices.Add(device);
-        var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d));
+        var vm = CreateDeviceViewModel(device);
         Devices.Add(vm);
         SyncRoomGroups();
         LightsPage?.RefreshProjection();
@@ -1749,7 +1752,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         var configIndex = Math.Clamp(index, 0, Host.Config.Devices.Count);
         Host.Config.Devices.Insert(configIndex, device);
-        var vm = new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d));
+        var vm = CreateDeviceViewModel(device);
         var listIndex = Math.Clamp(index, 0, Devices.Count);
         Devices.Insert(listIndex, vm);
         SyncRoomGroups();
@@ -2041,7 +2044,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             var device = Host.Config.Devices[i];
             device.SortOrder = i;
-            Devices.Add(new DeviceViewModel(device, OnDeviceChanged, () => Host.Config.Lighting));
+            Devices.Add(CreateDeviceViewModel(device));
         }
 
         SyncRoomGroups();

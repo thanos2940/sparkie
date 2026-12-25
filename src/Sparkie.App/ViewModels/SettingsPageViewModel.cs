@@ -33,6 +33,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private CaptureBackendKind _savedDisplayBackend;
     private bool _isUpdatingTargetKind;
     private ColorSettings? _colorResetSnapshot;
+    private string? _pendingImportPath;
+    private bool _showRestoreInStatusBanner;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
@@ -51,6 +53,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         {
             RequestWindowRefresh(autoSelectFirstIfUnset: false);
         }
+
+        RefreshBackupAvailability();
     }
 
     [ObservableProperty]
@@ -67,6 +71,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasConfigTransferStatus))]
+    [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial string? ConfigTransferStatus { get; private set; }
 
     public bool HasConfigTransferStatus => !string.IsNullOrWhiteSpace(ConfigTransferStatus);
@@ -76,6 +82,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     public partial string? ConfigTransferError { get; private set; }
 
     public bool HasConfigTransferError => !string.IsNullOrWhiteSpace(ConfigTransferError);
+
+    [ObservableProperty]
+    public partial bool HasPendingImport { get; private set; }
+
+    [ObservableProperty]
+    public partial string? PendingImportTitle { get; private set; }
+
+    [ObservableProperty]
+    public partial string? PendingImportLightsSummary { get; private set; }
+
+    [ObservableProperty]
+    public partial string? PendingImportCaptureSummary { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
+    public partial bool CanRestoreBackup { get; private set; }
+
+    public bool ShowStatusRestoreButton => CanRestoreBackup && HasConfigTransferStatus && _showRestoreInStatusBanner;
+
+    public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowStatusRestoreButton;
 
     /// <summary>Injectable file-picker delegate for Export settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
     internal Func<Task<string?>>? PickExportPathAsync { get; set; }
@@ -1082,13 +1109,19 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         var snapshot = _main.Host.Config.Clone();
         if (_main.Host.ExportConfig(destinationPath, snapshot, out var error))
         {
+            _showRestoreInStatusBanner = false;
             ConfigTransferError = null;
             ConfigTransferStatus = $"Settings exported to {destinationPath}.";
+            OnPropertyChanged(nameof(ShowStatusRestoreButton));
+            OnPropertyChanged(nameof(ShowActionBarRestoreButton));
         }
         else
         {
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
+            OnPropertyChanged(nameof(ShowStatusRestoreButton));
+            OnPropertyChanged(nameof(ShowActionBarRestoreButton));
         }
     }
 
@@ -1097,6 +1130,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         if (PickImportPathAsync is null)
         {
+            ClearPendingImport();
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = "File picker is unavailable.";
             return;
@@ -1109,6 +1144,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
+            ClearPendingImport();
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = $"Couldn't open file dialog: {ex.Message}";
             _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
@@ -1120,30 +1157,180 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        if (!_main.Host.ImportConfig(sourcePath, out var backupPath, out var error))
+        if (!ConfigStore.TryLoadForImport(sourcePath, out var previewConfig, out var error))
         {
+            ClearPendingImport();
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
             return;
         }
 
+        _pendingImportPath = sourcePath;
+        PendingImportTitle = $"Replace current settings with {Path.GetFileName(sourcePath)}?";
+        PendingImportLightsSummary = BuildLightsSummary(Config, previewConfig);
+        PendingImportCaptureSummary = BuildCaptureSummary(Config, previewConfig);
+        HasPendingImport = true;
+        _showRestoreInStatusBanner = false;
+        ConfigTransferError = null;
+        ConfigTransferStatus = null;
+        RefreshBackupAvailability();
+    }
+
+    [RelayCommand]
+    private void CancelPendingImport()
+    {
+        ClearPendingImport();
+    }
+
+    [RelayCommand]
+    private async Task ConfirmImportSettingsAsync()
+    {
+        var sourcePath = _pendingImportPath;
+        ClearPendingImport();
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return;
+        }
+
+        if (_main.HasPendingSave)
+        {
+            _main.FlushSave();
+        }
+
+        if (!_main.Host.ImportConfig(sourcePath, out var backupPath, out var error))
+        {
+            _showRestoreInStatusBanner = false;
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            RefreshBackupAvailability();
+            return;
+        }
+
         await _main.ReloadFromHostConfigAsync();
         ConfigTransferError = null;
+        _showRestoreInStatusBanner = backupPath is not null;
+        RefreshBackupAvailability();
         ConfigTransferStatus = backupPath is not null
             ? $"Settings imported from {sourcePath}. Previous settings backed up to {backupPath}."
             : $"Settings imported from {sourcePath}.";
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    [RelayCommand]
+    private async Task RestoreBackupSettingsAsync()
+    {
+        ClearPendingImport();
+        if (!_main.Host.RestoreBackupConfig(out var error))
+        {
+            _showRestoreInStatusBanner = false;
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            RefreshBackupAvailability();
+            return;
+        }
+
+        await _main.ReloadFromHostConfigAsync();
+        ConfigTransferError = null;
+        _showRestoreInStatusBanner = false;
+        RefreshBackupAvailability();
+        ConfigTransferStatus = $"Previous settings restored from {_main.Host.BackupConfigPath}.";
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
     public void ReloadFromConfig()
     {
         _colorResetSnapshot = null;
+        ClearPendingImport();
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        _savedDisplayBackend = Capture.TargetKind == CaptureTargetKind.Display
+            ? Capture.Backend
+            : IsWindowSupportedBackend(Capture.Backend)
+                ? (_allSupportedBackends.Any(b => b.Value == CaptureBackendKind.Auto)
+                    ? CaptureBackendKind.Auto
+                    : Capture.Backend)
+                : Capture.Backend;
+
+        _isUpdatingTargetKind = true;
+        try
+        {
+            SyncBackendsCollection(BuildBackendsForTarget(Capture.TargetKind));
+        }
+        finally
+        {
+            _isUpdatingTargetKind = false;
+        }
+
         RefreshMonitors();
-        RefreshWindows();
+        if (Capture.TargetKind == CaptureTargetKind.Window)
+        {
+            SeedWindows();
+            RefreshWindows();
+        }
+        else
+        {
+            CancelPendingWindowRefresh();
+            SeedWindows();
+        }
+
+        RefreshBackupAvailability();
         OnPropertyChanged(string.Empty);
     }
+
+    private void ClearPendingImport()
+    {
+        _pendingImportPath = null;
+        HasPendingImport = false;
+        PendingImportTitle = null;
+        PendingImportLightsSummary = null;
+        PendingImportCaptureSummary = null;
+    }
+
+    private void RefreshBackupAvailability()
+    {
+        CanRestoreBackup = _main.Host.HasValidBackupConfig();
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    private static string BuildLightsSummary(AppConfig current, AppConfig imported)
+    {
+        var rooms = imported.Devices
+            .Select(d => d.Room?.Trim())
+            .Where(r => !string.IsNullOrEmpty(r))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(4)
+            .ToList();
+        var roomsSuffix = rooms.Count > 0 ? $" ({string.Join(", ", rooms)})" : string.Empty;
+        return $"Lights: {FormatLightCount(current.Devices.Count)} → {FormatLightCount(imported.Devices.Count)}{roomsSuffix}";
+    }
+
+    private static string FormatLightCount(int count) =>
+        count == 1 ? "1 light" : $"{count} lights";
+
+    private static string BuildCaptureSummary(AppConfig current, AppConfig imported) =>
+        $"Screen capture: {FormatCaptureSummary(current.Capture)} → {FormatCaptureSummary(imported.Capture)}";
+
+    private static string FormatCaptureSummary(CaptureSettings capture)
+    {
+        var target = capture.TargetKind == CaptureTargetKind.Window ? "Window" : "Display";
+        return $"{target} ({FormatBackendName(capture.Backend)})";
+    }
+
+    private static string FormatBackendName(CaptureBackendKind backend) => backend switch
+    {
+        CaptureBackendKind.Auto => "Auto",
+        CaptureBackendKind.DesktopDuplication => "Desktop Duplication",
+        CaptureBackendKind.WindowsGraphicsCapture => "Windows Graphics Capture",
+        CaptureBackendKind.Gdi => "GDI",
+        CaptureBackendKind.TestRainbow => "Test pattern: rainbow",
+        CaptureBackendKind.TestEdges => "Test pattern: coloured edges",
+        _ => backend.ToString(),
+    };
 
     protected override void OnModelChanged()
     {
