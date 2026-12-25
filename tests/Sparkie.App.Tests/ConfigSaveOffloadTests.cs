@@ -103,15 +103,17 @@ public class ConfigSaveOffloadTests
             Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
         }
 
-        // 4. ImportSettingsCommand
+        // 4. ImportSettingsCommand + ConfirmImportSettingsCommand
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
         using (var releaseGate = new ManualResetEventSlim())
         {
             var holder = await HoldSaveGateOffUiThreadAsync(ui.Host, releaseGate);
-            var task = ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+            var task = ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
             var returnedWhileHeld = !task.IsCompleted && !holder.IsCompleted;
             releaseGate.Set();
             await holder;
-            Assert.True(returnedWhileHeld, "ImportSettingsCommand blocked the UI thread while SaveGate was held.");
+            Assert.True(returnedWhileHeld, "ConfirmImportSettingsCommand blocked the UI thread while SaveGate was held.");
             await task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("Imported Strip", Assert.Single(ui.Main.Devices).Name);
             Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
