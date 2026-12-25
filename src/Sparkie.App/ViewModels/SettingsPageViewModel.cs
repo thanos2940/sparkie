@@ -1105,11 +1105,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
         if (_main.HasPendingSave)
         {
-            _main.FlushSave();
+            await _main.FlushSaveAsync();
         }
 
         var snapshot = _main.Host.Config.Clone();
-        if (_main.Host.ExportConfig(destinationPath, snapshot, out var error))
+        var (exported, error) = await Task.Run(() =>
+        {
+            var ok = _main.Host.ExportConfig(destinationPath, snapshot, out var err);
+            return (ok, err);
+        });
+        if (exported)
         {
             ConfigTransferError = null;
             ConfigTransferStatus = $"Settings exported to {destinationPath}.";
@@ -1149,8 +1154,19 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        if (!_main.Host.ImportConfig(sourcePath, out var backupPath, out var error))
+        var hadPendingSave = _main.CancelPendingSave();
+        var (imported, backupPath, error) = await Task.Run(() =>
         {
+            var ok = _main.Host.ImportConfig(sourcePath, out var bak, out var err);
+            return (ok, bak, err);
+        });
+        if (!imported)
+        {
+            if (hadPendingSave)
+            {
+                _main.ResumePendingSave();
+            }
+
             ConfigTransferStatus = null;
             ConfigTransferError = error;
             return;

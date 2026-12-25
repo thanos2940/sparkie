@@ -371,16 +371,26 @@ public partial class App : Application
 
         try
         {
-            _main?.FlushSave();
             var main = _main;
             var host = _host;
             if (main is not null || host is not null)
             {
+                var flushSaveTask = main is not null ? main.StartShutdownSaveAsync() : Task.CompletedTask;
                 var disposeMainTask = main is not null ? main.DisposeAsync().AsTask() : Task.CompletedTask;
-                // Run async calibration/engine/output teardown off the UI thread with a bounded timeout so Windows logoff/shutdown
-                // cleanly disables Razer mode and closes BLE links without deadlocking the dispatcher.
+                // Run async config flush and calibration/engine/output teardown off the UI thread with a bounded
+                // timeout so Windows logoff/shutdown cleanly persists settings, disables Razer mode, and closes BLE
+                // links without deadlocking the dispatcher.
                 Task.Run(async () =>
                 {
+                    try
+                    {
+                        await flushSaveTask.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Best-effort during OS shutdown.
+                    }
+
                     try
                     {
                         await disposeMainTask.ConfigureAwait(false);
@@ -457,9 +467,9 @@ public partial class App : Application
 
         try
         {
-            _main?.FlushSave();
             if (_main is not null)
             {
+                await _main.FlushSaveAsync();
                 await _main.StopSyncAsync();
                 await _main.StopTestAsync();
                 await _main.StopCalibrationAsync();
