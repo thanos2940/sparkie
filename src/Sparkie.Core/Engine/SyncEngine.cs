@@ -56,6 +56,8 @@ public sealed class SyncEngine : IAsyncDisposable
     private string _captureDescription = string.Empty;
     private string? _captureError;
     private string? _captureNotice;
+    private CaptureHealthState _captureState = CaptureHealthState.Active;
+    private int _captureRetryRequested;
     private DeviceSnapshot[]? _lastPublishedDevices;
 
     /// <param name="timing">Raises timer precision while syncing (Windows); null leaves timers alone.</param>
@@ -153,6 +155,8 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             _stopRequested = false;
+            Interlocked.Exchange(ref _captureRetryRequested, 0);
+            _captureState = CaptureHealthState.Active;
             _wakeSignal.Reset();
             ApplyLocked(config);
             _timingPeriod = BeginPreciseTiming();
@@ -175,6 +179,18 @@ public sealed class SyncEngine : IAsyncDisposable
                 _wakeSignal.Set();
             }
         }
+    }
+
+    /// <summary>Requests immediate capture recreation on the engine loop without waiting for retry backoff.</summary>
+    public void RetryCapture()
+    {
+        if (Volatile.Read(ref _thread) is null || _stopRequested)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _captureRetryRequested, 1);
+        _wakeSignal.Set();
     }
 
     /// <summary>Overrides a light's colours with a test pattern while syncing (null restores screen colours).</summary>
@@ -1074,6 +1090,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 captureRetryAt = null;
                 _captureError = null;
                 _captureNotice = null;
+                _captureState = CaptureHealthState.Active;
                 _captureDescription = pipeline.AmbientDescription;
 
                 var nowLighting = Elapsed();
@@ -1185,7 +1202,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 solidColorParked = false;
             }
 
-            if (!SameSource(activeSettings, pipeline.Capture))
+            var forceRecreate = Interlocked.Exchange(ref _captureRetryRequested, 0) != 0;
+            if (forceRecreate || !SameSource(activeSettings, pipeline.Capture))
             {
                 captureRetryAt = null;
                 failures = 0;
@@ -1195,7 +1213,7 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 try
                 {
-                    if (capture is null || !SameSource(activeSettings, pipeline.Capture))
+                    if (capture is null || forceRecreate || !SameSource(activeSettings, pipeline.Capture))
                     {
                         capture?.Dispose();
                         capture = null;
@@ -1222,6 +1240,15 @@ public sealed class SyncEngine : IAsyncDisposable
                     _captureError = null;
                     _captureDescription = capture.Description;
                     _captureNotice = capture.Notice;
+                    _captureState = capture.HealthState;
+                    if (_captureState == CaptureHealthState.Paused)
+                    {
+                        last = null;
+                        lastLetterboxSeq = -1;
+                        lastPreviewSeq = -1;
+                        lastPreviewFrame = null;
+                        content = RectN.Full;
+                    }
 
                     var descriptionChanged = !string.Equals(loggedCaptureDescription, _captureDescription, StringComparison.Ordinal);
                     if (frame is not null ? (hadCaptureFailure || descriptionChanged) : (!hadCaptureFailure && descriptionChanged))
@@ -1246,6 +1273,8 @@ public sealed class SyncEngine : IAsyncDisposable
                     failures++;
                     hadCaptureFailure = true;
                     _captureError = ex.Message;
+                    _captureNotice = null;
+                    _captureState = CaptureHealthState.Error;
                     if (_throttle.ShouldLog("capture" + ex.GetType().Name))
                     {
                         _log.Warn(Source, "Screen capture failed; retrying", ex);
@@ -1413,7 +1442,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
         try
         {
-            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage));
+            handler(new EngineSnapshot(copy, content, devices, _captureRate.Rate, _loopRate.Rate, _processMs, _captureDescription, _captureError, _captureNotice, screenAverage, _captureState));
         }
         catch (Exception ex)
         {

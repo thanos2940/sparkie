@@ -69,6 +69,11 @@
                       IsEnabled="{Binding !IsRetrying}"
                       Command="{Binding Owner.RetryNoticeKindCommand}"
                       CommandParameter="{Binding Kind}" />
+              <Button Classes="accent queuedAction"
+                      Content="Choose target"
+                      IsVisible="{Binding ShowChooseTargetAction}"
+                      Command="{Binding Owner.ChooseCaptureTargetFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="View log"
                       IsVisible="{Binding ShowLogAction}"
@@ -216,7 +221,7 @@
 
           <!-- Runtime notice / update outcome banner content -->
           <StackPanel Grid.Column="1" Spacing="6" IsVisible="{Binding IsNoticeBannerActive}">
-            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
               <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
               <Button Grid.Column="1"
                       Name="NoticeQueuedBadge"
@@ -250,10 +255,13 @@
               <Button Grid.Column="2" Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
                       IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
                       Command="{Binding RetryNoticeCommand}" />
-              <Button Grid.Column="3" Content="View log" VerticalAlignment="Center"
+              <Button Grid.Column="3" Name="NoticeChooseTargetButton" Classes="accent" Content="Choose target" VerticalAlignment="Center"
+                      IsVisible="{Binding ShowNoticeChooseTargetAction}"
+                      Command="{Binding ChooseCaptureTargetCommand}" />
+              <Button Grid.Column="4" Content="View log" VerticalAlignment="Center"
                       IsVisible="{Binding ShowNoticeLogAction}"
                       Command="{Binding ViewLogFromNoticeCommand}" />
-              <Button Grid.Column="4" Content="Dismiss" VerticalAlignment="Center"
+              <Button Grid.Column="5" Content="Dismiss" VerticalAlignment="Center"
                       Command="{Binding DismissNoticeCommand}" />
             </Grid>
             <TextBlock Name="NoticeUpdateErrorText"

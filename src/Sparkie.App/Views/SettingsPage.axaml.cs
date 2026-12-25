@@ -12,6 +12,8 @@ public partial class SettingsPage : UserControl
         MimeTypes = ["application/json"],
     };
 
+    private SettingsPageViewModel? _subscribedVm;
+
     public SettingsPage()
     {
         InitializeComponent();
@@ -20,12 +22,22 @@ public partial class SettingsPage : UserControl
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
+        if (_subscribedVm is not null)
+        {
+            _subscribedVm.ScrollToCaptureRequested -= OnScrollToCaptureRequested;
+            _subscribedVm = null;
+        }
+
         if (DataContext is SettingsPageViewModel vm)
         {
             vm.PickExportPathAsync ??= PickExportPathAsync;
             vm.PickImportPathAsync ??= PickImportPathAsync;
+            vm.ScrollToCaptureRequested += OnScrollToCaptureRequested;
+            _subscribedVm = vm;
         }
     }
+
+    private void OnScrollToCaptureRequested() => SettingsScrollViewer.ScrollToHome();
 
     private async Task<string?> PickExportPathAsync()
     {

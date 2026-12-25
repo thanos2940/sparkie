@@ -8,8 +8,10 @@ public enum NoticeKind
     None,
     ConfigSave,
     UiException,
+    CaptureError,
     UpdateInProgress,
     UpdateOutcomeFailed,
+    CapturePaused,
     LanListen,
     ConfigLoad,
     UpdateOutcomeRetryable,
@@ -86,6 +88,9 @@ public sealed partial class QueuedBannerItem : ObservableObject
     [ObservableProperty]
     public partial bool ShowLogAction { get; private set; }
 
+    [ObservableProperty]
+    public partial bool ShowChooseTargetAction { get; private set; }
+
     public void Update(
         BannerSeverity severity,
         string title,
@@ -100,7 +105,8 @@ public sealed partial class QueuedBannerItem : ObservableObject
         bool canRetry,
         string retryText,
         bool isRetrying,
-        bool showLogAction)
+        bool showLogAction,
+        bool showChooseTargetAction = false)
     {
         Severity = severity;
         Title = title;
@@ -116,5 +122,6 @@ public sealed partial class QueuedBannerItem : ObservableObject
         RetryText = retryText;
         IsRetrying = isRetrying;
         ShowLogAction = showLogAction;
+        ShowChooseTargetAction = showChooseTargetAction;
     }
 }

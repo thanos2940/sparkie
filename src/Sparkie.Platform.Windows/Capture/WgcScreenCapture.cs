@@ -231,6 +231,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         if (matched is null)
         {
             capture.Notice = WaitingForWindowNotice;
+            capture.HealthState = CaptureHealthState.Paused;
             capture._windowReattachPoller?.Reset();
             return capture;
         }
@@ -246,6 +247,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             // Window may have closed or minimized between enumeration and session creation.
             capture._targetHwnd = IntPtr.Zero;
             capture.Notice = WaitingForWindowNotice;
+            capture.HealthState = CaptureHealthState.Paused;
             capture._windowReattachPoller?.Reset();
             return capture;
         }
@@ -254,6 +256,8 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
     public string Description => _description;
 
     public string? Notice { get; private set; }
+
+    public CaptureHealthState HealthState { get; private set; } = CaptureHealthState.Active;
 
     public ScreenFrame? CaptureFrame(int timeoutMs)
     {
@@ -267,12 +271,14 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 {
                     StopSession();
                     Notice = ClosedNotice;
+                    HealthState = CaptureHealthState.Paused;
                     _windowReattachPoller?.Reset();
                 }
 
                 TryReattachWindow();
                 if (_session is null)
                 {
+                    HealthState = CaptureHealthState.Paused;
                     WaitBriefly(timeoutMs);
                     return null;
                 }
@@ -281,6 +287,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             if (WindowsEnumerator.IsWindowMinimized(_targetHwnd))
             {
                 Notice = MinimizedNotice;
+                HealthState = CaptureHealthState.Paused;
                 WaitBriefly(timeoutMs);
                 return null;
             }
@@ -330,6 +337,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 {
                     StopSession();
                     Notice = ClosedNotice;
+                    HealthState = CaptureHealthState.Paused;
                     _windowReattachPoller?.Reset();
                 }
                 else
@@ -349,6 +357,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
                 if (_isWindowTarget)
                 {
                     Notice = MinimizedNotice;
+                    HealthState = CaptureHealthState.Paused;
                 }
 
                 zeroSize = true;
@@ -397,6 +406,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
 
         Notice = null;
+        HealthState = CaptureHealthState.Active;
         return frame;
     }
 
@@ -439,6 +449,7 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
         }
 
         Notice = null;
+        HealthState = CaptureHealthState.Active;
         _description = Describe();
     }
 

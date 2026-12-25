@@ -56,6 +56,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     public partial bool ShowAdvancedCapture { get; set; }
 
+    /// <summary>Raised when navigation targets the Screen capture section at the top of Settings.</summary>
+    public event Action? ScrollToCaptureRequested;
+
+    /// <summary>Requests the Settings view to scroll back to the Screen capture card.</summary>
+    public void RequestScrollToCapture() => ScrollToCaptureRequested?.Invoke();
+
     [ObservableProperty]
     public partial bool ShowAdvancedColour { get; set; }
 
