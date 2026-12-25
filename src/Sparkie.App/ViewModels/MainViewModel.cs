@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Globalization;
@@ -3923,7 +3924,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         LightingScenes.Find(lighting.SceneId).Id,
         (float)Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness),
         lighting.SpatialScenes,
-        (float)lighting.SceneDirectionDegrees);
+        (float)lighting.SceneDirectionDegrees,
+        ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(lighting.GradientStops)),
+        lighting.GradientSpatial,
+        (float)lighting.GradientAngleDegrees);
 
     private LogDiagnosticSnapshot CreateLogDiagnostics()
     {

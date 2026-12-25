@@ -1,14 +1,17 @@
+using System.Collections.Immutable;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Media.Imaging;
 using Sparkie.App.Controls;
 using Sparkie.Core.Color;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
 using Xunit;
+using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
 namespace Sparkie.App.Tests;
 
@@ -307,5 +310,321 @@ public sealed class SpatialScenePreviewTests
         {
             window.Close();
         }
+    }
+
+    [Fact]
+    public void PreviewLightingState_equality_and_hashcode_compare_gradient_stops_by_value()
+    {
+        var stopsA = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(255, 107, 74)),
+            new CoreGradientStop(1.0, new Rgb(49, 46, 129)));
+        var stopsB = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(255, 107, 74)),
+            new CoreGradientStop(1.0, new Rgb(49, 46, 129)));
+
+        var stateA = new PreviewLightingState(
+            LightingMode.Gradient,
+            new Rgb(255, 168, 92),
+            "aurora",
+            0.85f,
+            true,
+            0f,
+            stopsA,
+            GradientSpatial: true,
+            GradientAngleDegrees: 45f);
+        var stateB = new PreviewLightingState(
+            LightingMode.Gradient,
+            new Rgb(255, 168, 92),
+            "aurora",
+            0.85f,
+            true,
+            0f,
+            stopsB,
+            GradientSpatial: true,
+            GradientAngleDegrees: 45f);
+
+        Assert.Equal(stateA, stateB);
+        Assert.True(stateA == stateB);
+        Assert.Equal(stateA.GetHashCode(), stateB.GetHashCode());
+
+        // Default and Empty ImmutableArray are treated equivalently.
+        var defaultStops = stateA with { GradientStops = default };
+        var emptyStops = stateA with { GradientStops = ImmutableArray<CoreGradientStop>.Empty };
+        Assert.Equal(defaultStops, emptyStops);
+        Assert.Equal(defaultStops.GetHashCode(), emptyStops.GetHashCode());
+
+        // Changes to stop colour, stop position, stop count, spatial flag, or angle break equality.
+        var diffColor = stateA with
+        {
+            GradientStops = ImmutableArray.Create(
+                new CoreGradientStop(0.0, new Rgb(0, 255, 0)),
+                new CoreGradientStop(1.0, new Rgb(49, 46, 129))),
+        };
+        var diffPosition = stateA with
+        {
+            GradientStops = ImmutableArray.Create(
+                new CoreGradientStop(0.2, new Rgb(255, 107, 74)),
+                new CoreGradientStop(1.0, new Rgb(49, 46, 129))),
+        };
+        var diffCount = stateA with
+        {
+            GradientStops = ImmutableArray.Create(
+                new CoreGradientStop(0.0, new Rgb(255, 107, 74)),
+                new CoreGradientStop(0.5, new Rgb(224, 68, 138)),
+                new CoreGradientStop(1.0, new Rgb(49, 46, 129))),
+        };
+        var diffSpatial = stateA with { GradientSpatial = false };
+        var diffAngle = stateA with { GradientAngleDegrees = 180f };
+
+        Assert.NotEqual(stateA, diffColor);
+        Assert.NotEqual(stateA, diffPosition);
+        Assert.NotEqual(stateA, diffCount);
+        Assert.NotEqual(stateA, diffSpatial);
+        Assert.NotEqual(stateA, diffAngle);
+    }
+
+    [AvaloniaFact]
+    public void Static_gradient_preview_renders_spatial_and_linear_without_timer_ticks()
+    {
+        var strip = new DeviceConfig { Id = "strip", Name = "Desk Strip", Sku = "H619A", SegmentCount = 12 };
+        var layer = new PreviewLayer(
+            strip.Id,
+            strip.Name,
+            LayoutBuilder.ResolveVisualZones(strip),
+            Colors: null,
+            Enabled: true,
+            RoomTransform: new RoomTransform(0.5, 0.25, 1.0, 0),
+            PhysicalLayout: DeviceGeometryBuilder.Build(strip));
+
+        var stops = new[]
+        {
+            new CoreGradientStop(0.0, new Rgb(255, 40, 20)),
+            new CoreGradientStop(1.0, new Rgb(20, 60, 255)),
+        };
+
+        var preview = new SpatialScenePreview
+        {
+            Width = 420,
+            Height = 220,
+            Layers = [layer],
+            IsGradientMode = true,
+            GradientStops = stops,
+            SpatialScenes = true,
+            DirectionDegrees = 0,
+            BrightnessPercent = 100,
+            IsActive = true,
+        };
+
+        var window = new Window { Width = 460, Height = 260, Content = preview };
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+
+            // Static gradient mode must keep the 25 FPS animation timer stopped even while IsActive is true.
+            Assert.False(preview.IsAnimationRunningForTesting);
+
+            // Toggling back to animated scene mode starts the timer; returning to gradient mode stops it again.
+            preview.IsGradientMode = false;
+            UiHarness.Pump();
+            Assert.True(preview.IsAnimationRunningForTesting);
+
+            preview.IsGradientMode = true;
+            UiHarness.Pump();
+            Assert.False(preview.IsAnimationRunningForTesting);
+
+            var frame0 = RenderPixels(preview, 420, 220);
+
+            // Rotating flow direction from 0° to 180° flips the spatial gradient projection.
+            preview.DirectionDegrees = 180;
+            var frame180 = RenderPixels(preview, 420, 220);
+            Assert.True(SumRgbDiff(frame0, frame180, 420, 0, 420, 0, 220) > 2000,
+                "Expected spatial gradient rendering to change when DirectionDegrees rotates from 0° to 180°.");
+
+            // Switching SpatialScenes off switches to per-device linear rendering and removes the spatial backdrop.
+            preview.SpatialScenes = false;
+            var frameLinear = RenderPixels(preview, 420, 220);
+            Assert.True(SumRgbDiff(frame180, frameLinear, 420, 0, 420, 0, 220) > 2000,
+                "Expected per-device linear gradient rendering to differ from spatial projection.");
+            Assert.False(preview.IsAnimationRunningForTesting);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Non_targeted_gradient_layers_render_configured_gradient_colors_in_physical_and_zone_fallback_when_live_colors_absent()
+    {
+        var targeted = new DeviceConfig { Id = "targeted", Name = "Left Bar", Sku = "H6056", SegmentCount = 6 };
+        var physicalOther = new DeviceConfig { Id = "other-phys", Name = "Right Strip", Sku = "H619A", SegmentCount = 8 };
+
+        var warmStops = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(255, 60, 20)),
+            new CoreGradientStop(1.0, new Rgb(255, 220, 20)));
+        var coolStops = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(20, 240, 220)),
+            new CoreGradientStop(1.0, new Rgb(30, 80, 255)));
+
+        var targetedLayer = new PreviewLayer(
+            targeted.Id,
+            targeted.Name,
+            LayoutBuilder.ResolveVisualZones(targeted),
+            Colors: null,
+            Enabled: true,
+            RoomTransform: new RoomTransform(0.18, 0.5, 1.0, 0),
+            PhysicalLayout: DeviceGeometryBuilder.Build(targeted),
+            LightingState: new PreviewLightingState(LightingMode.Scene, new Rgb(255, 255, 255), "aurora", 0.85f, true, 0f));
+
+        // 1. Physical layout non-targeted gradient layer (Colors == null, live sync stopped).
+        var physicalWarmLayer = new PreviewLayer(
+            physicalOther.Id,
+            physicalOther.Name,
+            LayoutBuilder.ResolveVisualZones(physicalOther),
+            Colors: null,
+            Enabled: true,
+            RoomTransform: new RoomTransform(0.82, 0.5, 1.0, 0),
+            PhysicalLayout: DeviceGeometryBuilder.Build(physicalOther),
+            LightingState: new PreviewLightingState(
+                LightingMode.Gradient,
+                new Rgb(255, 255, 255),
+                "aurora",
+                1.0f,
+                true,
+                0f,
+                warmStops,
+                GradientSpatial: true,
+                GradientAngleDegrees: 0f));
+
+        var physicalIdleLayer = physicalWarmLayer with { LightingState = null };
+        var physicalCoolLayer = physicalWarmLayer with
+        {
+            LightingState = physicalWarmLayer.LightingState!.Value with { GradientStops = coolStops },
+        };
+
+        // 2. Zone fallback non-targeted gradient layer (PhysicalLayout == null, Colors == null).
+        RectN?[] fallbackZones =
+        [
+            new RectN(0.65, 0.25, 0.12, 0.15),
+            new RectN(0.78, 0.45, 0.12, 0.15),
+            new RectN(0.65, 0.65, 0.12, 0.15),
+            new RectN(0.78, 0.75, 0.12, 0.15),
+        ];
+
+        var zoneWarmLayer = new PreviewLayer(
+            "other-zone",
+            "Zone Strip",
+            fallbackZones,
+            Colors: null,
+            Enabled: true,
+            RoomTransform: null,
+            PhysicalLayout: null,
+            LightingState: new PreviewLightingState(
+                LightingMode.Gradient,
+                new Rgb(255, 255, 255),
+                "aurora",
+                1.0f,
+                true,
+                0f,
+                warmStops,
+                GradientSpatial: false,
+                GradientAngleDegrees: 0f));
+
+        var zoneIdleLayer = zoneWarmLayer with { LightingState = null };
+        var zoneCoolLayer = zoneWarmLayer with
+        {
+            LightingState = zoneWarmLayer.LightingState!.Value with { GradientStops = coolStops },
+        };
+
+        var preview = new SpatialScenePreview
+        {
+            Width = 480,
+            Height = 220,
+            HighlightIds = ["targeted"],
+            SceneId = "aurora",
+            SpatialScenes = false,
+            BrightnessPercent = 100,
+            IsActive = false,
+        };
+
+        var window = new Window { Width = 520, Height = 260, Content = preview };
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+
+            // Physical fallback verification.
+            preview.Layers = [targetedLayer, physicalIdleLayer];
+            var physIdlePixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, physicalWarmLayer];
+            var physWarmPixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, physicalCoolLayer];
+            var physCoolPixels = RenderPixels(preview, 480, 220);
+
+            var physWarmVsIdle = SumRgbDiff(physIdlePixels, physWarmPixels, 480, 250, 470, 20, 200);
+            var physWarmVsCool = SumRgbDiff(physWarmPixels, physCoolPixels, 480, 250, 470, 20, 200);
+            Assert.True(physWarmVsIdle > 500, $"Expected physical non-targeted gradient to differ from idle grey, got diff={physWarmVsIdle}.");
+            Assert.True(physWarmVsCool > 500, $"Expected physical non-targeted gradient stops to change rendered colours, got diff={physWarmVsCool}.");
+
+            // Zone fallback verification.
+            preview.Layers = [targetedLayer, zoneIdleLayer];
+            var zoneIdlePixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, zoneWarmLayer];
+            var zoneWarmPixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, zoneCoolLayer];
+            var zoneCoolPixels = RenderPixels(preview, 480, 220);
+
+            var zoneWarmVsIdle = SumRgbDiff(zoneIdlePixels, zoneWarmPixels, 480, 250, 470, 20, 200);
+            var zoneWarmVsCool = SumRgbDiff(zoneWarmPixels, zoneCoolPixels, 480, 250, 470, 20, 200);
+            Assert.True(zoneWarmVsIdle > 200, $"Expected zone fallback non-targeted gradient to differ from idle grey, got diff={zoneWarmVsIdle}.");
+            Assert.True(zoneWarmVsCool > 200, $"Expected zone fallback non-targeted gradient stops to change rendered colours, got diff={zoneWarmVsCool}.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static byte[] RenderPixels(SpatialScenePreview preview, int width, int height)
+    {
+        using var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Avalonia.Vector(96, 96));
+        using (var ctx = bitmap.CreateDrawingContext())
+        {
+            preview.Render(ctx);
+        }
+
+        var stride = width * 4;
+        var buffer = new byte[stride * height];
+        var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            bitmap.CopyPixels(new PixelRect(0, 0, width, height), handle.AddrOfPinnedObject(), buffer.Length, stride);
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        return buffer;
+    }
+
+    private static long SumRgbDiff(byte[] a, byte[] b, int width, int x0, int x1, int y0, int y1)
+    {
+        long sum = 0;
+        for (var y = y0; y < y1; y++)
+        {
+            for (var x = x0; x < x1; x++)
+            {
+                var i = ((y * width) + x) * 4;
+                sum += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+            }
+        }
+
+        return sum;
     }
 }
