@@ -1753,7 +1753,6 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             _activeAmbientTab = LightingMode.Gradient;
         }
-
         MutateTargetLighting(
             differs: null,
             apply: editable =>
@@ -1776,7 +1775,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                     OnPropertyChanged(nameof(IsSceneMode));
                 }
             },
-            updateEngineImmediately: !shouldActivate,
+            lightweightDrag: !shouldActivate,
+            updateEngineImmediately: false,
             commitConfig: !shouldActivate);
 
         if (shouldActivate)
@@ -2079,6 +2079,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             _previewScopeLabel = nextLabel;
             OnPropertyChanged(nameof(PreviewScopeLabel));
         }
+    }
+
+    public void NotifyGlobalBrightnessChanged()
+    {
+        OnPropertyChanged(nameof(BrightnessPercent));
+        NotifyEffectiveBrightnessChanged();
+        NotifyRoomStateChanged();
+        OnPropertyChanged(nameof(AmbientHeadline));
     }
 
     public void SyncFromGlobalLighting()

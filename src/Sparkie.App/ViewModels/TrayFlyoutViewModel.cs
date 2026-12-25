@@ -14,6 +14,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
     private readonly Action _openWindow;
     private readonly Action _quit;
+    private bool _updatingAmbientBrightness;
     private bool _disposed;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
@@ -178,12 +179,17 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                     OnPropertyChanged(nameof(BrightnessPercent));
                 }
 
-                Main.AmbientPage.SyncFromGlobalLighting();
-                Main.ConfigChanged();
-                if (Main.IsSyncing)
+                _updatingAmbientBrightness = true;
+                try
                 {
-                    Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
+                    Main.AmbientPage.NotifyGlobalBrightnessChanged();
                 }
+                finally
+                {
+                    _updatingAmbientBrightness = false;
+                }
+
+                Main.ConfigChanged(rebuildLayers: false);
             }
         }
     }
@@ -328,6 +334,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnAmbientPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_updatingAmbientBrightness)
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AmbientPageViewModel.BrightnessPercent))
         {
             OnPropertyChanged(nameof(AmbientBrightnessPercent));
@@ -335,6 +346,22 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(BrightnessPercent));
             }
+        }
+
+        if (e.PropertyName is nameof(AmbientPageViewModel.BrightnessPercent)
+            or nameof(AmbientPageViewModel.EffectiveBrightnessPercent)
+            or nameof(AmbientPageViewModel.EffectiveBrightnessText)
+            or nameof(AmbientPageViewModel.EffectiveBrightnessCompactText)
+            or nameof(AmbientPageViewModel.EffectiveBrightnessToolTip)
+            or nameof(AmbientPageViewModel.IsSelectedRoomMixed)
+            or nameof(AmbientPageViewModel.SelectedRoomMixedLabel)
+            or nameof(AmbientPageViewModel.SelectedRoomMixedToolTip)
+            or nameof(AmbientPageViewModel.GradientAngleDegrees)
+            or nameof(AmbientPageViewModel.GradientAngleText)
+            or nameof(AmbientPageViewModel.SceneDirectionDegrees)
+            or nameof(AmbientPageViewModel.SceneDirectionText))
+        {
+            return;
         }
 
         RefreshSelections();

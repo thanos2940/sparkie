@@ -2961,9 +2961,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private void OnApplyTick(object? sender, EventArgs e)
     {
         _applyTimer.Stop();
-        if (IsSyncing && !_stopPending && !_disposed)
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (IsSyncing && !_stopPending)
         {
             Host.Engine.UpdateConfig(Host.Config.Clone());
+        }
+        else if (!IsSyncing)
+        {
+            RebuildLayers();
         }
     }
 

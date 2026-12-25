@@ -3082,6 +3082,259 @@ public sealed class AmbientPageTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Dragging_gradient_stop_while_syncing_debounces_engine_updates_and_preserves_live_preview()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.SelectGradientPreset(LightingGradients.Presets[0]);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Gradient, Timeout));
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var gradientStopNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AmbientPageViewModel.GradientStops))
+            {
+                gradientStopNotifications++;
+            }
+        };
+
+        var layersBefore = ui.Main.Preview.Layers;
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        var stopIndex = 1;
+        for (var i = 1; i <= 50; i++)
+        {
+            stopIndex = vm.MoveGradientStop(stopIndex, 0.15 + (i * 0.014));
+        }
+
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBefore, ui.Main.Preview.Layers);
+        Assert.Equal(50, gradientStopNotifications);
+        Assert.Equal(0.85, vm.GradientStops[stopIndex].Position, 2);
+        Assert.True(ui.Main.HasPendingSave);
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(engineUpdatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_hue_in_gradient_mode_while_syncing_debounces_engine_updates_and_preserves_live_preview()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.SelectGradientPreset(LightingGradients.Presets[0]);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Gradient, Timeout));
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        vm.SelectGradientStop(0);
+        vm.SaturationPercent = 100;
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var gradientStopNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AmbientPageViewModel.GradientStops))
+            {
+                gradientStopNotifications++;
+            }
+        };
+
+        var initialColor = vm.GradientStops[0].Color;
+        var layersBefore = ui.Main.Preview.Layers;
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        for (var i = 1; i <= 50; i++)
+        {
+            vm.Hue = i * 6.0;
+        }
+
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBefore, ui.Main.Preview.Layers);
+        Assert.Equal(50, gradientStopNotifications);
+        Assert.NotEqual(initialColor, vm.GradientStops[0].Color);
+        Assert.True(ui.Main.HasPendingSave);
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(engineUpdatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_gradient_angle_debounces_engine_updates_skips_layer_rebuilds_and_clears_override_undo()
+    {
+        var cfg = UiTests.DemoConfig();
+        cfg.Devices[0].Room = "Desk";
+        cfg.Devices[1].Room = "Desk";
+        cfg.Devices[2].Room = "Wall";
+
+        await using var ui = UiHarness.Create(cfg);
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.SelectGradientPreset(LightingGradients.Presets[0]);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.Gradient, Timeout));
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        string[] overrideProps =
+        [
+            nameof(AmbientPageViewModel.SelectedTargetHasOverride),
+            nameof(AmbientPageViewModel.HasAnyOverrides),
+            nameof(AmbientPageViewModel.ShowResetAllOverrides),
+            nameof(AmbientPageViewModel.ResetAllOverridesText),
+            nameof(AmbientPageViewModel.ShowAmbientAllButton),
+            nameof(AmbientPageViewModel.AmbientAllConfirmationText),
+        ];
+
+        var vmProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
+
+        var deviceProps = new Dictionary<string, List<string?>>();
+        foreach (var d in ui.Main.Devices)
+        {
+            var list = new List<string?>();
+            deviceProps[d.Id] = list;
+            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
+        }
+
+        // 1. All lights target: debounced updates, unchanged Preview.Layers, no override/device notifications.
+        var layersBeforeAll = ui.Main.Preview.Layers;
+        var engineUpdatesBeforeAll = ui.Host.Engine.ConfigUpdateCount;
+        vmProps.Clear();
+        foreach (var list in deviceProps.Values)
+        {
+            list.Clear();
+        }
+
+        vm.GradientAngleDegrees = 15;
+        vm.GradientAngleDegrees = 45;
+        vm.GradientAngleDegrees = 90;
+        vm.GradientAngleDegrees = 180;
+
+        Assert.Equal(engineUpdatesBeforeAll, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeAll, ui.Main.Preview.Layers);
+        Assert.Equal(180.0, vm.GradientAngleDegrees);
+        Assert.Equal("180° ←", vm.GradientAngleText);
+        Assert.Equal(180.0, ui.Host.Config.Lighting.GradientAngleDegrees, 4);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.Contains(nameof(AmbientPageViewModel.GradientAngleDegrees), vmProps);
+        Assert.Contains(nameof(AmbientPageViewModel.GradientAngleText), vmProps);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.All(deviceProps.Values, list => Assert.Empty(list));
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBeforeAll, Timeout));
+        Assert.Equal(engineUpdatesBeforeAll + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        // 2. Single-device target: first edit clears override undo snapshot and notifies once; subsequent ticks stay silent.
+        var singleDevice = ui.Main.Devices[2];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, singleDevice));
+        UiHarness.Pump();
+
+        vm.GradientAngleDegrees = 45;
+        UiHarness.Pump();
+        Assert.True(singleDevice.HasLightingOverride);
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(singleDevice.HasLightingOverride);
+        Assert.True(vm.IsOverrideUndoVisible);
+
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var layersBeforeSingle = ui.Main.Preview.Layers;
+        var engineUpdatesBeforeSingle = ui.Host.Engine.ConfigUpdateCount;
+        vmProps.Clear();
+        deviceProps[singleDevice.Id].Clear();
+
+        vm.GradientAngleDegrees = 30;
+
+        Assert.Equal(engineUpdatesBeforeSingle, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeSingle, ui.Main.Preview.Layers);
+        Assert.True(singleDevice.HasLightingOverride);
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.Equal(30.0, singleDevice.Model.LightingOverride!.GradientAngleDegrees, 4);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps[singleDevice.Id]);
+
+        vmProps.Clear();
+        deviceProps[singleDevice.Id].Clear();
+
+        vm.GradientAngleDegrees = 60;
+        vm.GradientAngleDegrees = 90;
+
+        Assert.Equal(engineUpdatesBeforeSingle, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeSingle, ui.Main.Preview.Layers);
+        Assert.Equal(90.0, singleDevice.Model.LightingOverride!.GradientAngleDegrees, 4);
+        Assert.Equal("90° ↓", vm.GradientAngleText);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.Empty(deviceProps[singleDevice.Id]);
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBeforeSingle, Timeout));
+        Assert.Equal(engineUpdatesBeforeSingle + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        // 3. Room target: first edit creates overrides on all room devices & notifies once; subsequent ticks stay silent.
+        var deskA = ui.Main.Devices[0];
+        var deskB = ui.Main.Devices[1];
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && string.Equals(t.RoomName, "Desk", StringComparison.OrdinalIgnoreCase));
+        UiHarness.Pump();
+        Assert.False(deskA.HasLightingOverride);
+        Assert.False(deskB.HasLightingOverride);
+
+        var layersBeforeRoom = ui.Main.Preview.Layers;
+        var engineUpdatesBeforeRoom = ui.Host.Engine.ConfigUpdateCount;
+        vmProps.Clear();
+        deviceProps[deskA.Id].Clear();
+        deviceProps[deskB.Id].Clear();
+
+        vm.GradientAngleDegrees = 120;
+
+        Assert.Equal(engineUpdatesBeforeRoom, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeRoom, ui.Main.Preview.Layers);
+        Assert.True(deskA.HasLightingOverride);
+        Assert.True(deskB.HasLightingOverride);
+        Assert.Equal(120.0, deskA.Model.LightingOverride!.GradientAngleDegrees, 4);
+        Assert.Equal(120.0, deskB.Model.LightingOverride!.GradientAngleDegrees, 4);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps[deskA.Id]);
+        Assert.Contains(nameof(DeviceViewModel.HasLightingOverride), deviceProps[deskB.Id]);
+
+        vmProps.Clear();
+        deviceProps[deskA.Id].Clear();
+        deviceProps[deskB.Id].Clear();
+
+        vm.GradientAngleDegrees = 210;
+        vm.GradientAngleDegrees = 270;
+
+        Assert.Equal(engineUpdatesBeforeRoom, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeRoom, ui.Main.Preview.Layers);
+        Assert.Equal(270.0, deskA.Model.LightingOverride!.GradientAngleDegrees, 4);
+        Assert.Equal(270.0, deskB.Model.LightingOverride!.GradientAngleDegrees, 4);
+        Assert.Equal("270° ↑", vm.GradientAngleText);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.Empty(deviceProps[deskA.Id]);
+        Assert.Empty(deviceProps[deskB.Id]);
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBeforeRoom, Timeout));
+        Assert.Equal(engineUpdatesBeforeRoom + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static byte[] ReadBitmapBgra(Avalonia.Media.Imaging.RenderTargetBitmap bitmap)
     {
         var size = bitmap.PixelSize;
