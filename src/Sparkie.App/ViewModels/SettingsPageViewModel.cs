@@ -24,15 +24,20 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private bool _windowRefreshInFlight;
     private bool _windowRefreshPending;
     private bool _autoSelectFirstWindowOnRefresh;
+    private bool _isRefreshingWindows;
+    private bool _hasCompletedWindowScan;
     private bool _syncingWindows;
     private bool _disposed;
     private string _extraLanAddresses;
     private string[] _invalidLanAddresses = [];
-    private readonly IReadOnlyList<Choice<CaptureBackendKind>> _allSupportedBackends;
+    private readonly List<Choice<CaptureBackendKind>> _allSupportedBackends;
     private CaptureBackendKind _lastLiveBackend = CaptureBackendKind.Auto;
     private CaptureBackendKind _savedDisplayBackend;
     private bool _isUpdatingTargetKind;
     private ColorSettings? _colorResetSnapshot;
+    private string? _pendingImportPath;
+    private bool _showRestoreInStatusBanner;
+    private SyncPresetKind _lastNotifiedPreset;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
@@ -42,19 +47,28 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         _allSupportedBackends = Choices.Backends.Where(b => main.Host.Platform.Capture.SupportedBackends.Contains(b.Value)).ToList();
-        _savedDisplayBackend = Capture.Backend;
+        _savedDisplayBackend = ResolveSavedDisplayBackend();
         Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         RefreshMonitors();
         SeedWindows();
         if (Capture.TargetKind == CaptureTargetKind.Window)
         {
             RequestWindowRefresh(autoSelectFirstIfUnset: false);
         }
+
+        RefreshBackupAvailability();
     }
 
     [ObservableProperty]
     public partial bool ShowAdvancedCapture { get; set; }
+
+    /// <summary>Raised when navigation targets the Screen capture section at the top of Settings.</summary>
+    public event Action? ScrollToCaptureRequested;
+
+    /// <summary>Requests the Settings view to scroll back to the Screen capture card.</summary>
+    public void RequestScrollToCapture() => ScrollToCaptureRequested?.Invoke();
 
     [ObservableProperty]
     public partial bool ShowAdvancedColour { get; set; }
@@ -67,6 +81,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasConfigTransferStatus))]
+    [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial string? ConfigTransferStatus { get; private set; }
 
     public bool HasConfigTransferStatus => !string.IsNullOrWhiteSpace(ConfigTransferStatus);
@@ -76,6 +92,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     public partial string? ConfigTransferError { get; private set; }
 
     public bool HasConfigTransferError => !string.IsNullOrWhiteSpace(ConfigTransferError);
+
+    [ObservableProperty]
+    public partial bool HasPendingImport { get; private set; }
+
+    [ObservableProperty]
+    public partial string? PendingImportTitle { get; private set; }
+
+    [ObservableProperty]
+    public partial string? PendingImportLightsSummary { get; private set; }
+
+    [ObservableProperty]
+    public partial string? PendingImportCaptureSummary { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
+    public partial bool CanRestoreBackup { get; private set; }
+
+    public bool ShowStatusRestoreButton => CanRestoreBackup && HasConfigTransferStatus && _showRestoreInStatusBanner;
+
+    public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowStatusRestoreButton;
 
     /// <summary>Injectable file-picker delegate for Export settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
     internal Func<Task<string?>>? PickExportPathAsync { get; set; }
@@ -116,6 +153,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 if (value == CaptureTargetKind.Window)
                 {
                     _savedDisplayBackend = Capture.Backend;
+                    Capture.DisplayBackend = Capture.Backend;
                     if (!IsWindowSupportedBackend(Capture.Backend) &&
                         _allSupportedBackends.Any(b => b.Value == CaptureBackendKind.WindowsGraphicsCapture))
                     {
@@ -131,6 +169,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                     CancelPendingWindowRefresh();
                     SyncBackendsCollection(BuildBackendsForTarget(value));
                     Capture.Backend = _savedDisplayBackend;
+                    Capture.DisplayBackend = _savedDisplayBackend;
                     OnPropertyChanged(nameof(Backend));
                 }
 
@@ -140,7 +179,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(Backend));
                 OnPropertyChanged(nameof(IsTestPattern));
                 OnPropertyChanged(nameof(CanExitTestPattern));
+                OnPropertyChanged(nameof(IsCaptureSourceEnabled));
+                OnPropertyChanged(nameof(CanSelectWindow));
                 OnPropertyChanged(nameof(ShowWindowEmptyState));
+                OnPropertyChanged(nameof(IsRefreshingActiveTarget));
+                OnPropertyChanged(nameof(ActiveTargetRefreshButtonText));
                 OnPropertyChanged(nameof(CaptureMethodCaption));
                 OnPropertyChanged(nameof(HasCaptureMethodCaption));
                 OnPropertyChanged(nameof(Window));
@@ -184,7 +227,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public bool HasWindows { get; private set; }
 
-    public bool ShowWindowEmptyState => IsWindowTarget && !HasWindows;
+    public bool IsRefreshingWindows => _isRefreshingWindows;
+
+    public bool HasCompletedWindowScan => _hasCompletedWindowScan;
+
+    public bool IsRefreshingActiveTarget => IsWindowTarget && _isRefreshingWindows;
+
+    public string WindowRefreshButtonText => _isRefreshingWindows ? "Scanning..." : "Refresh";
+
+    public string ActiveTargetRefreshButtonText => IsRefreshingActiveTarget ? "Scanning..." : "Refresh";
+
+    public bool ShowWindowEmptyState => IsWindowTarget && _hasCompletedWindowScan && !_isRefreshingWindows && !HasWindows;
 
     public string CaptureMethodCaption => IsTestPattern
         ? "Using test pattern"
@@ -243,19 +296,31 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             if (TargetKind == CaptureTargetKind.Display)
             {
                 _savedDisplayBackend = next;
+                Capture.DisplayBackend = next;
             }
 
             Set(
                 Capture.Backend,
                 next,
                 v => Capture.Backend = v,
-                [nameof(IsTestPattern), nameof(CanExitTestPattern), nameof(CaptureMethodCaption), nameof(HasCaptureMethodCaption)]);
+                [
+                    nameof(IsTestPattern),
+                    nameof(CanExitTestPattern),
+                    nameof(IsCaptureSourceEnabled),
+                    nameof(CanSelectWindow),
+                    nameof(CaptureMethodCaption),
+                    nameof(HasCaptureMethodCaption),
+                ]);
         }
     }
 
     public bool IsTestPattern => IsTestPatternBackend(Capture.Backend);
 
     public bool CanExitTestPattern => IsTestPattern && FirstLiveBackend is not null;
+
+    public bool IsCaptureSourceEnabled => !IsTestPattern;
+
+    public bool CanSelectWindow => !IsTestPattern && HasWindows;
 
     public bool CanUndoColorReset => _colorResetSnapshot is not null;
 
@@ -269,7 +334,32 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private static bool IsWindowSupportedBackend(CaptureBackendKind kind) =>
         kind is CaptureBackendKind.WindowsGraphicsCapture or CaptureBackendKind.TestRainbow or CaptureBackendKind.TestEdges;
 
-    private IReadOnlyList<Choice<CaptureBackendKind>> BuildBackendsForTarget(CaptureTargetKind targetKind)
+    private bool IsSupportedBackend(CaptureBackendKind kind) =>
+        _allSupportedBackends.Any(b => b.Value == kind);
+
+    private CaptureBackendKind ResolveSavedDisplayBackend()
+    {
+        if (Capture.DisplayBackend is { } saved && IsSupportedBackend(saved))
+        {
+            return saved;
+        }
+
+        if (Capture.TargetKind == CaptureTargetKind.Display)
+        {
+            return Capture.Backend;
+        }
+
+        if (IsSupportedBackend(CaptureBackendKind.Auto))
+        {
+            return CaptureBackendKind.Auto;
+        }
+
+        return _allSupportedBackends.Count > 0
+            ? _allSupportedBackends[0].Value
+            : Capture.Backend;
+    }
+
+    private List<Choice<CaptureBackendKind>> BuildBackendsForTarget(CaptureTargetKind targetKind)
     {
         if (targetKind != CaptureTargetKind.Window)
         {
@@ -280,7 +370,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         return windowBackends.Count > 0 ? windowBackends : _allSupportedBackends;
     }
 
-    private void SyncBackendsCollection(IReadOnlyList<Choice<CaptureBackendKind>> desired)
+    private void SyncBackendsCollection(List<Choice<CaptureBackendKind>> desired)
     {
         for (var i = Backends.Count - 1; i >= 0; i--)
         {
@@ -525,6 +615,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public bool IsAccuratePreset => ActivePreset == SyncPresetKind.Accurate;
 
+    public bool IsCustomPreset => ActivePreset == SyncPresetKind.Custom;
+
     public bool StartSyncOnLaunch
     {
         get => Config.StartSyncOnLaunch;
@@ -595,7 +687,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(HasInvalidLanAddresses));
                 OnPropertyChanged(nameof(ExtraLanAddressesWarning));
                 _main.Host.ApplyLanScanTargets();
-                _main.ConfigChanged();
+                _main.ConfigChanged(rebuildLayers: false);
             }
         }
     }
@@ -656,8 +748,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         _colorResetSnapshot = null;
         SyncPresets.Apply(Color, kind);
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 
     [RelayCommand]
@@ -665,8 +758,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         _colorResetSnapshot = Color.Clone();
         Color.ResetAdvancedDefaults();
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 
     [RelayCommand]
@@ -679,8 +773,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
         Config.Color = _colorResetSnapshot.Clone();
         _colorResetSnapshot = null;
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 
     [RelayCommand]
@@ -693,13 +788,21 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         if (TargetKind == CaptureTargetKind.Display)
         {
             _savedDisplayBackend = target;
+            Capture.DisplayBackend = target;
         }
 
         Set(
             Capture.Backend,
             target,
             v => Capture.Backend = v,
-            [nameof(IsTestPattern), nameof(CanExitTestPattern), nameof(CaptureMethodCaption), nameof(HasCaptureMethodCaption)],
+            [
+                nameof(IsTestPattern),
+                nameof(CanExitTestPattern),
+                nameof(IsCaptureSourceEnabled),
+                nameof(CanSelectWindow),
+                nameof(CaptureMethodCaption),
+                nameof(HasCaptureMethodCaption),
+            ],
             nameof(Backend));
     }
 
@@ -793,6 +896,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _windowRefreshCts?.Dispose();
             _windowRefreshCts = null;
         }
+
+        _isRefreshingWindows = false;
     }
 
     private void SeedWindows() => ApplyWindowChoices([]);
@@ -812,19 +917,27 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             if (_windowRefreshInFlight)
             {
                 _windowRefreshPending = true;
-                return;
+                generation = 0;
+                token = CancellationToken.None;
             }
-
-            _windowRefreshInFlight = true;
-            _windowRefreshPending = false;
-            generation = ++_windowRefreshGeneration;
-            _windowRefreshCts?.Cancel();
-            _windowRefreshCts?.Dispose();
-            _windowRefreshCts = new CancellationTokenSource();
-            token = _windowRefreshCts.Token;
+            else
+            {
+                _windowRefreshInFlight = true;
+                _windowRefreshPending = false;
+                generation = ++_windowRefreshGeneration;
+                _windowRefreshCts?.Cancel();
+                _windowRefreshCts?.Dispose();
+                _windowRefreshCts = new CancellationTokenSource();
+                token = _windowRefreshCts.Token;
+            }
         }
 
-        _ = RefreshWindowsAsync(generation, token);
+        SetIsRefreshingWindows(true);
+
+        if (generation != 0)
+        {
+            _ = RefreshWindowsAsync(generation, token);
+        }
     }
 
     private void CancelPendingWindowRefresh()
@@ -843,7 +956,82 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _windowRefreshCts?.Dispose();
             _windowRefreshCts = null;
         }
+
+        SetIsRefreshingWindows(false);
     }
+
+    private void SetIsRefreshingWindows(bool refreshing)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyIsRefreshingWindowsOnUiThread(refreshing);
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => ApplyIsRefreshingWindowsOnUiThread(refreshing));
+        }
+    }
+
+    private void ApplyIsRefreshingWindowsOnUiThread(bool refreshing)
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+        }
+
+        if (_isRefreshingWindows == refreshing)
+        {
+            return;
+        }
+
+        _isRefreshingWindows = refreshing;
+        if (refreshing && !HasWindows)
+        {
+            UpdateEmptyWindowPlaceholder();
+        }
+
+        NotifyWindowRefreshStateChanged();
+        OnPropertyChanged(nameof(ShowWindowEmptyState));
+    }
+
+    private void NotifyWindowRefreshStateChanged()
+    {
+        OnPropertyChanged(nameof(IsRefreshingWindows));
+        OnPropertyChanged(nameof(IsRefreshingActiveTarget));
+        OnPropertyChanged(nameof(WindowRefreshButtonText));
+        OnPropertyChanged(nameof(ActiveTargetRefreshButtonText));
+    }
+
+    private void UpdateEmptyWindowPlaceholder()
+    {
+        var placeholder = GetEmptyWindowPlaceholderText();
+        if (Windows.Count == 1 && Windows[0].Value is null && string.Equals(Windows[0].Label, placeholder, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        Windows = [new Choice<WindowDescriptor?>(null, placeholder)];
+        _syncingWindows = true;
+        try
+        {
+            OnPropertyChanged(nameof(Windows));
+            OnPropertyChanged(nameof(Window));
+        }
+        finally
+        {
+            _syncingWindows = false;
+        }
+
+        OnPropertyChanged(nameof(Window));
+    }
+
+    private string GetEmptyWindowPlaceholderText() =>
+        !_hasCompletedWindowScan || _isRefreshingWindows
+            ? "Scanning open windows..."
+            : "No capturable windows found";
 
     private async Task RefreshWindowsAsync(int generation, CancellationToken token)
     {
@@ -886,6 +1074,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 {
                     Dispatcher.UIThread.Post(() => ApplyRefreshedWindows(discovered, capturedGeneration));
                 }
+                else
+                {
+                    Dispatcher.UIThread.Post(ClearIsRefreshingIfIdle);
+                }
 
                 return;
             }
@@ -897,8 +1089,22 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 _windowRefreshInFlight = false;
             }
 
+            Dispatcher.UIThread.Post(ClearIsRefreshingIfIdle);
             throw;
         }
+    }
+
+    private void ClearIsRefreshingIfIdle()
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || _windowRefreshInFlight)
+            {
+                return;
+            }
+        }
+
+        ApplyIsRefreshingWindowsOnUiThread(false);
     }
 
     private IReadOnlyList<WindowDescriptor> FetchWindowsSafe()
@@ -917,6 +1123,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private void ApplyRefreshedWindows(IReadOnlyList<WindowDescriptor> discovered, int generation)
     {
         bool autoSelectFirst;
+        bool stillInFlight;
         lock (_windowRefreshLock)
         {
             if (_disposed || generation != _windowRefreshGeneration)
@@ -926,9 +1133,25 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
             autoSelectFirst = _autoSelectFirstWindowOnRefresh;
             _autoSelectFirstWindowOnRefresh = false;
+            stillInFlight = _windowRefreshInFlight;
         }
 
+        var completedChanged = !_hasCompletedWindowScan;
+        var refreshingChanged = _isRefreshingWindows != stillInFlight;
+        _hasCompletedWindowScan = true;
+        _isRefreshingWindows = stillInFlight;
+
         ApplyWindowChoices(discovered);
+
+        if (completedChanged)
+        {
+            OnPropertyChanged(nameof(HasCompletedWindowScan));
+        }
+
+        if (refreshingChanged)
+        {
+            NotifyWindowRefreshStateChanged();
+        }
 
         var modelChanged = false;
         if (autoSelectFirst &&
@@ -950,6 +1173,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         {
             OnPropertyChanged(nameof(Windows));
             OnPropertyChanged(nameof(HasWindows));
+            OnPropertyChanged(nameof(CanSelectWindow));
+            OnPropertyChanged(nameof(ShowWindowEmptyState));
             OnPropertyChanged(nameof(Window));
         }
         finally
@@ -988,12 +1213,13 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         HasWindows = choices.Count > 0;
         if (choices.Count == 0)
         {
-            choices.Add(new Choice<WindowDescriptor?>(null, "No capturable windows found"));
+            choices.Add(new Choice<WindowDescriptor?>(null, GetEmptyWindowPlaceholderText()));
         }
 
         Windows = choices;
         OnPropertyChanged(nameof(Windows));
         OnPropertyChanged(nameof(HasWindows));
+        OnPropertyChanged(nameof(CanSelectWindow));
         OnPropertyChanged(nameof(ShowWindowEmptyState));
         OnPropertyChanged(nameof(Window));
     }
@@ -1076,19 +1302,30 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
         if (_main.HasPendingSave)
         {
-            _main.FlushSave();
+            await _main.FlushSaveAsync();
         }
 
         var snapshot = _main.Host.Config.Clone();
-        if (_main.Host.ExportConfig(destinationPath, snapshot, out var error))
+        var (exported, error) = await Task.Run(() =>
         {
+            var ok = _main.Host.ExportConfig(destinationPath, snapshot, out var err);
+            return (ok, err);
+        });
+        if (exported)
+        {
+            _showRestoreInStatusBanner = false;
             ConfigTransferError = null;
             ConfigTransferStatus = $"Settings exported to {destinationPath}.";
+            OnPropertyChanged(nameof(ShowStatusRestoreButton));
+            OnPropertyChanged(nameof(ShowActionBarRestoreButton));
         }
         else
         {
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
+            OnPropertyChanged(nameof(ShowStatusRestoreButton));
+            OnPropertyChanged(nameof(ShowActionBarRestoreButton));
         }
     }
 
@@ -1097,6 +1334,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         if (PickImportPathAsync is null)
         {
+            ClearPendingImport();
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = "File picker is unavailable.";
             return;
@@ -1109,6 +1348,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
+            ClearPendingImport();
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = $"Couldn't open file dialog: {ex.Message}";
             _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
@@ -1120,61 +1361,200 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        if (!_main.Host.ImportConfig(sourcePath, out var backupPath, out var error))
+        var (loaded, previewConfig, error) = await Task.Run(() =>
         {
+            var ok = ConfigStore.TryLoadForImport(sourcePath, out var cfg, out var err);
+            return (ok, cfg, err);
+        });
+        if (!loaded || previewConfig is null)
+        {
+            ClearPendingImport();
+            _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
             return;
         }
 
+        _pendingImportPath = sourcePath;
+        PendingImportTitle = $"Replace current settings with {Path.GetFileName(sourcePath)}?";
+        PendingImportLightsSummary = BuildLightsSummary(Config, previewConfig);
+        PendingImportCaptureSummary = BuildCaptureSummary(Config, previewConfig);
+        HasPendingImport = true;
+        _showRestoreInStatusBanner = false;
+        ConfigTransferError = null;
+        ConfigTransferStatus = null;
+        RefreshBackupAvailability();
+    }
+
+    [RelayCommand]
+    private void CancelPendingImport()
+    {
+        ClearPendingImport();
+    }
+
+    [RelayCommand]
+    private async Task ConfirmImportSettingsAsync()
+    {
+        var sourcePath = _pendingImportPath;
+        ClearPendingImport();
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return;
+        }
+
+        if (_main.HasPendingSave)
+        {
+            await _main.FlushSaveAsync();
+        }
+
+        var (imported, backupPath, error) = await Task.Run(() =>
+        {
+            var ok = _main.Host.ImportConfig(sourcePath, out var bak, out var err);
+            return (ok, bak, err);
+        });
+        if (!imported)
+        {
+            _showRestoreInStatusBanner = false;
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            RefreshBackupAvailability();
+            return;
+        }
+
         await _main.ReloadFromHostConfigAsync();
         ConfigTransferError = null;
+        _showRestoreInStatusBanner = backupPath is not null;
+        RefreshBackupAvailability();
         ConfigTransferStatus = backupPath is not null
             ? $"Settings imported from {sourcePath}. Previous settings backed up to {backupPath}."
             : $"Settings imported from {sourcePath}.";
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    [RelayCommand]
+    private async Task RestoreBackupSettingsAsync()
+    {
+        ClearPendingImport();
+        var (restored, error) = await Task.Run(() =>
+        {
+            var ok = _main.Host.RestoreBackupConfig(out var err);
+            return (ok, err);
+        });
+        if (!restored)
+        {
+            _showRestoreInStatusBanner = false;
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            RefreshBackupAvailability();
+            return;
+        }
+
+        await _main.ReloadFromHostConfigAsync();
+        ConfigTransferError = null;
+        _showRestoreInStatusBanner = false;
+        RefreshBackupAvailability();
+        ConfigTransferStatus = $"Previous settings restored from {_main.Host.BackupConfigPath}.";
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
     public void ReloadFromConfig()
     {
+        _colorResetSnapshot = null;
+        ClearPendingImport();
+        _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
+        _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
+        _savedDisplayBackend = ResolveSavedDisplayBackend();
+        _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
+
         _isUpdatingTargetKind = true;
         try
         {
-            _colorResetSnapshot = null;
-            _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
-            _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
-            _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
-            _savedDisplayBackend = Capture.TargetKind == CaptureTargetKind.Display
-                ? Capture.Backend
-                : CaptureBackendKind.Auto;
             SyncBackendsCollection(BuildBackendsForTarget(Capture.TargetKind));
-            RefreshMonitors();
-            if (Capture.TargetKind == CaptureTargetKind.Window)
-            {
-                SeedWindows();
-                RefreshWindows();
-            }
-            else
-            {
-                CancelPendingWindowRefresh();
-                SeedWindows();
-            }
-
-            OnPropertyChanged(string.Empty);
         }
         finally
         {
             _isUpdatingTargetKind = false;
         }
+        RefreshMonitors();
+        CancelPendingWindowRefresh();
+        SeedWindows();
+        if (Capture.TargetKind == CaptureTargetKind.Window)
+        {
+            RequestWindowRefresh(autoSelectFirstIfUnset: false);
+        }
+
+        RefreshBackupAvailability();
+        OnPropertyChanged(string.Empty);
     }
+
+    private void ClearPendingImport()
+    {
+        _pendingImportPath = null;
+        HasPendingImport = false;
+        PendingImportTitle = null;
+        PendingImportLightsSummary = null;
+        PendingImportCaptureSummary = null;
+    }
+
+    private void RefreshBackupAvailability()
+    {
+        CanRestoreBackup = _main.Host.HasValidBackupConfig();
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    private static string BuildLightsSummary(AppConfig current, AppConfig imported)
+    {
+        var rooms = imported.Devices
+            .Select(d => d.Room?.Trim())
+            .Where(r => !string.IsNullOrEmpty(r))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(4)
+            .ToList();
+        var roomsSuffix = rooms.Count > 0 ? $" ({string.Join(", ", rooms)})" : string.Empty;
+        return $"Lights: {FormatLightCount(current.Devices.Count)} → {FormatLightCount(imported.Devices.Count)}{roomsSuffix}";
+    }
+
+    private static string FormatLightCount(int count) =>
+        count == 1 ? "1 light" : $"{count} lights";
+
+    private static string BuildCaptureSummary(AppConfig current, AppConfig imported) =>
+        $"Screen capture: {FormatCaptureSummary(current.Capture)} → {FormatCaptureSummary(imported.Capture)}";
+
+    private static string FormatCaptureSummary(CaptureSettings capture)
+    {
+        var target = capture.TargetKind == CaptureTargetKind.Window ? "Window" : "Display";
+        return $"{target} ({FormatBackendName(capture.Backend)})";
+    }
+
+    private static string FormatBackendName(CaptureBackendKind backend) => backend switch
+    {
+        CaptureBackendKind.Auto => "Auto",
+        CaptureBackendKind.DesktopDuplication => "Desktop Duplication",
+        CaptureBackendKind.WindowsGraphicsCapture => "Windows Graphics Capture",
+        CaptureBackendKind.Gdi => "GDI",
+        CaptureBackendKind.TestRainbow => "Test pattern: rainbow",
+        CaptureBackendKind.TestEdges => "Test pattern: coloured edges",
+        _ => backend.ToString(),
+    };
 
     protected override void OnModelChanged()
     {
-        OnPropertyChanged(nameof(ActivePreset));
-        OnPropertyChanged(nameof(IsMoviePreset));
-        OnPropertyChanged(nameof(IsGamePreset));
-        OnPropertyChanged(nameof(IsRelaxPreset));
-        OnPropertyChanged(nameof(IsAccuratePreset));
+        var detectedPreset = SyncPresets.Detect(Color);
+        if (detectedPreset != _lastNotifiedPreset)
+        {
+            _lastNotifiedPreset = detectedPreset;
+            OnPropertyChanged(nameof(ActivePreset));
+            OnPropertyChanged(nameof(IsMoviePreset));
+            OnPropertyChanged(nameof(IsGamePreset));
+            OnPropertyChanged(nameof(IsRelaxPreset));
+            OnPropertyChanged(nameof(IsAccuratePreset));
+            OnPropertyChanged(nameof(IsCustomPreset));
+        }
 
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 }

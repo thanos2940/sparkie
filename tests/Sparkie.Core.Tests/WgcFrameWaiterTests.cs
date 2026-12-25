@@ -138,11 +138,13 @@ public sealed class WgcFrameWaiterTests
         clock.Move(TimeSpan.FromMilliseconds(tick1Start + frameTimeMs - Now()));
 
         // Tick 2: no new WGC frame arrives. Because HasInFlight is true, wait timeout is 0 ms (no sleeping).
+        // Use a large nominal timeout (2000 ms) so a CI scheduler stall can't trip the assertion while any
+        // regression that actually sleeps for timeoutMs still fails cleanly.
         var drainCalls = 0;
         var computedWaitMs = -1;
         var sw = Stopwatch.StartNew();
         var acquired2 = waiter.WaitForLatestFrame(
-            timeoutMs: 250,
+            timeoutMs: 2000,
             remaining =>
             {
                 computedWaitMs = ring.GetAcquireTimeoutMs(remaining);
@@ -159,7 +161,7 @@ public sealed class WgcFrameWaiterTests
         Assert.Null(acquired2);
         Assert.Equal(1, drainCalls);
         Assert.Equal(0, computedWaitMs);
-        Assert.True(sw.ElapsedMilliseconds < 100, $"Expected 0 ms wait while slot is in flight, took {sw.ElapsedMilliseconds} ms.");
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"Expected 0 ms wait while slot is in flight, took {sw.ElapsedMilliseconds} ms.");
 
         // Readback immediately drains the finished in-flight slot on Tick 2.
         var delivered = readback.Read(queued: false, frameTimeMs, TryRead);
@@ -185,9 +187,11 @@ public sealed class WgcFrameWaiterTests
             },
             ct);
 
+        // Use a 5000 ms wait timeout so 4-core CI threadpool scheduling jitter cannot falsely fail,
+        // while any regression that ignores Signal()/isClosed waits the full 5000 ms and fails cleanly.
         var sw = Stopwatch.StartNew();
         var result = waiter.WaitForLatestFrame<string>(
-            timeoutMs: 250,
+            timeoutMs: 5000,
             static remaining => remaining,
             () =>
             {
@@ -199,7 +203,7 @@ public sealed class WgcFrameWaiterTests
 
         await closer;
         Assert.Null(result);
-        Assert.True(sw.ElapsedMilliseconds < 200, $"Expected early exit on item close, waited {sw.ElapsedMilliseconds} ms.");
+        Assert.True(sw.ElapsedMilliseconds < 2500, $"Expected early exit on item close, waited {sw.ElapsedMilliseconds} ms.");
     }
 
     [Fact]

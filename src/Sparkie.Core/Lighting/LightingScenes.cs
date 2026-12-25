@@ -100,8 +100,9 @@ public static class LightingScenes
     {
         if (!string.IsNullOrWhiteSpace(id))
         {
-            foreach (var scene in All)
+            for (var i = 0; i < All.Count; i++)
             {
+                var scene = All[i];
                 if (string.Equals(scene.Id, id, StringComparison.OrdinalIgnoreCase))
                 {
                     return scene;

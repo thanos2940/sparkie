@@ -514,10 +514,21 @@ public sealed class UiTests
         UiHarness.Pump();
         ui.Screenshot("calibration");
 
-        // Stepping back and resetting restores defaults.
+        // Stepping back to Step 3 resets global black level while preserving per-light edits; Step 4 resets per-light values.
+        ui.Main.SettingsPage.BlackThreshold = 25;
+        ui.Main.SettingsPage.MinBrightnessPercent = 12;
         await cal.PreviousStepCommand.ExecuteAsync(null);
         Assert.Equal("Step 3 of 5: Dark Scene & Black Level", cal.StepHeader);
-        cal.ResetToDefaultsCommand.Execute(null);
+        Assert.Equal("Reset black level", cal.ResetStepLabel);
+        cal.ResetStepCommand.Execute(null);
+        Assert.Equal(10, ui.Main.SettingsPage.BlackThreshold);
+        Assert.Equal(0, ui.Main.SettingsPage.MinBrightnessPercent);
+        Assert.Equal(4000, device.ColorTemperatureK);
+        Assert.Equal(1.6, device.Gamma);
+
+        await cal.NextStepCommand.ExecuteAsync(null);
+        Assert.Equal("Reset light", cal.ResetStepLabel);
+        cal.ResetStepCommand.Execute(null);
         Assert.Equal(6500, device.ColorTemperatureK);
         Assert.Equal(1.0, device.Gamma);
 

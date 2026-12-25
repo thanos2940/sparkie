@@ -13,6 +13,7 @@ using Sparkie.App.Views;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Config;
 using Sparkie.Core.Lan;
+using Sparkie.Core.Telemetry;
 using Sparkie.Core.Tests.Fakes;
 
 namespace Sparkie.App.Tests;
@@ -32,6 +33,7 @@ public sealed class UiHarness : IAsyncDisposable
         IStartupRegistration? startup,
         IScreenCaptureProvider? captureProvider,
         ConfigDirectorySource configSource,
+        IHardwareTelemetryProvider? telemetryProvider,
         string? configResolutionWarning)
     {
         Logger.Sink = _sink;
@@ -76,7 +78,11 @@ public sealed class UiHarness : IAsyncDisposable
                 UseMulticast = false,
                 UseBroadcast = false,
             },
-            Platform = _ => new PlatformServices(captureProvider ?? new PortableCaptureProvider(), Bluetooth, startup),
+            Platform = _ => new PlatformServices(
+                captureProvider ?? new PortableCaptureProvider(),
+                Bluetooth,
+                startup,
+                Telemetry: telemetryProvider),
         });
         Host.Platform.Startup?.Reconcile();
         Main = new MainViewModel(Host);
@@ -117,8 +123,9 @@ public sealed class UiHarness : IAsyncDisposable
         IStartupRegistration? startup = null,
         IScreenCaptureProvider? captureProvider = null,
         ConfigDirectorySource configSource = ConfigDirectorySource.Default,
+        IHardwareTelemetryProvider? telemetryProvider = null,
         string? configResolutionWarning = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, configResolutionWarning);
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, configResolutionWarning);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {
