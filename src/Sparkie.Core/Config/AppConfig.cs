@@ -418,6 +418,11 @@ public static class ConfigStore
             config.Capture.Backend = CaptureBackendKind.Auto;
         }
 
+        if (config.Capture.DisplayBackend is { } displayBackend && !Enum.IsDefined(displayBackend))
+        {
+            config.Capture.DisplayBackend = null;
+        }
+
         if (!Enum.IsDefined(config.Capture.TargetKind))
         {
             config.Capture.TargetKind = CaptureTargetKind.Display;
@@ -583,6 +588,8 @@ public static class ConfigStore
         lighting.SceneDirectionDegrees = NormalizeDegrees(lighting.SceneDirectionDegrees);
         lighting.GradientStops = LightingSettings.NormalizeGradientStops(lighting.GradientStops);
         lighting.GradientAngleDegrees = NormalizeDegrees(lighting.GradientAngleDegrees);
+        lighting.HardwareMetric ??= new HardwareMetricSettings();
+        lighting.HardwareMetric.Normalize();
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>

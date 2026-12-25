@@ -46,6 +46,7 @@ public sealed class GoveeLanOptions
 public sealed class GoveeLanClient : IDisposable
 {
     private const string Source = "LAN";
+    private static readonly IPEndPoint AnyEndPoint = new(IPAddress.Any, 0);
 
     private readonly GoveeLanOptions _options;
     private readonly ILog _log;
@@ -63,6 +64,7 @@ public sealed class GoveeLanClient : IDisposable
     private TimeSpan _nextRetryDelay;
     private long _nextWaiterId;
     private long _lastCoalescedScan;
+    private long _networkChangeGeneration;
     private int _scanCount;
     private int _loggedNoInterfaces;
     private bool _started;
@@ -83,6 +85,12 @@ public sealed class GoveeLanClient : IDisposable
 
     /// <summary>Raised when <see cref="IsListenPortContested"/> or <see cref="ListenWarning"/> changes.</summary>
     public event Action? ListenStateChanged;
+
+    /// <summary>Raised when the OS reports a network address change (e.g. Wi-Fi roam or sleep/resume).</summary>
+    internal event Action? NetworkChanged;
+
+    /// <summary>Monotonically incremented each time a network address change is observed.</summary>
+    public long NetworkChangeGeneration => Volatile.Read(ref _networkChangeGeneration);
 
     public IReadOnlyCollection<LanDeviceInfo> KnownDevices => _devices.Values.ToArray();
 
@@ -111,8 +119,22 @@ public sealed class GoveeLanClient : IDisposable
 
     internal bool IsSharedListenFallback => _listenBindMode == ListenBindMode.SharedFallback;
 
+    internal bool IsNetworkChangeSubscribed
+    {
+        get
+        {
+            lock (_startGate)
+            {
+                return _networkSubscribed;
+            }
+        }
+    }
+
     /// <summary>Optional test seam for observing or customizing created UDP sockets.</summary>
     internal Func<Socket>? SocketFactory { get; set; }
+
+    /// <summary>Optional test seam for observing or customizing multicast membership socket option updates.</summary>
+    internal Action<Socket, SocketOptionName, MulticastOption>? MulticastOptionSetter { get; set; }
 
     /// <summary>Optional test seam for supplying local IPv4 interfaces during discovery scans and multicast joins.</summary>
     internal Func<IEnumerable<(IPAddress Address, IPAddress? Broadcast)>>? InterfaceProvider { get; set; }
@@ -144,6 +166,12 @@ public sealed class GoveeLanClient : IDisposable
                 _command = command;
                 command = null;
                 _started = true;
+                if (!_networkSubscribed)
+                {
+                    NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+                    _networkSubscribed = true;
+                }
+
                 _ = ReceiveLoopAsync(_command, _cts.Token);
             }
             finally
@@ -464,12 +492,6 @@ public sealed class GoveeLanClient : IDisposable
         }
 
         _ = ReceiveLoopAsync(listen, _cts.Token);
-        if (!_networkSubscribed)
-        {
-            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
-            _networkSubscribed = true;
-        }
-
         return (mode, listen);
     }
 
@@ -590,14 +612,27 @@ public sealed class GoveeLanClient : IDisposable
     /// Fire-and-forget command to a light's control port, sent once the light is ready for another datagram
     /// (see <see cref="GoveeLanOptions.CommandSpacing"/>). Datagrams to one light go out in call order.
     /// </summary>
-    public ValueTask<bool> SendAsync(IPAddress address, byte[] payload, CancellationToken ct = default) =>
-        PacerFor(address).SendAsync(() => TrySend(address, _options.CommandPort, payload), ct);
+    public ValueTask<bool> SendAsync(IPAddress address, byte[] payload, CancellationToken ct = default)
+    {
+        var pacer = PacerFor(address);
+        return pacer.SendAsync(
+            (Client: this, EndPoint: pacer.CommandEndPoint!, SocketAddress: pacer.CommandSocketAddress!, Payload: payload),
+            static state => state.Client.TrySend(state.EndPoint, state.SocketAddress, state.Payload),
+            ct);
+    }
 
     /// <summary>Asks one light directly for its scan reply: device id, model and firmware versions. Null if it doesn't answer.</summary>
     public Task<LanDeviceInfo?> ProbeAsync(IPAddress address, TimeSpan timeout, CancellationToken ct = default) =>
         WaitForScanReplyAsync(
             info => info.Address.Equals(address),
-            async token => await PacerFor(address).SendAsync(() => TrySendScanDirect(address, GoveeLan.Scan()), token).ConfigureAwait(false),
+            async token =>
+            {
+                var pacer = PacerFor(address);
+                await pacer.SendAsync(
+                    (Client: this, EndPoint: pacer.ScanEndPoint!, SocketAddress: pacer.ScanSocketAddress!, Payload: GoveeLan.Scan()),
+                    static state => state.Client.TrySendScanDirect(state.EndPoint, state.SocketAddress, state.Payload),
+                    token).ConfigureAwait(false);
+            },
             timeout,
             ct);
 
@@ -767,7 +802,11 @@ public sealed class GoveeLanClient : IDisposable
         _waiters[id] = waiter;
         try
         {
-            if (!await PacerFor(address).SendAsync(() => TrySend(address, _options.CommandPort, payload), ct).ConfigureAwait(false))
+            var pacer = PacerFor(address);
+            if (!await pacer.SendAsync(
+                (Client: this, EndPoint: pacer.CommandEndPoint!, SocketAddress: pacer.CommandSocketAddress!, Payload: payload),
+                static state => state.Client.TrySend(state.EndPoint, state.SocketAddress, state.Payload),
+                ct).ConfigureAwait(false))
             {
                 return null;
             }
@@ -852,6 +891,12 @@ public sealed class GoveeLanClient : IDisposable
     /// <summary>Sends a direct scan packet from the port-4002 listen socket when available (falling back to the command socket).</summary>
     private bool TrySendScanDirect(IPAddress address, byte[] payload)
     {
+        var pacer = PacerFor(address);
+        return TrySendScanDirect(pacer.ScanEndPoint!, pacer.ScanSocketAddress!, payload);
+    }
+
+    private bool TrySendScanDirect(IPEndPoint endPoint, SocketAddress socketAddress, byte[] payload)
+    {
         if (_disposed)
         {
             return false;
@@ -873,12 +918,12 @@ public sealed class GoveeLanClient : IDisposable
 
             try
             {
-                socket.SendTo(payload, new IPEndPoint(address, _options.ScanPort));
+                socket.SendTo(payload, SocketFlags.None, socketAddress);
                 return true;
             }
             catch (SocketException ex)
             {
-                _log.Debug(Source, $"Direct scan to {address}:{_options.ScanPort} failed: {ex.SocketErrorCode}");
+                _log.Debug(Source, $"Direct scan to {endPoint.Address}:{endPoint.Port} failed: {ex.SocketErrorCode}");
                 return false;
             }
             catch (ObjectDisposedException)
@@ -889,9 +934,15 @@ public sealed class GoveeLanClient : IDisposable
     }
 
     private DatagramPacer PacerFor(IPAddress address) =>
-        _pacers.GetOrAdd(address, static (_, spacing) => new DatagramPacer(spacing), _options.CommandSpacing);
+        _pacers.GetOrAdd(
+            address,
+            static (addr, state) => new DatagramPacer(
+                state.Spacing,
+                new IPEndPoint(addr, state.CommandPort),
+                new IPEndPoint(addr, state.ScanPort)),
+            (Spacing: _options.CommandSpacing, CommandPort: _options.CommandPort, ScanPort: _options.ScanPort));
 
-    private bool TrySend(IPAddress address, int port, byte[] payload)
+    private bool TrySend(IPEndPoint endPoint, SocketAddress socketAddress, byte[] payload)
     {
         if (_disposed)
         {
@@ -907,12 +958,12 @@ public sealed class GoveeLanClient : IDisposable
 
         try
         {
-            command.SendTo(payload, new IPEndPoint(address, port));
+            command.SendTo(payload, SocketFlags.None, socketAddress);
             return true;
         }
         catch (SocketException ex)
         {
-            _log.Debug(Source, $"Send to {address}:{port} failed: {ex.SocketErrorCode}");
+            _log.Debug(Source, $"Send to {endPoint.Address}:{endPoint.Port} failed: {ex.SocketErrorCode}");
             return false;
         }
         catch (ObjectDisposedException)
@@ -941,6 +992,12 @@ public sealed class GoveeLanClient : IDisposable
 
     internal void HandleNetworkAddressChanged()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _networkChangeGeneration);
         lock (_startGate)
         {
             if (!_disposed && _started && _listenBindMode != ListenBindMode.Exclusive && _listenRetry is not null)
@@ -951,6 +1008,7 @@ public sealed class GoveeLanClient : IDisposable
         }
 
         RefreshMulticast();
+        NetworkChanged?.Invoke();
     }
 
     private IEnumerable<(IPAddress Address, IPAddress? Broadcast)> GetLocalInterfaces() =>
@@ -977,9 +1035,21 @@ public sealed class GoveeLanClient : IDisposable
         var joined = 0;
         foreach (var (address, _) in GetLocalInterfaces())
         {
+            var option = new MulticastOption(GoveeLan.MulticastGroup, address);
             try
             {
-                listen.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(GoveeLan.MulticastGroup, address));
+                // Drop any stale IGMP membership first (e.g. after sleep/resume or Wi-Fi roam)
+                // so Winsock doesn't reject AddMembership with WSAEADDRINUSE on a stale group entry.
+                ApplyMulticastOption(listen, SocketOptionName.DropMembership, option);
+            }
+            catch (SocketException)
+            {
+                // Not currently a member, or adapter does not support multicast.
+            }
+
+            try
+            {
+                ApplyMulticastOption(listen, SocketOptionName.AddMembership, option);
                 joined++;
             }
             catch (SocketException)
@@ -990,14 +1060,34 @@ public sealed class GoveeLanClient : IDisposable
 
         if (joined == 0)
         {
+            var fallback = new MulticastOption(GoveeLan.MulticastGroup);
             try
             {
-                listen.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(GoveeLan.MulticastGroup));
+                ApplyMulticastOption(listen, SocketOptionName.DropMembership, fallback);
+            }
+            catch (SocketException)
+            {
+            }
+
+            try
+            {
+                ApplyMulticastOption(listen, SocketOptionName.AddMembership, fallback);
             }
             catch (SocketException)
             {
             }
         }
+    }
+
+    private void ApplyMulticastOption(Socket listen, SocketOptionName optionName, MulticastOption option)
+    {
+        if (MulticastOptionSetter is { } setter)
+        {
+            setter(listen, optionName, option);
+            return;
+        }
+
+        listen.SetSocketOption(SocketOptionLevel.IP, optionName, option);
     }
 
     private Socket CreateUdpSocket()
@@ -1036,7 +1126,7 @@ public sealed class GoveeLanClient : IDisposable
             SocketReceiveFromResult result;
             try
             {
-                result = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), ct).ConfigureAwait(false);
+                result = await socket.ReceiveFromAsync(buffer, SocketFlags.None, AnyEndPoint, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

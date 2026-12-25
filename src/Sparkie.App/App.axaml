@@ -102,6 +102,8 @@
       <StreamGeometry x:Key="IconChevronUp">M6.7,14.7 L12,9.4 L17.3,14.7 L18.7,13.3 L12,6.6 L5.3,13.3 Z</StreamGeometry>
       <StreamGeometry x:Key="IconChevronDown">M6.7,9.3 L12,14.6 L17.3,9.3 L18.7,10.7 L12,17.4 L5.3,10.7 Z</StreamGeometry>
       <StreamGeometry x:Key="IconClose">M6.4,5 L12,10.6 L17.6,5 L19,6.4 L13.4,12 L19,17.6 L17.6,19 L12,13.4 L6.4,19 L5,17.6 L10.6,12 L5,6.4 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconPause">M6,5 L10,5 L10,19 L6,19 Z M14,5 L18,5 L18,19 L14,19 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconWarning">F0 M12,2 L22,20 L2,20 Z M12,5.6 L5.2,18 L18.8,18 Z M11,9.5 L13,9.5 L13,14 L11,14 Z M11,15.5 L13,15.5 L13,17.3 L11,17.3 Z</StreamGeometry>
       <StreamGeometry x:Key="IconPalette">F0 M12,2 C6.49,2 2,6.49 2,12 C2,17.51 6.49,22 12,22 C13.38,22 14.5,20.88 14.5,19.5 C14.5,18.89 14.27,18.33 13.89,17.89 C13.52,17.47 13.31,16.92 13.31,16.33 C13.31,15.04 14.35,14 15.64,14 L18,14 C20.21,14 22,12.21 22,10 C22,5.58 17.52,2 12,2 Z M6.5,12 A1.5,1.5 0 1 1 6.5,9 A1.5,1.5 0 1 1 6.5,12 Z M9.5,8 A1.5,1.5 0 1 1 9.5,5 A1.5,1.5 0 1 1 9.5,8 Z M14.5,8 A1.5,1.5 0 1 1 14.5,5 A1.5,1.5 0 1 1 14.5,8 Z M17.5,12 A1.5,1.5 0 1 1 17.5,9 A1.5,1.5 0 1 1 17.5,12 Z</StreamGeometry>
     </ResourceDictionary>
   </Application.Resources>
@@ -130,6 +132,30 @@
     <Style Selector="Button.accent:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.busy">
+      <Setter Property="Background" Value="{StaticResource ButtonBackgroundDisabled}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="Cursor" Value="Wait" />
+    </Style>
+    <Style Selector="Button.busy /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource ButtonBackgroundDisabled}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Button.busy:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Button.busy:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource ButtonBackgroundDisabled}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Button.busy PathIcon.refreshIcon">
+      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
     </Style>
 
     <!-- Scene cards on the Ambient page: constant 1px border across all states to avoid layout shift, warm selected fill + inset glow. -->
@@ -630,6 +656,16 @@
       <Setter Property="Background" Value="#252931" />
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
     </Style>
+    <Style Selector="ToggleButton.chip.pending /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.chip.pending:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#231D15" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
     <Style Selector="ToggleButton.chip:checked /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
       <Setter Property="BorderBrush" Value="#6B4A1F" />
@@ -947,6 +983,9 @@
     <Style Selector="Border.lightCardFrame.disabled">
       <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
     </Style>
+    <Style Selector="Border.lightCardFrame.error">
+      <Setter Property="BorderBrush" Value="#66F87171" />
+    </Style>
     <Style Selector="ToggleButton.lightCard">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="Transparent" />
@@ -1097,6 +1136,11 @@
       <Setter Property="Width" Value="24" />
       <Setter Property="Height" Value="24" />
       <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="Button.powerOffIcon.error">
+      <Setter Property="Background" Value="#2B2125" />
+      <Setter Property="BorderBrush" Value="#80F87171" />
+      <Setter Property="Foreground" Value="#F87171" />
     </Style>
     <Style Selector="Button.powerOffIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="#2B2125" />
@@ -1432,9 +1476,20 @@
       <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
       <Setter Property="FocusAdorner" Value="{x:Null}" />
     </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource BannerErrorBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerErrorBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+    </Style>
+    <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource BannerErrorBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+    </Style>
     <Style Selector="Button.danger:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
     </Style>
     <Style Selector="Button.link">
       <Setter Property="Background" Value="Transparent" />
@@ -1456,7 +1511,7 @@
       <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
     </Style>
     <Style Selector="Button.link:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+      <Setter Property="BoxShadow" Value="{StaticResource OuterFocusRingShadow}" />
       <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
 
@@ -1521,6 +1576,40 @@
     <Style Selector="ListBox.nav ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Pinned bottom utility button in the left navigation rail (e.g. Power off all). -->
+    <Style Selector="Button.navUtility">
+      <Setter Property="Width" Value="68" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="4,8" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.navUtility:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2B2125" />
+      <Setter Property="BorderBrush" Value="#80F87171" />
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+    <Style Selector="Button.navUtility:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3A2328" />
+      <Setter Property="BorderBrush" Value="#F87171" />
+      <Setter Property="Foreground" Value="#FCA5A5" />
+    </Style>
+    <Style Selector="Button.navUtility:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+    <Style Selector="Button.navUtility:disabled">
+      <Setter Property="Opacity" Value="0.45" />
     </Style>
 
     <Style Selector="ListBox.log">

@@ -292,7 +292,10 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     $"Step {step + 1} slider clipped horizontally at 1280x800: {rect} vs width {ui.Window.Bounds.Width}");
             }
 
-            var footerButtons = new[] { "Reset to defaults", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
+            var resetLabel = step == 2 ? "Reset black level" : "Reset light";
+            var footerButtons = step < 4
+                ? new[] { resetLabel, "Cancel", "Previous", "Save & close", "Next" }
+                : new[] { resetLabel, "Cancel", "Previous", "Done" };
             foreach (var buttonText in footerButtons)
             {
                 var button = card.GetVisualDescendants().OfType<Button>()
@@ -468,7 +471,10 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     if (width == 1280 && height == 800 && !expanded)
                     {
                         var cardRect = WindowRect(ui.Window, card);
-                        var footerButtons = new[] { "Reset to defaults", "Cancel", "Previous", step < 4 ? "Next" : "Done" };
+                        var resetLabel = step == 2 ? "Reset black level" : "Reset light";
+                        var footerButtons = step < 4
+                            ? new[] { resetLabel, "Cancel", "Previous", "Save & close", "Next" }
+                            : new[] { resetLabel, "Cancel", "Previous", "Done" };
                         foreach (var buttonText in footerButtons)
                         {
                             var button = card.GetVisualDescendants().OfType<Button>()
@@ -551,8 +557,8 @@ public sealed class SyncPresetsAndCalibrationUiTests
 
         Assert.True(cal.HasGlobalChanges);
 
-        // Reset this light resets only per-light properties; global changes remain until restored.
-        cal.ResetToDefaultsCommand.Execute(null);
+        // Reset light on Step 1 resets only per-light properties; global changes remain until restored.
+        cal.ResetStepCommand.Execute(null);
         UiHarness.Pump();
         Assert.Equal(6500, device.ColorTemperatureK);
         Assert.Equal(1.0, device.Gamma);
@@ -956,7 +962,11 @@ public sealed class SyncPresetsAndCalibrationUiTests
             Assert.Empty(card.GetVisualAncestors().OfType<ScrollViewer>());
             var cardRect = WindowRect(ui.Window, card);
 
-            foreach (var buttonText in new[] { "Cancel", "Reset to defaults", "Previous", step < 4 ? "Next" : "Done" })
+            var resetLabel = step == 2 ? "Reset black level" : "Reset light";
+            var expectedButtons = step < 4
+                ? new[] { "Cancel", resetLabel, "Previous", "Save & close", "Next" }
+                : new[] { "Cancel", resetLabel, "Previous", "Done" };
+            foreach (var buttonText in expectedButtons)
             {
                 var button = card.GetVisualDescendants().OfType<Button>()
                     .Single(b => b.IsEffectivelyVisible && Equals(b.Content, buttonText));
@@ -1052,11 +1062,11 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Equal(7, settings.MinBrightnessPercent);
         Assert.Equal(135, settings.SaturationPercent);
 
-        // ResetToDefaultsCommand still resets the selected light to factory defaults independently.
+        // ResetStepCommand on Step 1 still resets the selected light to factory defaults independently.
         await page.StartCalibrationCommand.ExecuteAsync(null);
         UiHarness.Pump();
         var secondSession = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
-        secondSession.ResetToDefaultsCommand.Execute(null);
+        secondSession.ResetStepCommand.Execute(null);
         UiHarness.Pump();
 
         Assert.Equal(1.0, device.Model.Brightness, 3);
@@ -1260,12 +1270,12 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     $"Step {step + 1} slider '{AutomationProperties.GetName(slider)}' clipped by card: {sliderRect} vs {cardRect}");
             }
 
-            // Reset button matches standard Colour tab and footer caption explains revert behavior.
-            Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Reset to defaults"));
+            // Step-scoped reset button uses "Reset light" on Steps 1 and 4, and header caption notes Cancel reverts edits.
+            Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Reset light"));
             Assert.DoesNotContain(card.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Reset to factory"));
             Assert.Contains(
                 card.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible),
-                t => string.Equals(t.Text, "Leaving without clicking Done reverts edits", StringComparison.Ordinal));
+                t => string.Equals(t.Text, "· Cancel reverts edits", StringComparison.Ordinal));
 
             if (step == 0)
             {
@@ -1332,11 +1342,11 @@ public sealed class SyncPresetsAndCalibrationUiTests
                 var cardRect = WindowRect(ui.Window, card);
                 var scrollerRect = WindowRect(ui.Window, scroller);
 
-                // Pinned header and revert notice remain visible above the scrollable step body without scrolling.
+                // Pinned header and revert note remain visible above the scrollable step body without scrolling.
                 var headerBlock = card.GetVisualDescendants().OfType<TextBlock>()
                     .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader);
                 var revertBlock = card.GetVisualDescendants().OfType<TextBlock>()
-                    .Single(t => t.IsEffectivelyVisible && t.Text == "Leaving without clicking Done reverts edits");
+                    .Single(t => t.IsEffectivelyVisible && t.Text == "· Cancel reverts edits");
                 var headerRect = WindowRect(ui.Window, headerBlock);
                 var revertRect = WindowRect(ui.Window, revertBlock);
 
@@ -1346,7 +1356,10 @@ public sealed class SyncPresetsAndCalibrationUiTests
                     $"{width}x{height} step {step + 1} revert notice not pinned above scroller: {revertRect} vs {scrollerRect}");
 
                 // Pinned footer buttons and Cancel remain visible inside the window without scrolling.
-                var actionButtons = new[] { "Cancel", "Reset to defaults", "Previous", step < 4 ? "Next" : "Done" };
+                var resetLabel = step == 2 ? "Reset black level" : "Reset light";
+                var actionButtons = step < 4
+                    ? new[] { "Cancel", resetLabel, "Previous", "Save & close", "Next" }
+                    : new[] { "Cancel", resetLabel, "Previous", "Done" };
                 var beforeExpandedPositions = new Dictionary<string, Rect>();
                 foreach (var buttonText in actionButtons)
                 {
@@ -1464,10 +1477,11 @@ public sealed class SyncPresetsAndCalibrationUiTests
 
         cal.PropertyChanged += (_, e) => calNotificationsAfterClose.Add(e.PropertyName);
 
-        // Mutate settings after cancel, then invoke RestoreSnapshot / RestoreGlobalSettings / CloseCalibrationAsync:
+        // Mutate settings and device runtime state after cancel, then invoke RestoreSnapshot / RestoreGlobalSettings / CloseCalibrationAsync:
         // none should overwrite post-cancel values or raise PropertyChanged on the disposed ViewModel.
         device.ColorTemperatureK = 4500;
         settings.SaturationPercent = 140;
+        device.ApplyRuntime(Sparkie.Core.Devices.OutputState.Unavailable, "Post-close error");
         cal.RestoreSnapshot();
         cal.RestoreGlobalSettings();
         await page.CloseCalibrationAsync();
@@ -1476,6 +1490,204 @@ public sealed class SyncPresetsAndCalibrationUiTests
         Assert.Equal(4500, device.ColorTemperatureK);
         Assert.Equal(140, settings.SaturationPercent);
         Assert.Empty(calNotificationsAfterClose);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_shows_inline_error_banner_in_compact_and_full_windows_with_retry_and_connection_link()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var savedAddress = device.Address;
+        device.Address = string.Empty;
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+
+        var captureScreenshots = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS"));
+
+        // Compact window (< 1080x700) hides header status chips, so the inline calibration error banner must remain visible.
+        ui.Window.Width = 960;
+        ui.Window.Height = 640;
+        UiHarness.Pump();
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        Assert.True(cal.HasCalibrationError);
+        Assert.True(cal.ShowOpenConnectionAction);
+        Assert.Equal("Enter the light's address first.", cal.CalibrationErrorText);
+
+        var card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+            .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+
+        var banner = card.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Name == "CalibrationErrorBanner");
+        Assert.True(banner.IsEffectivelyVisible);
+        Assert.Contains("banner", banner.Classes);
+        Assert.Contains("error", banner.Classes);
+        Assert.Contains(
+            banner.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible),
+            t => string.Equals(t.Text, device.StatusText, StringComparison.Ordinal));
+        var retryButton = banner.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Retry"));
+        var openConnectionButton = banner.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Open Connection"));
+        Assert.NotNull(retryButton);
+        Assert.NotNull(openConnectionButton);
+
+        if (captureScreenshots)
+        {
+            await cal.GoToStepAsync(2);
+            UiHarness.Pump();
+            ui.Screenshot("calibration-compact-960x640-step3-missing-address");
+            await cal.GoToStepAsync(0);
+            UiHarness.Pump();
+        }
+
+        // Clicking Open Connection switches to the Connection tab and closes calibration cleanly.
+        cal.OpenConnectionTabCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(DevicesPageViewModel.ConnectionTab, page.SelectedDetailTab);
+        Assert.False(page.IsCalibrating);
+        Assert.Null(page.Calibration);
+
+        // Restore address, restart calibration at full size, simulate a hardware failure, and verify Retry recovers.
+        device.Address = savedAddress;
+        ui.Window.Width = 1280;
+        ui.Window.Height = 800;
+        UiHarness.Pump();
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+        await cal.GoToStepAsync(2);
+        UiHarness.Pump();
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+        // Simulate hardware error with a valid address: banner shows StatusText and Retry, but hides Open Connection.
+        device.ApplyRuntime(Sparkie.Core.Devices.OutputState.Unavailable, "Calibration output failed: light did not respond");
+        UiHarness.Pump();
+
+        Assert.True(cal.HasCalibrationError);
+        Assert.False(cal.ShowOpenConnectionAction);
+
+        card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+            .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+        banner = card.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Name == "CalibrationErrorBanner");
+        Assert.True(banner.IsEffectivelyVisible);
+        Assert.Contains(
+            banner.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible),
+            t => string.Equals(t.Text, "Calibration output failed: light did not respond", StringComparison.Ordinal));
+        Assert.Single(banner.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Retry"));
+        Assert.DoesNotContain(banner.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Open Connection"));
+
+        if (captureScreenshots)
+        {
+            ui.Screenshot("calibration-1280x800-step3-hardware-error");
+        }
+
+        // Clicking Retry re-runs StartAsync and clears the error once output responds.
+        var framesBeforeRetry = ui.Light.RazerFrames.Count;
+        await cal.RetryCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.RazerFrames.Count > framesBeforeRetry, Timeout));
+        Assert.False(cal.HasCalibrationError);
+        Assert.False(banner.IsEffectivelyVisible);
+
+        await page.CloseCalibrationAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Guided_calibration_step_scoped_reset_and_early_save_and_close_work_across_steps()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].RazerStartDelayMs = 0;
+        await using var ui = UiHarness.Create(config);
+        var page = ui.Main.LightsPage;
+        var device = ui.Main.Devices[0];
+        var settings = ui.Main.SettingsPage;
+        page.SelectedDevice = device;
+        ui.ShowPage(AppPage.Lights);
+
+        await page.StartCalibrationCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        var cal = Assert.IsType<GuidedCalibrationViewModel>(page.Calibration);
+
+        // Verify step-scoped reset labels on all 5 steps.
+        var expectedLabels = new[] { "Reset light", "Reset light", "Reset black level", "Reset light", "Reset light" };
+        for (var step = 0; step < expectedLabels.Length; step++)
+        {
+            await cal.GoToStepAsync(step);
+            UiHarness.Pump();
+            Assert.Equal(expectedLabels[step], cal.ResetStepLabel);
+        }
+
+        // Make edits on Steps 1, 2, 3, and global saturation.
+        await cal.GoToStepAsync(0);
+        device.ColorTemperatureK = 4800;
+        device.RedGainPercent = 85;
+        await cal.GoToStepAsync(1);
+        device.Gamma = 1.65;
+        device.BrightnessPercent = 78;
+        await cal.GoToStepAsync(2);
+        settings.BlackThreshold = 28;
+        settings.MinBrightnessPercent = 14;
+        settings.SaturationPercent = 160;
+        UiHarness.Pump();
+
+        // Clicking Reset black level on Step 3 resets ONLY BlackThreshold and MinBrightnessPercent to factory defaults.
+        cal.ResetStepCommand.Execute(null);
+        UiHarness.Pump();
+
+        var defaults = new ColorSettings();
+        Assert.Equal(defaults.BlackThreshold, settings.BlackThreshold);
+        Assert.Equal(Math.Round(defaults.MinBrightness * 100), settings.MinBrightnessPercent);
+        Assert.Equal(160, settings.SaturationPercent);
+        Assert.Equal(4800, device.ColorTemperatureK);
+        Assert.Equal(85, device.RedGainPercent);
+        Assert.Equal(1.65, device.Gamma);
+        Assert.Equal(78, device.BrightnessPercent);
+
+        // Save & close is visible on Steps 1-4 and hidden on Step 5 (where Done is primary accent and Next is hidden).
+        await cal.GoToStepAsync(4);
+        UiHarness.Pump();
+        var card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+            .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+        var doneButton = card.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Done"));
+        Assert.Contains("accent", doneButton.Classes);
+        Assert.DoesNotContain(card.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Next"));
+        Assert.DoesNotContain(card.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Save & close"));
+
+        // Early commit via Save & close from Step 1 commits edits and closes calibration.
+        await cal.GoToStepAsync(0);
+        UiHarness.Pump();
+        device.ColorTemperatureK = 5100;
+        card = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.IsEffectivelyVisible && t.Text == cal.StepHeader)
+            .GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("card"));
+        var saveAndCloseButton = card.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Save & close"));
+        Assert.Same(cal.DoneCommand, saveAndCloseButton.Command);
+
+        await cal.DoneCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(page.IsCalibrating);
+        Assert.Null(page.Calibration);
+        Assert.Equal(5100, device.Model.ColorTemperatureK);
+        Assert.Equal(1.65f, device.Model.Gamma, 3);
+        Assert.Equal(160, settings.SaturationPercent);
         Assert.Empty(ui.BindingErrors);
     }
 

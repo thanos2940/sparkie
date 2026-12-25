@@ -43,34 +43,35 @@
       <ColumnDefinition Width="130" SharedSizeGroup="CalValue" />
     </Grid.ColumnDefinitions>
     <TextBlock Grid.Row="0" Classes="sliderLabel" Text="Warmth" IsVisible="{Binding #Root.ShowWarmth}" />
-    <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding ColorTemperatureK}" IsVisible="{Binding #Root.ShowWarmth}" AutomationProperties.Name="Warmth" />
+    <Slider Grid.Row="0" Grid.Column="1" Minimum="2000" Maximum="10000" SmallChange="100" LargeChange="500" Value="{Binding ColorTemperatureK}" c:SliderReset.DefaultValue="6500" IsVisible="{Binding #Root.ShowWarmth}" AutomationProperties.Name="Warmth" ToolTip.Tip="White balance temperature (double-click to reset to 6500 K)" />
     <TextBlock Grid.Row="0" Grid.Column="2" Classes="value" Text="{Binding ColorTemperatureText}" IsVisible="{Binding #Root.ShowWarmth}" />
 
     <TextBlock Grid.Row="1" Classes="sliderLabel" Text="Brightness" IsVisible="{Binding #Root.ShowBrightness}" />
-    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BrightnessPercent}" IsVisible="{Binding #Root.ShowBrightness}" AutomationProperties.Name="Brightness" />
+    <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="100" IsVisible="{Binding #Root.ShowBrightness}" AutomationProperties.Name="Brightness" ToolTip.Tip="Per-light brightness (double-click to reset to 100%)" />
     <TextBlock Grid.Row="1" Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowBrightness}" />
 
     <TextBlock Grid.Row="2" Classes="sliderLabel" Text="Relative brightness" IsVisible="{Binding #Root.ShowRelativeBrightness}" />
     <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RelativeBrightnessPercent}"
+            c:SliderReset.DefaultValue="0"
             IsVisible="{Binding #Root.ShowRelativeBrightness}"
             AutomationProperties.Name="Relative brightness"
-            ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness)." />
+            ToolTip.Tip="Extra dim and mid-tone boost for this light while keeping black off (combines with global Relative brightness; double-click to reset)." />
     <TextBlock Grid.Row="2" Grid.Column="2" Classes="value" Text="{Binding RelativeBrightnessPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRelativeBrightness}" />
 
     <TextBlock Grid.Row="3" Classes="sliderLabel" Text="Gamma" IsVisible="{Binding #Root.ShowGamma}" />
-    <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Gamma}" IsVisible="{Binding #Root.ShowGamma}" AutomationProperties.Name="Gamma" />
+    <Slider Grid.Row="3" Grid.Column="1" Minimum="0.5" Maximum="3.0" SmallChange="0.05" LargeChange="0.2" Value="{Binding Gamma}" c:SliderReset.DefaultValue="1.0" IsVisible="{Binding #Root.ShowGamma}" AutomationProperties.Name="Gamma" ToolTip.Tip="Per-light gamma curve (double-click to reset to 1.00)" />
     <TextBlock Grid.Row="3" Grid.Column="2" Classes="value" Text="{Binding Gamma, Converter={x:Static c:Converters.Decimal2}}" IsVisible="{Binding #Root.ShowGamma}" />
 
     <TextBlock Grid.Row="4" Classes="sliderLabel" Text="Red" IsVisible="{Binding #Root.ShowRgbGains}" />
-    <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RedGainPercent}" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Red" />
+    <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding RedGainPercent}" c:SliderReset.DefaultValue="100" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Red" ToolTip.Tip="Red channel gain (double-click to reset to 100%)" />
     <TextBlock Grid.Row="4" Grid.Column="2" Classes="value" Text="{Binding RedGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRgbGains}" />
 
     <TextBlock Grid.Row="5" Classes="sliderLabel" Text="Green" IsVisible="{Binding #Root.ShowRgbGains}" />
-    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding GreenGainPercent}" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Green" />
+    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding GreenGainPercent}" c:SliderReset.DefaultValue="100" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Green" ToolTip.Tip="Green channel gain (double-click to reset to 100%)" />
     <TextBlock Grid.Row="5" Grid.Column="2" Classes="value" Text="{Binding GreenGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRgbGains}" />
 
     <TextBlock Grid.Row="6" Classes="sliderLabel" Text="Blue" IsVisible="{Binding #Root.ShowRgbGains}" />
-    <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BlueGainPercent}" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Blue" />
+    <Slider Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BlueGainPercent}" c:SliderReset.DefaultValue="100" IsVisible="{Binding #Root.ShowRgbGains}" AutomationProperties.Name="Blue" ToolTip.Tip="Blue channel gain (double-click to reset to 100%)" />
     <TextBlock Grid.Row="6" Grid.Column="2" Classes="value" Text="{Binding BlueGainPercent, Converter={x:Static c:Converters.Percent}}" IsVisible="{Binding #Root.ShowRgbGains}" />
   </Grid>
 </UserControl>

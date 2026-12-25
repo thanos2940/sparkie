@@ -453,4 +453,350 @@ public class WarningBannerTests
 
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Sync_start_error_outranks_update_banners_exposes_retry_and_log_and_clears_on_retry_or_stop()
+    {
+        var handler = new UpdateUiTests.FakeReleaseHandler { Gate = new TaskCompletionSource() };
+        var config = new AppConfig
+        {
+            Devices = [new DeviceConfig { Name = "Desk Strip", Sku = "H6199", Address = "LAN", SegmentCount = 10, Enabled = true }],
+        };
+
+        await using var ui = UiHarness.Create(config, handler);
+
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        ui.Main.InstallUpdateCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsUpdateBannerActive);
+        Assert.True(ui.Main.IsWaitingToInstall);
+
+        var attempts = 0;
+        ui.Main.StartEngineForTesting = cfg =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                throw new InvalidOperationException("Screen capture failed to initialize");
+            }
+
+            ui.Host.Engine.Start(cfg);
+        };
+
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.True(ui.Main.HasNotice);
+        Assert.True(ui.Main.IsNoticeBannerActive);
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Equal("Couldn't start sync: Screen capture failed to initialize", ui.Main.Notice);
+        Assert.True(ui.Main.CanRetryNotice);
+        Assert.Equal("Retry sync", ui.Main.NoticeRetryText);
+        Assert.True(ui.Main.ShowNoticeLogAction);
+        Assert.False(ui.Main.ShowNoticeOpenLightsAction);
+        Assert.Equal(1, ui.Main.QueuedBannerCount);
+        Assert.Equal([NoticeKind.UpdateInProgress], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        var banner = ui.Window.FindControl<Border>("GlobalBanner");
+        Assert.NotNull(banner);
+        Assert.Contains("error", banner.Classes);
+
+        var visibleButtons = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible && b.Content is string)
+            .Select(b => (string)b.Content!)
+            .ToArray();
+        Assert.Contains("Retry sync", visibleButtons);
+        Assert.Contains("View log", visibleButtons);
+        Assert.Contains("Dismiss", visibleButtons);
+
+        // View log navigates to Log page.
+        ui.Main.ViewLogFromNoticeCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Log, ui.Main.CurrentPage);
+
+        // Also seed a general notice to verify it clears on successful sync start.
+        ui.Main.Notice = "Transient info notice";
+        UiHarness.Pump();
+        Assert.Equal([NoticeKind.UpdateInProgress, NoticeKind.General], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        // Clicking Retry sync invokes StartSyncAsync and clears SyncStartError and General on success.
+        await ui.Main.RetryNoticeCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Equal(2, attempts);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsUpdateBannerActive);
+        Assert.Equal(0, ui.Main.QueuedBannerCount);
+        Assert.Empty(ui.Main.QueuedBanners);
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+
+        // Release download gate so UpdateAvailable is active, then verify SyncStartError outranks UpdateAvailable too.
+        handler.Gate.SetResult();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, TimeSpan.FromSeconds(10)));
+        ui.Main.DismissUpdateBannerCommand.Execute(null);
+        UiHarness.Pump();
+
+        // Trigger a second failure and verify StopSyncAsync clears SyncStartError and General even when not syncing.
+        ui.Main.StartEngineForTesting = _ => throw new InvalidOperationException("Capture unavailable");
+        ui.Main.Notice = "Ad-hoc notice";
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Equal("Couldn't start sync: Capture unavailable", ui.Main.Notice);
+        Assert.Equal([NoticeKind.General], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasNotice);
+        Assert.False(ui.Main.HasBanner);
+        Assert.Empty(ui.Main.QueuedBanners);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Config_save_error_queues_sync_start_error_with_retry_log_and_dismiss_in_flyout()
+    {
+        var config = new AppConfig
+        {
+            Devices = [new DeviceConfig { Name = "Desk Strip", Sku = "H6199", Address = "LAN", SegmentCount = 10, Enabled = true }],
+        };
+
+        await using var ui = UiHarness.Create(config);
+
+        var attempts = 0;
+        ui.Main.StartEngineForTesting = cfg =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                throw new InvalidOperationException("Capture driver busy");
+            }
+
+            ui.Host.Engine.Start(cfg);
+        };
+
+        var tempBlocker = ui.ConfigPath + ".tmp";
+        Directory.CreateDirectory(tempBlocker);
+        try
+        {
+            ui.Main.FlushSave();
+            await ui.Main.StartSyncAsync();
+            UiHarness.Pump();
+
+            // ConfigSave stays on top; SyncStartError is queued in the flyout.
+            Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+            Assert.Contains("Couldn't save settings", ui.Main.Notice);
+            Assert.Equal(1, ui.Main.QueuedBannerCount);
+            Assert.Equal([NoticeKind.SyncStartError], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+            var queuedSyncError = ui.Main.QueuedBanners[0];
+            Assert.Equal(BannerSeverity.Error, queuedSyncError.Severity);
+            Assert.True(queuedSyncError.CanRetry);
+            Assert.Equal("Retry sync", queuedSyncError.RetryText);
+            Assert.True(queuedSyncError.ShowLogAction);
+            Assert.False(queuedSyncError.ShowOpenLightsAction);
+
+            var badge = ui.Window.FindControl<Button>("NoticeQueuedBadge");
+            Assert.NotNull(badge);
+            var flyout = Assert.IsType<Flyout>(badge.Flyout);
+            flyout.ShowAt(badge);
+            UiHarness.Pump();
+
+            var flyoutRoot = Assert.IsAssignableFrom<Control>(flyout.Content);
+            var retryButton = flyoutRoot.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Retry sync") && Equals(b.CommandParameter, NoticeKind.SyncStartError));
+            var viewLogButton = flyoutRoot.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "View log") && Equals(b.CommandParameter, NoticeKind.SyncStartError));
+            var dismissButton = flyoutRoot.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Dismiss") && Equals(b.CommandParameter, NoticeKind.SyncStartError));
+            Assert.NotNull(viewLogButton);
+            Assert.NotNull(dismissButton);
+
+            await Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(retryButton.Command)
+                .ExecuteAsync(retryButton.CommandParameter);
+            UiHarness.Pump();
+
+            Assert.Equal(2, attempts);
+            Assert.True(ui.Main.IsSyncing);
+            Assert.Equal(0, ui.Main.QueuedBannerCount);
+            Assert.False(flyout.IsOpen);
+
+            await ui.Main.StopSyncAsync();
+            UiHarness.Pump();
+        }
+        finally
+        {
+            Directory.Delete(tempBlocker, recursive: true);
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task No_lights_notice_shows_open_lights_action_and_auto_clears_on_device_changes_and_stop()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+
+        // 1. Start sync with no lights on the Live sync page -> info banner with Open Lights button.
+        ui.ShowPage(AppPage.Sync);
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.HasNotice);
+        Assert.Equal(BannerSeverity.Info, ui.Main.BannerSeverity);
+        Assert.Contains("No lights are set up yet", ui.Main.Notice);
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+        Assert.False(ui.Main.CanRetryNotice);
+        Assert.False(ui.Main.ShowNoticeLogAction);
+
+        var openLightsButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Open Lights"));
+        Assert.NotNull(openLightsButton);
+
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("banner-no-lights-info");
+        }
+
+        openLightsButton.Command!.Execute(openLightsButton.CommandParameter);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+
+        // Adding a disabled light or an unaddressed light does NOT clear the no-lights notice.
+        var disabledAddressed = ui.Main.AddDevice(new DeviceConfig { Name = "Disabled Strip", Sku = "H6199", Address = "127.0.0.1", Enabled = false });
+        var enabledUnaddressed = ui.Main.AddDevice(new DeviceConfig { Name = "Unaddressed Strip", Sku = "H6199", Address = "", Enabled = true });
+        UiHarness.Pump();
+        Assert.True(ui.Main.HasNotice);
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+
+        // 2a. Auto-clear via AddDevice with an enabled addressed light.
+        var added = ui.Main.AddDevice(new DeviceConfig { Name = "Desk Strip", Sku = "H6199", Address = "127.0.0.1", Enabled = true });
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasNotice);
+        Assert.False(ui.Main.ShowNoticeOpenLightsAction);
+
+        // 2b. Auto-clear via RestoreDevice.
+        await ui.Main.RemoveDeviceAsync(added);
+        await ui.Main.StopSyncAsync();
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+
+        var restored = ui.Main.RestoreDevice(new DeviceConfig { Name = "Restored Strip", Sku = "H6199", Address = "127.0.0.1", Enabled = true }, 0);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasNotice);
+
+        // 2c. Auto-clear via SetDevicesEnabled.
+        await ui.Main.RemoveDeviceAsync(restored);
+        await ui.Main.StopSyncAsync();
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+
+        ui.Main.SetDevicesEnabled([disabledAddressed], enabled: true);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasNotice);
+
+        // 2d. Auto-clear via OnDeviceChanged when Address is updated on an enabled light.
+        ui.Main.SetDevicesEnabled([disabledAddressed], enabled: false);
+        await ui.Main.StopSyncAsync();
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+
+        enabledUnaddressed.Address = "192.168.1.42";
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasNotice);
+
+        // 2e. Auto-clear via StopSyncAsync.
+        enabledUnaddressed.Address = "";
+        await ui.Main.StopSyncAsync();
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasNotice);
+        Assert.False(ui.Main.HasBanner);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Sync_start_error_with_no_lights_and_update_available_matches_queued_flyout_layout()
+    {
+        await using var ui = UiHarness.Create(new AppConfig(), new UpdateUiTests.FakeReleaseHandler());
+        ui.ShowPage(AppPage.Sync);
+
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, TimeSpan.FromSeconds(10)));
+
+        // Start sync with no lights to populate NoLightsConfigured, then simulate a subsequent sync startup failure
+        // by stopping the underlying engine and triggering StartSyncAsync with a throwing start seam while keeping
+        // NoLightsConfigured active (or by starting with no lights, then triggering a sync start error).
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+        Assert.Equal([NoticeKind.UpdateAvailable], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        // Stop the underlying engine directly without clearing notices, then fail the next StartSyncAsync
+        // to exercise the exact 3-notice state shown in the approved design mockup.
+        await ui.Host.Engine.StopAsync();
+        var isSyncingProp = typeof(MainViewModel).GetProperty(nameof(MainViewModel.IsSyncing))!;
+        isSyncingProp.SetValue(ui.Main, false);
+        ui.Main.StartEngineForTesting = _ => throw new InvalidOperationException("Screen capture failed to initialize");
+
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+
+        Assert.Equal(BannerSeverity.Error, ui.Main.BannerSeverity);
+        Assert.Equal("Couldn't start sync: Screen capture failed to initialize", ui.Main.Notice);
+        Assert.Equal(2, ui.Main.QueuedBannerCount);
+        Assert.Equal("+2 more", ui.Main.QueuedBannersText);
+        Assert.Equal([NoticeKind.NoLightsConfigured, NoticeKind.UpdateAvailable], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+        var badge = ui.Window.FindControl<Button>("NoticeQueuedBadge");
+        Assert.NotNull(badge);
+        var flyout = Assert.IsType<Flyout>(badge.Flyout);
+        flyout.ShowAt(badge);
+        UiHarness.Pump();
+
+        Assert.True(flyout.IsOpen);
+        var flyoutRoot = Assert.IsAssignableFrom<Control>(flyout.Content);
+        var flyoutTexts = UiHarness.VisibleTexts(flyoutRoot).ToList();
+        Assert.Contains("Queued notices", flyoutTexts);
+        Assert.Contains("2 waiting", flyoutTexts);
+        Assert.Contains("No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.", flyoutTexts);
+        Assert.Contains("Sparkie 9.9.9 is ready to install", flyoutTexts);
+
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("banner-sync-error-queued-flyout");
+        }
+
+        // Clicking Open Lights in the flyout navigates to Lights and auto-closes the flyout.
+        var queuedOpenLights = flyoutRoot.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Open Lights") && Equals(b.CommandParameter, NoticeKind.NoLightsConfigured));
+        queuedOpenLights.Command!.Execute(queuedOpenLights.CommandParameter);
+        UiHarness.Pump();
+
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.False(flyout.IsOpen);
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+        Assert.Empty(ui.BindingErrors);
+    }
 }

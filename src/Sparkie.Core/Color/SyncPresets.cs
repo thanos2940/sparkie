@@ -97,6 +97,8 @@ public static class SyncPresets
             }),
     ];
 
+    private static readonly (SyncPresetKind Kind, ColorSettings Settings)[] PresetSnapshots = BuildSnapshots();
+
     public static void Apply(ColorSettings settings, SyncPresetKind kind)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -118,17 +120,28 @@ public static class SyncPresets
     public static SyncPresetKind Detect(ColorSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var probe = new ColorSettings();
-        foreach (var preset in All)
+        foreach (var (kind, snapshot) in PresetSnapshots)
         {
-            preset.Apply(probe);
-            if (Matches(settings, probe))
+            if (Matches(settings, snapshot))
             {
-                return preset.Kind;
+                return kind;
             }
         }
 
         return SyncPresetKind.Custom;
+    }
+
+    private static (SyncPresetKind Kind, ColorSettings Settings)[] BuildSnapshots()
+    {
+        var snapshots = new (SyncPresetKind Kind, ColorSettings Settings)[All.Count];
+        for (var i = 0; i < All.Count; i++)
+        {
+            var settings = new ColorSettings();
+            All[i].Apply(settings);
+            snapshots[i] = (All[i].Kind, settings);
+        }
+
+        return snapshots;
     }
 
     private static bool Matches(ColorSettings a, ColorSettings b) =>
