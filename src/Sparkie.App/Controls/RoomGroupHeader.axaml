@@ -63,6 +63,7 @@
     </Grid>
     <Button Grid.Column="2" Classes="powerOffIcon roomPowerOff"
             Command="{Binding PowerOffRoomCommand}"
+            IsEnabled="{Binding CanPowerOffRoom}"
             VerticalAlignment="Center"
             ToolTip.Tip="{Binding PowerOffToolTip}"
             AutomationProperties.Name="{Binding PowerOffAutomationName}">

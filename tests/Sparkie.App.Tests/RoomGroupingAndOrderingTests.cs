@@ -1021,7 +1021,7 @@ public sealed class RoomGroupingAndOrderingTests
         var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
         var ambientDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "AmbientActiveDot");
         var syncPowerButton = ui.Window.GetVisualDescendants().OfType<SyncPowerButton>().Single();
-        var turnOffButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Turn off");
+        var turnOffButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Stop lighting");
 
         var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
         var flyoutView = new TrayFlyoutView { DataContext = flyoutVm };

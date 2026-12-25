@@ -22,6 +22,12 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
     /// <summary>Plain frames written to any light, in order.</summary>
     public ConcurrentQueue<byte[]> Frames { get; } = new();
 
+    /// <summary>Addresses passed to ConnectAsync, in order.</summary>
+    public ConcurrentQueue<string> ConnectedAddresses { get; } = new();
+
+    /// <summary>Optional hook invoked during ConnectAsync(address, ct) to simulate delays, timeouts, or errors.</summary>
+    public Func<string, CancellationToken, Task>? OnConnectAsync { get; set; }
+
     public IBleLinkFactory Links => this;
 
     public IBleLink Create(string address, bool highThroughput) => new Link(this, address);
@@ -84,7 +90,16 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
             remove => _inner.Disconnected -= value;
         }
 
-        public Task ConnectAsync(CancellationToken ct) => _inner.ConnectAsync(ct);
+        public async Task ConnectAsync(CancellationToken ct)
+        {
+            _owner.ConnectedAddresses.Enqueue(Address);
+            if (_owner.OnConnectAsync is { } onConnect)
+            {
+                await onConnect(Address, ct);
+            }
+
+            await _inner.ConnectAsync(ct);
+        }
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => _inner.ReadVersionAsync(ct);
 

@@ -169,7 +169,10 @@ public sealed class PowerOffTests : IDisposable
         {
             engine.Start(config);
             Assert.True(SpinWait.SpinUntil(() => _light.RazerFrames.Count > framesBefore, 5000));
-            await engine.StopAndPowerOffAsync(TestContext.Current.CancellationToken);
+            var results = await engine.StopAndPowerOffAsync(TestContext.Current.CancellationToken);
+            var result = Assert.Single(results);
+            Assert.Equal("lan-1", result.DeviceId);
+            Assert.True(result.Succeeded);
         }
 
         Assert.True(SpinWait.SpinUntil(() => _light.TurnValues.Contains(false), 2000));
@@ -525,6 +528,127 @@ public sealed class PowerOffTests : IDisposable
         {
             MarkedBeforeDispose = IntentionalCloseMarked;
             return base.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SyncEngine_StopAndPowerOffAsync_returns_per_device_failures_and_timeouts()
+    {
+        var okDevice = new DeviceConfig { Id = "ok-1", Name = "Desk Strip", Address = "127.0.0.1", Transport = TransportKind.Lan, Enabled = true };
+        var failDevice = new DeviceConfig { Id = "fail-1", Name = "Wall Light", Address = "127.0.0.2", Transport = TransportKind.Lan, Enabled = true };
+        var timeoutDevice = new DeviceConfig { Id = "timeout-1", Name = "Corner Lamp", Address = "A4:C1:38:00:00:01", Transport = TransportKind.Ble, Enabled = true };
+        var config = new AppConfig { Devices = [okDevice, failDevice, timeoutDevice] };
+
+        var outputs = new Dictionary<string, StubLightOutput>(StringComparer.Ordinal);
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            device =>
+            {
+                var stub = new StubLightOutput(device, ct => device.Id switch
+                {
+                    "fail-1" => Task.FromException(new InvalidOperationException("Socket unreachable")),
+                    "timeout-1" => Task.Delay(Timeout.Infinite, ct),
+                    _ => Task.CompletedTask,
+                });
+                outputs[device.Id] = stub;
+                return stub;
+            },
+            NullLog.Instance)
+        {
+            PowerOffTimeout = TimeSpan.FromMilliseconds(80),
+        };
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => outputs.Count == 3, 5000));
+
+        var results = await engine.StopAndPowerOffAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(3, results.Count);
+
+        var ok = Assert.Single(results, r => r.DeviceId == "ok-1");
+        Assert.True(ok.Succeeded);
+        Assert.False(ok.TimedOut);
+
+        var failed = Assert.Single(results, r => r.DeviceId == "fail-1");
+        Assert.False(failed.Succeeded);
+        Assert.False(failed.TimedOut);
+        Assert.Equal("Socket unreachable", failed.ErrorMessage);
+
+        var timedOut = Assert.Single(results, r => r.DeviceId == "timeout-1");
+        Assert.False(timedOut.Succeeded);
+        Assert.True(timedOut.TimedOut);
+        Assert.Equal(TransportKind.Ble, timedOut.Transport);
+
+        Assert.All(outputs.Values, output => Assert.True(output.Disposed));
+    }
+
+    [Fact]
+    public async Task SyncEngine_PowerOffDevicesAsync_returns_per_device_outcomes_without_swallowing_errors()
+    {
+        var activeKeep = new DeviceConfig { Id = "keep-1", Name = "Monitor", Address = "127.0.0.1", Transport = TransportKind.Lan, Enabled = true };
+        var activeFail = new DeviceConfig { Id = "fail-2", Name = "Corner Lamp", Address = "A4:C1:38:00:00:02", Transport = TransportKind.Ble, Enabled = true };
+        var config = new AppConfig { Devices = [activeKeep, activeFail] };
+
+        var outputs = new Dictionary<string, StubLightOutput>(StringComparer.Ordinal);
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            device =>
+            {
+                var stub = new StubLightOutput(
+                    device,
+                    _ => device.Id == "fail-2"
+                        ? Task.FromException(new TimeoutException("Bluetooth write timed out"))
+                        : Task.CompletedTask);
+                outputs[device.Id] = stub;
+                return stub;
+            },
+            NullLog.Instance);
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => outputs.Count == 2, 5000));
+
+        var updated = config.Clone();
+        updated.Devices[1].Enabled = false;
+        var results = await engine.PowerOffDevicesAsync(["fail-2"], updated, TestContext.Current.CancellationToken);
+
+        var result = Assert.Single(results);
+        Assert.Equal("fail-2", result.DeviceId);
+        Assert.False(result.Succeeded);
+        Assert.True(result.TimedOut);
+        Assert.True(outputs["fail-2"].Disposed);
+        Assert.False(outputs["keep-1"].Disposed);
+    }
+
+    private sealed class StubLightOutput(DeviceConfig device, Func<CancellationToken, Task> onPowerOff) : ILightOutput
+    {
+        public DeviceConfig Device { get; } = device;
+        public OutputState State => OutputState.Running;
+        public string Status => "Running";
+        public double FramesPerSecond => 30;
+        public double PacketsPerSecond => 30;
+        public bool Disposed { get; private set; }
+
+        public event EventHandler<string>? AddressChanged { add { } remove { } }
+
+        public void Start()
+        {
+        }
+
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
+        {
+        }
+
+        public void UpdateSettings(DeviceConfig device)
+        {
+        }
+
+        public Task StopAsync() => Task.CompletedTask;
+
+        public Task PowerOffAsync(CancellationToken ct = default) => onPowerOff(ct);
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
         }
     }
 

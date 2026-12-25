@@ -26,6 +26,7 @@ public partial class App : Application
     private MainWindow? _window;
     private TrayIcon? _tray;
     private NativeMenuItem? _syncItem;
+    private NativeMenuItem? _powerOffAllItem;
     private NativeMenuItem? _updateItem;
     private TrayFlyoutWindow? _flyout;
     private bool _quitting;
@@ -127,6 +128,11 @@ public partial class App : Application
             open.Click += (_, _) => ShowWindow();
             _syncItem = new NativeMenuItem(_main.SyncButtonText);
             _syncItem.Click += (_, _) => _main.ToggleLightingCommand.Execute(null);
+            _powerOffAllItem = new NativeMenuItem("Power off all lights")
+            {
+                IsEnabled = _main.CanPowerOffAllLights,
+            };
+            _powerOffAllItem.Click += (_, _) => _main.PowerOffAllLightsCommand.Execute(null);
             _updateItem = new NativeMenuItem(_main.TrayUpdateText) { IsVisible = _main.IsUpdateReadyToInstall };
             _updateItem.Click += (_, _) => _main.InstallUpdateCommand.Execute(null);
             var quit = new NativeMenuItem("Quit");
@@ -136,7 +142,7 @@ public partial class App : Application
             {
                 Icon = new WindowIcon(stream),
                 ToolTipText = TrayToolTip(),
-                Menu = [open, _syncItem, _updateItem, new NativeMenuItemSeparator(), quit],
+                Menu = [open, _syncItem, _powerOffAllItem, _updateItem, new NativeMenuItemSeparator(), quit],
                 IsVisible = true,
             };
             // Left-click opens the quick-controls flyout; right-click still shows the native menu above.
@@ -159,14 +165,15 @@ public partial class App : Application
             return;
         }
 
-        ApplyTrayUpdates(_main, _tray, _syncItem, _updateItem);
+        ApplyTrayUpdates(_main, _tray, _syncItem, _updateItem, _powerOffAllItem);
     }
 
     internal static int ApplyTrayUpdates(
         MainViewModel main,
         TrayIcon tray,
         NativeMenuItem syncItem,
-        NativeMenuItem? updateItem)
+        NativeMenuItem? updateItem,
+        NativeMenuItem? powerOffAllItem = null)
     {
         var writes = 0;
 
@@ -182,6 +189,16 @@ public partial class App : Application
         {
             tray.ToolTipText = toolTip;
             writes++;
+        }
+
+        if (powerOffAllItem is not null)
+        {
+            var canPowerOffAll = main.CanPowerOffAllLights;
+            if (powerOffAllItem.IsEnabled != canPowerOffAll)
+            {
+                powerOffAllItem.IsEnabled = canPowerOffAll;
+                writes++;
+            }
         }
 
         if (updateItem is not null)
@@ -208,7 +225,8 @@ public partial class App : Application
         propertyName is nameof(MainViewModel.IsUpdateReadyToInstall)
             or nameof(MainViewModel.TrayUpdateText)
             or nameof(MainViewModel.SyncButtonText)
-            or nameof(MainViewModel.TrayToolTipText);
+            or nameof(MainViewModel.TrayToolTipText)
+            or nameof(MainViewModel.CanPowerOffAllLights);
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
