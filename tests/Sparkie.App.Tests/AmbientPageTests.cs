@@ -2801,6 +2801,182 @@ public sealed class AmbientPageTests
         window.Close();
     }
 
+    [AvaloniaFact]
+    public async Task Ambient_gradient_notify_state_and_stop_bar_cache_stops_brush_and_cursors()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsGradientMode = true;
+        UiHarness.Pump();
+        vm.GradientPresets[0].SelectCommand.Execute(null); // Sunset Glow (3 stops)
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        // Repeated NotifyState() with unchanged stops preserves GradientStops reference and emits no gradient PropertyChanged events.
+        var initialStops = vm.GradientStops;
+        var gradientNotifications = new List<string?>();
+        void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(AmbientPageViewModel.GradientStops)
+                or nameof(AmbientPageViewModel.SelectedGradientStopIndex)
+                or nameof(AmbientPageViewModel.CanAddGradientStop)
+                or nameof(AmbientPageViewModel.CanRemoveGradientStop))
+            {
+                gradientNotifications.Add(e.PropertyName);
+            }
+        }
+
+        vm.PropertyChanged += OnVmPropertyChanged;
+        try
+        {
+            for (var i = 0; i < 8; i++)
+            {
+                vm.NotifyState();
+                Assert.Same(initialStops, vm.GradientStops);
+            }
+
+            Assert.Empty(gradientNotifications);
+
+            // Editing a stop refreshes GradientStops and raises PropertyChanged.
+            vm.HexColor = "#22CC88";
+            UiHarness.Pump();
+            Assert.NotSame(initialStops, vm.GradientStops);
+            Assert.Contains(nameof(AmbientPageViewModel.GradientStops), gradientNotifications);
+
+            // Subsequent idle NotifyState() ticks remain silent and keep the new cached reference.
+            var updatedStops = vm.GradientStops;
+            gradientNotifications.Clear();
+            vm.NotifyState();
+            vm.NotifyState();
+            Assert.Same(updatedStops, vm.GradientStops);
+            Assert.Empty(gradientNotifications);
+        }
+        finally
+        {
+            vm.PropertyChanged -= OnVmPropertyChanged;
+        }
+
+        // Verify GradientStopBar track brush caching across repeated renders, SelectedIndex changes, and stop edits.
+        var bar = new GradientStopBar
+        {
+            Width = 320,
+            Height = 40,
+            Stops =
+            [
+                new Sparkie.Core.Lighting.GradientStop(0.0, new Rgb(255, 107, 74)),
+                new Sparkie.Core.Lighting.GradientStop(0.5, new Rgb(224, 68, 138)),
+                new Sparkie.Core.Lighting.GradientStop(1.0, new Rgb(49, 46, 129)),
+            ],
+            SelectedIndex = 0,
+        };
+
+        var hostWindow = new Window
+        {
+            Width = 360,
+            Height = 80,
+            Content = bar,
+        };
+        hostWindow.Show();
+        UiHarness.Pump();
+
+        using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(320, 40), new Vector(96, 96));
+        void RenderBar()
+        {
+            using var ctx = bitmap.CreateDrawingContext();
+            bar.Render(ctx);
+        }
+
+        RenderBar();
+        var brush1 = bar.CachedTrackBrush;
+        Assert.NotNull(brush1);
+
+        // Repeated render with identical stops reuses the cached brush.
+        RenderBar();
+        Assert.Same(brush1, bar.CachedTrackBrush);
+
+        // Changing SelectedIndex does not rebuild the track brush.
+        bar.SelectedIndex = 2;
+        RenderBar();
+        Assert.Same(brush1, bar.CachedTrackBrush);
+
+        // Replacing Stops with a new list having identical stop values still reuses the cached brush.
+        bar.Stops =
+        [
+            new Sparkie.Core.Lighting.GradientStop(0.0, new Rgb(255, 107, 74)),
+            new Sparkie.Core.Lighting.GradientStop(0.5, new Rgb(224, 68, 138)),
+            new Sparkie.Core.Lighting.GradientStop(1.0, new Rgb(49, 46, 129)),
+        ];
+        RenderBar();
+        Assert.Same(brush1, bar.CachedTrackBrush);
+
+        // Moving a stop rebuilds the track brush.
+        bar.Stops =
+        [
+            new Sparkie.Core.Lighting.GradientStop(0.0, new Rgb(255, 107, 74)),
+            new Sparkie.Core.Lighting.GradientStop(0.65, new Rgb(224, 68, 138)),
+            new Sparkie.Core.Lighting.GradientStop(1.0, new Rgb(49, 46, 129)),
+        ];
+        RenderBar();
+        var brush2 = bar.CachedTrackBrush;
+        Assert.NotNull(brush2);
+        Assert.NotSame(brush1, brush2);
+
+        // Recoloring a stop rebuilds the track brush.
+        bar.Stops =
+        [
+            new Sparkie.Core.Lighting.GradientStop(0.0, new Rgb(255, 107, 74)),
+            new Sparkie.Core.Lighting.GradientStop(0.65, new Rgb(0, 200, 120)),
+            new Sparkie.Core.Lighting.GradientStop(1.0, new Rgb(49, 46, 129)),
+        ];
+        RenderBar();
+        var brush3 = bar.CachedTrackBrush;
+        Assert.NotNull(brush3);
+        Assert.NotSame(brush2, brush3);
+
+        // Verify GradientStopBar reuses cached Cursor instances across repeated hover OnPointerMoved events.
+        var origin = bar.TranslatePoint(new Point(0, 0), hostWindow) ?? new Point(0, 0);
+        var centerY = origin.Y + (bar.Bounds.Height * 0.5);
+        var handle0Point = new Point(origin.X + 14.0, centerY);
+        var handle0Nudge = new Point(origin.X + 16.0, centerY);
+        var trackGapPoint = new Point(origin.X + (bar.Bounds.Width * 0.30), centerY);
+        var trackGapNudge = new Point(origin.X + (bar.Bounds.Width * 0.35), centerY);
+
+        var initialCrossCursor = bar.Cursor;
+        Assert.NotNull(initialCrossCursor);
+
+        hostWindow.MouseMove(trackGapPoint);
+        UiHarness.Pump();
+        Assert.Same(initialCrossCursor, bar.Cursor);
+
+        hostWindow.MouseMove(trackGapNudge);
+        UiHarness.Pump();
+        Assert.Same(initialCrossCursor, bar.Cursor);
+
+        hostWindow.MouseMove(handle0Point);
+        UiHarness.Pump();
+        var handCursor = bar.Cursor;
+        Assert.NotNull(handCursor);
+        Assert.NotSame(initialCrossCursor, handCursor);
+
+        hostWindow.MouseMove(handle0Nudge);
+        UiHarness.Pump();
+        Assert.Same(handCursor, bar.Cursor);
+
+        hostWindow.MouseMove(trackGapPoint);
+        UiHarness.Pump();
+        Assert.Same(initialCrossCursor, bar.Cursor);
+
+        hostWindow.MouseMove(handle0Point);
+        UiHarness.Pump();
+        Assert.Same(handCursor, bar.Cursor);
+
+        hostWindow.Close();
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static byte[] ReadBitmapBgra(Avalonia.Media.Imaging.RenderTargetBitmap bitmap)
     {
         var size = bitmap.PixelSize;
