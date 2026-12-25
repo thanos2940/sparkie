@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
@@ -15,84 +17,118 @@ internal static partial class WindowsEnumerator
     private const uint DwmwaCloaked = 14;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint MonitorDefaultToNearest = 2;
+    private const uint GaRoot = 2;
+    private const int StackTitleCharThreshold = 256;
+    private const int ProcessPathBufferLength = 512;
 
-    public static List<WindowDescriptor> Enumerate()
-    {
-        var results = new List<WindowDescriptor>();
-        var selfPid = (uint)Environment.ProcessId;
-        var state = new EnumState(results, selfPid);
-        var handle = GCHandle.Alloc(state);
-        try
-        {
-            unsafe
-            {
-                _ = EnumWindows(&OnWindowEnumerated, GCHandle.ToIntPtr(handle));
-            }
-        }
-        finally
-        {
-            handle.Free();
-        }
+    public static List<WindowDescriptor> Enumerate() =>
+        Enumerate(NativeWindowInterop.Instance, (uint)Environment.ProcessId);
 
-        return results
+    internal static List<WindowDescriptor> Enumerate(IWindowInterop interop, uint selfPid) =>
+        EnumerateUnsorted(interop, selfPid)
             .OrderBy(w => w.Title, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(w => w.ProcessName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+
+    internal static List<WindowDescriptor> EnumerateUnsorted() =>
+        EnumerateUnsorted(NativeWindowInterop.Instance, (uint)Environment.ProcessId);
+
+    internal static List<WindowDescriptor> EnumerateUnsorted(IWindowInterop interop, uint selfPid)
+    {
+        var results = new List<WindowDescriptor>();
+        var state = new EnumState(results, selfPid, interop, new Dictionary<uint, string>());
+        interop.EnumWindows(state);
+        return results;
     }
 
-    public static WindowDescriptor? FindMatchingWindow(long handle, string? processName, string? title)
+    public static WindowDescriptor? FindMatchingWindow(long handle, string? processName, string? title) =>
+        FindMatchingWindow(handle, processName, title, NativeWindowInterop.Instance, (uint)Environment.ProcessId);
+
+    internal static WindowDescriptor? FindMatchingWindow(
+        long handle,
+        string? processName,
+        string? title,
+        IWindowInterop interop,
+        uint selfPid)
     {
-        var all = Enumerate();
         if (handle != 0)
         {
-            var byHandle = all.FirstOrDefault(w => w.Handle == handle);
-            if (byHandle is not null)
+            var hwnd = new IntPtr(handle);
+            if (interop.IsWindow(hwnd) &&
+                interop.GetRootAncestor(hwnd) == hwnd &&
+                TryDescribeWindow(hwnd, selfPid, processNameCache: null, interop, out var direct))
             {
-                return byHandle;
+                return direct;
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(processName) && !string.IsNullOrWhiteSpace(title))
+        var hasProcess = !string.IsNullOrWhiteSpace(processName);
+        var hasTitle = !string.IsNullOrWhiteSpace(title);
+        if (!hasProcess && !hasTitle)
         {
-            var exact = all.FirstOrDefault(w =>
-                string.Equals(w.ProcessName, processName, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
-            if (exact is not null)
+            return null;
+        }
+
+        var all = EnumerateUnsorted(interop, selfPid);
+        WindowDescriptor? exact = null;
+        WindowDescriptor? byProcess = null;
+        WindowDescriptor? byTitle = null;
+
+        foreach (var window in all)
+        {
+            if (handle != 0 && window.Handle == handle)
             {
-                return exact;
+                return window;
+            }
+
+            var matchesProcess = hasProcess &&
+                string.Equals(window.ProcessName, processName, StringComparison.OrdinalIgnoreCase);
+            var matchesTitle = hasTitle &&
+                string.Equals(window.Title, title, StringComparison.OrdinalIgnoreCase);
+
+            if (matchesProcess && matchesTitle)
+            {
+                if (handle == 0)
+                {
+                    return window;
+                }
+
+                exact ??= window;
+            }
+
+            if (matchesProcess)
+            {
+                if (handle == 0 && !hasTitle)
+                {
+                    return window;
+                }
+
+                byProcess ??= window;
+            }
+
+            if (matchesTitle)
+            {
+                if (handle == 0 && !hasProcess)
+                {
+                    return window;
+                }
+
+                byTitle ??= window;
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(processName))
-        {
-            var byProcess = all.FirstOrDefault(w =>
-                string.Equals(w.ProcessName, processName, StringComparison.OrdinalIgnoreCase));
-            if (byProcess is not null)
-            {
-                return byProcess;
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            return all.FirstOrDefault(w => string.Equals(w.Title, title, StringComparison.OrdinalIgnoreCase));
-        }
-
-        return null;
+        return exact ?? byProcess ?? byTitle;
     }
 
     public static bool IsWindowAlive(IntPtr hwnd) => hwnd != IntPtr.Zero && IsWindow(hwnd);
 
     public static bool IsWindowMinimized(IntPtr hwnd) => hwnd != IntPtr.Zero && IsIconic(hwnd);
 
-    public static unsafe string? TryGetMonitorDeviceNameForWindow(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero)
-        {
-            return null;
-        }
+    public static IntPtr TryGetMonitorHandleForWindow(IntPtr hwnd) =>
+        hwnd == IntPtr.Zero ? IntPtr.Zero : MonitorFromWindow(hwnd, MonitorDefaultToNearest);
 
-        var hmonitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+    public static unsafe string? TryGetMonitorDeviceName(IntPtr hmonitor)
+    {
         if (hmonitor == IntPtr.Zero)
         {
             return null;
@@ -102,6 +138,9 @@ internal static partial class WindowsEnumerator
         return NativeMethods.GetMonitorInfo(hmonitor, ref info) ? info.GetDeviceName() : null;
     }
 
+    public static string? TryGetMonitorDeviceNameForWindow(IntPtr hwnd) =>
+        TryGetMonitorDeviceName(TryGetMonitorHandleForWindow(hwnd));
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static int OnWindowEnumerated(IntPtr hwnd, IntPtr lParam)
     {
@@ -110,52 +149,65 @@ internal static partial class WindowsEnumerator
             return 0;
         }
 
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd))
+        state.Visit(hwnd);
+        return 1;
+    }
+
+    private static bool TryDescribeWindow(
+        IntPtr hwnd,
+        uint selfPid,
+        Dictionary<uint, string>? processNameCache,
+        IWindowInterop interop,
+        [NotNullWhen(true)] out WindowDescriptor? descriptor)
+    {
+        descriptor = null;
+
+        if (!interop.IsWindowVisible(hwnd) || interop.IsIconic(hwnd))
         {
-            return 1;
+            return false;
         }
 
-        _ = GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid == 0 || pid == state.SelfPid)
+        var pid = interop.GetWindowProcessId(hwnd);
+        if (pid == 0 || pid == selfPid)
         {
-            return 1;
+            return false;
         }
 
-        var exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
+        var exStyle = interop.GetWindowExStyle(hwnd);
         if ((exStyle & WsExToolWindow) != 0)
         {
-            return 1;
+            return false;
         }
 
-        if (IsCloaked(hwnd))
+        if (interop.IsCloaked(hwnd))
         {
-            return 1;
+            return false;
         }
 
-        if (!GetWindowRect(hwnd, out var rect))
+        if (!interop.TryGetWindowRect(hwnd, out var rect))
         {
-            return 1;
+            return false;
         }
 
         var width = rect.Right - rect.Left;
         var height = rect.Bottom - rect.Top;
         if (width <= 0 || height <= 0)
         {
-            return 1;
+            return false;
         }
 
-        var title = ReadWindowTitle(hwnd);
-        if (string.IsNullOrWhiteSpace(title))
+        var title = ReadWindowTitle(hwnd, interop);
+        if (title.Length == 0)
         {
-            return 1;
+            return false;
         }
 
-        var processName = ReadProcessName(pid);
-        state.Results.Add(new WindowDescriptor(hwnd.ToInt64(), title, processName, width, height));
-        return 1;
+        var processName = ReadProcessName(pid, processNameCache, interop);
+        descriptor = new WindowDescriptor(hwnd.ToInt64(), title, processName, width, height);
+        return true;
     }
 
-    private static bool IsCloaked(IntPtr hwnd)
+    private static bool IsCloakedNative(IntPtr hwnd)
     {
         try
         {
@@ -168,52 +220,205 @@ internal static partial class WindowsEnumerator
         }
     }
 
-    private static unsafe string ReadWindowTitle(IntPtr hwnd)
+    private static string ReadWindowTitle(IntPtr hwnd, IWindowInterop interop)
     {
-        var length = GetWindowTextLength(hwnd);
+        var length = interop.GetWindowTextLength(hwnd);
         if (length <= 0)
         {
             return string.Empty;
         }
 
-        var buffer = new char[length + 1];
-        fixed (char* ptr = buffer)
+        var required = length + 1;
+        if (required <= StackTitleCharThreshold)
         {
-            var copied = GetWindowText(hwnd, ptr, buffer.Length);
-            return copied > 0 ? new string(buffer, 0, copied).Trim() : string.Empty;
+            Span<char> buffer = stackalloc char[required];
+            var copied = interop.GetWindowText(hwnd, buffer);
+            return TrimTitle(buffer, copied);
+        }
+
+        var rented = ArrayPool<char>.Shared.Rent(required);
+        try
+        {
+            var span = rented.AsSpan(0, required);
+            var copied = interop.GetWindowText(hwnd, span);
+            return TrimTitle(span, copied);
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(rented);
         }
     }
 
-    private static unsafe string ReadProcessName(uint pid)
+    private static string TrimTitle(ReadOnlySpan<char> buffer, int copied)
     {
-        var process = OpenProcess(ProcessQueryLimitedInformation, inheritHandle: false, pid);
-        if (process == IntPtr.Zero)
+        if (copied <= 0)
         {
             return string.Empty;
         }
 
+        var trimmed = buffer[..Math.Min(copied, buffer.Length)].Trim();
+        return trimmed.IsEmpty ? string.Empty : new string(trimmed);
+    }
+
+    private static string ReadProcessName(uint pid, Dictionary<uint, string>? processNameCache, IWindowInterop interop)
+    {
+        if (processNameCache is not null && processNameCache.TryGetValue(pid, out var cached))
+        {
+            return cached;
+        }
+
+        var process = interop.OpenProcessForQuery(pid);
+        if (process == IntPtr.Zero)
+        {
+            if (processNameCache is not null)
+            {
+                processNameCache[pid] = string.Empty;
+            }
+
+            return string.Empty;
+        }
+
+        var name = string.Empty;
         try
         {
-            var buffer = new char[512];
-            var size = (uint)buffer.Length;
-            fixed (char* ptr = buffer)
+            Span<char> buffer = stackalloc char[ProcessPathBufferLength];
+            if (interop.QueryFullProcessImageName(process, buffer, out var charsWritten) && charsWritten > 0)
             {
-                if (QueryFullProcessImageName(process, 0, ptr, ref size) && size > 0)
-                {
-                    var fullPath = new string(buffer, 0, (int)size);
-                    return Path.GetFileName(fullPath);
-                }
+                name = ExtractProcessFileName(buffer[..Math.Min(charsWritten, buffer.Length)]);
             }
         }
         finally
         {
-            _ = CloseHandle(process);
+            interop.CloseHandle(process);
         }
 
-        return string.Empty;
+        if (processNameCache is not null)
+        {
+            processNameCache[pid] = name;
+        }
+
+        return name;
     }
 
-    private sealed record EnumState(List<WindowDescriptor> Results, uint SelfPid);
+    private static string ExtractProcessFileName(ReadOnlySpan<char> fullPath)
+    {
+        var fileName = Path.GetFileName(fullPath);
+        if (!OperatingSystem.IsWindows())
+        {
+            var lastBackslash = fileName.LastIndexOf('\\');
+            if (lastBackslash >= 0)
+            {
+                fileName = fileName[(lastBackslash + 1)..];
+            }
+        }
+
+        return fileName.IsEmpty ? string.Empty : new string(fileName);
+    }
+
+    internal sealed class EnumState(
+        List<WindowDescriptor> results,
+        uint selfPid,
+        IWindowInterop interop,
+        Dictionary<uint, string> processNames)
+    {
+        internal void Visit(IntPtr hwnd)
+        {
+            if (TryDescribeWindow(hwnd, selfPid, processNames, interop, out var descriptor))
+            {
+                results.Add(descriptor);
+            }
+        }
+    }
+
+    internal interface IWindowInterop
+    {
+        void EnumWindows(EnumState state);
+        bool IsWindow(IntPtr hwnd);
+        IntPtr GetRootAncestor(IntPtr hwnd);
+        bool IsWindowVisible(IntPtr hwnd);
+        bool IsIconic(IntPtr hwnd);
+        uint GetWindowProcessId(IntPtr hwnd);
+        long GetWindowExStyle(IntPtr hwnd);
+        bool IsCloaked(IntPtr hwnd);
+        bool TryGetWindowRect(IntPtr hwnd, out NativeMethods.Rect rect);
+        int GetWindowTextLength(IntPtr hwnd);
+        int GetWindowText(IntPtr hwnd, Span<char> buffer);
+        IntPtr OpenProcessForQuery(uint pid);
+        bool QueryFullProcessImageName(IntPtr process, Span<char> buffer, out int charsWritten);
+        void CloseHandle(IntPtr handle);
+    }
+
+    private sealed class NativeWindowInterop : IWindowInterop
+    {
+        public static readonly NativeWindowInterop Instance = new();
+
+        public void EnumWindows(EnumState state)
+        {
+            var handle = GCHandle.Alloc(state);
+            try
+            {
+                unsafe
+                {
+                    _ = WindowsEnumerator.EnumWindows(&OnWindowEnumerated, GCHandle.ToIntPtr(handle));
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+
+        public bool IsWindow(IntPtr hwnd) => WindowsEnumerator.IsWindow(hwnd);
+
+        public IntPtr GetRootAncestor(IntPtr hwnd) => GetAncestor(hwnd, GaRoot);
+
+        public bool IsWindowVisible(IntPtr hwnd) => WindowsEnumerator.IsWindowVisible(hwnd);
+
+        public bool IsIconic(IntPtr hwnd) => WindowsEnumerator.IsIconic(hwnd);
+
+        public uint GetWindowProcessId(IntPtr hwnd)
+        {
+            _ = GetWindowThreadProcessId(hwnd, out var pid);
+            return pid;
+        }
+
+        public long GetWindowExStyle(IntPtr hwnd) => GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
+
+        public bool IsCloaked(IntPtr hwnd) => IsCloakedNative(hwnd);
+
+        public bool TryGetWindowRect(IntPtr hwnd, out NativeMethods.Rect rect) => GetWindowRect(hwnd, out rect);
+
+        public int GetWindowTextLength(IntPtr hwnd) => WindowsEnumerator.GetWindowTextLength(hwnd);
+
+        public unsafe int GetWindowText(IntPtr hwnd, Span<char> buffer)
+        {
+            fixed (char* ptr = buffer)
+            {
+                return WindowsEnumerator.GetWindowText(hwnd, ptr, buffer.Length);
+            }
+        }
+
+        public IntPtr OpenProcessForQuery(uint pid) =>
+            OpenProcess(ProcessQueryLimitedInformation, inheritHandle: false, pid);
+
+        public unsafe bool QueryFullProcessImageName(IntPtr process, Span<char> buffer, out int charsWritten)
+        {
+            var size = (uint)buffer.Length;
+            fixed (char* ptr = buffer)
+            {
+                if (WindowsEnumerator.QueryFullProcessImageName(process, 0, ptr, ref size))
+                {
+                    charsWritten = (int)size;
+                    return true;
+                }
+            }
+
+            charsWritten = 0;
+            return false;
+        }
+
+        public void CloseHandle(IntPtr handle) => _ = WindowsEnumerator.CloseHandle(handle);
+    }
 
     [LibraryImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -224,6 +429,10 @@ internal static partial class WindowsEnumerator
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsWindow(IntPtr hwnd);
+
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial IntPtr GetAncestor(IntPtr hwnd, uint flags);
 
     [LibraryImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

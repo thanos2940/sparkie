@@ -86,6 +86,66 @@ public sealed class WgcCapturePolicyTests
     }
 
     [Fact]
+    public void CaptureSettings_DisplayBackend_RoundTripsJsonAndClone()
+    {
+        var original = new AppConfig();
+        original.Capture.Backend = CaptureBackendKind.WindowsGraphicsCapture;
+        original.Capture.DisplayBackend = CaptureBackendKind.DesktopDuplication;
+        original.Capture.TargetKind = CaptureTargetKind.Window;
+
+        var json = ConfigStore.Serialize(original);
+        var loaded = ConfigStore.Deserialize(json);
+        ConfigStore.Normalize(loaded);
+
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, loaded.Capture.Backend);
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, loaded.Capture.DisplayBackend);
+        Assert.Equal(CaptureTargetKind.Window, loaded.Capture.TargetKind);
+
+        var cloned = loaded.Capture.Clone();
+        Assert.Equal(CaptureBackendKind.DesktopDuplication, cloned.DisplayBackend);
+    }
+
+    [Fact]
+    public void CaptureSettings_LegacyWindowJson_DefaultsDisplayBackendToNull()
+    {
+        const string legacyWindowJson = """
+            {
+              "schemaVersion": 1,
+              "capture": {
+                "backend": "WindowsGraphicsCapture",
+                "targetKind": "Window",
+                "windowTitle": "Cyberpunk 2077"
+              }
+            }
+            """;
+
+        var config = ConfigStore.Deserialize(legacyWindowJson);
+        ConfigStore.Normalize(config);
+
+        Assert.Equal(CaptureBackendKind.WindowsGraphicsCapture, config.Capture.Backend);
+        Assert.Equal(CaptureTargetKind.Window, config.Capture.TargetKind);
+        Assert.Null(config.Capture.DisplayBackend);
+    }
+
+    [Fact]
+    public void ConfigStore_Normalize_ResetsInvalidDisplayBackendToNull_AndPreservesValidValue()
+    {
+        var invalid = new AppConfig();
+        invalid.Capture.DisplayBackend = (CaptureBackendKind)999;
+
+        ConfigStore.Normalize(invalid);
+
+        Assert.Null(invalid.Capture.DisplayBackend);
+
+        var valid = new AppConfig();
+        valid.Capture.DisplayBackend = CaptureBackendKind.Gdi;
+
+        ConfigStore.Normalize(valid);
+
+        Assert.Equal(CaptureBackendKind.Gdi, valid.Capture.DisplayBackend);
+    }
+
+    [Fact]
     public void SyncEngine_SameSource_ComparesTargetKindAndWindowIdentity()
     {
         var display1 = new CaptureSettings

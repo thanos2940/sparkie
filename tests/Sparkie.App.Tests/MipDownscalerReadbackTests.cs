@@ -1,4 +1,5 @@
 #if WINDOWS
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Sparkie.Core.Capture;
 using Sparkie.Platform.Windows.Capture;
@@ -50,6 +51,52 @@ public sealed class MipDownscalerReadbackTests
             Assert.Equal((Red, true), Read(downscaler, newest: false));
             Assert.False(downscaler.HasInFlight);
         }
+    }
+
+    [Fact]
+    public void ResetStaging_ClearsInFlightSlotsAndAllowsNonBlockingReadbackAcrossBothSlots()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Needs Direct3D.");
+        D3D11.D3D11CreateDevice(
+                null,
+                DriverType.Warp,
+                DeviceCreationFlags.BgraSupport,
+                [FeatureLevel.Level_11_0],
+                out ID3D11Device device,
+                out ID3D11DeviceContext context)
+            .CheckError();
+        using var ownedDevice = device;
+        using var ownedContext = context;
+        using var downscaler = new D3D11MipDownscaler(device, context, maxWidth: 16, static () => null, initialHdrOutput: false);
+        using var red = CreatePicture(device, context, Red);
+        using var blue = CreatePicture(device, context, Blue);
+
+        Assert.True(downscaler.QueueFrame(red, protectedContent: false, out _));
+        Assert.True(downscaler.HasInFlight);
+
+        // Session stop resets pending slots so the stale red frame is not delivered.
+        downscaler.ResetStaging();
+        Assert.False(downscaler.HasInFlight);
+        Assert.True(downscaler.HasFreeSlot);
+        Assert.Null(downscaler.TryReadback(newest: true, out _, out _));
+        Assert.Null(downscaler.TryReadback(newest: false, out _, out _));
+
+        // After reset, both staging slots operate cleanly in non-blocking mode.
+        Assert.True(downscaler.QueueFrame(blue, protectedContent: false, out _));
+        Assert.True(downscaler.QueueFrame(red, protectedContent: true, out _));
+        Assert.False(downscaler.HasFreeSlot);
+        Assert.Equal((Blue, false), Read(downscaler, newest: false));
+        Assert.Equal((Red, true), Read(downscaler, newest: false));
+        Assert.False(downscaler.HasInFlight);
+    }
+
+    [Fact]
+    public void DownscalerAndWgc_DoNotExposeSynchronousQueueAndReadback()
+    {
+        const BindingFlags AllMethods = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+        Assert.Null(typeof(D3D11MipDownscaler).GetMethod("QueueAndReadback", AllMethods));
+        Assert.Null(typeof(WgcScreenCapture).GetMethod("QueueAndReadback", AllMethods));
     }
 
     private static ID3D11Texture2D CreatePicture(ID3D11Device device, ID3D11DeviceContext context, uint color)

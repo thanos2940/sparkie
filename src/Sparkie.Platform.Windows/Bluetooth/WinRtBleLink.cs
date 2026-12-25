@@ -128,40 +128,82 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         _address = address;
-        _device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct).ConfigureAwait(false);
+        var initialDevice = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct).ConfigureAwait(false);
+        _device = initialDevice;
 
-        var alreadyConnected = _device?.ConnectionStatus == BluetoothConnectionStatus.Connected;
-        var mustHearAdvertisement = _device is null || (!alreadyConnected && NeedsAdvertisementCheck.ContainsKey(address));
-        if (mustHearAdvertisement)
-        {
-            // Listen passively outside the connect gate: Windows only knows unpaired lights it has heard
-            // advertising recently, and an offline or phone-held light won't advertise at all.
-            var addressType = await SharedAdvertisementWatcher.WaitForAsync(address, AdvertisementWait, ct).ConfigureAwait(false);
-            if (addressType is not { } type)
+        var alreadyConnected = initialDevice?.ConnectionStatus == BluetoothConnectionStatus.Connected;
+        _device = await ResolvePreparedDeviceAsync(
+            initialDevice,
+            isAlreadyConnected: alreadyConnected,
+            needsAdvertisementCheck: NeedsAdvertisementCheck.ContainsKey(address),
+            waitForAdvertisementAsync: token => SharedAdvertisementWatcher.WaitForAsync(address, AdvertisementWait, token),
+            onAdvertisementHeard: () => NeedsAdvertisementCheck.TryRemove(address, out _),
+            createWithAddressTypeAsync: (type, token) => BluetoothLEDevice.FromBluetoothAddressAsync(address, type).AsTask(token),
+            disposeDevice: device =>
             {
-                TryRun(() => _device?.Dispose());
-                _device = null;
-                throw new IOException(
-                    "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
-            }
+                if (ReferenceEquals(_device, device))
+                {
+                    _device = null;
+                }
 
-            NeedsAdvertisementCheck.TryRemove(address, out _);
-            if (_device is null)
-            {
-                _device = await BluetoothLEDevice.FromBluetoothAddressAsync(address, type).AsTask(ct).ConfigureAwait(false);
-            }
-        }
-
-        if (_device is null)
-        {
-            throw new IOException(
-                "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
-        }
+                device.Dispose();
+            },
+            ct).ConfigureAwait(false);
 
         _prepared = true;
 
         // The lights already connected make room before this one connects.
         Rebalance(_ => SpeedPolicy.Found(this, address));
+    }
+
+    internal static async Task<TDevice> ResolvePreparedDeviceAsync<TDevice>(
+        TDevice? initialDevice,
+        bool isAlreadyConnected,
+        bool needsAdvertisementCheck,
+        Func<CancellationToken, Task<BluetoothAddressType?>> waitForAdvertisementAsync,
+        Action onAdvertisementHeard,
+        Func<BluetoothAddressType, CancellationToken, Task<TDevice?>> createWithAddressTypeAsync,
+        Action<TDevice> disposeDevice,
+        CancellationToken ct)
+        where TDevice : class
+    {
+        var device = initialDevice;
+        var mustHearAdvertisement = device is null || (!isAlreadyConnected && needsAdvertisementCheck);
+        if (mustHearAdvertisement)
+        {
+            // Listen passively outside the connect gate: Windows only knows unpaired lights it has heard
+            // advertising recently, and an offline or phone-held light won't advertise at all.
+            var addressType = await waitForAdvertisementAsync(ct).ConfigureAwait(false);
+            if (addressType is not { } type)
+            {
+                if (device is not null)
+                {
+                    TryRun(() => disposeDevice(device));
+                }
+
+                throw new IOException(
+                    "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
+            }
+
+            onAdvertisementHeard();
+            if (device is not null)
+            {
+                // Dispose any existing unconnected handle before recreating with the advertised address type
+                // (Public vs Random) so stale GATT handles or wrong address types are never reused.
+                TryRun(() => disposeDevice(device));
+                device = null;
+            }
+
+            device = await createWithAddressTypeAsync(type, ct).ConfigureAwait(false);
+        }
+
+        if (device is null)
+        {
+            throw new IOException(
+                "Light not found. Check that it is powered, within range of this PC, and not connected to the Govee Home app on a phone.");
+        }
+
+        return device;
     }
 
     public async Task ConnectAsync(CancellationToken ct)

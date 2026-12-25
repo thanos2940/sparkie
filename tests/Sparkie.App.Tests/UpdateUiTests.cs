@@ -943,6 +943,141 @@ public sealed class UpdateUiTests
         }
     }
 
+    [AvaloniaFact]
+    public async Task Download_progress_updates_visible_progress_bars_and_avoids_redundant_dispatches()
+    {
+        var payload = new byte[512 * 1024];
+        payload[0] = (byte)'M';
+        payload[1] = (byte)'Z';
+        for (var i = 2; i < payload.Length; i++)
+        {
+            payload[i] = (byte)(i & 0xFF);
+        }
+
+        var midGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeReleaseHandler
+        {
+            Exe = payload,
+            ExeChunkSize = 4096,
+            PauseAtByte = payload.Length / 2,
+            PauseGate = midGate,
+        };
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), handler);
+
+        var uiPosts = 0;
+        var defaultPost = ui.Main.PostDownloadProgress;
+        ui.Main.PostDownloadProgress = action =>
+        {
+            Interlocked.Increment(ref uiPosts);
+            defaultPost(action);
+        };
+
+        var reportedPercents = new List<double>();
+        ui.Main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.DownloadProgressPercent))
+            {
+                reportedPercents.Add(ui.Main.DownloadProgressPercent);
+            }
+        };
+
+        await ui.Main.CheckForUpdatesAsync(silent: true);
+        ui.Main.InstallUpdateCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.DownloadProgressPercent >= 40.0, Timeout));
+        UiHarness.Pump();
+
+        // MainWindow update banner ProgressBar reflects live download progress.
+        var bannerBar = ui.Window.GetVisualDescendants()
+            .OfType<ProgressBar>()
+            .Single(bar => bar.IsEffectivelyVisible);
+        Assert.Equal(ui.Main.DownloadProgressPercent, bannerBar.Value);
+        Assert.InRange(bannerBar.Value, 40.0, 60.0);
+
+        // SettingsPage ProgressBar also reflects live download progress while downloading.
+        ui.ShowPage(AppPage.Settings);
+        ui.ScrollToEnd();
+        UiHarness.Pump();
+        var visibleBars = ui.Window.GetVisualDescendants()
+            .OfType<ProgressBar>()
+            .Where(bar => bar.IsEffectivelyVisible)
+            .ToList();
+        Assert.True(visibleBars.Count >= 2, $"Expected visible progress bars in both MainWindow banner and SettingsPage, found {visibleBars.Count}.");
+        Assert.All(visibleBars, bar => Assert.Equal(ui.Main.DownloadProgressPercent, bar.Value));
+
+        // Release remaining chunks and verify clean completion.
+        ui.Main.DismissUpdateBannerCommand.Execute(null);
+        midGate.SetResult();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsUpdateReadyToInstall, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(100.0, ui.Main.DownloadProgressPercent);
+        Assert.True(uiPosts <= 102, $"Expected throttled UI posts <= 102, observed {uiPosts}.");
+        Assert.NotEmpty(reportedPercents);
+        for (var i = 1; i < reportedPercents.Count; i++)
+        {
+            Assert.True(reportedPercents[i] > reportedPercents[i - 1],
+                $"Expected strictly increasing DownloadProgressPercent notifications, got {reportedPercents[i - 1]} -> {reportedPercents[i]}.");
+        }
+
+        AssertNoBindingErrors(ui);
+    }
+
+    [Fact]
+    public void Download_progress_reporter_skips_duplicate_rounded_values_coalesces_and_respects_cancellation()
+    {
+        var applied = new List<double>();
+        var pending = new Queue<Action>();
+        var active = true;
+        using var cts = new CancellationTokenSource();
+
+        var reporter = new MainViewModel.DownloadProgressReporter(
+            percent => applied.Add(percent),
+            () => active,
+            action => pending.Enqueue(action),
+            initialPercent: 0.0,
+            cancellationToken: cts.Token);
+
+        // Initial 0.0 matches initialPercent and does not post.
+        reporter.Report(0.0);
+        Assert.Empty(pending);
+
+        // Values rounding to the same 0.1% post only once.
+        reporter.Report(0.1231);
+        reporter.Report(0.1234);
+        reporter.Report(0.12349);
+        Assert.Single(pending);
+
+        pending.Dequeue()();
+        Assert.Equal([12.3], applied);
+
+        // Rapid distinct updates coalesce while a UI post is already pending.
+        reporter.Report(0.25);
+        reporter.Report(0.40);
+        reporter.Report(0.60);
+        Assert.Single(pending);
+
+        pending.Dequeue()();
+        Assert.Equal([12.3, 60.0], applied);
+
+        // Superseded download (isActive == false) ignores an already-queued UI post.
+        reporter.Report(0.70);
+        Assert.Single(pending);
+        active = false;
+        pending.Dequeue()();
+        Assert.Equal([12.3, 60.0], applied);
+
+        // Cancelled token suppresses both queued UI posts and subsequent reports.
+        active = true;
+        reporter.Report(0.80);
+        Assert.Single(pending);
+        cts.Cancel();
+        pending.Dequeue()();
+        Assert.Equal([12.3, 60.0], applied);
+
+        reporter.Report(0.95);
+        Assert.Empty(pending);
+    }
+
     private static string[] FileNames(string folder) =>
         [.. Directory.EnumerateFiles(folder).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
 
@@ -966,6 +1101,15 @@ public sealed class UpdateUiTests
 
         /// <summary>Holds the exe download until released, to see what happens meanwhile.</summary>
         public TaskCompletionSource? Gate { get; init; }
+
+        /// <summary>Optional max bytes returned per read to simulate chunked streaming.</summary>
+        public int? ExeChunkSize { get; init; }
+
+        /// <summary>Optional byte offset at which the chunked stream pauses until <see cref="PauseGate"/> completes.</summary>
+        public int? PauseAtByte { get; init; }
+
+        /// <summary>Gate awaited once <see cref="PauseAtByte"/> bytes have been streamed.</summary>
+        public TaskCompletionSource? PauseGate { get; init; }
 
         public int ExeRequests => Volatile.Read(ref _exeRequests);
 
@@ -1000,10 +1144,80 @@ public sealed class UpdateUiTests
                     await gate.Task.WaitAsync(cancellationToken);
                 }
 
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Exe) };
+                HttpContent content;
+                if (ExeChunkSize is { } chunkSize)
+                {
+                    content = new StreamContent(new GatedChunkedStream(Exe, chunkSize, PauseAtByte, PauseGate));
+                    content.Headers.ContentLength = Exe.Length;
+                }
+                else
+                {
+                    content = new ByteArrayContent(Exe);
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
             }
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        private sealed class GatedChunkedStream(byte[] data, int maxChunkSize, int? pauseAtByte, TaskCompletionSource? pauseGate) : Stream
+        {
+            private int _position;
+            private bool _paused;
+
+            public override bool CanRead => true;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => false;
+
+            public override long Length => data.Length;
+
+            public override long Position
+            {
+                get => _position;
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) =>
+                ReadCore(buffer.AsSpan(offset, count));
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_paused && pauseAtByte is { } threshold && pauseGate is not null && _position >= threshold)
+                {
+                    _paused = true;
+                    await pauseGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                return ReadCore(buffer.Span);
+            }
+
+            private int ReadCore(Span<byte> destination)
+            {
+                var remaining = data.Length - _position;
+                if (remaining <= 0)
+                {
+                    return 0;
+                }
+
+                var toCopy = Math.Min(Math.Min(destination.Length, maxChunkSize), remaining);
+                data.AsSpan(_position, toCopy).CopyTo(destination);
+                _position += toCopy;
+                return toCopy;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
 
         private string ReleaseJson() => $$"""

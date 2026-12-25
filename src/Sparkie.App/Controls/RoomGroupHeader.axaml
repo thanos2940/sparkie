@@ -8,15 +8,21 @@
   <UserControl.Styles>
     <Style Selector="Grid.roomHeader">
       <Setter Property="ColumnSpacing" Value="12" />
+      <Setter Property="RowSpacing" Value="0" />
     </Style>
     <Style Selector="c|RoomGroupHeader.compact Grid.roomHeader">
       <Setter Property="ColumnSpacing" Value="8" />
+      <Setter Property="RowSpacing" Value="6" />
     </Style>
     <Style Selector="DockPanel.roomHeaderLabels">
       <Setter Property="HorizontalSpacing" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="Grid.ColumnSpan" Value="1" />
     </Style>
     <Style Selector="c|RoomGroupHeader.compact DockPanel.roomHeaderLabels">
       <Setter Property="HorizontalSpacing" Value="6" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
     </Style>
     <Style Selector="TextBlock.roomHeaderName">
       <Setter Property="FontSize" Value="14" />
@@ -26,11 +32,24 @@
       <Setter Property="FontSize" Value="12" />
       <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
     </Style>
+    <Style Selector="Grid.roomCapRow">
+      <Setter Property="Grid.Row" Value="0" />
+      <Setter Property="Grid.Column" Value="1" />
+      <Setter Property="Grid.ColumnSpan" Value="1" />
+      <Setter Property="ColumnSpacing" Value="6" />
+    </Style>
+    <Style Selector="c|RoomGroupHeader.compact Grid.roomCapRow">
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Grid.Column" Value="0" />
+      <Setter Property="Grid.ColumnSpan" Value="4" />
+      <Setter Property="ColumnSpacing" Value="8" />
+    </Style>
     <Style Selector="Slider.roomBrightness">
       <Setter Property="Width" Value="120" />
     </Style>
     <Style Selector="c|RoomGroupHeader.compact Slider.roomBrightness">
-      <Setter Property="Width" Value="64" />
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
     </Style>
     <Style Selector="c|RoomGroupHeader.compact Button.roomPowerOff">
       <Setter Property="Width" Value="24" />
@@ -46,23 +65,28 @@
       <Setter Property="Height" Value="12" />
     </Style>
   </UserControl.Styles>
-  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto,Auto">
-    <DockPanel Classes="roomHeaderLabels" HorizontalAlignment="Left" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}" VerticalAlignment="Center" />
-      <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+  <Grid Classes="roomHeader" ColumnDefinitions="*,Auto,Auto,Auto" RowDefinitions="Auto,Auto">
+    <DockPanel Classes="roomHeaderLabels" VerticalAlignment="Center">
+      <TextBlock DockPanel.Dock="Right" Classes="caption" Text="{Binding #Root.CountText}"
+                 ToolTip.Tip="{Binding CountSummary}" VerticalAlignment="Center" />
+      <TextBlock Classes="roomHeaderName" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                 VerticalAlignment="Center" ToolTip.Tip="{Binding Name}" />
     </DockPanel>
-    <Grid Grid.Column="1" Classes="inlineBrightnessRow" ColumnDefinitions="Auto,Auto" ColumnSpacing="6"
+    <Grid Classes="inlineBrightnessRow roomCapRow" ColumnDefinitions="Auto,*,Auto"
           VerticalAlignment="Center" IsEnabled="{Binding AnyEnabled}">
-      <Slider Classes="inlineBrightness roomBrightness" Minimum="0" Maximum="100"
+      <TextBlock Classes="caption" Text="Light cap" VerticalAlignment="Center"
+                 ToolTip.Tip="{Binding BrightnessToolTip}" />
+      <Slider Grid.Column="1" Classes="inlineBrightness roomBrightness" Minimum="0" Maximum="100"
               Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
               IsEnabled="{Binding AnyEnabled}"
               ToolTip.Tip="{Binding BrightnessToolTip}"
-              AutomationProperties.Name="{Binding Name, StringFormat='Brightness for {0}'}" />
-      <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
+              AutomationProperties.Name="{Binding Name, StringFormat='Light cap for {0}'}" />
+      <TextBlock Grid.Column="2" Classes="value" MinWidth="34" HorizontalAlignment="Right" TextAlignment="Right" VerticalAlignment="Center"
                  Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
     </Grid>
     <Button Grid.Column="2" Classes="powerOffIcon roomPowerOff"
             Command="{Binding PowerOffRoomCommand}"
+            IsEnabled="{Binding CanPowerOffRoom}"
             VerticalAlignment="Center"
             ToolTip.Tip="{Binding PowerOffToolTip}"
             AutomationProperties.Name="{Binding PowerOffAutomationName}">

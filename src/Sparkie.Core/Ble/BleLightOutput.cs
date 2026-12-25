@@ -194,7 +194,6 @@ public sealed class BleLightOutput : LightOutputBase
 
             // Decides how fast this light gets messages, from how long it takes to answer AA 01.
             var initialSetting = _topSpeed.At(TimeProvider.GetElapsedTime(0), EffectiveSetting(Device));
-            var initialRate = RememberedRateFor(link.ConnectionIntervalMs);
             var flow = new BleFlowController(
                 nextSlot,
                 initialSetting,
@@ -209,7 +208,8 @@ public sealed class BleLightOutput : LightOutputBase
                 },
                 _neverAnswers,
                 message => Log.Debug(Source, message),
-                initialRate);
+                _rememberedRate,
+                _rememberedIntervalMs);
             var replies = new ReplyTracker();
             var stats = new BleSessionStats(nextSlot);
 
@@ -597,8 +597,11 @@ public sealed class BleLightOutput : LightOutputBase
                     _waitingForFrame = null;
                     link.Notification -= OnStreamingNotification;
                     _neverAnswers = flow.NeverAnswers;
-                    _rememberedRate = flow.FullRate;
-                    _rememberedIntervalMs = link.ConnectionIntervalMs;
+                    if (!flow.HasPendingRememberedRate)
+                    {
+                        _rememberedRate = flow.FullRate;
+                        _rememberedIntervalMs = link.ConnectionIntervalMs;
+                    }
                     if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
                     {
                         try
@@ -658,6 +661,7 @@ public sealed class BleLightOutput : LightOutputBase
             }
             catch (IOException) when (!ct.IsCancellationRequested && !replies.Any && replies.SilentKeepAlives >= SilentKeepAliveLimit)
             {
+                link.InvalidateCachedServices();
                 throw new IOException(NoReplyMessage);
             }
             catch (Exception) when (!ct.IsCancellationRequested)
@@ -695,18 +699,6 @@ public sealed class BleLightOutput : LightOutputBase
         device.BleMode == BleStreamMode.Segments
             ? device.BlePacketsPerSecond
             : Math.Min(device.BlePacketsPerSecond, Math.Clamp(device.MaxFps, 1, 60) + 1);
-
-    private double? RememberedRateFor(double? intervalMs)
-    {
-        if (_rememberedRate is not { } rate)
-        {
-            return null;
-        }
-
-        var previous = _rememberedIntervalMs is > 0 ? _rememberedIntervalMs.Value : 0;
-        var current = intervalMs is > 0 ? intervalMs.Value : 0;
-        return Math.Abs(current - previous) <= 0.5 ? rate : null;
-    }
 
     /// <param name="rateShare">Share of the light's messages-per-second setting that it gets right now.</param>
     private static void ApplyCongestionTolerance(SegmentScheduler scheduler, double rateShare)
@@ -883,13 +875,14 @@ public sealed class BleLightOutput : LightOutputBase
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            link.InvalidateCachedServices();
             throw new TimeoutException(
                 $"Bluetooth handshake took longer than {NegotiateTimeout.TotalSeconds:0} s. The light may be out of range or busy.");
         }
     }
 
     protected override Task PowerOffIdleAsync(CancellationToken ct) =>
-        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ct);
+        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ct, TimeProvider);
 
     /// <summary>
     /// Opens a short-lived BLE link (acquiring <paramref name="connectGate"/> for GATT connect), negotiates
@@ -900,7 +893,8 @@ public sealed class BleLightOutput : LightOutputBase
         IBleLinkFactory links,
         ILog log,
         SemaphoreSlim? connectGate,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeProvider? timeProvider = null)
     {
         var address = device.Address.Trim();
         if (address.Length == 0)
@@ -908,18 +902,18 @@ public sealed class BleLightOutput : LightOutputBase
             return;
         }
 
+        var clock = timeProvider ?? TimeProvider.System;
         await using var link = links.Create(address, device.EffectiveSegmentCount > 1);
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnDisconnected() => lost.TrySetResult();
         link.Disconnected += OnDisconnected;
         try
         {
-            using (var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            using (var prepareTimeout = new PhaseTimeout(PowerOffPrepareTimeout, clock, ct))
             {
-                prepareCts.CancelAfter(PowerOffPrepareTimeout);
                 try
                 {
-                    await link.PrepareAsync(prepareCts.Token).ConfigureAwait(false);
+                    await link.PrepareAsync(prepareTimeout.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
@@ -936,9 +930,8 @@ public sealed class BleLightOutput : LightOutputBase
 
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connectCts.CancelAfter(PowerOffConnectTimeout);
-                await link.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+                using var connectTimeout = new PhaseTimeout(PowerOffConnectTimeout, clock, ct);
+                await link.ConnectAsync(connectTimeout.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -954,31 +947,37 @@ public sealed class BleLightOutput : LightOutputBase
             }
 
             GoveeBleSession? session;
-            using (var negotiateCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            using (var negotiateTimeout = new PhaseTimeout(PowerOffNegotiateTimeout, clock, ct))
             {
-                negotiateCts.CancelAfter(PowerOffNegotiateTimeout);
                 try
                 {
-                    (session, _) = await NegotiateSessionAsync(device, link, lost.Task, log, device.Name, null, negotiateCts.Token).ConfigureAwait(false);
+                    (session, _) = await NegotiateSessionAsync(device, link, lost.Task, log, device.Name, null, negotiateTimeout.Token, clock).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
+                    link.InvalidateCachedServices();
                     throw new TimeoutException($"Bluetooth handshake for {device.Name} timed out while powering off.");
                 }
             }
 
             using var ownedSession = session;
-            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            writeCts.CancelAfter(PowerOffWriteTimeout);
-            if (session is null)
+            using var writeTimeout = new PhaseTimeout(PowerOffWriteTimeout, clock, ct);
+            try
             {
-                await link.WriteAsync(PowerOffFrame, writeCts.Token).ConfigureAwait(false);
+                if (session is null)
+                {
+                    await link.WriteAsync(PowerOffFrame, writeTimeout.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    var sealedBuffer = new byte[session.SealedLength(PowerOffFrame.Length)];
+                    session.Seal(PowerOffFrame, sealedBuffer);
+                    await link.WriteAsync(sealedBuffer, writeTimeout.Token).ConfigureAwait(false);
+                }
             }
-            else
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                var sealedBuffer = new byte[session.SealedLength(PowerOffFrame.Length)];
-                session.Seal(PowerOffFrame, sealedBuffer);
-                await link.WriteAsync(sealedBuffer, writeCts.Token).ConfigureAwait(false);
+                throw new TimeoutException($"Writing power-off command to {device.Name} timed out.");
             }
         }
         finally
@@ -988,8 +987,28 @@ public sealed class BleLightOutput : LightOutputBase
         }
     }
 
+    private sealed class PhaseTimeout : IDisposable
+    {
+        private readonly CancellationTokenSource _cts;
+        private readonly CancellationTokenRegistration _registration;
+
+        public PhaseTimeout(TimeSpan timeout, TimeProvider timeProvider, CancellationToken ct)
+        {
+            _cts = new CancellationTokenSource(timeout, timeProvider);
+            _registration = ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _cts);
+        }
+
+        public CancellationToken Token => _cts.Token;
+
+        public void Dispose()
+        {
+            _registration.Dispose();
+            _cts.Dispose();
+        }
+    }
+
     private Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateAsync(IBleLink link, Task lost, CancellationToken ct) =>
-        NegotiateSessionAsync(Device, link, lost, Log, Source, status => SetState(OutputState.Connecting, status), ct);
+        NegotiateSessionAsync(Device, link, lost, Log, Source, status => SetState(OutputState.Connecting, status), ct, TimeProvider);
 
     private static async Task<(GoveeBleSession? Session, int EncryptionOverhead)> NegotiateSessionAsync(
         DeviceConfig device,
@@ -998,8 +1017,10 @@ public sealed class BleLightOutput : LightOutputBase
         ILog log,
         string source,
         Action<string>? setConnectingStatus,
-        CancellationToken ct)
+        CancellationToken ct,
+        TimeProvider? timeProvider = null)
     {
+        var clock = timeProvider ?? TimeProvider.System;
         bool encrypt;
         switch (device.BleEncryption)
         {
@@ -1061,7 +1082,7 @@ public sealed class BleLightOutput : LightOutputBase
                 var iv = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvLength);
                 var txIvKey = RandomNumberGenerator.GetBytes(GoveeBleCrypto.IvKeyLength);
                 await link.WriteAsync(GoveeBleCrypto.BuildHandshakeRequest(iv, txIvKey, tagLength), ct).ConfigureAwait(false);
-                var replyWait = reply.Task.WaitAsync(HandshakeTimeout, ct);
+                var replyWait = reply.Task.WaitAsync(HandshakeTimeout, clock, ct);
                 if (await Task.WhenAny(replyWait, lost).ConfigureAwait(false) == lost)
                 {
                     throw new IOException("Bluetooth connection lost during encryption handshake");
@@ -1098,6 +1119,7 @@ public sealed class BleLightOutput : LightOutputBase
             ExceptionDispatchInfo.Throw(lastParseError);
         }
 
+        link.InvalidateCachedServices();
         throw new InvalidOperationException("The light did not answer the encryption handshake");
     }
 }

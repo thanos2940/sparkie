@@ -20,11 +20,13 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
     /// </summary>
     public SemaphoreSlim BluetoothConnectGate { get; } = new(1, 1);
 
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
     public ILightOutput Create(DeviceConfig device) => device.Transport switch
     {
         TransportKind.Lan => new LanLightOutput(device, Lan, log),
         _ when Bluetooth is null => new UnavailableOutput(device, "Bluetooth control needs the Windows build of Sparkie"),
-        _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate) { ConnectHistory = _connectHistory },
+        _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate) { ConnectHistory = _connectHistory, TimeProvider = TimeProvider },
     };
 
     /// <summary>Sends a one-shot hardware power-off command to an idle light (outside an active sync session).</summary>
@@ -40,7 +42,7 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
         {
             TransportKind.Lan => LanLightOutput.PowerOffDeviceAsync(device, Lan, ct),
             _ when Bluetooth is null => Task.CompletedTask,
-            _ => BleLightOutput.PowerOffDeviceAsync(device, Bluetooth.Links, log, BluetoothConnectGate, ct),
+            _ => BleLightOutput.PowerOffDeviceAsync(device, Bluetooth.Links, log, BluetoothConnectGate, ct, TimeProvider),
         };
     }
 
