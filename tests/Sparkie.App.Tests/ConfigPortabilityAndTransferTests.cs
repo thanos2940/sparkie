@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -492,6 +493,128 @@ public class ConfigPortabilityAndTransferTests
 
         ui.Screenshot("settings-about-portable-export-import");
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_Import_WiresPowerOffDelegateOnReloadedDevices()
+    {
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "initial-light",
+                    Name = "Initial Strip",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Top }],
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ui.ShowPage(AppPage.Settings);
+
+        var importPath = Path.Combine(ui.Directory, "import-poweroff.json");
+        var importedConfig = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "reloaded-light",
+                    Name = "Reloaded Strip",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    Runs = [new SegmentRun { Start = 0, Count = 6, Edge = EdgePreset.Top }],
+                },
+            ],
+        };
+        ConfigStore.Save(importedConfig, importPath);
+
+        ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        var reloadedDevice = Assert.Single(ui.Main.Devices);
+        Assert.Equal("reloaded-light", reloadedDevice.Id);
+
+        await ui.Main.StartSyncAsync();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, TimeSpan.FromSeconds(5)));
+
+        await reloadedDevice.PowerOffCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(reloadedDevice.Enabled);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), TimeSpan.FromSeconds(5)));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_Import_ClearsConfigLoadWarningBanner_WhilePreservingOtherActiveBanners()
+    {
+        const string loadWarning = "Couldn't read settings file; defaults were loaded.";
+
+        // Case 1: Only ConfigLoad banner is active — importing a valid config dismisses it completely.
+        await using (var ui = UiHarness.Create(new AppConfig(), configResolutionWarning: loadWarning))
+        {
+            ui.ShowPage(AppPage.Settings);
+            Assert.True(ui.Main.HasBanner);
+            Assert.Equal(loadWarning, ui.Main.Notice);
+
+            var importPath = Path.Combine(ui.Directory, "recovered.json");
+            ConfigStore.Save(new AppConfig(), importPath);
+
+            ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+            await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+            Assert.True(ui.Main.SettingsPage.HasPendingImport);
+            await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.HasBanner);
+            Assert.Null(ui.Main.Notice);
+            Assert.Empty(ui.BindingErrors);
+        }
+
+        // Case 2: Both LanListen and ConfigLoad banners are active — importing clears ConfigLoad but preserves LanListen.
+        using var occupier = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        occupier.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        occupier.Bind(new IPEndPoint(IPAddress.Any, 0));
+        var contestedPort = ((IPEndPoint)occupier.LocalEndPoint!).Port;
+
+        await using (var ui = UiHarness.Create(
+            new AppConfig(),
+            listenPort: contestedPort,
+            listenRetryInterval: TimeSpan.FromSeconds(5),
+            configResolutionWarning: loadWarning))
+        {
+            ui.ShowPage(AppPage.Settings);
+            Assert.True(ui.Main.HasBanner);
+            Assert.Equal(ui.Host.Lan.ListenWarning, ui.Main.Notice);
+            Assert.Equal([NoticeKind.ConfigLoad], ui.Main.QueuedBanners.Select(q => q.Kind).ToArray());
+
+            var importPath = Path.Combine(ui.Directory, "recovered-with-lan-warning.json");
+            ConfigStore.Save(new AppConfig(), importPath);
+
+            ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+            await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+            Assert.True(ui.Main.SettingsPage.HasPendingImport);
+            await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.True(ui.Main.HasBanner);
+            Assert.Equal(ui.Host.Lan.ListenWarning, ui.Main.Notice);
+            Assert.False(ui.Main.HasQueuedBanners);
+            Assert.Empty(ui.Main.QueuedBanners);
+            Assert.Empty(ui.BindingErrors);
+        }
     }
 
     [AvaloniaFact]
