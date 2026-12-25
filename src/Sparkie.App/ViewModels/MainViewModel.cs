@@ -113,8 +113,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool _lanWarningDismissed;
     private string? _uiExceptionWarning;
     private bool _uiExceptionDismissed;
+    private string? _syncStartError;
     private UpdateOutcome? _updateOutcome;
     private bool _updateOutcomeDismissed;
+    private string? _noLightsNotice;
     private string? _generalNotice;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private DeviceViewModel? _calibrationDevice;
@@ -634,12 +636,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
+    /// <summary>True when the active notice offers a direct shortcut to the Lights page.</summary>
+    public bool ShowNoticeOpenLightsAction => ShowsOpenLightsAction(_activeNoticeKind);
+
     /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
     public bool ShowNoticeLogAction => ShowsLogAction(_activeNoticeKind);
 
     private bool CanRetryNoticeKind(NoticeKind kind) => kind switch
     {
         NoticeKind.ConfigSave => true,
+        NoticeKind.SyncStartError => true,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
         NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => CanInstallUpdates,
         _ => false,
@@ -647,6 +653,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private static string GetNoticeRetryText(NoticeKind kind) => kind switch
     {
+        NoticeKind.SyncStartError => "Retry sync",
         NoticeKind.LanListen => "Retry now",
         NoticeKind.UpdateOutcomeFailed or NoticeKind.UpdateOutcomeRetryable => "Retry update",
         _ => "Retry",
@@ -657,8 +664,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             or NoticeKind.UpdateOutcomeRetryable
             or NoticeKind.UpdateOutcomeInstalled;
 
+    private static bool ShowsOpenLightsAction(NoticeKind kind) => kind == NoticeKind.NoLightsConfigured;
+
     private static bool ShowsLogAction(NoticeKind kind) => kind is NoticeKind.ConfigSave
         or NoticeKind.UiException
+        or NoticeKind.SyncStartError
         or NoticeKind.UpdateOutcomeFailed
         or NoticeKind.LanListen
         or NoticeKind.ConfigLoad
@@ -666,6 +676,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     /// <summary>Clock source for UI exception rate limiting (overridable in tests).</summary>
     internal Func<DateTimeOffset> UtcNow { get; set; } = static () => DateTimeOffset.UtcNow;
+
+    /// <summary>Optional test seam overriding <see cref="SyncEngine.Start"/> when exercising sync startup failures.</summary>
+    internal Action<Sparkie.Core.Config.AppConfig>? StartEngineForTesting { get; set; }
 
     /// <summary>
     /// Surfaces a handled UI thread exception in the banner, rate-limited so repeated errors do not flood the UI.
@@ -789,6 +802,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public event Action? VisualColorsChanged;
 
+    internal event Action? NoticeNavigationRequested;
+
     public IReadOnlyList<Rgb>? GetVisualColors(string? deviceId) =>
         deviceId is not null && _visualColors.TryGetValue(deviceId, out var colors) ? colors : null;
 
@@ -883,6 +898,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.UiException:
                 _uiExceptionDismissed = true;
                 break;
+            case NoticeKind.SyncStartError:
+                _syncStartError = null;
+                break;
             case NoticeKind.UpdateInProgress:
             case NoticeKind.UpdateAvailable:
                 DismissUpdateBanner();
@@ -898,6 +916,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.ConfigLoad:
                 _configLoadDismissed = true;
                 break;
+            case NoticeKind.NoLightsConfigured:
+                _noLightsNotice = null;
+                break;
             case NoticeKind.General:
                 _generalNotice = null;
                 break;
@@ -909,7 +930,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     [RelayCommand]
-    private void ViewLogFromNotice() => CurrentPage = AppPage.Log;
+    private void OpenLightsFromNotice()
+    {
+        CurrentPage = AppPage.Lights;
+        NoticeNavigationRequested?.Invoke();
+    }
+
+    [RelayCommand]
+    private void OpenLightsFromNoticeKind(NoticeKind kind)
+    {
+        if (kind != NoticeKind.None)
+        {
+            CurrentPage = AppPage.Lights;
+            NoticeNavigationRequested?.Invoke();
+        }
+    }
+
+    [RelayCommand]
+    private void ViewLogFromNotice()
+    {
+        CurrentPage = AppPage.Log;
+        NoticeNavigationRequested?.Invoke();
+    }
 
     [RelayCommand]
     private void ViewLogFromNoticeKind(NoticeKind kind)
@@ -917,6 +959,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         if (kind != NoticeKind.None)
         {
             CurrentPage = AppPage.Log;
+            NoticeNavigationRequested?.Invoke();
         }
     }
 
@@ -937,6 +980,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             try
             {
                 await SaveConfigInBackgroundAsync();
+            }
+            finally
+            {
+                IsRetryingNotice = false;
+            }
+        }
+        else if (kind == NoticeKind.SyncStartError)
+        {
+            IsRetryingNotice = true;
+            try
+            {
+                await StartSyncAsync();
             }
             finally
             {
@@ -1030,7 +1085,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     return;
                 }
 
-                Host.Engine.Start(Host.Config.Clone());
+                var config = Host.Config.Clone();
+                if (StartEngineForTesting is { } startEngine)
+                {
+                    startEngine(config);
+                }
+                else
+                {
+                    Host.Engine.Start(config);
+                }
+
                 IsSyncing = true;
                 foreach (var device in Devices)
                 {
@@ -1041,15 +1105,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 _lastStatusUpdate = -StatusIntervalMs;
                 UpdateSyncSummary();
 
-                if (!Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)))
-                {
-                    Notice = "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
-                }
+                _syncStartError = null;
+                _generalNotice = null;
+                _noLightsNotice = HasEnabledAddressedLight()
+                    ? null
+                    : "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                RefreshNotice();
             }
             catch (Exception ex)
             {
                 Host.Log.Error(Source, "Couldn't start sync", ex);
-                Notice = $"Couldn't start sync: {ex.Message}";
+                _syncStartError = $"Couldn't start sync: {ex.Message}";
+                RefreshNotice();
             }
             finally
             {
@@ -1070,6 +1137,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         _stopPending = true;
         _applyTimer.Stop();
+        ClearSyncNotices();
         if (!IsSyncing && !IsBusy && !Host.Engine.IsRunning)
         {
             return;
@@ -1084,6 +1152,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             if (!IsSyncing && !Host.Engine.IsRunning)
             {
+                ClearSyncNotices();
                 return;
             }
 
@@ -1119,6 +1188,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     device.ClearRuntime("Not syncing");
                 }
 
+                ClearSyncNotices();
                 VisualColorsChanged?.Invoke();
                 RebuildLayers();
                 UpdateSyncSummary();
@@ -1130,6 +1200,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         SyncStateChanged?.Invoke();
+    }
+
+    private bool HasEnabledAddressedLight() =>
+        Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address));
+
+    private void ClearSyncNotices()
+    {
+        if (_syncStartError is null && _noLightsNotice is null && _generalNotice is null)
+        {
+            return;
+        }
+
+        _syncStartError = null;
+        _noLightsNotice = null;
+        _generalNotice = null;
+        RefreshNotice();
     }
 
     /// <summary>Stops active sync (if running) using hardware power-off teardown and powers off all configured lights.</summary>
@@ -2472,6 +2558,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             candidates.Add((NoticeKind.UiException, BannerSeverity.Error, _uiExceptionWarning));
         }
 
+        if (!string.IsNullOrEmpty(_syncStartError))
+        {
+            candidates.Add((NoticeKind.SyncStartError, BannerSeverity.Error, _syncStartError));
+        }
+
         if (ShowUpdateBanner && IsWaitingToInstall)
         {
             candidates.Add((NoticeKind.UpdateInProgress, BannerSeverity.Info, null));
@@ -2495,6 +2586,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         if (!_updateOutcomeDismissed && _updateOutcome is { Status: UpdateInstallStatus.Cancelled or UpdateInstallStatus.NeedsPermission } retryableOutcome)
         {
             candidates.Add((NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome)));
+        }
+
+        if (!string.IsNullOrEmpty(_noLightsNotice))
+        {
+            candidates.Add((NoticeKind.NoLightsConfigured, BannerSeverity.Info, _noLightsNotice));
         }
 
         if (ShowUpdateBanner && !IsWaitingToInstall)
@@ -2564,6 +2660,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             OnPropertyChanged(nameof(CanRetryNotice));
             OnPropertyChanged(nameof(NoticeRetryText));
+            OnPropertyChanged(nameof(ShowNoticeOpenLightsAction));
             OnPropertyChanged(nameof(ShowNoticeLogAction));
         }
     }
@@ -2648,6 +2745,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 canRetry: !isUpdate && CanRetryNoticeKind(kind),
                 retryText: !isUpdate ? GetNoticeRetryText(kind) : string.Empty,
                 isRetrying: IsRetryingNotice,
+                showOpenLightsAction: !isUpdate && ShowsOpenLightsAction(kind),
                 showLogAction: !isUpdate && ShowsLogAction(kind));
         }
     }
@@ -3025,6 +3123,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         foreach (var device in Devices)
         {
             device.NotifyLightingModeChanged();
+        }
+
+        if (_noLightsNotice is not null && HasEnabledAddressedLight())
+        {
+            _noLightsNotice = null;
+            RefreshNotice();
         }
 
         NotifyModeStateChanged();

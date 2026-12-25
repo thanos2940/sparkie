@@ -293,7 +293,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
             OnPropertyChanged(nameof(UseBluetooth));
             OnPropertyChanged(nameof(ModeLabel));
             OnPropertyChanged(nameof(HasSignal));
-            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom);
+            _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.GeometryLayout | DeviceChangeScope.IdentityRoom);
         }
     }
 
@@ -326,7 +326,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
                     OnPropertyChanged(nameof(DetailLine));
                     // A signal measured at the old address says nothing about the new one.
                     SignalDbm = null;
-                    _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.IdentityRoom);
+                    _changed(this, DeviceChangeScope.ConfigOnly | DeviceChangeScope.LightingState | DeviceChangeScope.IdentityRoom);
                 }
             }
         }
