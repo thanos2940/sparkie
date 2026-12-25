@@ -164,14 +164,24 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         ? $"Toggle {Scope} lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns {(IsFiltered ? "matching lights" : "all")} on)"
         : $"Toggle {Scope} lights in {Name}";
 
-    public string PowerOffToolTip => $"Power off {Scope} lights in {Name}";
+    public bool HasAddressedDevice => Devices.Any(d => d.HasValidAddress);
+
+    public bool IsPoweringOff => Devices.Any(d => d.IsPoweringOff);
+
+    public bool CanPowerOffRoom => HasAddressedDevice && !IsPoweringOff;
+
+    public string PowerOffToolTip => IsPoweringOff
+        ? $"Powering off {Scope} lights in {Name}…"
+        : !HasAddressedDevice
+            ? $"Add an address to power off {Scope} lights in {Name}"
+            : $"Power off {Scope} lights in {Name}";
 
     public string PowerOffAutomationName => $"Power off {Scope} lights in {Name}";
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanPowerOffRoom))]
     private Task PowerOffRoomAsync() => _powerOff?.Invoke(this) ?? Task.CompletedTask;
 
     /// <summary>Re-evaluates only the room brightness, and only notifies when the shown value moved.</summary>
@@ -189,7 +199,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(BrightnessPercent));
     }
 
-    /// <summary>Re-evaluates group toggle state, brightness, and counts after member states change.</summary>
+    /// <summary>Re-evaluates group toggle state, brightness, power-off guards, and counts after member states change.</summary>
     public void RefreshState()
     {
         OnPropertyChanged(nameof(EnabledCount));
@@ -201,5 +211,10 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));
         OnPropertyChanged(nameof(ToggleAutomationName));
+        OnPropertyChanged(nameof(HasAddressedDevice));
+        OnPropertyChanged(nameof(IsPoweringOff));
+        OnPropertyChanged(nameof(CanPowerOffRoom));
+        OnPropertyChanged(nameof(PowerOffToolTip));
+        PowerOffRoomCommand.NotifyCanExecuteChanged();
     }
 }

@@ -19,6 +19,12 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
     /// <summary>Plain frames written to any light, in order.</summary>
     public ConcurrentQueue<byte[]> Frames { get; } = new();
 
+    /// <summary>Optional hook invoked before a simulated BLE link connects (for holding or failing power-off in tests).</summary>
+    public Func<string, CancellationToken, Task>? OnConnectAsync { get; set; }
+
+    /// <summary>Optional hook invoked before a simulated BLE frame write completes (for simulating transport errors in tests).</summary>
+    public Func<string, ReadOnlyMemory<byte>, CancellationToken, Task>? OnWriteAsync { get; set; }
+
     public IBleLinkFactory Links => this;
 
     public IBleLink Create(string address, bool highThroughput) => new Link(this, address);
@@ -81,21 +87,32 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
             remove => _inner.Disconnected -= value;
         }
 
-        public Task ConnectAsync(CancellationToken ct) => _inner.ConnectAsync(ct);
+        public async Task ConnectAsync(CancellationToken ct)
+        {
+            if (_owner.OnConnectAsync is { } hook)
+            {
+                await hook(Address, ct).ConfigureAwait(false);
+            }
+
+            await _inner.ConnectAsync(ct).ConfigureAwait(false);
+        }
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => _inner.ReadVersionAsync(ct);
 
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
+            if (_owner.OnWriteAsync is { } hook)
+            {
+                await hook(Address, data, ct).ConfigureAwait(false);
+            }
+
             _inner.SegmentReadbackCount = _owner.SegmentReadbackCount;
-            var task = _inner.WriteAsync(data, ct);
+            await _inner.WriteAsync(data, ct).ConfigureAwait(false);
             Interlocked.Increment(ref _owner._writes);
             while (_inner.Frames.TryDequeue(out var frame))
             {
                 _owner.Frames.Enqueue(frame);
             }
-
-            return task;
         }
 
         public ValueTask DisposeAsync() => _inner.DisposeAsync();

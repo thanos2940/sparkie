@@ -26,10 +26,16 @@
         </ToggleButton>
         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0">
           <Button Classes="powerOffIcon"
+                  Classes.pending="{Binding IsPoweringOff}"
                   Command="{Binding PowerOffCommand}"
+                  IsEnabled="{Binding CanPowerOff}"
+                  ToolTip.ShowOnDisabled="True"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
-            <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
+            <Panel Width="14" Height="14">
+              <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" IsVisible="{Binding !IsPoweringOff}" />
+              <PathIcon Classes="powerOffSpinner" Width="14" Height="14" Data="{StaticResource IconSpinner}" IsVisible="{Binding IsPoweringOff}" />
+            </Panel>
           </Button>
           <Button Classes="cardIcon"
                   IsVisible="{Binding #Root.ShowSettingsButton}"
@@ -73,6 +79,14 @@
           </Grid>
           <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
                      Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+          <TextBlock Classes="caption"
+                     Text="Powering off…"
+                     IsVisible="{Binding IsPoweringOff}"
+                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+          <TextBlock Classes="caption error"
+                     Text="{Binding PowerOffErrorText}"
+                     IsVisible="{Binding HasPowerOffError}"
+                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
           <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
                      IsVisible="{Binding #Root.ShowDetails}" />
         </StackPanel>

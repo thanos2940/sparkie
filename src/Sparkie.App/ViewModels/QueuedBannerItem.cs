@@ -10,6 +10,7 @@ public enum NoticeKind
     UiException,
     UpdateInProgress,
     UpdateOutcomeFailed,
+    PowerOffFailed,
     LanListen,
     ConfigLoad,
     UpdateOutcomeRetryable,

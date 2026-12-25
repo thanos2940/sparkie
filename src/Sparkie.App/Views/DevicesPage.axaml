@@ -379,16 +379,26 @@
                             </StackPanel>
                           </Button>
                           <Button Classes="testOption"
+                                  Classes.pending="{Binding Device.IsPoweringOff}"
                                   Margin="0,0,12,8" Command="{Binding Device.PowerOffCommand}"
+                                  IsEnabled="{Binding Device.CanPowerOff}"
                                   AutomationProperties.Name="Power off"
+                                  ToolTip.ShowOnDisabled="True"
                                   ToolTip.Tip="{Binding Device.PowerOffToolTip}">
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                              <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
-                              <TextBlock Text="Power off" />
+                              <Panel Width="14" Height="14" VerticalAlignment="Center">
+                                <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" IsVisible="{Binding !Device.IsPoweringOff}" />
+                                <PathIcon Classes="powerOffSpinner" Width="14" Height="14" Data="{StaticResource IconSpinner}" IsVisible="{Binding Device.IsPoweringOff}" />
+                              </Panel>
+                              <TextBlock Text="Power off" VerticalAlignment="Center" />
                             </StackPanel>
                           </Button>
                           <ToggleSwitch Margin="0,0,0,8" IsChecked="{Binding Device.Enabled}" OnContent="Used when syncing" OffContent="Not used when syncing" />
                         </WrapPanel>
+                        <TextBlock Classes="caption error calibrationCompactHide"
+                                   Text="{Binding Device.PowerOffErrorText}"
+                                   IsVisible="{Binding Device.HasPowerOffError}"
+                                   TextWrapping="Wrap" />
                         <WrapPanel Classes="calibrationCompactHide">
                           <Border Classes="stat">
                             <StackPanel Orientation="Horizontal" Spacing="7">

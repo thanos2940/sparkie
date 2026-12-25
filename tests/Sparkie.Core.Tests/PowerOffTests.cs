@@ -175,6 +175,140 @@ public sealed class PowerOffTests : IDisposable
         Assert.True(SpinWait.SpinUntil(() => _light.TurnValues.Contains(false), 2000));
     }
 
+    [Fact]
+    public async Task SyncEngine_PowerOffDevicesAsync_and_StopAndPowerOffAsync_return_failures_log_warnings_and_dispose_outputs()
+    {
+        var log = new CaptureLog();
+        var failingDevice = new DeviceConfig
+        {
+            Id = "fail-1",
+            Name = "Desk Strip",
+            Address = "127.0.0.1",
+            Transport = TransportKind.Lan,
+            Enabled = true,
+        };
+        var okDevice = new DeviceConfig
+        {
+            Id = "ok-1",
+            Name = "TV Backlight",
+            Address = "127.0.0.2",
+            Transport = TransportKind.Lan,
+            Enabled = true,
+        };
+
+        var outputs = new List<StubPowerOffOutput>();
+        ILightOutput CreateOutput(DeviceConfig d)
+        {
+            var stub = new StubPowerOffOutput(
+                d,
+                failPowerOff: string.Equals(d.Id, failingDevice.Id, StringComparison.Ordinal));
+            outputs.Add(stub);
+            return stub;
+        }
+
+        // 1. PowerOffDevicesAsync returns structured failure, logs warning, and still disposes output.
+        var config = new AppConfig { Devices = [failingDevice.Clone(), okDevice.Clone()] };
+        await using (var engine = new SyncEngine(new PortableCaptureProvider(), CreateOutput, log))
+        {
+            engine.Start(config);
+            Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Count == 2, 5000));
+
+            var updated = config.Clone();
+            updated.Devices[0].Enabled = false;
+            var result = await engine.PowerOffDevicesAsync([failingDevice.Id], updated, TestContext.Current.CancellationToken);
+
+            Assert.Contains(failingDevice.Id, result.HandledDeviceIds);
+            var failure = Assert.Single(result.Failures);
+            Assert.Equal(failingDevice.Id, failure.DeviceId);
+            Assert.Equal("Desk Strip", failure.DeviceName);
+            Assert.Contains("socket unreachable", failure.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(failure.TimedOut);
+            Assert.Contains(log.Warnings, w => w.Contains("Desk Strip", StringComparison.Ordinal));
+            Assert.True(outputs.Single(o => o.Device.Id == failingDevice.Id).Disposed);
+
+            await engine.StopAsync();
+        }
+
+        // 2. StopAndPowerOffAsync returns structured failure, logs warning, and still disposes all outputs.
+        outputs.Clear();
+        log.Warnings.Clear();
+        await using (var engine = new SyncEngine(new PortableCaptureProvider(), CreateOutput, log))
+        {
+            engine.Start(config);
+            Assert.True(SpinWait.SpinUntil(() => engine.Outputs.Count == 2, 5000));
+
+            var failures = await engine.StopAndPowerOffAsync(TestContext.Current.CancellationToken);
+
+            var failure = Assert.Single(failures);
+            Assert.Equal(failingDevice.Id, failure.DeviceId);
+            Assert.Equal("Desk Strip", failure.DeviceName);
+            Assert.Contains(log.Warnings, w => w.Contains("Desk Strip", StringComparison.Ordinal));
+            Assert.All(outputs, o => Assert.True(o.Disposed));
+        }
+    }
+
+    private sealed class CaptureLog : ILog
+    {
+        public List<string> Warnings { get; } = [];
+
+        public void Write(LogLevel level, string source, string message, Exception? exception = null)
+        {
+            if (level == LogLevel.Warning)
+            {
+                lock (Warnings)
+                {
+                    Warnings.Add(message);
+                }
+            }
+        }
+    }
+
+    private sealed class StubPowerOffOutput(DeviceConfig device, bool failPowerOff) : ILightOutput
+    {
+        public DeviceConfig Device => device;
+
+        public OutputState State => OutputState.Running;
+
+        public string Status => "Running";
+
+        public double FramesPerSecond => 30;
+
+        public double PacketsPerSecond => 30;
+
+        public bool Disposed { get; private set; }
+
+        public event EventHandler<string>? AddressChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public void Submit(ReadOnlySpan<Rgb> colors, int width, int height)
+        {
+        }
+
+        public void UpdateSettings(DeviceConfig updated)
+        {
+        }
+
+        public Task StopAsync() => Task.CompletedTask;
+
+        public Task PowerOffAsync(CancellationToken ct = default) =>
+            failPowerOff
+                ? Task.FromException(new IOException("socket unreachable"))
+                : Task.CompletedTask;
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
     public void Dispose()
     {
         _client.Dispose();

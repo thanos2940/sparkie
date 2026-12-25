@@ -7,7 +7,7 @@ namespace Sparkie.App.Tests;
 
 public sealed class RoomGroupSyncTests
 {
-    private static DeviceViewModel MakeDevice(string id, string room = "", bool enabled = true) =>
+    private static DeviceViewModel MakeDevice(string id, string room = "", bool enabled = true, string address = "") =>
         new(
             new DeviceConfig
             {
@@ -15,6 +15,7 @@ public sealed class RoomGroupSyncTests
                 Name = id,
                 Room = room,
                 Enabled = enabled,
+                Address = address,
             },
             static _ => { });
 
@@ -199,8 +200,8 @@ public sealed class RoomGroupSyncTests
     [Fact]
     public async Task PowerOffRoomCommand_invokes_callback_and_exposes_tooltips()
     {
-        var deskA = MakeDevice("desk-a", "Desk", enabled: true);
-        var deskB = MakeDevice("desk-b", "Desk", enabled: true);
+        var deskA = MakeDevice("desk-a", "Desk", enabled: true, address: "192.168.1.10");
+        var deskB = MakeDevice("desk-b", "Desk", enabled: true, address: "192.168.1.11");
         var groups = new ObservableCollection<DeviceRoomGroupViewModel>();
         DeviceRoomGroupViewModel? poweredOffGroup = null;
 
@@ -215,6 +216,7 @@ public sealed class RoomGroupSyncTests
             });
 
         var deskGroup = Assert.Single(groups);
+        Assert.True(deskGroup.PowerOffRoomCommand.CanExecute(null));
         Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
         Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffAutomationName);
 
@@ -223,6 +225,38 @@ public sealed class RoomGroupSyncTests
         // Callback alone does not mutate Enabled unless the host disables lights during active sync.
         Assert.True(deskA.Enabled);
         Assert.True(deskB.Enabled);
+    }
+
+    [Fact]
+    public void PowerOffRoomCommand_disables_when_unaddressed_or_powering_off_with_explanatory_tooltips()
+    {
+        var deskA = MakeDevice("desk-a", "Desk", enabled: true, address: "");
+        var deskB = MakeDevice("desk-b", "Desk", enabled: true, address: "not-an-ip");
+        var groups = new ObservableCollection<DeviceRoomGroupViewModel>();
+
+        RoomGroupSync.Sync(groups, [deskA, deskB], static (_, _) => { });
+
+        var deskGroup = Assert.Single(groups);
+        Assert.False(deskGroup.HasAddressedDevice);
+        Assert.False(deskGroup.CanPowerOffRoom);
+        Assert.False(deskGroup.PowerOffRoomCommand.CanExecute(null));
+        Assert.Equal("Add an address to power off all lights in Desk", deskGroup.PowerOffToolTip);
+
+        // Adding a valid address to one device enables the room power-off command.
+        deskA.Address = "192.168.1.42";
+        deskGroup.RefreshState();
+        Assert.True(deskGroup.HasAddressedDevice);
+        Assert.True(deskGroup.CanPowerOffRoom);
+        Assert.True(deskGroup.PowerOffRoomCommand.CanExecute(null));
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+
+        // Marking a device in the room as powering off disables the room command with a pending tooltip.
+        deskA.IsPoweringOff = true;
+        deskGroup.RefreshState();
+        Assert.True(deskGroup.IsPoweringOff);
+        Assert.False(deskGroup.CanPowerOffRoom);
+        Assert.False(deskGroup.PowerOffRoomCommand.CanExecute(null));
+        Assert.Equal("Powering off all lights in Desk…", deskGroup.PowerOffToolTip);
     }
 
     [Fact]
