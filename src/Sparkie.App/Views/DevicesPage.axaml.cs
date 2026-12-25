@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
@@ -12,6 +13,7 @@ namespace Sparkie.App.Views;
 public partial class DevicesPage : UserControl
 {
     private DevicesPageViewModel? _viewModel;
+    private TopLevel? _topLevel;
     private bool _syncingFlyout;
 
     public DevicesPage()
@@ -45,6 +47,7 @@ public partial class DevicesPage : UserControl
     {
         base.OnAttachedToVisualTree(e);
         HookViewModel(DataContext as DevicesPageViewModel);
+        HookTopLevel(TopLevel.GetTopLevel(this));
         if (_viewModel?.ShowNameImport == true)
         {
             Dispatcher.UIThread.Post(SyncFlyoutFromViewModel, DispatcherPriority.Loaded);
@@ -54,8 +57,38 @@ public partial class DevicesPage : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        HookTopLevel(null);
         HideFlyoutSafely();
         HookViewModel(null);
+    }
+
+    private void HookTopLevel(TopLevel? topLevel)
+    {
+        if (ReferenceEquals(_topLevel, topLevel))
+        {
+            return;
+        }
+
+        _topLevel?.RemoveHandler(KeyDownEvent, OnTopLevelKeyDown);
+        _topLevel = topLevel;
+        _topLevel?.AddHandler(KeyDownEvent, OnTopLevelKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void OnTopLevelKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.F || e.KeyModifiers != KeyModifiers.Control)
+        {
+            return;
+        }
+
+        if (!IsEffectivelyVisible || !LightsSearchBox.IsEffectivelyVisible)
+        {
+            return;
+        }
+
+        LightsSearchBox.Focus();
+        LightsSearchBox.SelectAll();
+        e.Handled = true;
     }
 
     private void HookViewModel(DevicesPageViewModel? viewModel)

@@ -29,6 +29,10 @@ public sealed class GitHubReleaseClient
     public const string DefaultRepo = "sparkie";
     public const string ExpectedAssetName = "Sparkie.exe";
 
+    private const double ProgressStepDelta = 0.01;
+    private const double ProgressTimedDelta = 0.001;
+    private const long ProgressMinIntervalMs = 100;
+
     private readonly HttpClient _http;
     private readonly string _owner;
     private readonly string _repo;
@@ -193,6 +197,12 @@ public sealed class GitHubReleaseClient
                 await using var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
                 var buffer = new byte[81920];
                 long received = 0;
+                var lastReportedFraction = 0.0;
+                var lastReportTick = Environment.TickCount64;
+                if (totalBytes > 0)
+                {
+                    progress?.Report(0.0);
+                }
 
                 while (true)
                 {
@@ -204,9 +214,29 @@ public sealed class GitHubReleaseClient
 
                     await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     received += read;
-                    if (totalBytes > 0)
+                    if (totalBytes > 0 && progress is not null)
                     {
-                        progress?.Report(Math.Clamp((double)received / totalBytes, 0.0, 1.0));
+                        var fraction = Math.Clamp((double)received / totalBytes, 0.0, 1.0);
+                        if (fraction < 1.0)
+                        {
+                            var delta = fraction - lastReportedFraction;
+                            if (delta >= ProgressStepDelta)
+                            {
+                                lastReportedFraction = fraction;
+                                lastReportTick = Environment.TickCount64;
+                                progress.Report(fraction);
+                            }
+                            else if (delta >= ProgressTimedDelta)
+                            {
+                                var now = Environment.TickCount64;
+                                if (now - lastReportTick >= ProgressMinIntervalMs)
+                                {
+                                    lastReportedFraction = fraction;
+                                    lastReportTick = now;
+                                    progress.Report(fraction);
+                                }
+                            }
+                        }
                     }
                 }
             }

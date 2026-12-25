@@ -5,6 +5,7 @@ using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
+using Sparkie.Core.Devices;
 
 namespace Sparkie.App.ViewModels;
 
@@ -73,6 +74,7 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         _initialMinBrightnessPercent = Settings.MinBrightnessPercent;
         _initialSaturationPercent = Settings.SaturationPercent;
         Settings.PropertyChanged += OnSettingsPropertyChanged;
+        Device.PropertyChanged += OnDevicePropertyChanged;
         SelectedSwatch = BuildSwatches(0);
     }
 
@@ -102,7 +104,8 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
         nameof(ShowMoreBrightnessControl),
         nameof(ShowMoreRelativeBrightnessControl),
         nameof(ShowMoreGammaControl),
-        nameof(ShowMoreRgbGainControls))]
+        nameof(ShowMoreRgbGainControls),
+        nameof(ResetStepLabel))]
     public partial int StepIndex { get; private set; }
 
     [ObservableProperty]
@@ -160,6 +163,14 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
 
     public bool CanGoNext => StepIndex < CalibrationPresets.Steps.Count - 1;
 
+    public string ResetStepLabel => ShowBlackLevelControls ? "Reset black level" : "Reset light";
+
+    public bool HasCalibrationError => Device.State == OutputState.Unavailable;
+
+    public string CalibrationErrorText => Device.StatusText;
+
+    public bool ShowOpenConnectionAction => HasCalibrationError && Device.IsAddressEmpty;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ReferenceSwatchBrush), nameof(ReferenceSwatchLabel), nameof(ReferenceSwatchHex))]
     public partial CalibrationSwatchViewModel SelectedSwatch { get; private set; }
@@ -187,7 +198,37 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     public Task NextStepAsync() => StepIndex < CalibrationPresets.Steps.Count - 1 ? GoToStepAsync(StepIndex + 1) : Task.CompletedTask;
 
     [RelayCommand]
-    public void ResetToDefaults() => Device.ResetColorCalibration();
+    public Task RetryAsync() => StartAsync();
+
+    [RelayCommand]
+    public void OpenConnectionTab()
+    {
+        if (_lifetime.IsClosed)
+        {
+            return;
+        }
+
+        _main.LightsPage.SelectedDetailTab = DevicesPageViewModel.ConnectionTab;
+    }
+
+    [RelayCommand]
+    public void ResetStep()
+    {
+        if (_lifetime.IsDisposed)
+        {
+            return;
+        }
+
+        if (ShowBlackLevelControls)
+        {
+            var defaults = new ColorSettings();
+            Settings.BlackThreshold = defaults.BlackThreshold;
+            Settings.MinBrightnessPercent = Math.Round(defaults.MinBrightness * 100);
+            return;
+        }
+
+        Device.ResetColorCalibration();
+    }
 
     [RelayCommand]
     public void RestoreGlobalSettings()
@@ -259,7 +300,30 @@ public sealed partial class GuidedCalibrationViewModel : ObservableObject, IDisp
     /// <summary>Stops driving the light (called by the page when calibration is closed from outside).</summary>
     internal void Abort() => _lifetime.TryClose();
 
-    public void Dispose() => _lifetime.Dispose(() => Settings.PropertyChanged -= OnSettingsPropertyChanged);
+    public void Dispose() => _lifetime.Dispose(() =>
+    {
+        Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        Device.PropertyChanged -= OnDevicePropertyChanged;
+    });
+
+    private void OnDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_lifetime.IsClosed)
+        {
+            return;
+        }
+
+        if (string.IsNullOrEmpty(e.PropertyName)
+            || e.PropertyName is nameof(DeviceViewModel.State)
+                or nameof(DeviceViewModel.StatusText)
+                or nameof(DeviceViewModel.Address)
+                or nameof(DeviceViewModel.IsAddressEmpty))
+        {
+            OnPropertyChanged(nameof(HasCalibrationError));
+            OnPropertyChanged(nameof(CalibrationErrorText));
+            OnPropertyChanged(nameof(ShowOpenConnectionAction));
+        }
+    }
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

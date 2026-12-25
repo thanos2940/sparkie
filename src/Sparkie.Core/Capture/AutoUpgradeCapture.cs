@@ -52,7 +52,9 @@ public sealed class AutoUpgradeCapture : IScreenCapture
 
     internal int FailedUpgradeAttempts => _failedAttempts;
 
-    public ScreenFrame? CaptureFrame(int timeoutMs)
+    public ScreenFrame? CaptureFrame(int timeoutMs) => CaptureFrame(timeoutMs, settled: false);
+
+    public ScreenFrame? CaptureFrame(int timeoutMs, bool settled)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -67,7 +69,7 @@ public sealed class AutoUpgradeCapture : IScreenCapture
 
         try
         {
-            var frame = _active.CaptureFrame(timeoutMs);
+            var frame = _active.CaptureFrame(timeoutMs, settled);
             if (_pendingUpgrade && frame is not null)
             {
                 ConfirmUpgrade();
@@ -92,7 +94,7 @@ public sealed class AutoUpgradeCapture : IScreenCapture
             }
 
             failing.Dispose();
-            return _active.CaptureFrame(timeoutMs);
+            return _active.CaptureFrame(timeoutMs, settled);
         }
     }
 

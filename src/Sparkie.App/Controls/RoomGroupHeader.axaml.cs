@@ -12,11 +12,7 @@ public partial class RoomGroupHeader : UserControl
     public RoomGroupHeader()
     {
         InitializeComponent();
-        SizeChanged += OnHeaderSizeChanged;
     }
-
-    private void OnHeaderSizeChanged(object? sender, SizeChangedEventArgs e) =>
-        Classes.Set("narrow", e.NewSize.Width > 0 && e.NewSize.Width < 330);
 
     public string? CountText
     {
