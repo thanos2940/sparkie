@@ -13,6 +13,7 @@ using Sparkie.App.Views;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Config;
 using Sparkie.Core.Lan;
+using Sparkie.Core.Telemetry;
 using Sparkie.Core.Tests.Fakes;
 
 namespace Sparkie.App.Tests;
@@ -31,7 +32,8 @@ public sealed class UiHarness : IAsyncDisposable
         TimeSpan? listenRetryInterval,
         IStartupRegistration? startup,
         IScreenCaptureProvider? captureProvider,
-        ConfigDirectorySource configSource)
+        ConfigDirectorySource configSource,
+        IHardwareTelemetryProvider? telemetryProvider)
     {
         Logger.Sink = _sink;
         Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
@@ -74,7 +76,11 @@ public sealed class UiHarness : IAsyncDisposable
                 UseMulticast = false,
                 UseBroadcast = false,
             },
-            Platform = _ => new PlatformServices(captureProvider ?? new PortableCaptureProvider(), Bluetooth, startup),
+            Platform = _ => new PlatformServices(
+                captureProvider ?? new PortableCaptureProvider(),
+                Bluetooth,
+                startup,
+                Telemetry: telemetryProvider),
         });
         Host.Platform.Startup?.Reconcile();
         Main = new MainViewModel(Host);
@@ -114,8 +120,9 @@ public sealed class UiHarness : IAsyncDisposable
         TimeSpan? listenRetryInterval = null,
         IStartupRegistration? startup = null,
         IScreenCaptureProvider? captureProvider = null,
-        ConfigDirectorySource configSource = ConfigDirectorySource.Default) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource);
+        ConfigDirectorySource configSource = ConfigDirectorySource.Default,
+        IHardwareTelemetryProvider? telemetryProvider = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

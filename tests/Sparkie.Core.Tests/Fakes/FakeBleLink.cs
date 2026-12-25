@@ -85,7 +85,7 @@ public sealed class FakeBleLink : IBleLink, IBleLinkFactory
             OnConnectStarted?.Invoke();
             if (ConnectDelay > TimeSpan.Zero)
             {
-                await Task.Delay(ConnectDelay, ct);
+                await Task.Delay(ConnectDelay, TimeProvider, ct);
             }
         }
         finally

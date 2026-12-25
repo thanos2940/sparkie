@@ -20,6 +20,7 @@ public partial class MainWindow : Window
         if (_boundMain is not null)
         {
             _boundMain.PropertyChanged -= OnMainPropertyChanged;
+            _boundMain.NoticeNavigationRequested -= HideQueuedNoticesFlyouts;
             _boundMain = null;
         }
 
@@ -27,6 +28,7 @@ public partial class MainWindow : Window
         {
             _boundMain = main;
             _boundMain.PropertyChanged += OnMainPropertyChanged;
+            _boundMain.NoticeNavigationRequested += HideQueuedNoticesFlyouts;
         }
     }
 
@@ -35,6 +37,7 @@ public partial class MainWindow : Window
         if (_boundMain is not null)
         {
             _boundMain.PropertyChanged -= OnMainPropertyChanged;
+            _boundMain.NoticeNavigationRequested -= HideQueuedNoticesFlyouts;
             _boundMain = null;
         }
 

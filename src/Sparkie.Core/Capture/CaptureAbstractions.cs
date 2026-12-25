@@ -49,6 +49,9 @@ public sealed class CaptureSettings
 {
     public CaptureBackendKind Backend { get; set; } = CaptureBackendKind.Auto;
 
+    /// <summary>Preferred capture backend for <see cref="CaptureTargetKind.Display"/>; preserved across Window-mode sessions and restarts.</summary>
+    public CaptureBackendKind? DisplayBackend { get; set; }
+
     /// <summary>Whether to capture a full display or a single application window.</summary>
     public CaptureTargetKind TargetKind { get; set; } = CaptureTargetKind.Display;
 
@@ -75,6 +78,18 @@ public sealed class CaptureSettings
     public CaptureSettings Clone() => (CaptureSettings)MemberwiseClone();
 }
 
+public enum CaptureHealthState
+{
+    /// <summary>Capture is running normally (including informational notices such as protected video blackouts).</summary>
+    Active,
+
+    /// <summary>Capture is paused because the targeted window is minimized, closed, or not yet open.</summary>
+    Paused,
+
+    /// <summary>Capture failed with an error and is waiting to retry or be reconfigured.</summary>
+    Error,
+}
+
 public interface IScreenCapture : IDisposable
 {
     /// <summary>
@@ -86,6 +101,9 @@ public interface IScreenCapture : IDisposable
     /// <summary>Something about the picture the user should know (such as protected video being blacked out), or null.</summary>
     string? Notice => null;
 
+    /// <summary>Whether capture is actively producing frames, paused (for example, a minimized or closed target window), or in an error state.</summary>
+    CaptureHealthState HealthState => CaptureHealthState.Active;
+
     /// <summary>
     /// Returns a new frame, or null when the screen did not change within <paramref name="timeoutMs"/>
     /// (the caller keeps using the previous frame). Throws if the capture is lost and must be recreated.
@@ -93,6 +111,12 @@ public interface IScreenCapture : IDisposable
     /// second-newest frame returned, so copy its pixels to keep them longer.
     /// </summary>
     ScreenFrame? CaptureFrame(int timeoutMs);
+
+    /// <summary>
+    /// Captures a frame with an optional hint that all downstream consumers are settled on the previous frame,
+    /// allowing backends like Desktop Duplication to avoid spinning on cursor-only desktop events.
+    /// </summary>
+    ScreenFrame? CaptureFrame(int timeoutMs, bool settled) => CaptureFrame(timeoutMs);
 }
 
 public interface IScreenCaptureProvider
