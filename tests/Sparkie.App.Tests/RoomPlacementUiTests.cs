@@ -466,10 +466,22 @@ public sealed class RoomPlacementUiTests
         ui.Main.NotifyDeviceChanged(lamp);
         UiHarness.Pump();
 
+        // Enabling live-link while a light has custom screen areas opens the inline confirmation and keeps IsLiveLinkZones false until confirmed.
         layout.IsLiveLinkZones = true;
+        UiHarness.Pump();
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.True(layout.IsLiveLinkConfirmPending);
+        layout.ConfirmSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsLiveLinkZones);
+        Assert.False(layout.NeedsSyncZonesConfirm);
+
         layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(lamp.Id, new RoomTransform(1.25, 1.2, 0.9, 0.0)));
         UiHarness.Pump();
 
+        Assert.True(layout.HasSyncZonesStatus);
+        Assert.Equal("Updated 1 segment zone from room position.", layout.SyncZonesStatus);
         var liveSynced = Assert.Single(lamp.Model.SegmentRegions);
         Assert.NotEqual(originalManualArea, liveSynced.Area);
         Assert.True(liveSynced.Area.Right > 0.95 && liveSynced.Area.Bottom > 0.95);
@@ -1578,6 +1590,296 @@ public sealed class RoomPlacementUiTests
         Assert.Equal(11, strip.Model.SegmentRegions.Count);
         Assert.Empty(bars.Model.SegmentRegions);
         Assert.Equal(customLampArea, Assert.Single(lamp.Model.SegmentRegions).Area);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task LiveLinkZones_prompts_before_overwriting_custom_areas_and_shows_undo_status_after_edits()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+        var lamp = ui.Main.Devices[2];
+
+        layout.SelectedDevice = strip;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        var liveLinkToggle = ui.Window.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Primitives.ToggleButton>()
+            .Single(t => t.IsEffectivelyVisible &&
+                string.Equals(Avalonia.Automation.AutomationProperties.GetName(t), "Live-link zones", StringComparison.Ordinal));
+
+        // 1. Zero lights with custom areas -> clicking Live-link zones enables immediately with no banner.
+        Click(ui.Window, liveLinkToggle, new Point(liveLinkToggle.Bounds.Width / 2, liveLinkToggle.Bounds.Height / 2));
+        Assert.True(layout.IsLiveLinkZones);
+        Assert.True(liveLinkToggle.IsChecked);
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(layout.IsLiveLinkConfirmPending);
+
+        // Turn off again before adding custom screen areas.
+        Click(ui.Window, liveLinkToggle, new Point(liveLinkToggle.Bounds.Width / 2, liveLinkToggle.Bounds.Height / 2));
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.False(liveLinkToggle.IsChecked);
+
+        // 2. Add custom screen area to 1 light (Monitor Strip) and click Live-link zones toggle.
+        var originalStripArea = new RectN(0.05, 0.05, 0.25, 0.20);
+        strip.Model.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = originalStripArea }];
+        ui.Main.NotifyDeviceChanged(strip);
+        UiHarness.Pump();
+
+        Click(ui.Window, liveLinkToggle, new Point(liveLinkToggle.Bounds.Width / 2, liveLinkToggle.Bounds.Height / 2));
+
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.False(liveLinkToggle.IsChecked);
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.True(layout.IsLiveLinkConfirmPending);
+        Assert.Contains("pending", liveLinkToggle.Classes);
+        Assert.Equal("Enable live-link", layout.SyncZonesConfirmPrimaryText);
+        Assert.False(layout.ShowResetPositionOnlyAction);
+        Assert.Contains("1 light has custom screen areas", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.Contains(strip.Title, layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.DoesNotContain("SegmentRegions", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.DoesNotContain("RoomTransform", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        AssertTagVisibleInsideStageScrollViewer(ui.Window, preview, strip.Id);
+        ui.Screenshot("layout-room-placement-livelink-confirm");
+
+        // While confirmation is pending, move/scale/rotate/flip MUST NOT overwrite SegmentRegions.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.6, 0.4, 1.0, 0.0)));
+        layout.RoomScalePercent = 110m;
+        layout.RoomRotationDegrees = 15m;
+        layout.FlipRoomHorizontalCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(originalStripArea, Assert.Single(strip.Model.SegmentRegions).Area);
+
+        // Cancel dismisses the banner without enabling live-link.
+        layout.CancelSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(layout.IsLiveLinkConfirmPending);
+        Assert.DoesNotContain("pending", liveLinkToggle.Classes);
+
+        // 3. Add custom area to a second light too -> plural count in confirmation text.
+        var originalLampArea = new RectN(0.10, 0.10, 0.20, 0.20);
+        lamp.Model.SegmentRegions = [new SegmentRegionMapping { SegmentIndex = 0, Area = originalLampArea }];
+        ui.Main.NotifyDeviceChanged(lamp);
+        UiHarness.Pump();
+
+        layout.IsLiveLinkZones = true;
+        UiHarness.Pump();
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.Contains("2 lights have custom screen areas", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+
+        // Confirm Enable live-link.
+        layout.ConfirmSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.IsLiveLinkZones);
+        Assert.True(liveLinkToggle.IsChecked);
+        Assert.False(layout.NeedsSyncZonesConfirm);
+
+        // 4. Every transform edit (move, scale, rotation, flip) while live-link is active shows SyncZonesStatus with Undo.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.55, 0.45, 1.0, 0.0)));
+        UiHarness.Pump();
+        Assert.True(layout.HasSyncZonesStatus);
+        Assert.Equal("Updated 15 segment zones from room position.", layout.SyncZonesStatus);
+        Assert.True(layout.CanUndo);
+        ui.Screenshot("layout-room-placement-livelink-undo-status");
+
+        // Undo restores both previous RoomTransform and previous SegmentRegions in one step.
+        layout.UndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(originalStripArea, Assert.Single(strip.Model.SegmentRegions).Area);
+        Assert.True(strip.Model.CanvasFlipX);
+
+        // Flip, scale, and rotation also set SyncZonesStatus.
+        layout.FlipRoomVerticalCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.HasSyncZonesStatus);
+        Assert.Equal("Updated 15 segment zones from room position.", layout.SyncZonesStatus);
+
+        layout.RoomScalePercent = 120m;
+        UiHarness.Pump();
+        Assert.True(layout.HasSyncZonesStatus);
+
+        layout.RoomRotationDegrees = 25m;
+        UiHarness.Pump();
+        Assert.True(layout.HasSyncZonesStatus);
+
+        // 5. Dismissal paths for live-link confirmation: light switch, exit Room Placement, Escape key.
+        layout.IsLiveLinkZones = false;
+        UiHarness.Pump();
+        layout.IsLiveLinkZones = true;
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+
+        // Switching lights dismisses pending live-link confirmation cleanly.
+        layout.SelectedDevice = bars;
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(layout.IsLiveLinkZones);
+
+        // Exiting Room Placement dismisses pending live-link confirmation cleanly.
+        layout.IsLiveLinkZones = true;
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        layout.IsRoomPlacementMode = false;
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(layout.IsLiveLinkZones);
+
+        // Pressing Escape dismisses pending live-link confirmation cleanly.
+        layout.IsRoomPlacementMode = true;
+        layout.IsLiveLinkZones = true;
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        preview.Focus();
+        UiHarness.Pump();
+        ui.Window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(layout.IsLiveLinkZones);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task ResetRoomTransform_prompts_to_clear_zones_with_single_step_undo_and_clean_dismissal()
+    {
+        await using var ui = UiHarness.Create(MultiLightDeskConfig());
+        ui.ShowPage(AppPage.Layout);
+        var layout = ui.Main.LayoutPage;
+        var preview = Preview(ui);
+        var strip = ui.Main.Devices[0];
+        var bars = ui.Main.Devices[1];
+
+        layout.SelectedDevice = strip;
+        layout.IsRoomPlacementMode = true;
+        UiHarness.Pump();
+
+        // 1. Place strip with NO custom regions -> Reset position clears immediately with no banner.
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, new RoomTransform(0.6, 0.4, 1.1, 10.0)));
+        UiHarness.Pump();
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Empty(strip.Model.SegmentRegions);
+
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(strip.Model.HasRoomTransform);
+
+        // 2. Place strip AND project zones -> Reset position opens inline prompt with 3 buttons.
+        var placedTransform = new RoomTransform(0.6, 0.4, 1.1, 10.0);
+        layout.CommitRoomTransformCommand.Execute(new RoomTransformEdit(strip.Id, placedTransform));
+        layout.SyncZonesFromPositionCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+        var projectedBeforeReset = strip.Model.SegmentRegions.Select(r => r.Area).ToList();
+
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        Assert.Equal("Reset position and zones", layout.SyncZonesConfirmPrimaryText);
+        Assert.True(layout.ShowResetPositionOnlyAction);
+        Assert.DoesNotContain("SegmentRegions", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.DoesNotContain("RoomTransform", layout.SyncZonesConfirmText, StringComparison.Ordinal);
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+        AssertTagVisibleInsideStageScrollViewer(ui.Window, preview, strip.Id);
+        ui.Screenshot("layout-room-placement-reset-confirm");
+
+        // Verify all three buttons are visible in the inline banner.
+        var visibleButtons = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Where(b => b.IsEffectivelyVisible)
+            .Select(b => b.Content as string)
+            .ToList();
+        Assert.Contains("Reset position and zones", visibleButtons);
+        Assert.Contains("Reset position only", visibleButtons);
+        Assert.Contains("Cancel", visibleButtons);
+
+        // Cancel leaves both RoomTransform and SegmentRegions untouched.
+        layout.CancelSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+
+        // Switching lights dismisses pending reset confirmation cleanly.
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        layout.SelectedDevice = bars;
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+
+        // Exiting Room Placement dismisses pending reset confirmation cleanly.
+        layout.SelectedDevice = strip;
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        layout.IsRoomPlacementMode = false;
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+
+        // Pressing Escape dismisses pending reset confirmation cleanly.
+        layout.IsRoomPlacementMode = true;
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(layout.NeedsSyncZonesConfirm);
+        preview.Focus();
+        UiHarness.Pump();
+        ui.Window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+
+        // 3. Choosing "Reset position only" clears RoomTransform while keeping SegmentRegions.
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        layout.ConfirmResetPositionOnlyCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+
+        // Undo restores the RoomTransform so we can test "Reset position and zones".
+        layout.UndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(15, strip.Model.SegmentRegions.Count);
+
+        // 4. Choosing "Reset position and zones" clears both RoomTransform and SegmentRegions in ONE undo step with SyncZonesStatus.
+        layout.ResetRoomTransformCommand.Execute(null);
+        UiHarness.Pump();
+        layout.ConfirmSyncZonesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(layout.NeedsSyncZonesConfirm);
+        Assert.False(strip.Model.HasRoomTransform);
+        Assert.Empty(strip.Model.SegmentRegions);
+        Assert.False(layout.HasCustomRegions);
+        Assert.True(layout.HasSyncZonesStatus);
+        Assert.Equal("Reset position and cleared 15 screen zones.", layout.SyncZonesStatus);
+
+        // Single Undo restores BOTH RoomTransform and all 15 SegmentRegions.
+        layout.UndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(strip.Model.HasRoomTransform);
+        Assert.Equal(placedTransform.X, strip.Model.CanvasX!.Value, precision: 4);
+        Assert.Equal(placedTransform.Y, strip.Model.CanvasY!.Value, precision: 4);
+        Assert.Equal(placedTransform.Scale, strip.Model.CanvasScale!.Value, precision: 4);
+        Assert.Equal(placedTransform.RotationDeg, strip.Model.CanvasRotationDeg!.Value, precision: 4);
+        Assert.Equal(projectedBeforeReset, strip.Model.SegmentRegions.Select(r => r.Area).ToList());
         Assert.Empty(ui.BindingErrors);
     }
 
