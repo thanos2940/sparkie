@@ -982,10 +982,10 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public partial bool ShowAdvanced { get; set; }
 
     [RelayCommand]
-    private void SaveLayout()
+    private async Task SaveLayoutAsync()
     {
-        _main.FlushSave();
-        SaveStatus = "Layout saved.";
+        var saved = await _main.FlushSaveAsync();
+        SaveStatus = saved ? "Layout saved." : string.Empty;
         OnPropertyChanged(nameof(IsAreasStepDone));
     }
 

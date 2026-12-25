@@ -464,7 +464,7 @@ public sealed class LayoutStepsTests
         layout.ShapePreset = ShapePresetKind.SideBars;
         layout.ApplyShapeAndContinueCommand.Execute(null);
 
-        layout.SaveLayoutCommand.Execute(null);
+        await layout.SaveLayoutCommand.ExecuteAsync(null);
         Assert.Equal("Layout saved.", layout.SaveStatus);
         Assert.True(layout.HasSaveStatus);
         var saved = ConfigStore.Load(ui.ConfigPath, out var problem);
@@ -683,7 +683,7 @@ public sealed class LayoutStepsTests
         layout.ApplyRegionPresetCommand.Execute("LeftEdge");
         Assert.True(ui.Main.IsSavePending);
         Assert.Equal("Saving changes…", layout.FooterSaveStatus);
-        layout.SaveLayoutCommand.Execute(null);
+        await layout.SaveLayoutCommand.ExecuteAsync(null);
         Assert.False(ui.Main.IsSavePending);
         Assert.Equal("Layout saved.", layout.FooterSaveStatus);
 

@@ -52,6 +52,8 @@ public sealed class AppHost : IAsyncDisposable
     private readonly HttpClient _updateHttp;
     private readonly Lock _saveGate = new();
 
+    internal Lock SaveGate => _saveGate;
+
     private AppHost(AppHostOptions options)
     {
         ConfigPath = options.ConfigPath;
@@ -164,7 +166,7 @@ public sealed class AppHost : IAsyncDisposable
 
     public bool SaveConfig() => SaveConfig(out _);
 
-    public bool SaveConfig(out string? error) => SaveConfigSnapshot(Config, out error);
+    public bool SaveConfig(out string? error) => SaveConfigSnapshot(Config.Clone(), out error);
 
     internal bool SaveConfigSnapshot(AppConfig snapshot, out string? error)
     {

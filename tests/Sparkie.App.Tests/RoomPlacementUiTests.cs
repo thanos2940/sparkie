@@ -122,7 +122,7 @@ public sealed class RoomPlacementUiTests
             ui.Screenshot("layout-room-placement");
 
             // Save config to disk and verify persistence on reload.
-            layout.SaveLayoutCommand.Execute(null);
+            await layout.SaveLayoutCommand.ExecuteAsync(null);
             UiHarness.Pump();
 
             var reloaded = ConfigStore.Load(configPath, out var problem);

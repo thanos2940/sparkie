@@ -10,6 +10,7 @@ using Sparkie.App.Controls;
 using Sparkie.App.Services;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
+using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Layout;
@@ -87,6 +88,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly DispatcherTimer _testUpdateTimer;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly SemaphoreSlim _testGate = new(1, 1);
+    private readonly Lock _saveQueueLock = new();
+    private Task _pendingSaveTask = Task.CompletedTask;
+    private long _saveSequence;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
@@ -2011,6 +2015,50 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SetSavePending(false);
     }
 
+    public Task<bool> FlushSaveAsync()
+    {
+        _saveTimer.Stop();
+        if (_disposed)
+        {
+            return Task.FromResult(false);
+        }
+
+        return SaveConfigInBackgroundAsync();
+    }
+
+    /// <summary>
+    /// Stops the auto-save timer and starts a serialized background save of a cloned snapshot without requiring
+    /// the UI thread to complete, for bounded shutdown teardown.
+    /// </summary>
+    internal Task StartShutdownSaveAsync()
+    {
+        _saveTimer.Stop();
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        var snapshot = Host.Config.Clone();
+        var (saveTask, _) = EnqueueConfigSaveSnapshot(snapshot);
+        return saveTask;
+    }
+
+    internal bool CancelPendingSave()
+    {
+        var wasPending = _saveTimer.IsEnabled;
+        _saveTimer.Stop();
+        return wasPending;
+    }
+
+    internal void ResumePendingSave()
+    {
+        if (!_disposed && !_saveTimer.IsEnabled)
+        {
+            _saveTimer.Start();
+            SetSavePending(true);
+        }
+    }
+
     /// <summary>
     /// Reloads all UI state and running engine config after <see cref="AppHost.ImportConfig"/> replaces
     /// <see cref="AppHost.Config"/>. Cancels active tests/calibrations before rebuilding <see cref="Devices"/>.
@@ -2358,22 +2406,59 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    private async Task SaveConfigInBackgroundAsync()
+    private async Task<bool> SaveConfigInBackgroundAsync()
     {
         var snapshot = Host.Config.Clone();
-        var saveError = await Task.Run(() =>
-        {
-            Host.SaveConfigSnapshot(snapshot, out var err);
-            return err;
-        });
+        var (saveTask, sequence) = EnqueueConfigSaveSnapshot(snapshot);
+        var saveError = await saveTask;
         if (!_disposed)
         {
             ApplyConfigSaveResult(saveError);
-            if (saveError is null && !_saveTimer.IsEnabled)
+            if (saveError is null && !_saveTimer.IsEnabled && IsLatestConfigSave(sequence))
             {
                 SetSavePending(false);
             }
         }
+
+        return saveError is null;
+    }
+
+    private (Task<string?> SaveTask, long Sequence) EnqueueConfigSaveSnapshot(AppConfig snapshot)
+    {
+        lock (_saveQueueLock)
+        {
+            var previous = _pendingSaveTask;
+            var sequence = ++_saveSequence;
+            var current = RunSerializedConfigSaveAsync(previous, snapshot);
+            _pendingSaveTask = current;
+            return (current, sequence);
+        }
+    }
+
+    private bool IsLatestConfigSave(long sequence)
+    {
+        lock (_saveQueueLock)
+        {
+            return _saveSequence == sequence;
+        }
+    }
+
+    private async Task<string?> RunSerializedConfigSaveAsync(Task previous, AppConfig snapshot)
+    {
+        try
+        {
+            await previous.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Previous save errors are reported to their own caller; continue saving the newer snapshot.
+        }
+
+        return await Task.Run(() =>
+        {
+            Host.SaveConfigSnapshot(snapshot, out var err);
+            return err;
+        }).ConfigureAwait(false);
     }
 
     private void ApplyConfigSaveResult(string? error)
