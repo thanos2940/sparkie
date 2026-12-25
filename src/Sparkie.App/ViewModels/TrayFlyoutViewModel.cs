@@ -7,7 +7,7 @@ using Sparkie.Core.Lighting;
 namespace Sparkie.App.ViewModels;
 
 /// <summary>The quick controls that open from the tray icon: mode-preserving power, lighting mode switcher,
-/// contextual controls (Part/All, swatches, or scenes), mode-aware brightness, each light's switch and a
+/// contextual controls (Part/All, swatches, gradient presets, or scenes), mode-aware brightness, each light's switch and a
 /// downloaded update. Opening the main window and quitting are handed back to the app, which owns the window and the
 /// full clean-up.</summary>
 public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
