@@ -1132,6 +1132,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SyncStateChanged?.Invoke();
     }
 
+    private static readonly TimeSpan IdleLanPowerOffTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Stops active sync (if running) using hardware power-off teardown and powers off all configured lights.</summary>
     [RelayCommand]
     public async Task PowerOffAllLightsAsync(CancellationToken ct = default)
@@ -1142,19 +1144,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var targets = Devices.Where(d => !string.IsNullOrWhiteSpace(d.Address)).ToList();
-        var activeIds = Host.Engine.Outputs
+        var activeOutputs = Host.Engine.Outputs;
+        var activeIds = activeOutputs
             .Select(o => o.Device.Id)
             .ToHashSet(StringComparer.Ordinal);
+        var activeEndpoints = ActiveEndpointKeys(activeOutputs);
+
+        var idleTargets = targets
+            .Where(d => !activeIds.Contains(d.Id) && !MatchesEndpointKey(d.Model, activeEndpoints))
+            .Select(d => d.Model.Clone())
+            .ToList();
 
         if (IsSyncing || Host.Engine.IsRunning)
         {
-            await StopSyncCoreAsync(powerOffOutputs: true, ct);
-        }
+            var idleLanTargets = idleTargets.Where(d => d.Transport == TransportKind.Lan).ToList();
+            var idleBleTargets = idleTargets.Where(d => d.Transport != TransportKind.Lan).ToList();
 
-        var idleTargets = targets
-            .Where(d => !activeIds.Contains(d.Id))
-            .Select(d => d.Model.Clone())
-            .ToList();
+            var idleLanTask = idleLanTargets.Count > 0
+                ? PowerOffIdleDevicesAsync(idleLanTargets, ct)
+                : Task.CompletedTask;
+            var stopTask = StopSyncCoreAsync(powerOffOutputs: true, ct);
+
+            await Task.WhenAll(stopTask, idleLanTask);
+
+            if (idleBleTargets.Count > 0)
+            {
+                await PowerOffIdleDevicesAsync(idleBleTargets, ct);
+            }
+
+            return;
+        }
 
         if (idleTargets.Count > 0)
         {
@@ -1204,16 +1223,45 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         HashSet<string> handledByEngine = [];
+        HashSet<string> activeEndpoints = [];
+        HashSet<string> overlappedLanIds = [];
         if (IsSyncing || Host.Engine.IsRunning)
         {
+            var activeOutputs = Host.Engine.Outputs;
+            var activeIds = activeOutputs
+                .Select(o => o.Device.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            activeEndpoints = ActiveEndpointKeys(activeOutputs);
+
+            var overlappedLanTargets = targets
+                .Where(d => d.Model.Transport == TransportKind.Lan
+                    && !string.IsNullOrWhiteSpace(d.Address)
+                    && !activeIds.Contains(d.Id)
+                    && !MatchesEndpointKey(d.Model, activeEndpoints))
+                .Select(d => d.Model.Clone())
+                .ToList();
+            overlappedLanIds = overlappedLanTargets
+                .Select(d => d.Id)
+                .ToHashSet(StringComparer.Ordinal);
+
             SetDevicesEnabled(targets, false);
             _applyTimer.Stop();
             var targetIds = targets.Select(d => d.Id).ToArray();
-            handledByEngine = await Host.Engine.PowerOffDevicesAsync(targetIds, Host.Config.Clone(), ct);
+
+            var idleLanTask = overlappedLanTargets.Count > 0
+                ? PowerOffIdleDevicesAsync(overlappedLanTargets, ct)
+                : Task.CompletedTask;
+            var engineTask = Host.Engine.PowerOffDevicesAsync(targetIds, Host.Config.Clone(), ct);
+
+            await Task.WhenAll(engineTask, idleLanTask);
+            handledByEngine = await engineTask;
         }
 
         var idleTargets = targets
-            .Where(d => !handledByEngine.Contains(d.Id) && !string.IsNullOrWhiteSpace(d.Address))
+            .Where(d => !handledByEngine.Contains(d.Id)
+                && !overlappedLanIds.Contains(d.Id)
+                && !MatchesEndpointKey(d.Model, activeEndpoints)
+                && !string.IsNullOrWhiteSpace(d.Address))
             .Select(d => d.Model.Clone())
             .ToList();
 
@@ -1221,6 +1269,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             await PowerOffIdleDevicesAsync(idleTargets, ct);
         }
+    }
+
+    private static HashSet<string> ActiveEndpointKeys(IReadOnlyList<ILightOutput> activeOutputs)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var output in activeOutputs)
+        {
+            foreach (var key in LightOutputFactory.EndpointKeys(output.Device))
+            {
+                keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    private static bool MatchesEndpointKey(DeviceConfig device, HashSet<string> endpointKeys)
+    {
+        if (endpointKeys.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var key in LightOutputFactory.EndpointKeys(device))
+        {
+            if (endpointKeys.Contains(key))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task PowerOffIdleDevicesAsync(List<DeviceConfig> devices, CancellationToken ct)
@@ -1238,9 +1318,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-            await Host.Factory.PowerOffAsync(device, timeoutCts.Token).ConfigureAwait(false);
+            if (device.Transport == TransportKind.Lan)
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(IdleLanPowerOffTimeout);
+                await Host.Factory.PowerOffAsync(device, timeoutCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await Host.Factory.PowerOffAsync(device, ct).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
