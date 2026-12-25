@@ -2036,6 +2036,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         RefreshSelections();
     }
 
+    internal void NotifyHeadlineChanged() => OnPropertyChanged(nameof(AmbientHeadline));
+
     internal void NotifyEffectiveBrightnessChanged()
     {
         OnPropertyChanged(nameof(EffectiveBrightnessPercent));

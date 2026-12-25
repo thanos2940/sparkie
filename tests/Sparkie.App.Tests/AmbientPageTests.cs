@@ -2093,13 +2093,7 @@ public sealed class AmbientPageTests
         var vmProps = new List<string?>();
         vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
 
-        var deviceProps = new Dictionary<string, List<string?>>();
-        foreach (var d in ui.Main.Devices)
-        {
-            var list = new List<string?>();
-            deviceProps[d.Id] = list;
-            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
-        }
+        var deviceProps = RecordNonRuntimeDeviceProperties(ui.Main.Devices);
 
         // 1. All lights target: multi-degree drag updates angle & text, keeps pending save, skips layer rebuild & override notifications.
         var layersBeforeAll = ui.Main.Preview.Layers;
@@ -2207,6 +2201,82 @@ public sealed class AmbientPageTests
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Periodic_snapshot_status_ticks_do_not_broadcast_ambient_override_notifications()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "wall-bar", Name = "Wall Bar", Room = "Wall", Sku = "H6061", Transport = TransportKind.Lan, Address = "192.168.1.20", SegmentCount = 10 },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        string[] overrideProps =
+        [
+            nameof(AmbientPageViewModel.SelectedTargetHasOverride),
+            nameof(AmbientPageViewModel.HasAnyOverrides),
+            nameof(AmbientPageViewModel.ShowResetAllOverrides),
+            nameof(AmbientPageViewModel.ResetAllOverridesText),
+            nameof(AmbientPageViewModel.ShowAmbientAllButton),
+            nameof(AmbientPageViewModel.AmbientAllConfirmationText),
+        ];
+
+        var vmProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
+
+        // Wait past MainViewModel.StatusIntervalMs (250 ms) so at least one periodic status tick runs in ApplyLatestSnapshot.
+        await Task.Delay(320);
+        UiHarness.Pump();
+
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static readonly HashSet<string> RuntimeDeviceTelemetryProperties = new(StringComparer.Ordinal)
+    {
+        nameof(DeviceViewModel.State),
+        nameof(DeviceViewModel.StatusText),
+        nameof(DeviceViewModel.FramesPerSecond),
+        nameof(DeviceViewModel.Colors),
+        nameof(DeviceViewModel.VisualColors),
+        nameof(DeviceViewModel.IsRunning),
+        nameof(DeviceViewModel.HasProblem),
+        nameof(DeviceViewModel.IsProblemError),
+        nameof(DeviceViewModel.ProblemText),
+        nameof(DeviceViewModel.UpdatesText),
+        nameof(DeviceViewModel.DetailsLine),
+        nameof(DeviceViewModel.ListMeta),
+    };
+
+    private static Dictionary<string, List<string?>> RecordNonRuntimeDeviceProperties(IEnumerable<DeviceViewModel> devices)
+    {
+        var deviceProps = new Dictionary<string, List<string?>>();
+        foreach (var d in devices)
+        {
+            var list = new List<string?>();
+            deviceProps[d.Id] = list;
+            d.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is null || !RuntimeDeviceTelemetryProperties.Contains(e.PropertyName))
+                {
+                    list.Add(e.PropertyName);
+                }
+            };
+        }
+
+        return deviceProps;
     }
 
     [AvaloniaFact]
@@ -3209,13 +3279,7 @@ public sealed class AmbientPageTests
         var vmProps = new List<string?>();
         vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
 
-        var deviceProps = new Dictionary<string, List<string?>>();
-        foreach (var d in ui.Main.Devices)
-        {
-            var list = new List<string?>();
-            deviceProps[d.Id] = list;
-            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
-        }
+        var deviceProps = RecordNonRuntimeDeviceProperties(ui.Main.Devices);
 
         // 1. All lights target: debounced updates, unchanged Preview.Layers, no override/device notifications.
         var layersBeforeAll = ui.Main.Preview.Layers;
