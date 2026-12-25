@@ -112,7 +112,9 @@
                     <TextBlock Text="Room placement" VerticalAlignment="Center" />
                   </ToggleButton>
                   <ToggleButton Classes="chip" IsVisible="{Binding IsRoomPlacementMode}"
+                                Classes.pending="{Binding IsLiveLinkConfirmPending}"
                                 IsChecked="{Binding IsLiveLinkZones, Mode=TwoWay}"
+                                Click="OnLiveLinkToggleClick"
                                 AutomationProperties.Name="Live-link zones"
                                 ToolTip.Tip="Automatically project screen sampling zones whenever you move, scale, rotate, or flip a light">
                     <TextBlock Text="Live-link zones" VerticalAlignment="Center" />
@@ -143,7 +145,7 @@
                         Command="{Binding SyncZonesFromPositionCommand}"
                         ToolTip.Tip="Project this light's placed room position onto screen sampling zones" />
                 <Button Margin="0,0,10,4" Padding="9,4" Content="Reset position"
-                        IsEnabled="{Binding HasRoomTransform}"
+                        IsEnabled="{Binding CanResetRoomTransform}"
                         Command="{Binding ResetRoomTransformCommand}"
                         ToolTip.Tip="Return this light to automatic edge placement" />
                 <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,10,4" VerticalAlignment="Center">
@@ -177,7 +179,8 @@
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock TextWrapping="Wrap" VerticalAlignment="Center" Text="{Binding SyncZonesConfirmText}" />
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="12,0,0,0" VerticalAlignment="Center">
-                    <Button Classes="accent" Padding="10,4" Content="Replace zones" Command="{Binding ConfirmSyncZonesCommand}" />
+                    <Button Classes="accent" Padding="10,4" Content="{Binding SyncZonesConfirmPrimaryText}" Command="{Binding ConfirmSyncZonesCommand}" />
+                    <Button Padding="9,4" Content="Reset position only" IsVisible="{Binding ShowResetPositionOnlyAction}" Command="{Binding ConfirmResetPositionOnlyCommand}" />
                     <Button Padding="9,4" Content="Cancel" Command="{Binding CancelSyncZonesCommand}" />
                   </StackPanel>
                 </Grid>
