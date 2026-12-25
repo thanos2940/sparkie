@@ -226,6 +226,8 @@ public sealed class SharedHelpersTests
         await using var ui = UiHarness.Create(config);
         var settings = ui.Main.SettingsPage;
 
+        settings.ApplyPresetCommand.Execute(SyncPresetKind.Movie);
+
         var raised = new List<string>();
         settings.PropertyChanged += (_, e) =>
         {
@@ -235,12 +237,18 @@ public sealed class SharedHelpersTests
             }
         };
 
+        // Non-color setting edits do not change the active preset and must not broadcast preset notifications.
         var original = settings.TargetFps;
         settings.TargetFps = original == 30 ? 45 : 30;
+        Assert.Equal([nameof(SettingsPageViewModel.TargetFps)], raised);
+
+        // A color edit that changes the active preset (Movie -> Custom) raises all five preset notifications.
+        raised.Clear();
+        settings.EyeComfortDamping = !settings.EyeComfortDamping;
 
         Assert.Equal(
             [
-                nameof(SettingsPageViewModel.TargetFps),
+                nameof(SettingsPageViewModel.EyeComfortDamping),
                 nameof(SettingsPageViewModel.ActivePreset),
                 nameof(SettingsPageViewModel.IsMoviePreset),
                 nameof(SettingsPageViewModel.IsGamePreset),

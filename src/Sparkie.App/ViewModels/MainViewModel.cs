@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Reflection;
@@ -94,6 +95,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly Dictionary<string, (RectN?[] Zones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
     private readonly Dictionary<string, DeviceSnapshot> _snapshotDevices = [];
+    private readonly HashSet<DeviceViewModel> _deviceLookup = new(ReferenceEqualityComparer.Instance);
     private readonly ColorProcessor _calibrationProcessor = new();
     private EngineSnapshot? _latest;
     private int _snapshotPosted;
@@ -149,6 +151,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             host.Config.Devices.Clear();
             host.Config.Devices.AddRange(ordered);
         }
+
+        Devices.CollectionChanged += OnDevicesCollectionChanged;
 
         for (var i = 0; i < host.Config.Devices.Count; i++)
         {
@@ -1881,7 +1885,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         var changed = false;
         foreach (var device in devices)
         {
-            if (Devices.Contains(device) && device.SetBrightnessSilent(brightness))
+            if (_deviceLookup.Contains(device) && device.SetBrightnessSilent(brightness))
             {
                 changed = true;
             }
@@ -1895,7 +1899,60 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
         AmbientPage.NotifyEffectiveBrightnessChanged();
-        ConfigChanged();
+        ConfigChanged(rebuildLayers: false);
+    }
+
+    private void OnDevicesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        switch (e.Action)
+        {
+            case NotifyCollectionChangedAction.Add:
+                if (e.NewItems is not null)
+                {
+                    foreach (DeviceViewModel device in e.NewItems)
+                    {
+                        _deviceLookup.Add(device);
+                    }
+                }
+
+                break;
+            case NotifyCollectionChangedAction.Remove:
+                if (e.OldItems is not null)
+                {
+                    foreach (DeviceViewModel device in e.OldItems)
+                    {
+                        _deviceLookup.Remove(device);
+                    }
+                }
+
+                break;
+            case NotifyCollectionChangedAction.Replace:
+                if (e.OldItems is not null)
+                {
+                    foreach (DeviceViewModel device in e.OldItems)
+                    {
+                        _deviceLookup.Remove(device);
+                    }
+                }
+
+                if (e.NewItems is not null)
+                {
+                    foreach (DeviceViewModel device in e.NewItems)
+                    {
+                        _deviceLookup.Add(device);
+                    }
+                }
+
+                break;
+            case NotifyCollectionChangedAction.Reset:
+                _deviceLookup.Clear();
+                foreach (var device in Devices)
+                {
+                    _deviceLookup.Add(device);
+                }
+
+                break;
+        }
     }
 
     internal static string NormalizeRoomKey(string? room) => RoomGroupSync.NormalizeRoomKey(room);
@@ -3161,9 +3218,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 var device = Devices[i];
                 var placed = GetOrResolveZones(device);
                 var existing = current[i];
-                IReadOnlyList<Rgb>? incomingColors = runtime is not null && runtime.TryGetValue(device.Id, out var state)
-                    ? state.VisualColors
-                    : null;
+                IReadOnlyList<Rgb>? incomingColors;
+                if (runtime is not null)
+                {
+                    incomingColors = runtime.TryGetValue(device.Id, out var state) ? state.VisualColors : null;
+                }
+                else if (IsSyncing && existing.Id == device.Id && existing.Colors is { Count: > 0 } preserved && preserved.Count == placed.Zones.Length)
+                {
+                    incomingColors = preserved;
+                }
+                else
+                {
+                    incomingColors = null;
+                }
 
                 var incomingLighting = CreatePreviewLightingState(device.EffectiveLighting);
                 if (existing.Id != device.Id ||
@@ -3195,9 +3262,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             var placed = GetOrResolveZones(device);
             var existingColors = i < current.Count && current[i].Id == device.Id ? current[i].Colors : null;
             IReadOnlyList<Rgb>? colors = null;
-            if (runtime is not null && runtime.TryGetValue(device.Id, out var state))
+            if (runtime is not null)
             {
-                colors = ColorsForZones(state.VisualColors, placed.Zones.Length, existingColors);
+                if (runtime.TryGetValue(device.Id, out var state))
+                {
+                    colors = ColorsForZones(state.VisualColors, placed.Zones.Length, existingColors);
+                }
+            }
+            else if (IsSyncing && existingColors is { Count: > 0 } && existingColors.Count == placed.Zones.Length)
+            {
+                colors = existingColors;
             }
 
             layers.Add(new PreviewLayer(

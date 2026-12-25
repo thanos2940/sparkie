@@ -882,6 +882,40 @@ public class ColorScienceUpgradeTests
     }
 
     [Fact]
+    public void SyncPresets_Detect_AllocatesZeroBytesPerCall()
+    {
+        var samples = new ColorSettings[SyncPresets.All.Count + 1];
+        for (var i = 0; i < SyncPresets.All.Count; i++)
+        {
+            var settings = new ColorSettings();
+            SyncPresets.Apply(settings, SyncPresets.All[i].Kind);
+            samples[i] = settings;
+        }
+
+        var custom = new ColorSettings();
+        SyncPresets.Apply(custom, SyncPresetKind.Movie);
+        custom.Saturation = 1.77;
+        samples[^1] = custom;
+
+        // Warm up JIT and static type initialization.
+        foreach (var sample in samples)
+        {
+            _ = SyncPresets.Detect(sample);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        SyncPresetKind last = SyncPresetKind.Custom;
+        for (var i = 0; i < 750; i++)
+        {
+            last = SyncPresets.Detect(samples[i % samples.Length]);
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(SyncPresetKind.Custom, last);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void Correct_PureBlueAtDefaultSaturation_HasZeroGreenChannel()
     {
         var blue = new Rgb(0, 0, 255);

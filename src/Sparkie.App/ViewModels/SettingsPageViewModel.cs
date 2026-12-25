@@ -33,6 +33,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private CaptureBackendKind _savedDisplayBackend;
     private bool _isUpdatingTargetKind;
     private ColorSettings? _colorResetSnapshot;
+    private SyncPresetKind _lastNotifiedPreset;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
@@ -45,6 +46,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _savedDisplayBackend = Capture.Backend;
         Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         RefreshMonitors();
         SeedWindows();
         if (Capture.TargetKind == CaptureTargetKind.Window)
@@ -595,7 +597,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(HasInvalidLanAddresses));
                 OnPropertyChanged(nameof(ExtraLanAddressesWarning));
                 _main.Host.ApplyLanScanTargets();
-                _main.ConfigChanged();
+                _main.ConfigChanged(rebuildLayers: false);
             }
         }
     }
@@ -656,8 +658,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         _colorResetSnapshot = null;
         SyncPresets.Apply(Color, kind);
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 
     [RelayCommand]
@@ -665,8 +668,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         _colorResetSnapshot = Color.Clone();
         Color.ResetAdvancedDefaults();
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 
     [RelayCommand]
@@ -679,8 +683,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
         Config.Color = _colorResetSnapshot.Clone();
         _colorResetSnapshot = null;
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 
     [RelayCommand]
@@ -1140,6 +1145,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
+        _lastNotifiedPreset = SyncPresets.Detect(Color);
         RefreshMonitors();
         RefreshWindows();
         OnPropertyChanged(string.Empty);
@@ -1147,12 +1153,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     protected override void OnModelChanged()
     {
-        OnPropertyChanged(nameof(ActivePreset));
-        OnPropertyChanged(nameof(IsMoviePreset));
-        OnPropertyChanged(nameof(IsGamePreset));
-        OnPropertyChanged(nameof(IsRelaxPreset));
-        OnPropertyChanged(nameof(IsAccuratePreset));
+        var detectedPreset = SyncPresets.Detect(Color);
+        if (detectedPreset != _lastNotifiedPreset)
+        {
+            _lastNotifiedPreset = detectedPreset;
+            OnPropertyChanged(nameof(ActivePreset));
+            OnPropertyChanged(nameof(IsMoviePreset));
+            OnPropertyChanged(nameof(IsGamePreset));
+            OnPropertyChanged(nameof(IsRelaxPreset));
+            OnPropertyChanged(nameof(IsAccuratePreset));
+        }
 
-        _main.ConfigChanged();
+        _main.ConfigChanged(rebuildLayers: false);
     }
 }
