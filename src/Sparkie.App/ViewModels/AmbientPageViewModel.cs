@@ -230,10 +230,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public string? PreviewScopeLabel => _previewScopeLabel;
 
-    public bool IsSelectedRoomMixed => _selectedTarget.IsRoom && ComputeSelectedRoomState(GetSelectedRoomDevices()).IsMixed;
+    public bool IsSelectedRoomMixed => _selectedTarget.IsRoom && ComputeSelectedRoomState(GetActiveSelectedRoomDevices()).IsMixed;
 
     public string SelectedRoomMixedLabel => _selectedTarget.IsRoom
-        ? ComputeSelectedRoomState(GetSelectedRoomDevices()).MixedLabel
+        ? ComputeSelectedRoomState(GetActiveSelectedRoomDevices()).MixedLabel
         : string.Empty;
 
     public string SelectedRoomMixedToolTip
@@ -245,7 +245,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return string.Empty;
             }
 
-            var roomDevices = GetSelectedRoomDevices();
+            var roomDevices = GetActiveSelectedRoomDevices();
             var state = ComputeSelectedRoomState(roomDevices);
             if (!state.IsMixed)
             {
@@ -317,9 +317,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return device.EffectiveLighting;
             }
 
-            if (_selectedTarget.RoomKey is { } roomKey)
+            if (_selectedTarget.RoomKey is not null)
             {
-                return ComputeSelectedRoomState(GetSelectedRoomDevices()).Representative;
+                var activeDevices = GetActiveSelectedRoomDevices();
+                return ComputeSelectedRoomState(activeDevices.Count > 0 ? activeDevices : GetSelectedRoomDevices()).Representative;
             }
 
             return _main.Host.Config.Lighting;
@@ -502,6 +503,52 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             .ToList();
     }
 
+    private List<DeviceViewModel> GetActiveSelectedRoomDevices()
+    {
+        if (_selectedTarget.RoomKey is not { } roomKey)
+        {
+            return [];
+        }
+
+        var active = new List<DeviceViewModel>();
+        foreach (var device in _main.Devices)
+        {
+            if (device.Enabled
+                && !string.IsNullOrWhiteSpace(device.Address)
+                && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase))
+            {
+                active.Add(device);
+            }
+        }
+
+        return active;
+    }
+
+    private EffectiveLightingSummary GetSelectedRoomSummary()
+    {
+        int sync = 0, solid = 0, gradient = 0, scene = 0;
+        foreach (var device in GetActiveSelectedRoomDevices())
+        {
+            switch (device.EffectiveLightingMode)
+            {
+                case LightingMode.SolidColor:
+                    solid++;
+                    break;
+                case LightingMode.Gradient:
+                    gradient++;
+                    break;
+                case LightingMode.Scene:
+                    scene++;
+                    break;
+                default:
+                    sync++;
+                    break;
+            }
+        }
+
+        return new EffectiveLightingSummary(sync, solid, scene, gradient);
+    }
+
     private readonly record struct EditableTargets(
         List<LightingSettings> Lightings,
         List<DeviceViewModel> Devices,
@@ -633,8 +680,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.IsRoom)
             {
-                var roomDevices = GetSelectedRoomDevices();
-                return _main.IsSyncing && roomDevices.Count > 0 && roomDevices.All(d => d.IsAmbientEffective);
+                var summary = GetSelectedRoomSummary();
+                return _main.IsSyncing && summary.AmbientCount > 0;
             }
 
             return _main.IsAmbientActive;
@@ -654,8 +701,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
             if (_selectedTarget.IsRoom)
             {
-                return !_main.IsSyncing ? "Ambient off"
-                    : IsAmbientActive ? "Ambient on"
+                var summary = GetSelectedRoomSummary();
+                if (!_main.IsSyncing || summary.TotalCount == 0)
+                {
+                    return "Ambient off";
+                }
+
+                return summary.AmbientCount > 0 && summary.ScreenSyncCount > 0 ? "Mixed on"
+                    : summary.AmbientCount > 0 ? "Ambient on"
                     : "Switch to ambient";
             }
 
@@ -695,30 +748,59 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         get
         {
+            if (_selectedTarget.RoomName is { } roomName)
+            {
+                var activeDevices = GetActiveSelectedRoomDevices();
+                var summary = GetSelectedRoomSummary();
+                if (summary.TotalCount == 0)
+                {
+                    return $"{roomName}: No enabled lights";
+                }
+
+                if (!_main.IsSyncing)
+                {
+                    return "Off — turn on to set a colour or scene";
+                }
+
+                if (summary.AmbientCount > 0 && summary.ScreenSyncCount > 0)
+                {
+                    return $"{roomName}: {summary.AmbientCount} ambient, {summary.ScreenSyncCount} screen sync";
+                }
+
+                if (summary.ScreenSyncCount > 0)
+                {
+                    return $"{roomName}: Screen sync is running — pick a colour or scene to switch";
+                }
+
+                var roomState = ComputeSelectedRoomState(activeDevices);
+                if (roomState.IsMixed)
+                {
+                    return roomState.HasUniformBrightness
+                        ? $"{roomName}: {roomState.MixedLabel} at {Math.Round(roomState.Representative.Brightness * 100):0}%"
+                        : $"{roomName}: {roomState.MixedLabel}";
+                }
+
+                var roomTarget = roomState.Representative;
+                return roomTarget.Mode switch
+                {
+                    LightingMode.SolidColor => roomTarget.SolidKelvin is int roomKelvin
+                        ? $"{roomName}: Showing white {roomKelvin}K at {BrightnessPercent:0}%"
+                        : $"{roomName}: Showing solid colour {roomTarget.SolidColor.ToHex()} at {BrightnessPercent:0}%",
+                    LightingMode.Gradient => $"{roomName}: Showing {LightingSettings.NormalizeGradientStops(roomTarget.GradientStops).Count}-stop gradient at {BrightnessPercent:0}%",
+                    LightingMode.Scene => $"{roomName}: Playing {LightingScenes.Find(roomTarget.SceneId).Name} at {BrightnessPercent:0}%",
+                    _ => $"{roomName}: Screen sync is running — pick a colour or scene to switch",
+                };
+            }
+
             if (!_main.IsSyncing)
             {
                 return "Off — turn on to set a colour or scene";
             }
 
-            if (_selectedTarget.IsRoom && _selectedTarget.RoomName is { } selectedRoomName)
-            {
-                var roomDevices = GetSelectedRoomDevices();
-                var roomState = ComputeSelectedRoomState(roomDevices);
-                if (roomState.IsMixed)
-                {
-                    var allAmbient = roomDevices.Count > 0 && roomDevices.All(d => d.IsAmbientEffective);
-                    return allAmbient && roomState.HasUniformBrightness
-                        ? $"{selectedRoomName}: {roomState.MixedLabel} at {Math.Round(roomState.Representative.Brightness * 100):0}%"
-                        : $"{selectedRoomName}: {roomState.MixedLabel}";
-                }
-            }
-
             var target = TargetLighting;
             var prefix = _selectedTarget.Device is { } device
                 ? $"{device.Title}: "
-                : _selectedTarget.RoomName is { } roomName
-                    ? $"{roomName}: "
-                    : string.Empty;
+                : string.Empty;
             return target.Mode switch
             {
                 LightingMode.SolidColor => target.SolidKelvin is int kelvin
@@ -963,6 +1045,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
     }
 
+    public bool HasEffectiveBrightnessText => !string.IsNullOrEmpty(EffectiveBrightnessText);
+
     public string EffectiveBrightnessToolTip
     {
         get
@@ -987,7 +1071,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private (bool HasValue, double MinPercent, double MaxPercent, string ToolTip) ComputeRoomEffectiveBrightness()
     {
-        var roomDevices = GetSelectedRoomDevices();
+        var roomDevices = GetActiveSelectedRoomDevices();
         if (roomDevices.Count == 0)
         {
             return (false, 0, 0, string.Empty);
@@ -1498,16 +1582,17 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         if (_selectedTarget.IsRoom)
         {
-            var roomDevices = GetSelectedRoomDevices();
-            if (roomDevices.Count == 0)
+            var activeDevices = GetActiveSelectedRoomDevices();
+            if (activeDevices.Count == 0)
             {
                 return;
             }
 
-            if (_main.IsSyncing && roomDevices.All(d => d.IsAmbientEffective))
+            var summary = GetSelectedRoomSummary();
+            if (_main.IsSyncing && summary.AmbientCount > 0)
             {
                 ClearOverrideUndoSnapshot();
-                foreach (var roomDevice in roomDevices)
+                foreach (var roomDevice in activeDevices)
                 {
                     if (_main.Host.Config.Lighting.Mode == LightingMode.ScreenSync)
                     {
@@ -1951,6 +2036,9 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void OnDeviceModelChanged(DeviceViewModel device, DeviceChangeScope scope = DeviceChangeScope.All)
     {
+        var matchesSelected = ReferenceEquals(_selectedTarget.Device, device)
+            || (_selectedTarget.RoomKey is { } roomKey && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase));
+
         if ((scope & DeviceChangeScope.IdentityRoom) != 0)
         {
             var existing = Targets.FirstOrDefault(t => ReferenceEquals(t.Device, device));
@@ -1964,10 +2052,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 NotifyRoomStateChanged();
                 NotifyEffectiveBrightnessChanged();
             }
+
+            if (matchesSelected && (scope & DeviceChangeScope.LightingState) == 0)
+            {
+                NotifyState();
+            }
         }
 
-        var matchesSelected = ReferenceEquals(_selectedTarget.Device, device)
-            || (_selectedTarget.RoomKey is { } roomKey && string.Equals(MainViewModel.NormalizeRoomKey(device.Room), roomKey, StringComparison.OrdinalIgnoreCase));
         if (matchesSelected)
         {
             NotifyEffectiveBrightnessChanged();
@@ -2033,6 +2124,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(EffectiveBrightnessPercent));
         OnPropertyChanged(nameof(EffectiveBrightnessText));
         OnPropertyChanged(nameof(EffectiveBrightnessCompactText));
+        OnPropertyChanged(nameof(HasEffectiveBrightnessText));
         OnPropertyChanged(nameof(EffectiveBrightnessToolTip));
     }
 
@@ -2345,7 +2437,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         if (_selectedTarget.IsRoom)
         {
-            var state = ComputeSelectedRoomState(GetSelectedRoomDevices());
+            var state = ComputeSelectedRoomState(GetActiveSelectedRoomDevices());
             if (state.IsMixed && !state.AllSameGradientStops)
             {
                 foreach (var preset in GradientPresets)
@@ -2382,7 +2474,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         if (_selectedTarget.IsRoom)
         {
-            var state = ComputeSelectedRoomState(GetSelectedRoomDevices());
+            var state = ComputeSelectedRoomState(GetActiveSelectedRoomDevices());
             if (state.IsMixed && !state.AllSameSolidColor)
             {
                 foreach (var item in WhiteSwatches)
@@ -2418,7 +2510,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         if (_selectedTarget.IsRoom)
         {
-            var state = ComputeSelectedRoomState(GetSelectedRoomDevices());
+            var state = ComputeSelectedRoomState(GetActiveSelectedRoomDevices());
             if (state.IsMixed && !state.AllSameScene)
             {
                 foreach (var scene in Scenes)

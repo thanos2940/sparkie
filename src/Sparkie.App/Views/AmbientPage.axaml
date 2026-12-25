@@ -250,7 +250,7 @@
                              Grid.Column="1"
                              Classes="caption"
                              VerticalAlignment="Center"
-                             IsVisible="{Binding HasIndividualTarget}"
+                             IsVisible="{Binding HasEffectiveBrightnessText}"
                              Text="{Binding EffectiveBrightnessText}"
                              ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
@@ -398,7 +398,7 @@
                     <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
                     <TextBlock Name="GradientEffectiveBrightnessText"
                                Classes="caption"
-                               IsVisible="{Binding HasIndividualTarget}"
+                               IsVisible="{Binding HasEffectiveBrightnessText}"
                                Text="{Binding EffectiveBrightnessCompactText}"
                                ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                   </StackPanel>
@@ -549,7 +549,7 @@
                   <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" AutomationProperties.Name="Ambient brightness" />
                   <TextBlock Name="SceneEffectiveBrightnessText"
                              Classes="caption"
-                             IsVisible="{Binding HasIndividualTarget}"
+                             IsVisible="{Binding HasEffectiveBrightnessText}"
                              Text="{Binding EffectiveBrightnessCompactText}"
                              ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                 </StackPanel>
