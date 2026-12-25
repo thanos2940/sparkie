@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using Sparkie.Core.Logging;
 using Sparkie.Platform.Windows.Bluetooth;
+using Windows.Devices.Bluetooth;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -410,6 +411,102 @@ public sealed class WinRtBleLinkDisposalTests
         await link.DisposeAsync();
 
         Assert.Equal(20, link.MaxWriteLength);
+    }
+
+    [Fact]
+    public async Task ResolvePreparedDeviceAsync_disposes_unconnected_stale_device_before_recreating_with_advertised_type()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var events = new List<string>();
+        var staleDevice = new FakePreparedDevice("stale");
+        var freshDevice = new FakePreparedDevice("fresh-random");
+
+        var resolved = await WinRtBleLink.ResolvePreparedDeviceAsync(
+            initialDevice: staleDevice,
+            isAlreadyConnected: false,
+            needsAdvertisementCheck: true,
+            waitForAdvertisementAsync: _ =>
+            {
+                events.Add("waitAd");
+                return Task.FromResult<BluetoothAddressType?>(BluetoothAddressType.Random);
+            },
+            onAdvertisementHeard: () => events.Add("clearCheck"),
+            createWithAddressTypeAsync: (type, _) =>
+            {
+                events.Add($"create:{type}");
+                return Task.FromResult<FakePreparedDevice?>(freshDevice);
+            },
+            disposeDevice: d =>
+            {
+                d.Disposed = true;
+                events.Add($"dispose:{d.Name}");
+            },
+            ct);
+
+        Assert.Same(freshDevice, resolved);
+        Assert.True(staleDevice.Disposed);
+        Assert.False(freshDevice.Disposed);
+        Assert.Equal(["waitAd", "clearCheck", "dispose:stale", "create:Random"], events);
+    }
+
+    [Fact]
+    public async Task ResolvePreparedDeviceAsync_disposes_unconnected_device_and_throws_when_advertisement_times_out()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var staleDevice = new FakePreparedDevice("stale");
+        var createCalled = false;
+
+        await Assert.ThrowsAsync<IOException>(() => WinRtBleLink.ResolvePreparedDeviceAsync(
+            initialDevice: staleDevice,
+            isAlreadyConnected: false,
+            needsAdvertisementCheck: true,
+            waitForAdvertisementAsync: _ => Task.FromResult<BluetoothAddressType?>(null),
+            onAdvertisementHeard: () => Assert.Fail("Should not clear advertisement check on timeout."),
+            createWithAddressTypeAsync: (_, _) =>
+            {
+                createCalled = true;
+                return Task.FromResult<FakePreparedDevice?>(new FakePreparedDevice("unused"));
+            },
+            disposeDevice: d => d.Disposed = true,
+            ct));
+
+        Assert.True(staleDevice.Disposed);
+        Assert.False(createCalled);
+    }
+
+    [Fact]
+    public async Task ResolvePreparedDeviceAsync_reuses_already_connected_device_without_waiting_for_advertisement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectedDevice = new FakePreparedDevice("connected");
+
+        var resolved = await WinRtBleLink.ResolvePreparedDeviceAsync(
+            initialDevice: connectedDevice,
+            isAlreadyConnected: true,
+            needsAdvertisementCheck: true,
+            waitForAdvertisementAsync: _ =>
+            {
+                Assert.Fail("Should not wait for advertisements when device is already connected.");
+                return Task.FromResult<BluetoothAddressType?>(null);
+            },
+            onAdvertisementHeard: () => Assert.Fail("Should not clear check when no wait occurred."),
+            createWithAddressTypeAsync: (_, _) =>
+            {
+                Assert.Fail("Should not recreate an already connected device.");
+                return Task.FromResult<FakePreparedDevice?>(null);
+            },
+            disposeDevice: d => d.Disposed = true,
+            ct);
+
+        Assert.Same(connectedDevice, resolved);
+        Assert.False(connectedDevice.Disposed);
+    }
+
+    private sealed class FakePreparedDevice(string name)
+    {
+        public string Name { get; } = name;
+
+        public bool Disposed { get; set; }
     }
 }
 #endif
