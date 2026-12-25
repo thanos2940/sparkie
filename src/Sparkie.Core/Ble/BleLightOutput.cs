@@ -880,7 +880,7 @@ public sealed class BleLightOutput : LightOutputBase
     }
 
     protected override Task PowerOffIdleAsync(CancellationToken ct) =>
-        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ConnectHistory, ct, TimeProvider);
+        PowerOffDeviceAsync(Device, _links, Log, _connectGate, ct, TimeProvider);
 
     /// <summary>
     /// Opens a short-lived BLE link (acquiring <paramref name="connectGate"/> for GATT connect), negotiates
@@ -891,7 +891,6 @@ public sealed class BleLightOutput : LightOutputBase
         IBleLinkFactory links,
         ILog log,
         SemaphoreSlim? connectGate,
-        BleConnectHistory? connectHistory,
         CancellationToken ct,
         TimeProvider? timeProvider = null)
     {
@@ -930,28 +929,12 @@ public sealed class BleLightOutput : LightOutputBase
             try
             {
                 using var connectTimeout = new PhaseTimeout(PowerOffConnectTimeout, clock, ct);
-                try
-                {
-                    await link.ConnectAsync(connectTimeout.Token).ConfigureAwait(false);
-                    if (connectHistory is not null)
-                    {
-                        connectHistory.LastFailed = false;
-                    }
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    link.InvalidateCachedServices();
-                    throw new TimeoutException($"Connecting to {device.Name} timed out while powering off.");
-                }
+                await link.ConnectAsync(connectTimeout.Token).ConfigureAwait(false);
             }
-            catch (Exception) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                if (connectHistory is not null)
-                {
-                    connectHistory.LastFailed = true;
-                }
-
-                throw;
+                link.InvalidateCachedServices();
+                throw new TimeoutException($"Connecting to {device.Name} timed out while powering off.");
             }
             finally
             {
