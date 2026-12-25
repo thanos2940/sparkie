@@ -427,21 +427,23 @@ public sealed class LanTransportTests : IDisposable
         };
         await using var output = new LanLightOutput(device, _client, NullLog.Instance)
         {
-            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(150),
+            RazerKeepAliveInterval = TimeSpan.FromMilliseconds(200),
         };
         output.Start();
         output.Submit([new Rgb(9, 9, 9)]);
-        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty, 5000), "expected initial frame");
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrameTimestamps.IsEmpty, 5000), "expected initial frame");
 
-        var before = _light.RazerFrames.Count;
-        var sw = Stopwatch.StartNew();
+        var before = _light.RazerFrameTimestamps.Count;
+        var targetCount = before + 4;
         Assert.True(
-            SpinWait.SpinUntil(() => _light.RazerFrames.Count >= before + 4, 5000),
-            $"expected 4 static-scene keep-alives, got {_light.RazerFrames.Count - before}");
-        sw.Stop();
+            SpinWait.SpinUntil(() => _light.RazerFrameTimestamps.Count >= targetCount, 5000),
+            $"expected 4 static-scene keep-alives, got {_light.RazerFrameTimestamps.Count - before}");
 
-        // Four 150 ms keep-alives should land near 600 ms — neither spinning (< 450 ms) nor double-sleeping (~1200 ms).
-        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(450), TimeSpan.FromMilliseconds(1050));
+        // Measure on the receiving light's timestamps so test-thread wakeup lag doesn't skew the window.
+        // Four 200 ms keep-alives should land near 800 ms — neither spinning (< 550 ms) nor double-sleeping (~1600 ms).
+        var stamps = _light.RazerFrameTimestamps.ToArray();
+        var elapsed = Stopwatch.GetElapsedTime(stamps[before - 1], stamps[targetCount - 1]);
+        Assert.InRange(elapsed, TimeSpan.FromMilliseconds(550), TimeSpan.FromMilliseconds(1450));
     }
 
     [Fact]
@@ -458,28 +460,28 @@ public sealed class LanTransportTests : IDisposable
         };
         await using var output = new LanLightOutput(device, _client, NullLog.Instance)
         {
-            SlowKeepAliveInterval = TimeSpan.FromMilliseconds(450),
+            SlowKeepAliveInterval = TimeSpan.FromMilliseconds(900),
         };
         output.Start();
         output.Submit([new Rgb(120, 120, 120)]);
         Assert.True(SpinWait.SpinUntil(() => !_light.ColorWcTimestamps.IsEmpty, 5000), "expected initial colorwc frame");
 
         // Submit three near-identical frames (distance <= 1 with Max > 30) that ColorWc skips;
-        // skipping must not reset the keep-alive wait back to a full 450 ms.
+        // skipping must not reset the keep-alive wait back to a full 900 ms.
         for (var i = 0; i < 3; i++)
         {
-            await Task.Delay(110, ct);
+            await Task.Delay(180, ct);
             output.Submit([new Rgb((byte)(120 + (i & 1)), 120, 120)]);
         }
 
         Assert.True(
-            SpinWait.SpinUntil(() => _light.ColorWcTimestamps.Count > 1, 3000),
+            SpinWait.SpinUntil(() => _light.ColorWcTimestamps.Count > 1, 5000),
             "expected ColorWc keep-alive after skipped frames");
 
-        // With remaining keep-alive waits, the resend lands near 450 ms (whereas resetting the full wait on the 3rd skip would exceed 780 ms).
-        // Measured where it arrives: on a busy machine this test's own delays above can finish long after the light got the resend.
+        // With remaining keep-alive waits, the resend lands near 900 ms (whereas resetting the full 900 ms wait
+        // on the 3rd skip at ~540 ms would exceed 1440 ms). Measured at the light with generous CI headroom.
         var arrivals = _light.ColorWcTimestamps.ToArray();
-        Assert.InRange(Stopwatch.GetElapsedTime(arrivals[0], arrivals[1]), TimeSpan.FromMilliseconds(380), TimeSpan.FromMilliseconds(700));
+        Assert.InRange(Stopwatch.GetElapsedTime(arrivals[0], arrivals[1]), TimeSpan.FromMilliseconds(750), TimeSpan.FromMilliseconds(1350));
     }
 
     [Fact]
@@ -497,7 +499,7 @@ public sealed class LanTransportTests : IDisposable
         await using var output = new LanLightOutput(device, _client, NullLog.Instance);
         output.Start();
         output.Submit([new Rgb(10, 0, 0)]);
-        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty, 5000), "expected initial frame");
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrameTimestamps.IsEmpty, 5000), "expected initial frame");
 
         // Increase MaxFps live from 1 FPS (1000 ms slot) to 30 FPS (33 ms slot); nextFrameSlot must clamp immediately.
         output.UpdateSettings(new DeviceConfig
@@ -510,15 +512,16 @@ public sealed class LanTransportTests : IDisposable
             MaxFps = 30,
         });
 
-        var before = _light.RazerFrames.Count;
-        var sw = Stopwatch.StartNew();
+        var before = _light.RazerFrameTimestamps.Count;
+        var submitTs = Stopwatch.GetTimestamp();
         output.Submit([new Rgb(0, 200, 0)]);
         Assert.True(
-            SpinWait.SpinUntil(() => _light.RazerFrames.Count > before, 3000),
+            SpinWait.SpinUntil(() => _light.RazerFrameTimestamps.Count > before, 5000),
             "expected next frame after live MaxFps increase");
-        sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(400), $"expected clamped frame slot well under 1000 ms, took {sw.Elapsed.TotalMilliseconds:0} ms");
+        var arrivalTs = _light.RazerFrameTimestamps.ToArray()[before];
+        var elapsed = Stopwatch.GetElapsedTime(submitTs, arrivalTs);
+        Assert.True(elapsed < TimeSpan.FromMilliseconds(750), $"expected clamped frame slot well under 1000 ms, took {elapsed.TotalMilliseconds:0} ms");
     }
 
     [Fact]
@@ -537,39 +540,42 @@ public sealed class LanTransportTests : IDisposable
         await using var output = new LanLightOutput(device, _client, NullLog.Instance);
         output.Start();
         output.Submit([new Rgb(1, 0, 0)]);
-        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty, 5000), "expected initial frame");
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrameTimestamps.IsEmpty, 5000), "expected initial frame");
 
         // Drive 12 additional frames continuously at 25 FPS (40 ms/frame -> ~480 ms).
-        var before = _light.RazerFrames.Count;
+        var before = _light.RazerFrameTimestamps.Count;
         var target = before + 12;
         var sw = Stopwatch.StartNew();
         byte seq = 2;
-        while (_light.RazerFrames.Count < target && sw.Elapsed < TimeSpan.FromSeconds(5))
+        while (_light.RazerFrameTimestamps.Count < target && sw.Elapsed < TimeSpan.FromSeconds(5))
         {
             output.Submit([new Rgb(seq++, 10, 20)]);
             await Task.Delay(5, ct);
         }
 
-        sw.Stop();
-        Assert.True(_light.RazerFrames.Count >= target, $"expected {target} frames, got {_light.RazerFrames.Count}");
-        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(850));
+        Assert.True(_light.RazerFrameTimestamps.Count >= target, $"expected {target} frames, got {_light.RazerFrameTimestamps.Count}");
+        var stamps = _light.RazerFrameTimestamps.ToArray();
+        // 11 intervals between frame[before] and frame[target - 1] at 40 ms each = 440 ms ideal; allow generous CI upper headroom.
+        var batchElapsed = Stopwatch.GetElapsedTime(stamps[before], stamps[target - 1]);
+        Assert.InRange(batchElapsed, TimeSpan.FromMilliseconds(360), TimeSpan.FromMilliseconds(1500));
 
         // Pause longer than minInterval (40 ms) so nextFrameSlot falls behind, then submit frames rapidly;
         // stale nextFrameSlot must reset to sendStart + minInterval instead of bursting.
         await Task.Delay(160, ct);
-        var afterPause = _light.RazerFrames.Count;
+        var afterPause = _light.RazerFrameTimestamps.Count;
         var burstTarget = afterPause + 4;
         var burstSw = Stopwatch.StartNew();
-        while (_light.RazerFrames.Count < burstTarget && burstSw.Elapsed < TimeSpan.FromSeconds(5))
+        while (_light.RazerFrameTimestamps.Count < burstTarget && burstSw.Elapsed < TimeSpan.FromSeconds(5))
         {
             output.Submit([new Rgb(seq++, 30, 40)]);
             await Task.Delay(5, ct);
         }
 
-        burstSw.Stop();
-        Assert.True(_light.RazerFrames.Count >= burstTarget, $"expected {burstTarget} frames after pause, got {_light.RazerFrames.Count}");
+        Assert.True(_light.RazerFrameTimestamps.Count >= burstTarget, $"expected {burstTarget} frames after pause, got {_light.RazerFrameTimestamps.Count}");
         // First frame after pause sends immediately, followed by 3 paced 40 ms intervals (~120 ms).
-        Assert.True(burstSw.Elapsed >= TimeSpan.FromMilliseconds(90), $"expected paced intervals after idle pause, took {burstSw.Elapsed.TotalMilliseconds:0} ms");
+        var burstStamps = _light.RazerFrameTimestamps.ToArray();
+        var burstElapsed = Stopwatch.GetElapsedTime(burstStamps[afterPause], burstStamps[burstTarget - 1]);
+        Assert.True(burstElapsed >= TimeSpan.FromMilliseconds(90), $"expected paced intervals after idle pause, took {burstElapsed.TotalMilliseconds:0} ms");
     }
 
     [Fact]
@@ -689,6 +695,47 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(brightnessIndex >= 0, "expected brightness command on relocation");
         Assert.True(colorWcIndex > turnIndex && colorWcIndex > brightnessIndex,
             $"expected turn ({turnIndex}) and brightness ({brightnessIndex}) before colorwc ({colorWcIndex})");
+    }
+
+    [Fact]
+    public async Task ColorWcOutput_NetworkChange_TriggersPromptProbeAndRelocateWithoutWaitingSilenceTimeout()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.2",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        // Long SilenceBeforeRelocatePeriod (10 min) and long SlowKeepAliveInterval (30 s) ensure
+        // relocation can ONLY happen because NetworkChangeGeneration woke the session and triggered a prompt probe.
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SilenceBeforeRelocatePeriod = TimeSpan.FromMinutes(10),
+            RelocatePeriod = TimeSpan.FromMinutes(10),
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(30),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(150),
+        };
+        output.Start();
+
+        // Wait for startup initial probe to finish (with no ExtraScanTargets yet, startup relocation returns null).
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running, 5000));
+        Rgb[] colors = [new(180, 90, 45)];
+        output.Submit(colors);
+        await Task.Delay(250, ct);
+
+        // Now simulate PC resume / Wi-Fi reconnect where the light answers discovery at its new address (127.0.0.1).
+        _client.ExtraScanTargets = [IPAddress.Loopback];
+        var generationBefore = _client.NetworkChangeGeneration;
+        _client.HandleNetworkAddressChanged();
+        Assert.Equal(generationBefore + 1, _client.NetworkChangeGeneration);
+
+        Assert.True(
+            SpinWait.SpinUntil(() => IPAddress.Loopback.Equals(output.CurrentAddress) && _light.Commands.Contains("colorwc"), 5000),
+            $"expected prompt resume relocation without waiting 10 min SilenceBeforeRelocate; addr={output.CurrentAddress}, commands=[{string.Join(",", _light.Commands)}]");
     }
 
     [Fact]

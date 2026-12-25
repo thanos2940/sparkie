@@ -121,6 +121,9 @@ public sealed record SimulatedLink
     /// <summary>The interval Windows reports to Sparkie; null when it doesn't.</summary>
     public Func<double, double?> ReportedInterval { get; init; } = static _ => 15;
 
+    /// <summary>Optional interval reported as a function of milliseconds elapsed since the latest connect completed.</summary>
+    public Func<double, double?>? ReportedIntervalSinceConnect { get; init; }
+
     /// <summary>Most messages the light takes per connection event.</summary>
     public int MessagesPerEvent { get; init; } = 2;
 
@@ -455,6 +458,7 @@ public static class BleSimulation
         private int _lateSilentColorWrites;
         private int _totalDrops;
         private int _connects;
+        private double _connectedAt;
         private volatile bool _connecting;
 
         public SimulatedLink Link { get; } = link;
@@ -468,7 +472,10 @@ public static class BleSimulation
 
         public bool HasMessages => _queue.Count > 0;
 
-        public override double? ConnectionIntervalMs => Link.ReportedInterval(_now);
+        public override double? ConnectionIntervalMs =>
+            Link.ReportedIntervalSinceConnect is { } sinceConnect
+                ? sinceConnect(Math.Max(0, _now - _connectedAt))
+                : Link.ReportedInterval(_now);
 
         public override async Task ConnectAsync(CancellationToken ct)
         {
@@ -487,6 +494,8 @@ public static class BleSimulation
                     _connecting = false;
                 }
             }
+
+            _connectedAt = _now;
         }
 
         public override Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)

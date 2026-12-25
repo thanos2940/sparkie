@@ -228,7 +228,7 @@ public sealed class ArrangeAndSegmentToolsTests
         Assert.Equal(DeviceShapeKind.Custom, layout.DeviceLayout!.Shape);
 
         // The arrangement is saved with the light.
-        layout.SaveLayoutCommand.Execute(null);
+        await layout.SaveLayoutCommand.ExecuteAsync(null);
         var saved = ConfigStore.Load(ui.ConfigPath, out _).Devices[0];
         Assert.Equal(bars.Model.CustomLayout.Nodes.Select(n => n.Bounds), saved.CustomLayout!.Nodes.Select(n => n.Bounds));
         Assert.Equal(new[] { 3, 10 }, saved.Groups.Single().Members!);

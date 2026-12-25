@@ -982,10 +982,10 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public partial bool ShowAdvanced { get; set; }
 
     [RelayCommand]
-    private void SaveLayout()
+    private async Task SaveLayoutAsync()
     {
-        _main.FlushSave();
-        SaveStatus = "Layout saved.";
+        var saved = await _main.FlushSaveAsync();
+        SaveStatus = saved ? "Layout saved." : string.Empty;
         OnPropertyChanged(nameof(IsAreasStepDone));
     }
 
@@ -1404,13 +1404,11 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
 
     private void NotifyCustomRegionsChanged(DeviceViewModel device)
     {
-        if (!_pendingSyncZonesBulk && !HasCustomRegions)
+        if ((_pendingRoomConfirm is RoomPlacementConfirmKind.SyncSingleLight or RoomPlacementConfirmKind.ResetPosition && !HasCustomRegions) ||
+            (_pendingRoomConfirm == RoomPlacementConfirmKind.SyncAllLights && !Devices.Any(d => d.Model.HasRoomTransform && d.Model.SegmentRegions.Count > 0)) ||
+            (_pendingRoomConfirm == RoomPlacementConfirmKind.EnableLiveLink && !Devices.Any(d => d.Model.SegmentRegions.Count > 0)))
         {
-            NeedsSyncZonesConfirm = false;
-        }
-        else if (_pendingSyncZonesBulk && !Devices.Any(d => d.Model.HasRoomTransform && d.Model.SegmentRegions.Count > 0))
-        {
-            NeedsSyncZonesConfirm = false;
+            SetPendingRoomConfirm(RoomPlacementConfirmKind.None);
         }
 
         OnPropertyChanged(nameof(HasCustomRegions));
