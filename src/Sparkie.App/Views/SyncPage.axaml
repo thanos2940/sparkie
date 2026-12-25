@@ -107,11 +107,12 @@
                         AutomationProperties.Name="Capture window" />
             </Grid>
             <Button Grid.Column="3" Name="SyncCaptureRefreshButton" VerticalAlignment="Center" Padding="10,6"
+                    Classes.busy="{Binding Main.SettingsPage.IsRefreshingActiveTarget}"
                     Command="{Binding Main.SettingsPage.RefreshActiveTargetCommand}"
                     ToolTip.Tip="Refresh available displays or open windows">
               <StackPanel Orientation="Horizontal" Spacing="6">
-                <PathIcon Width="13" Height="13" Data="{StaticResource IconRefresh}" />
-                <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                <TextBlock Text="{Binding Main.SettingsPage.ActiveTargetRefreshButtonText}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
             <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">
@@ -133,7 +134,9 @@
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
                          Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
-              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
+              <Button Grid.Column="1" VerticalAlignment="Center"
+                      Classes.busy="{Binding Main.SettingsPage.IsRefreshingWindows}"
+                      Content="{Binding Main.SettingsPage.WindowRefreshButtonText}"
                       Command="{Binding Main.SettingsPage.RefreshWindowsCommand}" />
               <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
                       Command="{Binding Main.SettingsPage.SwitchToDisplayCommand}" />

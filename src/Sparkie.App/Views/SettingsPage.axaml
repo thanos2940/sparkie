@@ -38,7 +38,10 @@
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Windows}" SelectedItem="{Binding Window}"
                           IsEnabled="{Binding HasWindows}" AutomationProperties.Name="Window" />
-                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshWindowsCommand}" />
+                <Button Grid.Column="1" Name="SettingsWindowRefreshButton" Margin="8,0,0,0"
+                        Classes.busy="{Binding IsRefreshingWindows}"
+                        Content="{Binding WindowRefreshButtonText}"
+                        Command="{Binding RefreshWindowsCommand}" />
               </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
@@ -49,7 +52,9 @@
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Classes="caption warning" VerticalAlignment="Center" TextWrapping="Wrap"
                          Text="No capturable windows are available right now. Minimized windows, administrator (elevated) windows, or unsupported platforms cannot be captured." />
-              <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center"
+              <Button Grid.Column="1" VerticalAlignment="Center"
+                      Classes.busy="{Binding IsRefreshingWindows}"
+                      Content="{Binding WindowRefreshButtonText}"
                       Command="{Binding RefreshWindowsCommand}" />
               <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
                       Command="{Binding SwitchToDisplayCommand}" />
