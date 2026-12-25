@@ -111,7 +111,8 @@ public sealed class BleFlowControllerTests
         var sender = new Sender(setting: 20, interval: 15, initialRate: 12.0, initialRateIntervalMs: 60);
         Assert.True(sender.Flow.HasPendingRememberedRate);
 
-        // Connection backs off below the remembered rate during the initial 5 s window.
+        // Establish baseline, then back off below the remembered rate during the initial 5 s window.
+        sender.Run(1000);
         sender.Carries = 5;
         sender.Run(2500);
         Assert.True(sender.Now < 5000);
