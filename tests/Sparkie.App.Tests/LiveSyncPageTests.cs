@@ -655,6 +655,169 @@ public sealed class LiveSyncPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task ToggleSync_with_per_light_overrides_in_ambient_only_active_state_confirms_on_sync_and_non_sync_pages()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        // Start solid colour ambient lighting and give one light a custom ambient override.
+        ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Main.Devices[0].State == OutputState.Running, Timeout));
+
+        var desk = ui.Main.Devices[2];
+        desk.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.Scene);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.False(ui.Main.HasScreenSyncLights);
+        Assert.True(ui.Main.HasAnyLightingOverrides);
+
+        var confirmBar = ui.Window.FindControl<Border>("SyncOverrideConfirmationBar");
+        Assert.NotNull(confirmBar);
+        Assert.False(confirmBar.IsVisible);
+
+        // On SyncPage, ToggleSyncCommand opens the confirmation banner without clearing overrides.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.True(confirmBar.IsVisible);
+        Assert.Contains("1 custom override", ui.Main.SyncOverrideConfirmationText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, ui.Main.SyncOverrideConfirmationText, StringComparison.Ordinal);
+        Assert.True(desk.HasLightingOverride);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        ui.Screenshot("sync-override-confirm-sync-page");
+
+        // Repeated ToggleSyncCommand triggers remain a safe no-op while the banner is open.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.True(confirmBar.IsVisible);
+        Assert.True(desk.HasLightingOverride);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+
+        // Cancel dismisses the banner and preserves overrides and ambient state.
+        ui.Main.CancelSyncOverrideClearCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.False(confirmBar.IsVisible);
+        Assert.True(desk.HasLightingOverride);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+
+        // Triggering ToggleSyncCommand from a non-sync page (e.g. Ambient via Ctrl+Shift+S) shows the banner in place.
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.True(confirmBar.IsVisible);
+        Assert.True(desk.HasLightingOverride);
+        ui.Screenshot("sync-override-confirm-ambient-page");
+
+        // Confirming switches to screen sync and clears all overrides.
+        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.False(confirmBar.IsVisible);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+
+        await ui.Main.StopSyncAsync();
+        AssertNoBindingErrors(ui);
+    }
+
+    [AvaloniaFact]
+    public async Task ToggleSync_with_per_light_overrides_in_idle_state_confirms_and_auto_dismisses_when_overrides_change()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        // Configure ambient global mode with a per-light override, then stop so the app is idle.
+        ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
+
+        var bars = ui.Main.Devices[0];
+        var desk = ui.Main.Devices[2];
+        desk.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.Scene);
+        UiHarness.Pump();
+
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.HasScreenSyncLights);
+        Assert.True(ui.Main.HasAnyLightingOverrides);
+
+        var confirmBar = ui.Window.FindControl<Border>("SyncOverrideConfirmationBar");
+        Assert.NotNull(confirmBar);
+
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+
+        // Triggering ToggleSyncCommand while idle opens confirmation without starting sync or clearing overrides.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.True(confirmBar.IsVisible);
+        Assert.False(ui.Main.IsSyncing);
+        Assert.True(desk.HasLightingOverride);
+
+        // Switching any light back to ScreenSync makes HasScreenSyncLights true and auto-dismisses the banner.
+        bars.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.ScreenSync);
+        UiHarness.Pump();
+        Assert.True(ui.Main.HasScreenSyncLights);
+        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.False(confirmBar.IsVisible);
+
+        // Restore bars override so HasScreenSyncLights is false again, re-open confirmation, then clear the remaining override manually.
+        bars.ClearLightingOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasScreenSyncLights);
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.True(confirmBar.IsVisible);
+
+        desk.ClearLightingOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.False(confirmBar.IsVisible);
+
+        // Re-apply override, re-open confirmation, and confirm Sync all & clear to start screen sync.
+        desk.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.Scene);
+        UiHarness.Pump();
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(confirmBar.IsVisible);
+
+        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
+        Assert.False(confirmBar.IsVisible);
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+
+        await ui.Main.StopSyncAsync();
+        AssertNoBindingErrors(ui);
+    }
+
     private static void Click(Window window, Control control, Point local)
     {
         control.BringIntoView();
