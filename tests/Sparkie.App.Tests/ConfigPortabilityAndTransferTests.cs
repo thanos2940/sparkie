@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
+using Sparkie.App.Views;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
@@ -418,5 +419,69 @@ public class ConfigPortabilityAndTransferTests
         }
 
         public IScreenCapture Create(CaptureSettings settings) => new TestPatternCapture(TestPatternKind.Edges);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_NavigationAwayAndBack_RebindsFilePickersToActiveView_AndPreservesTestStubs()
+    {
+        await using var ui = UiHarness.Create(new AppConfig());
+
+        // First visit to Settings binds both picker delegates to the attached SettingsPage instance.
+        ui.ShowPage(AppPage.Settings);
+        var firstPage = Assert.Single(ui.Window.GetVisualDescendants().OfType<SettingsPage>());
+        Assert.NotNull(ui.Main.SettingsPage.PickExportPathAsync);
+        Assert.NotNull(ui.Main.SettingsPage.PickImportPathAsync);
+        Assert.Same(firstPage, ui.Main.SettingsPage.PickExportPathAsync!.Target);
+        Assert.Same(firstPage, ui.Main.SettingsPage.PickImportPathAsync!.Target);
+
+        // Navigating away detaches the page and clears its picker delegates.
+        ui.ShowPage(AppPage.Lights);
+        Assert.Empty(ui.Window.GetVisualDescendants().OfType<SettingsPage>());
+        Assert.Null(ui.Main.SettingsPage.PickExportPathAsync);
+        Assert.Null(ui.Main.SettingsPage.PickImportPathAsync);
+
+        // Returning to Settings constructs a new SettingsPage and rebinds both delegates to it.
+        ui.ShowPage(AppPage.Settings);
+        var secondPage = Assert.Single(ui.Window.GetVisualDescendants().OfType<SettingsPage>());
+        Assert.NotSame(firstPage, secondPage);
+        Assert.NotNull(ui.Main.SettingsPage.PickExportPathAsync);
+        Assert.NotNull(ui.Main.SettingsPage.PickImportPathAsync);
+        Assert.Same(secondPage, ui.Main.SettingsPage.PickExportPathAsync!.Target);
+        Assert.Same(secondPage, ui.Main.SettingsPage.PickImportPathAsync!.Target);
+
+        // When the storage provider is unavailable (as in headless mode), commands report an error instead of failing silently.
+        await ui.Main.SettingsPage.ExportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferStatus);
+        Assert.Contains("save dialog", ui.Main.SettingsPage.ConfigTransferError!, StringComparison.OrdinalIgnoreCase);
+
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferStatus);
+        Assert.Contains("file dialog", ui.Main.SettingsPage.ConfigTransferError!, StringComparison.OrdinalIgnoreCase);
+
+        // Injected test stubs are preserved across leaving and returning to Settings.
+        var exportPath = Path.Combine(ui.Directory, "rebound-export.json");
+        Func<Task<string?>> exportStub = () => Task.FromResult<string?>(exportPath);
+        Func<Task<string?>> importStub = () => Task.FromResult<string?>(null);
+        ui.Main.SettingsPage.PickExportPathAsync = exportStub;
+        ui.Main.SettingsPage.PickImportPathAsync = importStub;
+
+        ui.ShowPage(AppPage.Lights);
+        Assert.Same(exportStub, ui.Main.SettingsPage.PickExportPathAsync);
+        Assert.Same(importStub, ui.Main.SettingsPage.PickImportPathAsync);
+
+        ui.ShowPage(AppPage.Settings);
+        Assert.Same(exportStub, ui.Main.SettingsPage.PickExportPathAsync);
+        Assert.Same(importStub, ui.Main.SettingsPage.PickImportPathAsync);
+
+        await ui.Main.SettingsPage.ExportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(File.Exists(exportPath));
+        Assert.True(ui.Main.SettingsPage.HasConfigTransferStatus);
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.Empty(ui.BindingErrors);
     }
 }
