@@ -106,6 +106,27 @@ public sealed class BleFlowControllerTests
     }
 
     [Fact]
+    public void A_deferred_remembered_rate_does_not_raise_a_rate_already_lowered_before_settling()
+    {
+        var sender = new Sender(setting: 20, interval: 15, initialRate: 12.0, initialRateIntervalMs: 60);
+        Assert.True(sender.Flow.HasPendingRememberedRate);
+
+        // Connection backs off below the remembered rate during the initial 5 s window.
+        sender.Carries = 5;
+        sender.Run(2500);
+        Assert.True(sender.Now < 5000);
+        Assert.True(sender.Flow.HasPendingRememberedRate);
+        Assert.True(sender.Rate < 12.0);
+
+        var rateBeforeSettle = sender.Rate;
+        sender.Interval = 60;
+        sender.Flow.Next(TimeSpan.FromMilliseconds(sender.Now), sender.Setting, sender.Interval, sender.Sibling);
+        Assert.Equal(rateBeforeSettle, sender.Rate, 1);
+        Assert.Equal(rateBeforeSettle, sender.Flow.FullRate, 1);
+        Assert.False(sender.Flow.HasPendingRememberedRate);
+    }
+
+    [Fact]
     public void Quick_answers_raise_the_rate_step_by_step_up_to_the_setting()
     {
         var sender = new Sender(interval: 60);

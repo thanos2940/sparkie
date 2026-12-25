@@ -461,7 +461,7 @@ internal sealed class BleFlowController
             _fastest = _fastestBefore = double.PositiveInfinity;
             if (_pendingRememberedRate is { } remembered && Math.Abs(interval - _pendingRememberedInterval) <= 0.5)
             {
-                _rate = _proven = Math.Clamp(remembered, LowestRate, Math.Min(_setting, IntervalCap));
+                _rate = _proven = Math.Clamp(Math.Min(_rate, remembered), LowestRate, Math.Min(_setting, IntervalCap));
                 _pendingRememberedRate = null;
             }
             else
