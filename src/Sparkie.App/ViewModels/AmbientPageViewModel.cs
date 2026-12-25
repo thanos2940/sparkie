@@ -268,6 +268,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         ? $"Reset all ({_main.LightingOverrideCount})"
         : "Reset all";
 
+    public string KeptOverridesBadgeText => _main.LightingOverrideCount switch
+    {
+        0 => string.Empty,
+        1 => "1 custom override kept",
+        var count => $"{count} custom overrides kept",
+    };
+
     public bool ShowAmbientAllButton => IsTargetingAllLights && _main.IsMixedActive;
 
     [ObservableProperty]
@@ -1342,14 +1349,18 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     [RelayCommand]
     private void ClearSelectedTargetOverride()
     {
+        ClearedOverridesSnapshot? snapshot;
         var cleared = false;
         if (_selectedTarget.Device is { } device)
         {
+            snapshot = CaptureOverridesSnapshot([device], previousSharedMode: null);
             cleared = device.ClearLightingOverride(notify: false);
         }
         else if (_selectedTarget.IsRoom)
         {
-            foreach (var roomDevice in GetSelectedRoomDevices())
+            var roomDevices = GetSelectedRoomDevices();
+            snapshot = CaptureOverridesSnapshot(roomDevices, previousSharedMode: null);
+            foreach (var roomDevice in roomDevices)
             {
                 if (roomDevice.ClearLightingOverride(notify: false))
                 {
@@ -1364,7 +1375,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         if (cleared)
         {
-            ClearOverrideUndoSnapshot();
+            SetOverrideUndoSnapshot(snapshot);
             _main.ConfigChanged();
             if (_main.IsSyncing)
             {
@@ -1442,10 +1453,15 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     [RelayCommand]
     private void DismissOverrideUndo() => ClearOverrideUndoSnapshot();
 
-    private ClearedOverridesSnapshot? CaptureOverridesSnapshot(LightingMode? previousSharedMode)
+    private ClearedOverridesSnapshot? CaptureOverridesSnapshot(LightingMode? previousSharedMode) =>
+        CaptureOverridesSnapshot(_main.Devices, previousSharedMode);
+
+    private static ClearedOverridesSnapshot? CaptureOverridesSnapshot(
+        IEnumerable<DeviceViewModel> devices,
+        LightingMode? previousSharedMode)
     {
         var entries = new List<ClearedOverrideEntry>();
-        foreach (var device in _main.Devices)
+        foreach (var device in devices)
         {
             if (device.Model.LightingOverride is { } lightingOverride)
             {
@@ -1534,7 +1550,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         var previousMode = _main.Host.Config.Lighting.Mode;
         var snapshot = CaptureOverridesSnapshot(previousSharedMode: previousMode != _activeAmbientTab ? previousMode : null);
-        await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true);
+        await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true, clearOverrides: true);
         if (snapshot is not null)
         {
             SetOverrideUndoSnapshot(snapshot);
@@ -1631,7 +1647,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             return;
         }
 
-        await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true);
+        await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true, clearOverrides: false);
         NotifyState();
     }
 
@@ -1686,8 +1702,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     public void SelectGradientPreset(LightingGradientPreset preset)
     {
         _activeAmbientTab = LightingMode.Gradient;
-        var cleared = IsTargetingAllLights && _main.ClearAllLightingOverrides(notify: false);
-        var modeChanged = cleared || AnyTargetDiffers(l => l.Mode != LightingMode.Gradient);
+        var modeChanged = AnyTargetDiffers(l => l.Mode != LightingMode.Gradient);
         var normalized = LightingSettings.NormalizeGradientStops([.. preset.Stops]);
         MutateTargetLighting(
             differs: null,
@@ -2141,6 +2156,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(HasAnyOverrides));
         OnPropertyChanged(nameof(ShowResetAllOverrides));
         OnPropertyChanged(nameof(ResetAllOverridesText));
+        OnPropertyChanged(nameof(KeptOverridesBadgeText));
         OnPropertyChanged(nameof(ShowAmbientAllButton));
         OnPropertyChanged(nameof(AmbientAllConfirmationText));
     }

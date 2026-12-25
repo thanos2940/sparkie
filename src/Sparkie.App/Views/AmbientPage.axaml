@@ -206,6 +206,12 @@
                   ToolTip.Tip="{Binding SelectedRoomMixedToolTip}">
             <TextBlock Text="{Binding SelectedRoomMixedLabel}" />
           </Border>
+          <Border Name="KeptOverridesBadge"
+                  Classes="badge mixed"
+                  IsVisible="{Binding ShowResetAllOverrides}"
+                  ToolTip.Tip="Custom per-light overrides stay active during shared ambient changes. Use Reset all to clear them.">
+            <TextBlock Text="{Binding KeptOverridesBadgeText}" />
+          </Border>
           <Button Content="Reset"
                   IsVisible="{Binding SelectedTargetHasOverride}"
                   Command="{Binding ClearSelectedTargetOverrideCommand}"

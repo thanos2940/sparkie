@@ -3335,6 +3335,288 @@ public sealed class AmbientPageTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Ambient_power_toggle_and_gradient_presets_preserve_per_light_overrides_and_show_kept_badge()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+        var keptBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "KeptOverridesBadge");
+        var resetAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ResetAllOverridesButton");
+
+        // No overrides yet -> kept badge and Reset all are hidden.
+        Assert.False(keptBadge.IsVisible);
+        Assert.Equal(string.Empty, vm.KeptOverridesBadgeText);
+
+        // Give Desk lamp a custom warm-white override while idle.
+        var warmWhite = vm.WhiteSwatches[1]; // Warm White 2700K
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = warmWhite.Rgb,
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        UiHarness.Pump();
+
+        Assert.True(vm.IsTargetingAllLights);
+        Assert.True(keptBadge.IsVisible);
+        Assert.Equal("1 custom override kept", vm.KeptOverridesBadgeText);
+        Assert.Equal("Reset all (1)", vm.ResetAllOverridesText);
+
+        // 1. Toggling Ambient power on from idle under All lights preserves Desk lamp's override.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(warmWhite.Rgb, desk.Model.LightingOverride.SolidColor);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.Null(tv.Model.LightingOverride);
+
+        // Turning Ambient off and back on preserves Desk lamp's override.
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+        Assert.True(desk.HasLightingOverride);
+
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+        // 2. Switching from Screen Sync via ToggleAmbientCommand under All lights preserves overrides.
+        await ui.Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: false);
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.ScreenSync,
+            Brightness = 0.65,
+        });
+        UiHarness.Pump();
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsMixedActive);
+        Assert.True(desk.HasLightingOverride);
+
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.ScreenSync, desk.Model.LightingOverride!.Mode);
+
+        // Restore Desk lamp to warm white and add a second override on TV backlight.
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = warmWhite.Rgb,
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        tv.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "aurora",
+            Brightness = 0.50,
+        });
+        UiHarness.Pump();
+
+        Assert.True(keptBadge.IsVisible);
+        Assert.Equal("2 custom overrides kept", vm.KeptOverridesBadgeText);
+        Assert.Equal("Reset all (2)", vm.ResetAllOverridesText);
+
+        // 3. Selecting gradient presets under All lights updates shared stops while keeping all overrides intact.
+        var presetA = vm.GradientPresets[0];
+        presetA.SelectCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(presetA.Model.Stops.Length, ui.Host.Config.Lighting.GradientStops.Count);
+        Assert.Equal(presetA.Model.Stops[0].Color, ui.Host.Config.Lighting.GradientStops[0].Color);
+        Assert.Null(bars.Model.LightingOverride);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+        Assert.True(tv.HasLightingOverride);
+        Assert.Equal("aurora", tv.Model.LightingOverride!.SceneId);
+        Assert.True(keptBadge.IsVisible);
+        Assert.Equal("2 custom overrides kept", vm.KeptOverridesBadgeText);
+
+        var presetB = vm.GradientPresets[1];
+        presetB.SelectCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal(presetB.Model.Stops[0].Color, ui.Host.Config.Lighting.GradientStops[0].Color);
+        Assert.True(desk.HasLightingOverride);
+        Assert.True(tv.HasLightingOverride);
+        ui.Screenshot("ambient-gradient-kept-overrides");
+
+        // Narrow window width (1000 px) check: kept badge and Reset all do not clip or overlap.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        Assert.True(WindowRect(ui.Window, keptBadge).Right <= 1000);
+        Assert.True(WindowRect(ui.Window, resetAllButton).Right <= 1000);
+        Assert.False(WindowRect(ui.Window, keptBadge).Intersects(WindowRect(ui.Window, resetAllButton)));
+        ui.Window.Width = 1280;
+        UiHarness.Pump();
+
+        // Targeting an individual light hides the kept overrides badge.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+        Assert.False(keptBadge.IsVisible);
+
+        // Returning to All lights and clearing all overrides hides the kept overrides badge.
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.True(keptBadge.IsVisible);
+
+        vm.ClearAllOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(keptBadge.IsVisible);
+        Assert.Equal(string.Empty, vm.KeptOverridesBadgeText);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_scoped_single_light_and_room_reset_open_inline_undo_bar_and_restore_without_altering_other_lights()
+    {
+        var config = UiTests.DemoConfig();
+        config.Devices[0].Room = "Desk";
+        config.Devices[1].Room = "Living";
+        config.Devices[2].Room = "Desk";
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var bars = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+        var undoBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "ClearedOverridesUndoBar");
+        var keptBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "KeptOverridesBadge");
+
+        // Start ambient gradient on all lights.
+        vm.GradientPresets[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientOnlyActive, Timeout));
+        UiHarness.Pump();
+
+        // Give all 3 lights distinct overrides.
+        var warmWhite = vm.WhiteSwatches[1];
+        bars.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(60, 140, 255),
+            Brightness = 0.70,
+        });
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = warmWhite.Rgb,
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        tv.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "aurora",
+            Brightness = 0.50,
+        });
+        UiHarness.Pump();
+
+        // 1. Resetting a single light opens ClearedOverridesUndoBar with that light's name and leaves other lights untouched.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        UiHarness.Pump();
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(desk.HasLightingOverride);
+        Assert.True(bars.HasLightingOverride);
+        Assert.True(tv.HasLightingOverride);
+        Assert.True(vm.IsOverrideUndoVisible);
+        Assert.True(undoBar.IsVisible);
+        Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm.OverrideUndoText);
+
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.UndoClearedOverridesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(undoBar.IsVisible);
+        Assert.True(ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.Equal(new Rgb(60, 140, 255), bars.Model.LightingOverride!.SolidColor);
+        Assert.Equal("aurora", tv.Model.LightingOverride!.SceneId);
+
+        // 2. Resetting a room opens ClearedOverridesUndoBar with the cleared room lights and leaves Living room untouched.
+        var deskRoomTarget = vm.Targets.Single(t => t.IsRoom && t.RoomKey == "Desk");
+        vm.SelectedTarget = deskRoomTarget;
+        UiHarness.Pump();
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(bars.HasLightingOverride);
+        Assert.False(desk.HasLightingOverride);
+        Assert.True(tv.HasLightingOverride);
+        Assert.True(undoBar.IsVisible);
+        Assert.Contains("Cleared 2 custom overrides", vm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(bars.Title, vm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, vm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.DoesNotContain(tv.Title, vm.OverrideUndoText, StringComparison.Ordinal);
+
+        // Switching back to All lights shows both the inline undo bar and the kept overrides badge for TV backlight.
+        vm.SelectedTarget = vm.Targets[0];
+        UiHarness.Pump();
+        Assert.True(undoBar.IsVisible);
+        Assert.True(keptBadge.IsVisible);
+        Assert.Equal("1 custom override kept", vm.KeptOverridesBadgeText);
+        ui.Screenshot("ambient-scoped-room-reset-undo");
+
+        engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        vm.UndoClearedOverridesCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(undoBar.IsVisible);
+        Assert.True(ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore);
+        Assert.True(bars.HasLightingOverride);
+        Assert.Equal(new Rgb(60, 140, 255), bars.Model.LightingOverride!.SolidColor);
+        Assert.Equal(0.70, bars.Model.LightingOverride.Brightness, 3);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.True(tv.HasLightingOverride);
+        Assert.Equal("aurora", tv.Model.LightingOverride!.SceneId);
+
+        // 3. Removing a device from a scoped room undo snapshot prunes it cleanly so Undo still restores remaining devices.
+        vm.SelectedTarget = deskRoomTarget;
+        UiHarness.Pump();
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(undoBar.IsVisible);
+
+        await ui.Main.RemoveDeviceAsync(bars);
+        UiHarness.Pump();
+        Assert.True(undoBar.IsVisible);
+        Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm.OverrideUndoText);
+
+        vm.UndoClearedOverridesCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(undoBar.IsVisible);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+        Assert.True(tv.HasLightingOverride);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static byte[] ReadBitmapBgra(Avalonia.Media.Imaging.RenderTargetBitmap bitmap)
     {
         var size = bitmap.PixelSize;
