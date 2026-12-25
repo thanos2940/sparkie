@@ -17,9 +17,11 @@
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <RadioButton Classes="segment" GroupName="CaptureSource" Padding="14,4" CornerRadius="8"
                              Content="Display" IsChecked="{Binding IsDisplayTarget}"
+                             IsEnabled="{Binding IsCaptureSourceEnabled}"
                              AutomationProperties.Name="Display capture source" />
                 <RadioButton Classes="segment" GroupName="CaptureSource" Padding="14,4" CornerRadius="8"
                              Content="Window" IsChecked="{Binding IsWindowTarget}"
+                             IsEnabled="{Binding IsCaptureSourceEnabled}"
                              AutomationProperties.Name="Window capture source" />
               </StackPanel>
             </Border>
@@ -29,23 +31,27 @@
               <TextBlock Classes="label" Text="Display" />
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Monitor}"
-                          AutomationProperties.Name="Display" />
-                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}" />
+                          IsEnabled="{Binding IsCaptureSourceEnabled}" AutomationProperties.Name="Display" />
+                <Button Grid.Column="1" Margin="8,0,0,0" Content="Refresh" Command="{Binding RefreshMonitorsCommand}"
+                        IsEnabled="{Binding IsCaptureSourceEnabled}" AutomationProperties.Name="Refresh displays" />
               </Grid>
             </StackPanel>
             <StackPanel IsVisible="{Binding IsWindowTarget}">
               <TextBlock Classes="label" Text="Window" />
               <Grid ColumnDefinitions="*,Auto">
                 <ComboBox HorizontalAlignment="Stretch" MinWidth="240" ItemsSource="{Binding Windows}" SelectedItem="{Binding Window}"
-                          IsEnabled="{Binding HasWindows}" AutomationProperties.Name="Window" />
+                          IsEnabled="{Binding CanSelectWindow}" AutomationProperties.Name="Window" />
                 <Button Grid.Column="1" Name="SettingsWindowRefreshButton" Margin="8,0,0,0"
                         Classes.busy="{Binding IsRefreshingWindows}"
                         Content="{Binding WindowRefreshButtonText}"
-                        Command="{Binding RefreshWindowsCommand}" />
+                        Command="{Binding RefreshWindowsCommand}"
+                        IsEnabled="{Binding IsCaptureSourceEnabled}"
+                        AutomationProperties.Name="Refresh windows" />
               </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
-              <ToggleSwitch IsChecked="{Binding LetterboxDetection}" OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
+              <ToggleSwitch IsChecked="{Binding LetterboxDetection}" IsEnabled="{Binding IsCaptureSourceEnabled}"
+                            OnContent="Ignore black bars (letterbox)" OffContent="Ignore black bars (letterbox)" />
             </StackPanel>
           </Grid>
           <Border Name="SettingsWindowEmptyState" Classes="notice" IsVisible="{Binding ShowWindowEmptyState}">
@@ -55,9 +61,13 @@
               <Button Grid.Column="1" VerticalAlignment="Center"
                       Classes.busy="{Binding IsRefreshingWindows}"
                       Content="{Binding WindowRefreshButtonText}"
-                      Command="{Binding RefreshWindowsCommand}" />
+                      Command="{Binding RefreshWindowsCommand}"
+                      IsEnabled="{Binding IsCaptureSourceEnabled}"
+                      AutomationProperties.Name="Refresh windows" />
               <Button Grid.Column="2" Classes="accent" Content="Switch to Display" VerticalAlignment="Center"
-                      Command="{Binding SwitchToDisplayCommand}" />
+                      Command="{Binding SwitchToDisplayCommand}"
+                      IsEnabled="{Binding IsCaptureSourceEnabled}"
+                      AutomationProperties.Name="Switch to Display" />
             </Grid>
           </Border>
           <Grid ColumnDefinitions="150,*,52">
@@ -71,7 +81,8 @@
                          Text="A test pattern is replacing the live screen — handy for checking your layout without a video playing." />
               <Button Grid.Column="1" Content="Use live screen" VerticalAlignment="Center"
                       IsVisible="{Binding CanExitTestPattern}"
-                      Command="{Binding UseLiveScreenCommand}" />
+                      Command="{Binding UseLiveScreenCommand}"
+                      AutomationProperties.Name="Use live screen" />
             </Grid>
           </Border>
           <Expander Header="Advanced capture and test patterns" HorizontalAlignment="Stretch"

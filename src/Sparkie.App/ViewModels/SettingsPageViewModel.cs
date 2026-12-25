@@ -171,6 +171,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(Backend));
                 OnPropertyChanged(nameof(IsTestPattern));
                 OnPropertyChanged(nameof(CanExitTestPattern));
+                OnPropertyChanged(nameof(IsCaptureSourceEnabled));
+                OnPropertyChanged(nameof(CanSelectWindow));
                 OnPropertyChanged(nameof(ShowWindowEmptyState));
                 OnPropertyChanged(nameof(IsRefreshingActiveTarget));
                 OnPropertyChanged(nameof(ActiveTargetRefreshButtonText));
@@ -293,13 +295,24 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 Capture.Backend,
                 next,
                 v => Capture.Backend = v,
-                [nameof(IsTestPattern), nameof(CanExitTestPattern), nameof(CaptureMethodCaption), nameof(HasCaptureMethodCaption)]);
+                [
+                    nameof(IsTestPattern),
+                    nameof(CanExitTestPattern),
+                    nameof(IsCaptureSourceEnabled),
+                    nameof(CanSelectWindow),
+                    nameof(CaptureMethodCaption),
+                    nameof(HasCaptureMethodCaption),
+                ]);
         }
     }
 
     public bool IsTestPattern => IsTestPatternBackend(Capture.Backend);
 
     public bool CanExitTestPattern => IsTestPattern && FirstLiveBackend is not null;
+
+    public bool IsCaptureSourceEnabled => !IsTestPattern;
+
+    public bool CanSelectWindow => !IsTestPattern && HasWindows;
 
     public bool CanUndoColorReset => _colorResetSnapshot is not null;
 
@@ -769,7 +782,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             Capture.Backend,
             target,
             v => Capture.Backend = v,
-            [nameof(IsTestPattern), nameof(CanExitTestPattern), nameof(CaptureMethodCaption), nameof(HasCaptureMethodCaption)],
+            [
+                nameof(IsTestPattern),
+                nameof(CanExitTestPattern),
+                nameof(IsCaptureSourceEnabled),
+                nameof(CanSelectWindow),
+                nameof(CaptureMethodCaption),
+                nameof(HasCaptureMethodCaption),
+            ],
             nameof(Backend));
     }
 
@@ -1140,6 +1160,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         {
             OnPropertyChanged(nameof(Windows));
             OnPropertyChanged(nameof(HasWindows));
+            OnPropertyChanged(nameof(CanSelectWindow));
+            OnPropertyChanged(nameof(ShowWindowEmptyState));
             OnPropertyChanged(nameof(Window));
         }
         finally
@@ -1184,6 +1206,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         Windows = choices;
         OnPropertyChanged(nameof(Windows));
         OnPropertyChanged(nameof(HasWindows));
+        OnPropertyChanged(nameof(CanSelectWindow));
         OnPropertyChanged(nameof(ShowWindowEmptyState));
         OnPropertyChanged(nameof(Window));
     }
