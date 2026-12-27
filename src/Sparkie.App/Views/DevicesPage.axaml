@@ -537,11 +537,14 @@
                         <StackPanel>
                           <TextBlock Classes="label" Text="Room" />
                           <AutoCompleteBox x:Name="RoomAutoCompleteBox"
-                                           Text="{Binding Device.Room, Mode=TwoWay}"
+                                           Text="{Binding RoomDraft, Mode=TwoWay}"
                                            ItemsSource="{Binding Page.RoomSuggestions}"
                                            FilterMode="Contains"
                                            MinimumPrefixLength="0"
                                            PlaceholderText="Optional, e.g. Desk or Living room"
+                                           KeyDown="OnRoomAutoCompleteKeyDown"
+                                           DropDownClosed="OnRoomAutoCompleteDropDownClosed"
+                                           LostFocus="OnRoomAutoCompleteLostFocus"
                                            AutomationProperties.Name="Room">
                             <AutoCompleteBox.Styles>
                               <Style Selector="AutoCompleteBox /template/ TextBox#PART_TextBox">
@@ -549,6 +552,11 @@
                               </Style>
                             </AutoCompleteBox.Styles>
                           </AutoCompleteBox>
+                          <TextBlock x:Name="RoomDraftHintText"
+                                     Classes="caption"
+                                     Margin="0,4,0,0"
+                                     Text="Press Enter to save, Esc to cancel."
+                                     IsVisible="{Binding HasPendingRoomDraft}" />
                         </StackPanel>
                         <Button HorizontalAlignment="Left" Content="Use suggested settings"
                                 IsEnabled="{Binding Device.CanApplyModelDefaults}" Command="{Binding Page.ApplyModelDefaultsCommand}" />

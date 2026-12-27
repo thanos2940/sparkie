@@ -74,6 +74,11 @@
                       IsVisible="{Binding ShowChooseTargetAction}"
                       Command="{Binding Owner.ChooseCaptureTargetFromNoticeKindCommand}"
                       CommandParameter="{Binding Kind}" />
+              <Button Classes="accent queuedAction"
+                      Content="Turn all on &amp; start"
+                      IsVisible="{Binding ShowReenableLightsAction}"
+                      Command="{Binding Owner.ReenableAllLightsAndStartFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="Open Lights"
                       IsVisible="{Binding ShowOpenLightsAction}"
@@ -279,6 +284,9 @@
                 <Button Name="NoticeChooseTargetButton" Classes="accent" Content="Choose target" VerticalAlignment="Center"
                         IsVisible="{Binding ShowNoticeChooseTargetAction}"
                         Command="{Binding ChooseCaptureTargetCommand}" />
+                <Button Name="NoticeReenableLightsButton" Classes="accent" Content="Turn all on &amp; start" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeReenableLightsAction}"
+                        Command="{Binding ReenableAllLightsAndStartCommand}" />
                 <Button Content="Open Lights" VerticalAlignment="Center"
                         IsVisible="{Binding ShowNoticeOpenLightsAction}"
                         Command="{Binding OpenLightsFromNoticeCommand}" />
@@ -297,22 +305,14 @@
           </StackPanel>
         </Grid>
       </Border>
-      <!-- Inline override-clear confirmation bar for ToggleSyncCommand -->
-      <Border Name="SyncOverrideConfirmationBar"
-              DockPanel.Dock="Top"
-              Classes="banner warning"
-              Margin="32,18,32,0"
-              IsVisible="{Binding IsSyncOverrideConfirmationOpen}">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-          <Border Classes="bannerAccent" />
-          <TextBlock Grid.Column="1" Text="{Binding SyncOverrideConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="2" Name="ConfirmSyncOverrideClearButton" Classes="accent" Content="Sync all &amp; clear" VerticalAlignment="Center"
-                  Command="{Binding ConfirmSyncOverrideClearCommand}" IsEnabled="{Binding !IsBusy}" />
-          <Button Grid.Column="3" Name="CancelSyncOverrideClearButton" Content="Cancel" VerticalAlignment="Center"
-                  Command="{Binding CancelSyncOverrideClearCommand}" />
-        </Grid>
-      </Border>
-      <ContentControl Content="{Binding CurrentPageViewModel}" />
+      <Panel>
+        <ContentControl Content="{Binding CurrentPageViewModel}" />
+        <c:UndoBar Name="MainUndoBar"
+                   Margin="32,0,32,20"
+                   MaxWidth="640"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Bottom" />
+      </Panel>
     </DockPanel>
   </Grid>
 </Window>

@@ -279,12 +279,14 @@ public sealed class TrayFlyoutTests
 
             var modeButtons = view.GetVisualDescendants().OfType<RadioButton>()
                 .Where(r => r.GroupName == "TrayLightingMode").ToList();
-            Assert.Equal(4, modeButtons.Count);
+            Assert.Equal(5, modeButtons.Count);
             var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
             var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
             var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
             var scenesBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Scenes"));
+            var hardwareBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Hardware"));
             Assert.NotNull(gradientBtn);
+            Assert.NotNull(hardwareBtn);
             var slider = view.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "GlobalBrightnessSlider");
 
             Assert.True(liveSyncBtn.IsChecked);
@@ -1832,7 +1834,7 @@ public sealed class TrayFlyoutTests
             Assert.False(vm.ShowDualBrightnessSliders);
             Assert.Equal("Brightness", vm.BrightnessLabel);
             Assert.Equal("Brightness", AutomationProperties.GetName(primarySlider));
-            Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
+            Assert.Equal($"How bright the synced colours are {SliderReset.ResetHintSuffix}", ToolTip.GetTip(primarySlider));
             Assert.True(primarySlider.IsEffectivelyVisible);
             Assert.False(ambientSlider.IsEffectivelyVisible);
 
@@ -1856,8 +1858,8 @@ public sealed class TrayFlyoutTests
 
             Assert.Equal("Live sync brightness", AutomationProperties.GetName(primarySlider));
             Assert.Equal("Ambient brightness", AutomationProperties.GetName(ambientSlider));
-            Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
-            Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(ambientSlider));
+            Assert.Equal($"How bright the synced colours are {SliderReset.ResetHintSuffix}", ToolTip.GetTip(primarySlider));
+            Assert.Equal($"How bright the ambient lighting is {SliderReset.ResetHintSuffix}", ToolTip.GetTip(ambientSlider));
             Assert.Equal(85, primarySlider.Value);
             Assert.Equal(40, ambientSlider.Value);
 
@@ -1975,7 +1977,7 @@ public sealed class TrayFlyoutTests
             Assert.False(vm.ShowDualBrightnessSliders);
             Assert.Equal("Ambient brightness", vm.BrightnessLabel);
             Assert.Equal("Ambient brightness", AutomationProperties.GetName(primarySlider));
-            Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(primarySlider));
+            Assert.Equal($"How bright the ambient lighting is {SliderReset.ResetHintSuffix}", ToolTip.GetTip(primarySlider));
             Assert.True(primarySlider.IsEffectivelyVisible);
             Assert.False(ambientSlider.IsEffectivelyVisible);
             Assert.Equal(55, vm.BrightnessPercent);
@@ -2221,7 +2223,9 @@ public sealed class TrayFlyoutTests
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
 
             await lanDevice.PowerOffCommand.ExecuteAsync(null);
-            Assert.False(lanDevice.Enabled);
+            // Non-destructive session power-off preserves persisted Enabled while excluding the light for this session.
+            Assert.True(lanDevice.Enabled);
+            Assert.True(lanDevice.IsSessionPoweredOff);
             Assert.True(ui.Main.IsSyncing);
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
             AssertNoBindingErrors(ui);
@@ -2375,7 +2379,7 @@ public sealed class TrayFlyoutTests
 
             var modeButtons = flyout.GetVisualDescendants().OfType<RadioButton>()
                 .Where(r => r.GroupName == "TrayLightingMode").ToList();
-            Assert.Equal(4, modeButtons.Count);
+            Assert.Equal(5, modeButtons.Count);
             var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
 
             // Switch to Gradient mode.
@@ -2591,10 +2595,8 @@ public sealed class TrayFlyoutTests
         var (window1, view1, vm1) = ShowFlyout(ui);
         try
         {
-            var undoBar = view1.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "TrayClearedOverridesUndoBar");
+            var undoBar = view1.GetVisualDescendants().OfType<UndoBar>().Single(b => b.Name == "TrayClearedOverridesUndoBar");
             Assert.False(undoBar.IsVisible);
-            Assert.Contains("banner", undoBar.Classes);
-            Assert.Contains("info", undoBar.Classes);
 
             vm1.IsGradientMode = true;
             UiHarness.Pump();
@@ -2604,10 +2606,10 @@ public sealed class TrayFlyoutTests
             Assert.True(vm1.IsOverrideUndoVisible);
             Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
             Assert.True(undoBar.IsVisible);
-            Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm1.OverrideUndoText);
+            Assert.Contains($"Cleared 1 custom override ({desk.Title}).", vm1.OverrideUndoText, StringComparison.Ordinal);
 
-            var undoBtn = view1.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "TrayUndoClearedOverridesButton");
-            var dismissBtn = view1.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "TrayDismissClearedOverridesButton");
+            var undoBtn = undoBar.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "UndoBarActionButton");
+            var dismissBtn = undoBar.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "UndoBarDismissButton");
             AssertCompletelyInsideWindow(undoBar, window1);
             AssertCompletelyInsideWindow(undoBtn, window1);
             AssertCompletelyInsideWindow(dismissBtn, window1);
@@ -2624,7 +2626,7 @@ public sealed class TrayFlyoutTests
         try
         {
             Assert.True(vm2.IsOverrideUndoVisible);
-            Assert.Equal($"Cleared 1 custom override ({desk.Title}).", vm2.OverrideUndoText);
+            Assert.Contains($"Cleared 1 custom override ({desk.Title}).", vm2.OverrideUndoText, StringComparison.Ordinal);
 
             var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
             vm2.UndoClearedOverridesCommand.Execute(null);

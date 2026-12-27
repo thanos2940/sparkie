@@ -62,10 +62,13 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private Action<HardwareTelemetrySnapshot>? _telemetryUpdatedHandler;
     private HardwareTelemetrySnapshot _latestTelemetry = HardwareTelemetrySnapshot.Unavailable;
+    private DateTimeOffset? _lastTelemetryReceivedUtc;
     private int _selectedHardwareRampStopIndex;
     private string _hardwareStopHexColor = string.Empty;
     private bool _updatingHardwareStopHex;
     private bool _hardwareDisposed;
+
+    internal static readonly TimeSpan HardwareStallThreshold = TimeSpan.FromSeconds(5);
 
     public ObservableCollection<HardwareMetricOptionViewModel> HardwareMetrics { get; } = [];
 
@@ -78,8 +81,47 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             if (value)
             {
-                EnsureAvailableHardwareMetricFallback();
+                // Browsing the Hardware tab must never mutate per-light overrides or persist fallback sensors.
                 SetTab(LightingMode.HardwareMetric);
+            }
+        }
+    }
+
+    public bool HasAnyAvailableHardwareMetric
+    {
+        get
+        {
+            var telemetry = _main.Host.Telemetry;
+            for (var i = 0; i < AllHardwareMetrics.Length; i++)
+            {
+                if (telemetry.IsMetricSupported(AllHardwareMetrics[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public Rgb HardwareSelectedStopColor
+    {
+        get
+        {
+            var stops = HardwareRampStops;
+            if (stops.Count == 0)
+            {
+                return new Rgb(255, 168, 92);
+            }
+
+            var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
+            return stops[idx].Color;
+        }
+        set
+        {
+            if (!_updatingHardwareStopHex)
+            {
+                SetSelectedHardwareRampStopColor(value);
             }
         }
     }
@@ -169,19 +211,40 @@ public sealed partial class AmbientPageViewModel : IDisposable
     }
 
     public bool IsHardwareSensorLive =>
-        _latestTelemetry.HasValidValue(ActiveHardwareMetric);
+        _latestTelemetry.HasValidValue(ActiveHardwareMetric) && !IsHardwareSensorStalled;
+
+    public bool IsHardwareSensorStalled =>
+        _main.Host.Telemetry.IsMetricSupported(ActiveHardwareMetric)
+        && _latestTelemetry.HasValidValue(ActiveHardwareMetric)
+        && _lastTelemetryReceivedUtc is DateTimeOffset last
+        && (_main.UtcNow() - last) >= HardwareStallThreshold;
+
+    public bool IsHardwareSensorUnavailable =>
+        !_main.Host.Telemetry.IsMetricSupported(ActiveHardwareMetric);
+
+    public bool ShowHardwareRetryButton => IsHardwareSensorStalled || IsHardwareSensorUnavailable;
 
     public string HardwareLiveStatusText
     {
         get
         {
             var metric = ActiveHardwareMetric;
+            if (!_main.Host.Telemetry.IsMetricSupported(metric))
+            {
+                return "Unavailable";
+            }
+
+            if (IsHardwareSensorStalled)
+            {
+                return "Paused";
+            }
+
             if (_latestTelemetry.HasValidValue(metric))
             {
                 return "Live";
             }
 
-            return _main.Host.Telemetry.IsMetricSupported(metric) ? "Waiting…" : "Unavailable";
+            return "Waiting for first reading…";
         }
     }
 
@@ -192,6 +255,18 @@ public sealed partial class AmbientPageViewModel : IDisposable
         get
         {
             var telemetry = _main.Host.Telemetry;
+            var metric = ActiveHardwareMetric;
+            var metricName = HardwareMetricSettings.GetDisplayName(metric);
+            if (!telemetry.IsMetricSupported(metric))
+            {
+                return $"This PC isn't sharing {metricName}. Your lights haven't changed.";
+            }
+
+            if (IsHardwareSensorStalled)
+            {
+                return $"Readings for {metricName} have paused. Lights are holding the last colour.";
+            }
+
             if (!telemetry.IsMetricSupported(HardwareMetricKind.GpuTemperature))
             {
                 var reason = telemetry.GetUnavailableReason(HardwareMetricKind.GpuTemperature);
@@ -201,13 +276,22 @@ public sealed partial class AmbientPageViewModel : IDisposable
                 }
             }
 
-            if (!telemetry.IsMetricSupported(ActiveHardwareMetric))
-            {
-                return telemetry.GetUnavailableReason(ActiveHardwareMetric) ?? "Selected sensor is unavailable on this hardware.";
-            }
-
             return string.Empty;
         }
+    }
+
+    [RelayCommand]
+    private void RetryHardwareSensor()
+    {
+        _latestTelemetry = _main.Host.Telemetry.Current;
+        if (_latestTelemetry.HasValidValue(ActiveHardwareMetric))
+        {
+            _lastTelemetryReceivedUtc = _main.UtcNow();
+        }
+
+        RefreshHardwareMetricPills();
+        UpdateHardwareLiveVisuals();
+        OnPropertyChanged(nameof(HasAnyAvailableHardwareMetric));
     }
 
     public bool IsHardwareWholeLight
@@ -404,8 +488,14 @@ public sealed partial class AmbientPageViewModel : IDisposable
     private void ApplyTelemetrySnapshot(HardwareTelemetrySnapshot snapshot)
     {
         _latestTelemetry = snapshot;
+        if (snapshot.HasValidValue(ActiveHardwareMetric))
+        {
+            _lastTelemetryReceivedUtc = _main.UtcNow();
+        }
+
         RefreshHardwareMetricPills();
         UpdateHardwareLiveVisuals();
+        OnPropertyChanged(nameof(HasAnyAvailableHardwareMetric));
     }
 
     private void EnsureAvailableHardwareMetricFallback(bool persist = true)
@@ -664,7 +754,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
 
         stops[idx] = stops[idx] with { Color = color };
-        ApplyHardwareRampStops(stops, syncHex: false);
+        ApplyHardwareRampStops(stops, syncHex: true);
         HardwareSelectedStopBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
     }
 
@@ -718,7 +808,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             _main.ConfigChanged();
             if (_main.IsSyncing)
             {
-                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                _main.Host.Engine.UpdateConfig(_main.BuildEngineConfigSnapshot());
             }
         }
     }
@@ -792,6 +882,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             _hardwareStopHexColor = color.ToHex();
             OnPropertyChanged(nameof(HardwareStopHexColor));
+            OnPropertyChanged(nameof(HardwareSelectedStopColor));
             IsHardwareStopHexInvalid = false;
             HardwareSelectedStopBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
         }
@@ -870,9 +961,13 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         OnPropertyChanged(nameof(HardwareLiveValueText));
         OnPropertyChanged(nameof(IsHardwareSensorLive));
+        OnPropertyChanged(nameof(IsHardwareSensorStalled));
+        OnPropertyChanged(nameof(IsHardwareSensorUnavailable));
+        OnPropertyChanged(nameof(ShowHardwareRetryButton));
         OnPropertyChanged(nameof(HardwareLiveStatusText));
         OnPropertyChanged(nameof(HasHardwareUnavailableNote));
         OnPropertyChanged(nameof(HardwareUnavailableNote));
+        OnPropertyChanged(nameof(HasAnyAvailableHardwareMetric));
     }
 
     private string FormatRampTick(double fraction, bool plusSuffix)

@@ -105,6 +105,9 @@
       <StreamGeometry x:Key="IconPause">M6,5 L10,5 L10,19 L6,19 Z M14,5 L18,5 L18,19 L14,19 Z</StreamGeometry>
       <StreamGeometry x:Key="IconWarning">F0 M12,2 L22,20 L2,20 Z M12,5.6 L5.2,18 L18.8,18 Z M11,9.5 L13,9.5 L13,14 L11,14 Z M11,15.5 L13,15.5 L13,17.3 L11,17.3 Z</StreamGeometry>
       <StreamGeometry x:Key="IconPalette">F0 M12,2 C6.49,2 2,6.49 2,12 C2,17.51 6.49,22 12,22 C13.38,22 14.5,20.88 14.5,19.5 C14.5,18.89 14.27,18.33 13.89,17.89 C13.52,17.47 13.31,16.92 13.31,16.33 C13.31,15.04 14.35,14 15.64,14 L18,14 C20.21,14 22,12.21 22,10 C22,5.58 17.52,2 12,2 Z M6.5,12 A1.5,1.5 0 1 1 6.5,9 A1.5,1.5 0 1 1 6.5,12 Z M9.5,8 A1.5,1.5 0 1 1 9.5,5 A1.5,1.5 0 1 1 9.5,8 Z M14.5,8 A1.5,1.5 0 1 1 14.5,5 A1.5,1.5 0 1 1 14.5,8 Z M17.5,12 A1.5,1.5 0 1 1 17.5,9 A1.5,1.5 0 1 1 17.5,12 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconGradient">F0 M3,5 L21,5 L21,19 L3,19 Z M5,7 L5,17 L8.5,17 L8.5,7 Z M10.25,7 L10.25,17 L13.75,17 L13.75,7 Z M15.5,7 L15.5,17 L19,17 L19,7 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconSparkles">M12,2 L13.9,8.1 L20,10 L13.9,11.9 L12,18 L10.1,11.9 L4,10 L10.1,8.1 Z M19,15 L19.9,17.6 L22.5,18.5 L19.9,19.4 L19,22 L18.1,19.4 L15.5,18.5 L18.1,17.6 Z</StreamGeometry>
+      <StreamGeometry x:Key="IconHardware">F0 M7,7 L17,7 L17,17 L7,17 Z M9,9 L9,15 L15,15 L15,9 Z M9,2 L11,2 L11,5 L9,5 Z M13,2 L15,2 L15,5 L13,5 Z M9,19 L11,19 L11,22 L9,22 Z M13,19 L15,19 L15,22 L13,22 Z M2,9 L5,9 L5,11 L2,11 Z M2,13 L5,13 L5,15 L2,15 Z M19,9 L22,9 L22,11 L19,11 Z M19,13 L22,13 L22,15 L19,15 Z</StreamGeometry>
     </ResourceDictionary>
   </Application.Resources>
 
@@ -1593,6 +1596,125 @@
     <Style Selector="ListBox.log ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
       <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Shared non-blocking Undo bar (neutral elevated card so it never looks like a warning banner). -->
+    <Style Selector="Border.undoBar">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="14,10" />
+      <Setter Property="BoxShadow" Value="0 6 20 0 #80000000" />
+    </Style>
+    <Style Selector=":is(UserControl).compact Border.undoBar">
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="BoxShadow" Value="0 2 8 0 #50000000" />
+    </Style>
+    <Style Selector=":is(UserControl).compact Border.undoBar TextBlock">
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector=":is(UserControl).compact Border.undoBar Button">
+      <Setter Property="Padding" Value="8,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="11" />
+    </Style>
+
+    <!-- Compact icon-over-label 5-mode tiles in the 380px tray flyout. -->
+    <Style Selector="RadioButton.trayModeTile">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="9" />
+      <Setter Property="Padding" Value="4,6" />
+      <Setter Property="MinHeight" Value="48" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="Template">
+        <ControlTemplate TargetType="RadioButton">
+          <Border Name="TileBorder"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="RadioButton.trayModeTile:pointerover">
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="RadioButton.trayModeTile:checked">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="RadioButton.trayModeTile:focus-visible /template/ Border#TileBorder">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <Style Selector="Button.trayProfilePill">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Padding" Value="6,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button.trayProfilePill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SubtleFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Button.trayProfilePill.selected">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.trayProfilePill:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource FocusRingBrush}" />
+      <Setter Property="BoxShadow" Value="{StaticResource FocusRingShadow}" />
+    </Style>
+
+    <!-- Session-powered-off status pill and inline Wake button on light cards & tray rows. -->
+    <Style Selector="Border.poweredOffPill">
+      <Setter Property="Background" Value="{StaticResource SubtleFill2Brush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="7,2" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.poweredOffPill TextBlock">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+    </Style>
+    <Style Selector="Button.wakePill">
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="MinHeight" Value="22" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
   </Application.Styles>
 </Application>

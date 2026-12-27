@@ -15,11 +15,6 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
 
     public bool ShowSyncAllButton => Main.IsMixedActive;
 
-    [ObservableProperty]
-    public partial bool IsSyncAllConfirmationOpen { get; private set; }
-
-    public string SyncAllConfirmationText => Main.FormatOverrideClearMessage("Switching all lights to live sync");
-
     [RelayCommand]
     private void ToggleDetails()
     {
@@ -32,37 +27,23 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
     }
 
     [RelayCommand]
-    private Task RequestSyncAllAsync()
+    private async Task RequestSyncAllAsync()
     {
-        if (Main.HasAnyLightingOverrides)
+        var previousMode = Main.Host.Config.Lighting.Mode;
+        var snapshot = Main.HasAnyLightingOverrides
+            ? Main.CaptureOverridesSnapshot(
+                previousSharedMode: previousMode != LightingMode.ScreenSync ? previousMode : null,
+                actionSummary: "All lights switched to Live sync.")
+            : null;
+        await Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
+        if (snapshot is not null && !Main.HasAnyLightingOverrides)
         {
-            OnPropertyChanged(nameof(SyncAllConfirmationText));
-            IsSyncAllConfirmationOpen = true;
-            return Task.CompletedTask;
+            Main.SetOverrideUndoSnapshot(snapshot);
         }
-
-        IsSyncAllConfirmationOpen = false;
-        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
     }
-
-    [RelayCommand]
-    private Task ConfirmSyncAllAsync()
-    {
-        IsSyncAllConfirmationOpen = false;
-        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
-    }
-
-    [RelayCommand]
-    private void CancelSyncAll() => IsSyncAllConfirmationOpen = false;
 
     public void NotifyState()
     {
-        if (IsSyncAllConfirmationOpen && (!Main.IsMixedActive || !Main.HasAnyLightingOverrides))
-        {
-            IsSyncAllConfirmationOpen = false;
-        }
-
         OnPropertyChanged(nameof(ShowSyncAllButton));
-        OnPropertyChanged(nameof(SyncAllConfirmationText));
     }
 }

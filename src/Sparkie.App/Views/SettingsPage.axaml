@@ -72,7 +72,10 @@
           </Border>
           <Grid ColumnDefinitions="150,*,52">
             <TextBlock Text="Frames per second" VerticalAlignment="Center" />
-            <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}" AutomationProperties.Name="Frames per second" />
+            <Slider Grid.Column="1" Minimum="10" Maximum="60" Value="{Binding TargetFps}"
+                    c:SliderReset.DefaultValue="30"
+                    c:SliderReset.Tip="How many screen frames per second Sparkie samples"
+                    AutomationProperties.Name="Frames per second" />
             <TextBlock Grid.Column="2" Classes="value" Text="{Binding TargetFps, Converter={x:Static c:Converters.Whole}}" />
           </Grid>
           <Border Classes="notice" IsVisible="{Binding IsTestPattern}">
