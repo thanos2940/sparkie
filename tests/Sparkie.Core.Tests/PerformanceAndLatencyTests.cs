@@ -971,7 +971,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SpatialBlend = 0f, SyncMode = SyncMode.All };
         config.Devices.Add(device);
 
         await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
@@ -1029,7 +1029,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SpatialBlend = 0f, SyncMode = SyncMode.All };
         config.Devices.Add(device);
 
         await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);
@@ -1082,7 +1082,7 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
 
         var config = new AppConfig();
         config.Capture.Backend = CaptureBackendKind.TestRainbow;
-        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SyncMode = SyncMode.All };
+        config.Color = new ColorSettings { Saturation = 1, Gamma = 1, SmoothingMs = 0, BlackThreshold = 0, SpatialBlend = 0f, SyncMode = SyncMode.All };
         config.Devices.Add(device);
 
         await using var engine = new SyncEngine(FakeScreenCaptureProvider.Split(description: "static-split"), new LightOutputFactory(lan, platform, NullLog.Instance), NullLog.Instance);

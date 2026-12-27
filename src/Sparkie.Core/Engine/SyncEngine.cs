@@ -1108,6 +1108,7 @@ public sealed class SyncEngine : IAsyncDisposable
         CaptureSettings? activeSettings = null;
         ScreenFrame? last = null;
         var sampler = new FrameSampler();
+        var sceneAnalyzer = new FrameSceneAnalyzer();
         var letterbox = new LetterboxDetector();
         var content = RectN.Full;
         long lastLetterboxSeq = -1;
@@ -1120,7 +1121,11 @@ public sealed class SyncEngine : IAsyncDisposable
         var hasCachedScreenAverage = false;
         var hasCachedAllModeLinear = false;
         var cachedAllModeChromaWeight = float.NaN;
+        var cachedAllModeExtraction = ColorExtractionMode.Faithful;
         Vector3 cachedAllModeLinear = default;
+        var allModeAccentLock = default(AccentLock);
+        var cachedSceneMetrics = SceneMetrics.None;
+        var hasCachedSceneMetrics = false;
         var lastFrameArrived = false;
         var screenSyncIdle = false;
         var letterboxEnabled = false;
@@ -1182,6 +1187,10 @@ public sealed class SyncEngine : IAsyncDisposable
                     cachedAvgFrame = null;
                     hasCachedScreenAverage = false;
                     hasCachedAllModeLinear = false;
+                    hasCachedSceneMetrics = false;
+                    cachedSceneMetrics = SceneMetrics.None;
+                    allModeAccentLock = default;
+                    sceneAnalyzer.Reset();
                     lastFrameArrived = false;
                     screenSyncIdle = false;
                     content = RectN.Full;
@@ -1313,6 +1322,9 @@ public sealed class SyncEngine : IAsyncDisposable
                 failures = 0;
             }
 
+            var wasCaptureRetry = captureRetryAt is not null;
+            var usedIdleWait = false;
+
             if (captureRetryAt is null || Elapsed() >= captureRetryAt.Value)
             {
                 try
@@ -1324,6 +1336,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         activeSettings = pipeline.Capture;
                         capture = _captures.Create(pipeline.Capture);
                         letterbox.Reset();
+                        sceneAnalyzer.Reset();
                         content = RectN.Full;
                         lastLetterboxSeq = -1;
                         lastPreviewSeq = -1;
@@ -1331,6 +1344,9 @@ public sealed class SyncEngine : IAsyncDisposable
                         cachedAvgFrame = null;
                         hasCachedScreenAverage = false;
                         hasCachedAllModeLinear = false;
+                        hasCachedSceneMetrics = false;
+                        cachedSceneMetrics = SceneMetrics.None;
+                        allModeAccentLock = default;
                         lastFrameArrived = false;
                         screenSyncIdle = false;
                         last = null;
@@ -1344,6 +1360,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         && _tests.IsEmpty
                         && _staticFrames.IsEmpty
                         && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+                    usedIdleWait = useIdleWait;
                     var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
                     var frame = capture.CaptureFrame(captureTimeoutMs, settled: useIdleWait);
                     lastFrameArrived = frame is not null;
@@ -1368,12 +1385,22 @@ public sealed class SyncEngine : IAsyncDisposable
                         cachedAvgFrame = null;
                         hasCachedScreenAverage = false;
                         hasCachedAllModeLinear = false;
+                        hasCachedSceneMetrics = false;
+                        cachedSceneMetrics = SceneMetrics.None;
+                        allModeAccentLock = default;
+                        sceneAnalyzer.Reset();
                         lastFrameArrived = false;
                         screenSyncIdle = false;
                         content = RectN.Full;
                     }
 
                     var descriptionChanged = !string.Equals(loggedCaptureDescription, _captureDescription, StringComparison.Ordinal);
+                    if (descriptionChanged && loggedCaptureDescription is not null)
+                    {
+                        // HDR toggle or SDR white level change shifts every cell; suppress false scene cuts.
+                        sceneAnalyzer.ResetCutHistory();
+                    }
+
                     if (frame is not null ? (hadCaptureFailure || descriptionChanged) : (!hadCaptureFailure && descriptionChanged))
                     {
                         _log.Info(Source, $"Capturing: {_captureDescription}");
@@ -1395,6 +1422,10 @@ public sealed class SyncEngine : IAsyncDisposable
                     cachedAvgFrame = null;
                     hasCachedScreenAverage = false;
                     hasCachedAllModeLinear = false;
+                    hasCachedSceneMetrics = false;
+                    cachedSceneMetrics = SceneMetrics.None;
+                    allModeAccentLock = default;
+                    sceneAnalyzer.Reset();
                     lastFrameArrived = false;
                     screenSyncIdle = false;
                     content = RectN.Full;
@@ -1423,12 +1454,20 @@ public sealed class SyncEngine : IAsyncDisposable
                     var waitMs = (int)Math.Min(int.MaxValue, Math.Ceiling(remainingRetry.TotalMilliseconds));
                     _wakeSignal.Wait(Math.Max(1, waitMs));
                     nextTick = null;
+                    lastLoop = Elapsed() - interval;
                     continue;
                 }
             }
 
             var now = Elapsed();
-            var dt = Math.Min((now - lastLoop).TotalSeconds, 0.5);
+            var postIdleOrRetry = usedIdleWait || (wasCaptureRetry && captureRetryAt is null && !pipeline.HasAmbient);
+            if (postIdleOrRetry)
+            {
+                lastLoop = now - interval;
+                nextTick = null;
+            }
+
+            var dt = Math.Min((now - lastLoop).TotalSeconds, postIdleOrRetry ? 0.033 : 0.5);
             lastLoop = now;
 
             if (!anyScreenSync || !pipeline.Capture.LetterboxDetection)
@@ -1460,6 +1499,8 @@ public sealed class SyncEngine : IAsyncDisposable
             var workStart = Stopwatch.GetTimestamp();
             Rgb? screenAverage = null;
             Vector3? allModeLinear = null;
+            var frameScene = SceneMetrics.None;
+            var zoneClock = ZoneClock.Create(dt, isSceneCut: false);
             if (anyScreenSync && last is not null)
             {
                 // Measured once per new frame; every zone of every light then costs a few lookups.
@@ -1471,6 +1512,11 @@ public sealed class SyncEngine : IAsyncDisposable
                     && content == cachedAvgContent;
                 if (!sameFrameAndContent)
                 {
+                    if (content != cachedAvgContent)
+                    {
+                        allModeAccentLock = default;
+                    }
+
                     // The whole picture (black bars trimmed) in linear light: what every light shows in All mode.
                     cachedScreenAverage = sampler.Sum(content).Average;
                     cachedAvgFrame = last;
@@ -1478,17 +1524,55 @@ public sealed class SyncEngine : IAsyncDisposable
                     cachedAvgContent = content;
                     hasCachedScreenAverage = true;
                     hasCachedAllModeLinear = false;
+                    hasCachedSceneMetrics = false;
                     Interlocked.Increment(ref _screenAverageComputeCount);
                 }
 
                 screenAverage = cachedScreenAverage;
 
-                if (pipeline.Color.SyncMode == SyncMode.All)
+                var color = pipeline.Color;
+                var needSceneAnalysis = color.ExtractionMode != ColorExtractionMode.Faithful
+                    || color.SceneAdaptation > 0f
+                    || color.SceneCutBoost > 0f
+                    || (color.Transition == TransitionStyle.Responsive && color.SmoothingMs > 0);
+                if (needSceneAnalysis)
                 {
-                    if (!hasCachedAllModeLinear || cachedAllModeChromaWeight != pipeline.Color.ChromaWeight)
+                    if (!hasCachedSceneMetrics)
                     {
-                        cachedAllModeLinear = sampler.SumLinear(content, pipeline.Color.ChromaWeight);
-                        cachedAllModeChromaWeight = pipeline.Color.ChromaWeight;
+                        cachedSceneMetrics = sceneAnalyzer.Update(sampler, dt);
+                        hasCachedSceneMetrics = true;
+                    }
+                    else
+                    {
+                        cachedSceneMetrics = cachedSceneMetrics with { IsCut = false };
+                    }
+
+                    frameScene = cachedSceneMetrics;
+                }
+                else
+                {
+                    frameScene = SceneMetrics.None;
+                }
+
+                zoneClock = ZoneClock.Create(dt, frameScene.IsCut);
+
+                if (color.SyncMode == SyncMode.All)
+                {
+                    if (cachedAllModeExtraction != color.ExtractionMode)
+                    {
+                        allModeAccentLock = default;
+                        hasCachedAllModeLinear = false;
+                    }
+
+                    if (!hasCachedAllModeLinear ||
+                        cachedAllModeChromaWeight != color.ChromaWeight ||
+                        (color.ExtractionMode != ColorExtractionMode.Faithful && allModeAccentLock.Challenge > 0f))
+                    {
+                        cachedAllModeLinear = color.ExtractionMode == ColorExtractionMode.Faithful
+                            ? sampler.SumLinear(content, color.ChromaWeight)
+                            : sampler.SampleZone(content, color.ChromaWeight, AccentTuning.ForMode(color.ExtractionMode), in zoneClock, ref allModeAccentLock);
+                        cachedAllModeChromaWeight = color.ChromaWeight;
+                        cachedAllModeExtraction = color.ExtractionMode;
                         hasCachedAllModeLinear = true;
                         Interlocked.Increment(ref _allModeLinearComputeCount);
                     }
@@ -1512,7 +1596,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 {
                     if (config.Lighting.Mode == LightingMode.ScreenSync)
                     {
-                        entry.Slot.Process(config, last is null ? null : sampler, content, pipeline.Color, allModeLinear, dt, now.TotalSeconds, test, staticFrame);
+                        entry.Slot.Process(config, last is null ? null : sampler, content, pipeline.Color, allModeLinear, dt, now.TotalSeconds, in frameScene, in zoneClock, test, staticFrame);
                     }
                     else
                     {
@@ -2144,6 +2228,7 @@ public sealed class SyncEngine : IAsyncDisposable
         };
         private Vector3[] _visualRawLinear = [];
         private Vector3[] _zoneLinear = [];
+        private AccentLock[] _accentLocks = [];
         private Rgb[] _visualOutput = [];
         private Rgb[] _hardwareOutput = [];
         private Rgb[] _submittedHardware = [];
@@ -2238,6 +2323,27 @@ public sealed class SyncEngine : IAsyncDisposable
             return _endpointDevice.Name;
         }
 
+        private static int MaxUnchangedRepeats(DeviceConfig device) =>
+            device.Transport == TransportKind.Lan && device.LanMode == LanStreamMode.Razer ? UnchangedRepeats : 0;
+
+        private bool HasActiveAccentChallenge(ColorExtractionMode mode)
+        {
+            if (mode == ColorExtractionMode.Faithful)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < _accentLocks.Length; i++)
+            {
+                if (_accentLocks[i].Challenge > 0f)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public bool IsStaticAmbientIdle(SlotConfig config, TestPattern? test, Rgb[]? staticFrame)
         {
             var lighting = config.Lighting;
@@ -2254,7 +2360,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
             return MatchesStaticAmbientCache(config, lighting, brightness) &&
                 _processor.IsSettled &&
-                _repeats >= UnchangedRepeats;
+                _repeats >= MaxUnchangedRepeats(config.Device);
         }
 
         public bool IsScreenSyncSettled(SlotConfig config, ScreenFrame? frame, RectN content, ColorSettings color, TestPattern? test, Rgb[]? staticFrame)
@@ -2269,8 +2375,9 @@ public sealed class SyncEngine : IAsyncDisposable
                 && content == _lastContent
                 && ReferenceEquals(color, _lastColorSettings)
                 && ReferenceEquals(config, _lastSlotConfig)
+                && !HasActiveAccentChallenge(color.ExtractionMode)
                 && _processor.IsSettled
-                && _repeats >= UnchangedRepeats;
+                && _repeats >= MaxUnchangedRepeats(config.Device);
         }
 
         public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount) =>
@@ -2324,8 +2431,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 _processor.IsSettled)
             {
                 var cachedHardware = config.IsIdentityMapping || config.VisualToHardware.Length != channels ? _visualOutput : _hardwareOutput;
-                Submit(_visualOutput, cachedHardware, config.IsIdentityMapping, solidKelvin, solidBrightnessPercent);
-                return _repeats >= UnchangedRepeats;
+                Submit(device, _visualOutput, cachedHardware, config.IsIdentityMapping, solidKelvin, solidBrightnessPercent);
+                return _repeats >= MaxUnchangedRepeats(device);
             }
 
             _wasTest = false;
@@ -2429,7 +2536,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
             MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
-            return lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient && _processor.IsSettled && _repeats >= UnchangedRepeats;
+            return lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient && _processor.IsSettled && _repeats >= MaxUnchangedRepeats(device);
         }
 
         private double ResolveTelemetryReading(
@@ -2550,6 +2657,24 @@ public sealed class SyncEngine : IAsyncDisposable
         /// <param name="staticFrame">Raw hardware-order colours that replace everything else (see <see cref="SetStaticFrame"/>).</param>
         public void Process(SlotConfig config, FrameSampler? frame, RectN content, ColorSettings color, Vector3? screenAverageLinear, double dt, double seconds, TestPattern? test, Rgb[]? staticFrame = null)
         {
+            var scene = SceneMetrics.None;
+            var zoneClock = ZoneClock.Create(dt, isSceneCut: false);
+            Process(config, frame, content, color, screenAverageLinear, dt, seconds, in scene, in zoneClock, test, staticFrame);
+        }
+
+        public void Process(
+            SlotConfig config,
+            FrameSampler? frame,
+            RectN content,
+            ColorSettings color,
+            Vector3? screenAverageLinear,
+            double dt,
+            double seconds,
+            in SceneMetrics scene,
+            in ZoneClock zoneClock,
+            TestPattern? test,
+            Rgb[]? staticFrame = null)
+        {
             var device = config.Device;
             var channels = device.EffectiveSegmentCount;
             EnsureChannelBuffers(channels);
@@ -2567,17 +2692,25 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             if (!_wasTest &&
+                !scene.IsCut &&
                 frame.Frame is { } f &&
                 ReferenceEquals(f, _lastFrame) &&
                 f.Sequence == _lastFrameSequence &&
                 content == _lastContent &&
                 ReferenceEquals(color, _lastColorSettings) &&
                 ReferenceEquals(config, _lastSlotConfig) &&
+                !HasActiveAccentChallenge(color.ExtractionMode) &&
                 _processor.IsSettled)
             {
                 var cachedHardware = config.IsIdentityMapping ? _visualOutput : _hardwareOutput;
-                Submit(_visualOutput, cachedHardware, config.IsIdentityMapping);
+                Submit(device, _visualOutput, cachedHardware, config.IsIdentityMapping);
                 return;
+            }
+
+            var configChanged = !ReferenceEquals(config, _lastSlotConfig);
+            if (_wasTest || configChanged || content != _lastContent)
+            {
+                Array.Clear(_accentLocks);
             }
 
             _wasTest = false;
@@ -2585,7 +2718,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (screenAverageLinear is Vector3 averageLinear)
             {
                 // All mode: every segment shows the screen's average colour; zones and groups do not matter.
-                _processor.ProcessUniformLinear(averageLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels));
+                _processor.ProcessUniformLinear(averageLinear, _visualOutput, color, device.ColorAdjust, dt, in scene, ShouldSpatialDither(device, channels));
             }
             else
             {
@@ -2593,13 +2726,47 @@ public sealed class SyncEngine : IAsyncDisposable
                 if (_zoneLinear.Length != zones.Length)
                 {
                     _zoneLinear = new Vector3[zones.Length];
+                    _accentLocks = new AccentLock[zones.Length];
+                }
+                else if (_accentLocks.Length != zones.Length)
+                {
+                    _accentLocks = new AccentLock[zones.Length];
                 }
 
-                for (var i = 0; i < zones.Length; i++)
+                var extractionMode = color.ExtractionMode;
+                if (extractionMode == ColorExtractionMode.Faithful)
                 {
-                    _zoneLinear[i] = zones[i] is RectN zone
-                        ? frame.SumLinear(zone.Within(content), color.ChromaWeight)
-                        : Vector3.Zero;
+                    for (var i = 0; i < zones.Length; i++)
+                    {
+                        _zoneLinear[i] = zones[i] is RectN zone
+                            ? frame.SumLinear(zone.Within(content), color.ChromaWeight)
+                            : Vector3.Zero;
+                    }
+                }
+                else
+                {
+                    var tune = AccentTuning.ForMode(extractionMode);
+                    var prevDir = Vector2.Zero;
+                    for (var i = 0; i < zones.Length; i++)
+                    {
+                        if (zones[i] is RectN zone)
+                        {
+                            _zoneLinear[i] = frame.SampleZone(
+                                zone.Within(content),
+                                color.ChromaWeight,
+                                tune,
+                                in zoneClock,
+                                ref _accentLocks[i],
+                                prevDir);
+                            prevDir = new Vector2(_accentLocks[i].A, _accentLocks[i].B);
+                        }
+                        else
+                        {
+                            _zoneLinear[i] = Vector3.Zero;
+                            _accentLocks[i] = default;
+                            prevDir = Vector2.Zero;
+                        }
+                    }
                 }
 
                 if (channels == 1 && zones.Length > 1)
@@ -2629,7 +2796,14 @@ public sealed class SyncEngine : IAsyncDisposable
                     {
                         foreach (var run in config.BlendRuns)
                         {
-                            ColorProcessor.SpatialBlend(_visualRawLinear, run.Start, run.Count, color.SpatialBlend);
+                            if (run.WrappedIndices is { Length: >= 2 } wrapped)
+                            {
+                                ColorProcessor.SpatialBlendWrapped(_visualRawLinear, wrapped, color.SpatialBlend);
+                            }
+                            else
+                            {
+                                ColorProcessor.SpatialBlend(_visualRawLinear, run.Start, run.Count, color.SpatialBlend, run.ClosedLoop);
+                            }
                         }
                     }
 
@@ -2640,7 +2814,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
                 ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
                 var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
-                _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, color, device.ColorAdjust, dt, in scene, ShouldSpatialDither(device, channels), groupLeaders);
             }
 
             ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
@@ -2731,6 +2905,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _visualOutput = new Rgb[channels];
             _visualRawLinear = new Vector3[channels];
             _hardwareOutput = new Rgb[channels];
+            Array.Clear(_accentLocks);
             _processor.Reset();
             _lastFrame = null;
             _lastFrameSequence = -1;
@@ -2756,7 +2931,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
                 }
 
-                Submit(_visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
+                Submit(config.Device, _visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
                 return true;
             }
 
@@ -2816,7 +2991,7 @@ public sealed class SyncEngine : IAsyncDisposable
         private void MapAndSubmit(SlotConfig config, int channels, int kelvin = 0, int brightnessPercent = 0)
         {
             var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
-            Submit(_visualOutput, hardware, config.IsIdentityMapping, kelvin, brightnessPercent);
+            Submit(config.Device, _visualOutput, hardware, config.IsIdentityMapping, kelvin, brightnessPercent);
         }
 
         private static Rgb[] MapToHardware(SlotConfig config, Rgb[] visual, Rgb[] hardware, int channels)
@@ -2835,7 +3010,7 @@ public sealed class SyncEngine : IAsyncDisposable
             return hardware;
         }
 
-        private void Submit(Rgb[] visual, Rgb[] hardware, bool isIdentity, int kelvin = 0, int brightnessPercent = 0)
+        private void Submit(DeviceConfig device, Rgb[] visual, Rgb[] hardware, bool isIdentity, int kelvin = 0, int brightnessPercent = 0)
         {
             var hardwareSame = hardware.AsSpan().SequenceEqual(_submittedHardware) &&
                 kelvin == _submittedKelvin &&
@@ -2874,7 +3049,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             if (hardwareSame)
             {
-                if (_repeats >= UnchangedRepeats)
+                if (_repeats >= MaxUnchangedRepeats(device))
                 {
                     return;
                 }
@@ -2930,7 +3105,7 @@ public sealed class SyncEngine : IAsyncDisposable
             return snapshot;
         }
 
-        internal readonly record struct BlendRun(int Start, int Count);
+        internal readonly record struct BlendRun(int Start, int Count, bool ClosedLoop = false, int[]? WrappedIndices = null);
 
         /// <param name="Leaders">For each segment, the first active segment of its group; null when nothing is grouped.</param>
         internal sealed record SlotConfig(
@@ -2982,52 +3157,159 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                 }
 
-                var blendRuns = BuildBlendRuns(device.Runs, zones, excludedMask, channels);
+                var blendRuns = BuildBlendRuns(layout, zones, excludedMask, channels);
                 var spatialCoords = BuildDeviceSpatialCoordinates(zones, leaders, channels);
                 return new SlotConfig(device, layout, zones, leaders, v2h, isIdentity, edgeInset, spatialBlend, spatialCoords, lighting, activeScene, followsGlobalLighting, excludedMask, blendRuns);
             }
 
-            private static BlendRun[] BuildBlendRuns(List<SegmentRun> runs, RectN?[] zones, bool[]? excludedMask, int channels)
+            private static BlendRun[] BuildBlendRuns(DevicePhysicalLayout layout, RectN?[] zones, bool[]? excludedMask, int channels)
             {
-                if (channels <= 1 || runs.Count == 0)
+                if (channels <= 1)
                 {
                     return [];
                 }
 
-                List<BlendRun>? result = null;
-                foreach (var run in runs)
+                bool IsActive(int i) =>
+                    (uint)i < (uint)channels &&
+                    (excludedMask is null || i >= excludedMask.Length || !excludedMask[i]) &&
+                    i < zones.Length &&
+                    zones[i] is not null;
+
+                if (layout.Shape == DeviceShapeKind.TvPerimeter)
                 {
-                    var start = Math.Max(0, run.Start);
-                    var end = Math.Min(channels, run.Start + run.Count);
+                    // Treat consecutive perimeter edges as one continuous strip (never split at side PartIndex headers).
+                    var slices = new List<(int Start, int Count)>();
                     var subStart = -1;
-                    for (var i = start; i < end; i++)
+                    for (var i = 0; i < channels; i++)
                     {
-                        var isExcluded = excludedMask is not null && i < excludedMask.Length && excludedMask[i];
-                        var hasZone = i < zones.Length && zones[i] is not null;
-                        if (!isExcluded && hasZone)
+                        if (IsActive(i))
                         {
                             if (subStart < 0)
                             {
                                 subStart = i;
                             }
                         }
-                        else
+                        else if (subStart >= 0)
                         {
-                            if (subStart >= 0 && i - subStart >= 2)
-                            {
-                                result ??= [];
-                                result.Add(new BlendRun(subStart, i - subStart));
-                            }
-
+                            slices.Add((subStart, i - subStart));
                             subStart = -1;
                         }
                     }
 
-                    if (subStart >= 0 && end - subStart >= 2)
+                    if (subStart >= 0)
                     {
-                        result ??= [];
-                        result.Add(new BlendRun(subStart, end - subStart));
+                        slices.Add((subStart, channels - subStart));
                     }
+
+                    if (slices.Count == 0)
+                    {
+                        return [];
+                    }
+
+                    var isFourSided = layout.PartHeaders.Count >= 4;
+                    if (isFourSided && slices.Count == 1 && slices[0].Start == 0 && slices[0].Count == channels)
+                    {
+                        return [new BlendRun(0, channels, ClosedLoop: true)];
+                    }
+
+                    if (isFourSided && slices.Count >= 2 && slices[0].Start == 0 && slices[^1].Start + slices[^1].Count == channels)
+                    {
+                        var last = slices[^1];
+                        var first = slices[0];
+                        var wrapped = new int[last.Count + first.Count];
+                        for (var k = 0; k < last.Count; k++)
+                        {
+                            wrapped[k] = last.Start + k;
+                        }
+
+                        for (var k = 0; k < first.Count; k++)
+                        {
+                            wrapped[last.Count + k] = first.Start + k;
+                        }
+
+                        var runs = new List<BlendRun>(slices.Count - 1)
+                        {
+                            new(wrapped[0], wrapped.Length, ClosedLoop: false, WrappedIndices: wrapped),
+                        };
+                        for (var s = 1; s < slices.Count - 1; s++)
+                        {
+                            if (slices[s].Count >= 2)
+                            {
+                                runs.Add(new BlendRun(slices[s].Start, slices[s].Count));
+                            }
+                        }
+
+                        return [.. runs];
+                    }
+
+                    List<BlendRun>? openRuns = null;
+                    for (var s = 0; s < slices.Count; s++)
+                    {
+                        if (slices[s].Count >= 2)
+                        {
+                            openRuns ??= [];
+                            openRuns.Add(new BlendRun(slices[s].Start, slices[s].Count));
+                        }
+                    }
+
+                    return openRuns is { Count: > 0 } ? [.. openRuns] : [];
+                }
+
+                // DualLightBars, Custom, LedStrip, TableLamp, and SegmentRegions-only devices:
+                // partition active contiguous segments by physical PartIndex so separate bars/parts never cross-bleed.
+                Span<int> partByIndex = channels <= 256 ? stackalloc int[channels] : new int[channels];
+                partByIndex.Clear();
+                for (var i = 0; i < layout.Nodes.Count; i++)
+                {
+                    var node = layout.Nodes[i];
+                    if ((uint)node.VisualIndex < (uint)channels)
+                    {
+                        partByIndex[node.VisualIndex] = node.PartIndex ?? 0;
+                    }
+                }
+
+                List<BlendRun>? result = null;
+                var runStart = -1;
+                var runPart = 0;
+                for (var i = 0; i < channels; i++)
+                {
+                    var active = IsActive(i);
+                    var part = partByIndex[i];
+                    if (active)
+                    {
+                        if (runStart < 0)
+                        {
+                            runStart = i;
+                            runPart = part;
+                        }
+                        else if (part != runPart)
+                        {
+                            if (i - runStart >= 2)
+                            {
+                                result ??= [];
+                                result.Add(new BlendRun(runStart, i - runStart));
+                            }
+
+                            runStart = i;
+                            runPart = part;
+                        }
+                    }
+                    else if (runStart >= 0)
+                    {
+                        if (i - runStart >= 2)
+                        {
+                            result ??= [];
+                            result.Add(new BlendRun(runStart, i - runStart));
+                        }
+
+                        runStart = -1;
+                    }
+                }
+
+                if (runStart >= 0 && channels - runStart >= 2)
+                {
+                    result ??= [];
+                    result.Add(new BlendRun(runStart, channels - runStart));
                 }
 
                 return result is { Count: > 0 } ? [.. result] : [];

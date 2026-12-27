@@ -50,6 +50,28 @@ public sealed class ColorSettings
 
     public const float MaxBlendDeadband = 0.15f;
 
+    /// <summary>Canonical default strength used when turning on Adapt to the scene from off.</summary>
+    public const float DefaultSceneAdaptation = 0.5f;
+
+    /// <summary>How each screen zone selects its colour (Faithful / Balanced / Vivid).</summary>
+    public ColorExtractionMode ExtractionMode { get; set; } = ColorExtractionMode.Faithful;
+
+    /// <summary>
+    /// Scene-adaptive dark-scene lift and bright-desktop attenuation strength (0..1).
+    /// 0 disables scene adaptation (legacy behaviour).
+    /// </summary>
+    public float SceneAdaptation { get; set; }
+
+    /// <summary>
+    /// Cusp-aware LED vibrance boost (0..1): enriches dull/pastel colours without clipping vivid primaries.
+    /// </summary>
+    public float Vibrance { get; set; }
+
+    /// <summary>
+    /// Temporary blend-speed boost on detected full-frame scene cuts (0..1, active in Blend transition style).
+    /// </summary>
+    public float SceneCutBoost { get; set; }
+
     /// <summary>Weight given to saturated/chromatic pixels when sampling screen zones (0..1).</summary>
     public float ChromaWeight { get; set; } = 0.35f;
 
@@ -81,6 +103,8 @@ public sealed class ColorSettings
         EdgeInset = defaults.EdgeInset;
         AdaptiveSmoothing = defaults.AdaptiveSmoothing;
         EyeComfortDamping = defaults.EyeComfortDamping;
+        Vibrance = defaults.Vibrance;
+        SceneCutBoost = defaults.SceneCutBoost;
     }
 
     public ColorSettings Clone() => (ColorSettings)MemberwiseClone();

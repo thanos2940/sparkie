@@ -443,6 +443,14 @@ public static class ConfigStore
         config.Color.ChromaWeight = float.IsFinite(config.Color.ChromaWeight) ? Math.Clamp(config.Color.ChromaWeight, 0f, 1f) : 0.35f;
         config.Color.SpatialBlend = float.IsFinite(config.Color.SpatialBlend) ? Math.Clamp(config.Color.SpatialBlend, 0f, 1f) : 0.25f;
         config.Color.EdgeInset = float.IsFinite(config.Color.EdgeInset) ? Math.Clamp(config.Color.EdgeInset, 0f, 0.10f) : 0.02f;
+        if (!Enum.IsDefined(config.Color.ExtractionMode))
+        {
+            config.Color.ExtractionMode = ColorExtractionMode.Faithful;
+        }
+
+        config.Color.SceneAdaptation = float.IsFinite(config.Color.SceneAdaptation) ? Math.Clamp(config.Color.SceneAdaptation, 0f, 1f) : 0f;
+        config.Color.Vibrance = float.IsFinite(config.Color.Vibrance) ? Math.Clamp(config.Color.Vibrance, 0f, 1f) : 0f;
+        config.Color.SceneCutBoost = float.IsFinite(config.Color.SceneCutBoost) ? Math.Clamp(config.Color.SceneCutBoost, 0f, 1f) : 0f;
         if (!Enum.IsDefined(config.Color.SyncMode))
         {
             config.Color.SyncMode = SyncMode.Part;
@@ -456,6 +464,8 @@ public static class ConfigStore
         config.Color.BlendDeadband = float.IsFinite(config.Color.BlendDeadband)
             ? Math.Clamp(config.Color.BlendDeadband, 0f, ColorSettings.MaxBlendDeadband)
             : ColorSettings.DefaultBlendDeadband;
+
+        SyncPresets.TryMigrateLegacyPreset(config.Color);
 
         config.Lighting ??= new LightingSettings();
         NormalizeLighting(config.Lighting);
