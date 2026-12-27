@@ -224,6 +224,98 @@ public sealed class BleReconnectCoordinatorTests
         Assert.Equal(30, h6054.MaxFps);
     }
 
+    [Fact]
+    public void Medium_session_between_short_and_stable_thresholds_does_not_clear_quarantine()
+    {
+        var coordinator = new BleReconnectCoordinator();
+        var defaultDelay = TimeSpan.FromMilliseconds(500);
+        var t = TimeSpan.FromMinutes(1);
+
+        for (var i = 0; i < BleReconnectCoordinator.QuarantineDropCount; i++)
+        {
+            t += TimeSpan.FromSeconds(15);
+            coordinator.RecordSessionEnded(BulbAddress, t, TimeSpan.FromSeconds(10), defaultDelay, out _);
+        }
+
+        Assert.True(coordinator.IsQuarantined(BulbAddress));
+
+        // A 60 s session (>= 45 s ShortSessionThreshold, < 90 s StableSessionThreshold) returns defaultDelay
+        // without escalating, but does NOT clear quarantine until a >= 90 s stable session occurs.
+        t += TimeSpan.FromSeconds(60);
+        var medDelay = coordinator.RecordSessionEnded(BulbAddress, t, TimeSpan.FromSeconds(60), defaultDelay, out var medQuarantined);
+        Assert.Equal(defaultDelay, medDelay);
+        Assert.False(medQuarantined);
+        Assert.True(coordinator.IsQuarantined(BulbAddress));
+
+        // Subsequent short drop immediately re-engages quarantine at the next escalated step (60 s).
+        t += TimeSpan.FromSeconds(15);
+        var nextShort = coordinator.RecordSessionEnded(BulbAddress, t, TimeSpan.FromSeconds(10), defaultDelay, out var nextQuarantined);
+        Assert.True(nextQuarantined);
+        Assert.Equal(TimeSpan.FromSeconds(60), nextShort);
+
+        // Only a >= 90 s stable session clears quarantine.
+        t += TimeSpan.FromSeconds(100);
+        coordinator.RecordSessionEnded(BulbAddress, t, BleReconnectCoordinator.StableSessionThreshold, defaultDelay, out var stableQuarantined);
+        Assert.False(stableQuarantined);
+        Assert.False(coordinator.IsQuarantined(BulbAddress));
+    }
+
+    [Fact]
+    public async Task Offline_light_failing_in_PrepareAsync_is_never_quarantined_and_preserves_error_status()
+    {
+        var clock = new SimulatedClock();
+        var coordinator = new BleReconnectCoordinator();
+        var prepareCalls = 0;
+        var platform = new DelegateBluetoothPlatform((address, _) => new FailingPrepareLink(address, () => Interlocked.Increment(ref prepareCalls)));
+        var device = new DeviceConfig
+        {
+            Name = "Offline Bulb",
+            Address = BulbAddress,
+            Transport = TransportKind.Ble,
+            BleMode = BleStreamMode.SingleColorAlt,
+            BleEncryption = BleEncryptionMode.Off,
+            SegmentCount = 1,
+            TurnOnWhenSyncStarts = false,
+        };
+
+        await using var output = new BleLightOutput(device, platform, NullLog.Instance)
+        {
+            TimeProvider = clock,
+            RetryTimeProvider = clock,
+            ReconnectCoordinator = coordinator,
+            PrepareTimeout = SimulatedBle.NoTimeout,
+            ConnectTimeout = SimulatedBle.NoTimeout,
+            NegotiateTimeout = SimulatedBle.NoTimeout,
+            WriteTimeout = SimulatedBle.NoTimeout,
+        };
+
+        output.Start();
+        for (var attempt = 1; attempt <= BleReconnectCoordinator.QuarantineDropCount + 1; attempt++)
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref prepareCalls) == attempt && output.State == OutputState.Retrying && clock.Armed > 0, 5000));
+            Assert.False(coordinator.IsQuarantined(BulbAddress));
+            Assert.Contains("Light not found", output.Status, StringComparison.Ordinal);
+            Assert.DoesNotContain("cooling down", output.Status, StringComparison.OrdinalIgnoreCase);
+
+            clock.Move(TimeSpan.FromSeconds(20));
+            clock.FireDue();
+        }
+
+        Assert.Equal(0, coordinator.QuarantineActivations);
+        await output.StopAsync().WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+    }
+
+    private sealed class FailingPrepareLink(string address, Action onPrepare) : BleLinkStubBase
+    {
+        public override string Address => address;
+
+        public override Task PrepareAsync(CancellationToken ct)
+        {
+            onPrepare();
+            return Task.FromException(new IOException("Light not found."));
+        }
+    }
+
     private sealed class DroppingLink(string address) : BleLinkStubBase
     {
         public override string Address => address;

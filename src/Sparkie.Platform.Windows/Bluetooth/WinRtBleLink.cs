@@ -72,7 +72,6 @@ internal sealed class WinRtBleLink : IBleLink
     private volatile string? _disconnectReason;
     private ulong _address;
     private bool _prepared;
-    private bool _foundOnRadio;
     private bool _reachedWithCachedServices;
     private volatile bool _connected;
     private volatile bool _intentionalClose;
@@ -137,13 +136,13 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         _address = address;
-        if (!_oneShot)
+        if (!_oneShot && !NeedsAdvertisementCheck.ContainsKey(address))
         {
-            // Count streaming lights immediately when PrepareAsync begins so 3+ lights starting concurrently
-            // negotiate Balanced on their first connect instead of churning 15 ms -> 60 ms mid-startup.
-            // If PrepareAsync fails before finding the light (_foundOnRadio remains false), disposal clears
-            // this entry immediately as intentional so offline lights never hold the 2-minute retention window.
-            Rebalance(_ => SpeedPolicy.Found(this, address));
+            // Reserve a pre-connect slot when starting fresh so 3+ lights starting concurrently negotiate Balanced
+            // on their first connect instead of churning 15 ms -> 60 ms. Preparing() does not erase any existing
+            // 2-minute CountAfterLoss window, and retrying offline lights (NeedsAdvertisementCheck set) skip this
+            // reservation so they never churn 2 healthy lights between ThroughputOptimized and Balanced.
+            Rebalance(_ => SpeedPolicy.Preparing(this, address));
         }
 
         var initialDevice = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct).ConfigureAwait(false);
@@ -168,8 +167,13 @@ internal sealed class WinRtBleLink : IBleLink
             },
             ct).ConfigureAwait(false);
 
-        _foundOnRadio = true;
         _prepared = true;
+
+        if (!_oneShot)
+        {
+            // Promote from Preparing (or register a newly heard light) so the other links make room before connect.
+            Rebalance(_ => SpeedPolicy.Found(this, address));
+        }
     }
 
     internal static async Task<TDevice> ResolvePreparedDeviceAsync<TDevice>(
@@ -760,7 +764,7 @@ internal sealed class WinRtBleLink : IBleLink
 
         ReleasePreferredParameters();
         var counted = false;
-        var intentional = _intentionalClose || !_foundOnRadio;
+        var intentional = _intentionalClose;
         Rebalance(now =>
         {
             ActiveLinks.Remove(this);

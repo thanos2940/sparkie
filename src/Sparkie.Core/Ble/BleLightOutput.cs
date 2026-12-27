@@ -69,6 +69,9 @@ public sealed class BleLightOutput : LightOutputBase
     private double? _rememberedRate;
     private double? _rememberedIntervalMs;
 
+    /// <summary>True once the latest session passed passive discovery and entered GATT connect (eligible for flapping tracking).</summary>
+    private bool _sessionAttemptedConnect;
+
     /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
     public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
         : base(device, log)
@@ -130,7 +133,9 @@ public sealed class BleLightOutput : LightOutputBase
 
     protected override TimeSpan GetRetryDelay(TimeSpan sessionDuration, TimeSpan defaultDelay, Exception error, out string? customStatus)
     {
-        if (ReconnectCoordinator is not { } coordinator)
+        if (ReconnectCoordinator is not { } coordinator ||
+            !_sessionAttemptedConnect ||
+            string.Equals(error.Message, NoReplyMessage, StringComparison.Ordinal))
         {
             customStatus = null;
             return defaultDelay;
@@ -216,11 +221,14 @@ public sealed class BleLightOutput : LightOutputBase
         link.Disconnected += OnDisconnected;
         try
         {
+            _sessionAttemptedConnect = false;
+
             // 1. Pre-connect discovery (e.g. passive advertisement wait) runs OUTSIDE the connect gate so
             //    offline or phone-held lights never block healthy lights.
             await PrepareLinkAsync(link, ct).ConfigureAwait(false);
 
             // 2. Low-level GATT connect & characteristic discovery runs INSIDE the connect gate.
+            _sessionAttemptedConnect = true;
             await ConnectGattAsync(link, ct).ConfigureAwait(false);
 
             // 3. Version lookup and encryption handshake run OUTSIDE the connect gate on the established link.

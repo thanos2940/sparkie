@@ -68,18 +68,17 @@ internal sealed class BleReconnectCoordinator
         var history = _states.GetOrAdd(key, static _ => new DeviceHistory());
         lock (history.Gate)
         {
-            if (sessionDuration >= ShortSessionThreshold)
-            {
-                history.ShortDrops.Clear();
-                history.QuarantineStep = 0;
-                history.Quarantined = false;
-                return defaultDelay;
-            }
-
             // Prune drops outside the sliding flap window.
             while (history.ShortDrops.Count > 0 && now - history.ShortDrops.Peek() > FlapWindow)
             {
                 history.ShortDrops.Dequeue();
+            }
+
+            if (sessionDuration >= ShortSessionThreshold)
+            {
+                // Medium session (45..89 s): not a new short drop, so return defaultDelay without escalating,
+                // while keeping active quarantine/escalation history intact until StableSessionThreshold (90 s) or Reset().
+                return defaultDelay;
             }
 
             history.ShortDrops.Enqueue(now);

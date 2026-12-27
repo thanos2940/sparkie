@@ -560,14 +560,14 @@ public sealed class LanLightOutput : LightOutputBase
                 // Start the next background checks; frames keep flowing while they wait for replies. A light that
                 // isn't answering is asked more often, so its status clears soon after it answers again.
                 if (mode == LanStreamMode.Razer && statusPoll is null && !pendingStatusSupportCheck && statusSupported != false &&
-                    now - lastStatusPoll > (answering ? StatusPollPeriod : QuickPollPeriod))
+                    now - lastStatusPoll >= (answering ? StatusPollPeriod : QuickPollPeriod))
                 {
                     lastStatusPoll = now;
                     statusPoll = _lan.QueryRazerArmedAsync(ip, PollReplyTimeoutDuration, ct);
                 }
 
                 if (alivePoll is null && (mode != LanStreamMode.Razer || statusSupported != true) &&
-                    now - lastAlivePoll > (answering ? AlivePollPeriod : QuickPollPeriod))
+                    now - lastAlivePoll >= (answering ? AlivePollPeriod : QuickPollPeriod))
                 {
                     lastAlivePoll = now;
                     alivePoll = _lan.QueryStatusAsync(ip, PollReplyTimeoutDuration, ct);
