@@ -145,6 +145,9 @@ public sealed record SimulatedLink
     /// <summary>Device's MaxFps setting (60 by default, 10 on the owner's H6008 bulbs).</summary>
     public int MaxFps { get; init; } = 60;
 
+    /// <summary>Optional per-link BlePacketsPerSecond override (defaults to BleSimulation.Run's messagesPerSecond).</summary>
+    public int? PacketsPerSecond { get; init; }
+
     /// <summary>
     /// When set, models a bulb like H6008 (FW 1.00.59) that stalls and drops after ~15 s whenever it receives more
     /// messages per second than this sustained ceiling.
@@ -200,6 +203,9 @@ public sealed record BleScenario
 
     /// <summary>That light's previous attempts to connect failed.</summary>
     public bool SiblingFailedBefore { get; init; }
+
+    /// <summary>Optional shared reconnect coordinator for deterministic flapping-quarantine simulations.</summary>
+    internal BleReconnectCoordinator? ReconnectCoordinator { get; init; }
 }
 
 /// <summary>How one light did. Delay is the time from Sparkie sending a colour to the light showing it, in milliseconds.</summary>
@@ -280,11 +286,17 @@ public static class BleSimulation
                 SegmentCount = lights[i].Link.Segments,
                 BleMode = bulb ? BleStreamMode.SingleColorAlt : BleStreamMode.Segments,
                 BleEncryption = BleEncryptionMode.Off,
-                BlePacketsPerSecond = messagesPerSecond,
+                BlePacketsPerSecond = lights[i].Link.PacketsPerSecond ?? messagesPerSecond,
                 MaxFps = lights[i].Link.MaxFps,
                 TurnOnWhenSyncStarts = false,
             };
-            outputs[i] = new BleLightOutput(device, lights[i], log, connectGate) { TimeProvider = clock, ConnectHistory = connectHistory };
+            outputs[i] = new BleLightOutput(device, lights[i], log, connectGate)
+            {
+                TimeProvider = clock,
+                RetryTimeProvider = scenario.ReconnectCoordinator is not null ? clock : TimeProvider.System,
+                ReconnectCoordinator = scenario.ReconnectCoordinator,
+                ConnectHistory = connectHistory,
+            };
             outputs[i].Start();
             WaitForSessions(i + 1);
         }

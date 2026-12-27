@@ -53,6 +53,8 @@ internal sealed class WinRtBleLink : IBleLink
 
     private readonly ILog _log;
     private readonly bool _preferHighThroughput;
+    private readonly bool _oneShot;
+    private readonly bool _needsNotifications;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly Lock _paramGate = new();
     private BluetoothLEDevice? _device;
@@ -70,6 +72,7 @@ internal sealed class WinRtBleLink : IBleLink
     private volatile string? _disconnectReason;
     private ulong _address;
     private bool _prepared;
+    private bool _foundOnRadio;
     private bool _reachedWithCachedServices;
     private volatile bool _connected;
     private volatile bool _intentionalClose;
@@ -78,12 +81,18 @@ internal sealed class WinRtBleLink : IBleLink
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    public WinRtBleLink(string address, ILog log, bool preferHighThroughput = false)
+    public WinRtBleLink(string address, ILog log, bool preferHighThroughput = false, bool oneShot = false, bool needsNotifications = true)
     {
         Address = address;
         _log = log;
-        _preferHighThroughput = preferHighThroughput;
+        _preferHighThroughput = preferHighThroughput && !oneShot;
+        _oneShot = oneShot;
+        _needsNotifications = needsNotifications;
     }
+
+    internal bool IsOneShot => _oneShot;
+
+    internal bool NeedsNotifications => _needsNotifications;
 
     public string Address { get; }
 
@@ -128,6 +137,15 @@ internal sealed class WinRtBleLink : IBleLink
         }
 
         _address = address;
+        if (!_oneShot)
+        {
+            // Count streaming lights immediately when PrepareAsync begins so 3+ lights starting concurrently
+            // negotiate Balanced on their first connect instead of churning 15 ms -> 60 ms mid-startup.
+            // If PrepareAsync fails before finding the light (_foundOnRadio remains false), disposal clears
+            // this entry immediately as intentional so offline lights never hold the 2-minute retention window.
+            Rebalance(_ => SpeedPolicy.Found(this, address));
+        }
+
         var initialDevice = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct).ConfigureAwait(false);
         _device = initialDevice;
 
@@ -150,10 +168,8 @@ internal sealed class WinRtBleLink : IBleLink
             },
             ct).ConfigureAwait(false);
 
+        _foundOnRadio = true;
         _prepared = true;
-
-        // The lights already connected make room before this one connects.
-        Rebalance(_ => SpeedPolicy.Found(this, address));
     }
 
     internal static async Task<TDevice> ResolvePreparedDeviceAsync<TDevice>(
@@ -292,36 +308,49 @@ internal sealed class WinRtBleLink : IBleLink
                 await WaitForActiveSessionAsync(_session, ct).ConfigureAwait(false);
             }
 
-            if (_notify is not null)
+            if (_notify is not null && (!_oneShot || _needsNotifications))
             {
                 await SubscribeAsync(_notify, ct).ConfigureAwait(false);
             }
 
-            Rebalance(_ => ActiveLinks.Add(this));
-            try
+            if (_oneShot)
             {
-                await Task.Delay(SettleTime, ct).ConfigureAwait(false);
                 _connected = true;
-                if (device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
+                if (cacheMode == BluetoothCacheMode.Uncached || charCacheMode == BluetoothCacheMode.Uncached)
                 {
-                    _connected = false;
-                    throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
+                    NeedsFreshServices.TryRemove(address, out _);
                 }
-            }
-            catch
-            {
-                UnregisterActiveLinkAndRebalance();
-                throw;
-            }
 
-            if (cacheMode == BluetoothCacheMode.Uncached || charCacheMode == BluetoothCacheMode.Uncached)
-            {
-                NeedsFreshServices.TryRemove(address, out _);
+                _log.Debug(Source, $"{Address}: one-shot connected ({cacheMode} services), {_writeOption}.");
             }
+            else
+            {
+                Rebalance(_ => ActiveLinks.Add(this));
+                try
+                {
+                    await Task.Delay(SettleTime, ct).ConfigureAwait(false);
+                    _connected = true;
+                    if (device.ConnectionStatus != BluetoothConnectionStatus.Connected || (maintained && _session.SessionStatus != GattSessionStatus.Active))
+                    {
+                        _connected = false;
+                        throw new IOException("The light dropped the connection right after connecting. It may be too far from this PC.");
+                    }
+                }
+                catch
+                {
+                    UnregisterActiveLinkAndRebalance();
+                    throw;
+                }
 
-            RefreshConnectionParameters(device, logAlways: true);
-            var intervalNote = ConnectionIntervalMs is { } intervalMs ? $", interval {intervalMs:0.##} ms" : string.Empty;
-            _log.Debug(Source, $"{Address}: connected ({cacheMode} services), ATT MTU {_session.MaxPduSize}, {_writeOption}{intervalNote}.");
+                if (cacheMode == BluetoothCacheMode.Uncached || charCacheMode == BluetoothCacheMode.Uncached)
+                {
+                    NeedsFreshServices.TryRemove(address, out _);
+                }
+
+                RefreshConnectionParameters(device, logAlways: true);
+                var intervalNote = ConnectionIntervalMs is { } intervalMs ? $", interval {intervalMs:0.##} ms" : string.Empty;
+                _log.Debug(Source, $"{Address}: connected ({cacheMode} services), ATT MTU {_session.MaxPduSize}, {_writeOption}{intervalNote}.");
+            }
         }
         finally
         {
@@ -415,7 +444,7 @@ internal sealed class WinRtBleLink : IBleLink
             markDisconnected: () => _connected = false,
             detachValueChanged: _notify is { } notify ? () => notify.ValueChanged -= OnValueChanged : null,
             isDeviceConnected: _device is { } deviceForStatus ? () => deviceForStatus.ConnectionStatus == BluetoothConnectionStatus.Connected : null,
-            unsubscribeNotificationsAsync: _notify is { } notifyForCccd
+            unsubscribeNotificationsAsync: _notify is { } notifyForCccd && (!_oneShot || _needsNotifications)
                 ? ct => notifyForCccd.WriteClientCharacteristicConfigurationDescriptorAsync(
                     GattClientCharacteristicConfigurationDescriptorValue.None).AsTask(ct)
                 : null,
@@ -724,9 +753,14 @@ internal sealed class WinRtBleLink : IBleLink
 
     private void UnregisterActiveLinkAndRebalance()
     {
+        if (_oneShot)
+        {
+            return;
+        }
+
         ReleasePreferredParameters();
         var counted = false;
-        var intentional = _intentionalClose;
+        var intentional = _intentionalClose || !_foundOnRadio;
         Rebalance(now =>
         {
             ActiveLinks.Remove(this);
