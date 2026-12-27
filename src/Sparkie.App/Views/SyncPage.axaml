@@ -173,17 +173,17 @@
                         Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
                         CommandParameter="{x:Static color:SyncPresetKind.Movie}"
                         Content="Movie"
-                        ToolTip.Tip="Balanced smoothing and rich dark scenes for films and TV" />
+                        ToolTip.Tip="Smooth cinema transitions with scene-adaptive dark lift and balanced colour extraction" />
                 <Button Margin="0,0,6,4" Padding="10,5" Classes.accent="{Binding Main.SettingsPage.IsGamePreset}"
                         Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
                         CommandParameter="{x:Static color:SyncPresetKind.Game}"
                         Content="Game"
-                        ToolTip.Tip="Instant reaction, vivid colours, and eye-comfort flash damping" />
+                        ToolTip.Tip="Fast response, vivid accent colours, and crisp zone separation" />
                 <Button Margin="0,0,6,4" Padding="10,5" Classes.accent="{Binding Main.SettingsPage.IsRelaxPreset}"
                         Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
                         CommandParameter="{x:Static color:SyncPresetKind.Relax}"
                         Content="Relax"
-                        ToolTip.Tip="Gentle, slow-blending ambient glow" />
+                        ToolTip.Tip="Gentle, slow-blending ambient glow with soft scene adaptation" />
                 <Button Margin="0,0,0,4" Padding="10,5" Classes.accent="{Binding Main.SettingsPage.IsAccuratePreset}"
                         Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
                         CommandParameter="{x:Static color:SyncPresetKind.Accurate}"
@@ -192,6 +192,40 @@
               </WrapPanel>
             </Grid>
             <c:SyncModeToggle DataContext="{Binding Main.SettingsPage}" GroupName="SyncArea" ShowDescriptions="True" />
+
+            <!-- Colour style: 3-segment extraction mode strip -->
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Classes="label" Text="Colour style" VerticalAlignment="Center" Margin="0" />
+                <TextBlock Name="ColourStyleDescription" Grid.Column="1" Classes="caption"
+                           Text="{Binding Main.SettingsPage.ExtractionModeDescription}"
+                           VerticalAlignment="Center" HorizontalAlignment="Right"
+                           TextTrimming="CharacterEllipsis" />
+              </Grid>
+              <Grid Name="ColourStyleStrip" ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                <RadioButton Name="ColourStyleNaturalButton" Classes="segment" GroupName="SyncColourStyle"
+                             Padding="10,7" HorizontalAlignment="Stretch"
+                             IsChecked="{Binding Main.SettingsPage.IsFaithfulExtraction}"
+                             AutomationProperties.Name="Natural colour style"
+                             ToolTip.Tip="Blends everything on screen.">
+                  <TextBlock Text="Natural" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </RadioButton>
+                <RadioButton Name="ColourStyleBalancedButton" Grid.Column="1" Classes="segment" GroupName="SyncColourStyle"
+                             Padding="10,7" HorizontalAlignment="Stretch"
+                             IsChecked="{Binding Main.SettingsPage.IsBalancedExtraction}"
+                             AutomationProperties.Name="Balanced colour style"
+                             ToolTip.Tip="Follows the main colours.">
+                  <TextBlock Text="Balanced" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </RadioButton>
+                <RadioButton Name="ColourStyleVividButton" Grid.Column="2" Classes="segment" GroupName="SyncColourStyle"
+                             Padding="10,7" HorizontalAlignment="Stretch"
+                             IsChecked="{Binding Main.SettingsPage.IsVividExtraction}"
+                             AutomationProperties.Name="Vivid colour style"
+                             ToolTip.Tip="Picks out the boldest colours.">
+                  <TextBlock Text="Vivid" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </RadioButton>
+              </Grid>
+            </StackPanel>
 
             <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="24" RowSpacing="18">
               <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
@@ -256,11 +290,23 @@
             </Grid>
 
             <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
-              <StackPanel Spacing="8">
-                <ToggleSwitch IsChecked="{Binding Main.SettingsPage.IsBlendTransition}"
-                              OnContent="Smooth blend (like Govee)"
-                              OffContent="Smooth blend"
-                              ToolTip.Tip="Every change, scene cuts included, fades softly into the next colour, like Govee's own sync" />
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="18">
+                  <ToggleSwitch IsChecked="{Binding Main.SettingsPage.IsBlendTransition}"
+                                OnContent="Smooth blend (like Govee)"
+                                OffContent="Smooth blend"
+                                VerticalAlignment="Top"
+                                ToolTip.Tip="Every change, scene cuts included, fades softly into the next colour, like Govee's own sync" />
+                  <StackPanel Grid.Column="1" Spacing="2">
+                    <ToggleSwitch Name="AdaptToSceneToggle"
+                                  IsChecked="{Binding Main.SettingsPage.IsSceneAdaptationEnabled}"
+                                  OnContent="Adapt to the scene"
+                                  OffContent="Adapt to the scene"
+                                  AutomationProperties.Name="Adapt to the scene"
+                                  ToolTip.Tip="Gradually adjusts dark and bright scenes without exceeding your Brightness slider." />
+                    <TextBlock Classes="caption" Text="Lifts dark scenes and eases bright ones." TextWrapping="Wrap" />
+                  </StackPanel>
+                </Grid>
                 <StackPanel Spacing="2" IsVisible="{Binding Main.SettingsPage.IsBlendTransition}">
                   <Grid ColumnDefinitions="*,Auto">
                     <TextBlock Classes="sliderName" Text="Ignore small changes" TextTrimming="CharacterEllipsis" />

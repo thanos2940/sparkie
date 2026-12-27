@@ -38,6 +38,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private string? _pendingImportPath;
     private bool _showRestoreInStatusBanner;
     private SyncPresetKind _lastNotifiedPreset;
+    private float _lastNonZeroSceneAdaptation = ColorSettings.DefaultSceneAdaptation;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
@@ -51,6 +52,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         _lastNotifiedPreset = SyncPresets.Detect(Color);
+        _lastNonZeroSceneAdaptation = Color.SceneAdaptation > 0f ? Color.SceneAdaptation : ColorSettings.DefaultSceneAdaptation;
         RefreshMonitors();
         SeedWindows();
         if (Capture.TargetKind == CaptureTargetKind.Window)
@@ -463,6 +465,121 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         ? "Every light shows the screen's average colour."
         : "Each segment follows the part of the screen beside it.";
 
+    /// <summary>How each screen zone picks its colour: Faithful (Natural), Balanced, or Vivid.</summary>
+    public ColorExtractionMode ExtractionMode
+    {
+        get => Color.ExtractionMode;
+        set => SetColor(
+            Color.ExtractionMode,
+            value,
+            v => Color.ExtractionMode = v,
+            [
+                nameof(IsFaithfulExtraction),
+                nameof(IsBalancedExtraction),
+                nameof(IsVividExtraction),
+                nameof(ExtractionModeDescription),
+            ]);
+    }
+
+    public bool IsFaithfulExtraction
+    {
+        get => ExtractionMode == ColorExtractionMode.Faithful;
+        set
+        {
+            if (value)
+            {
+                ExtractionMode = ColorExtractionMode.Faithful;
+            }
+        }
+    }
+
+    public bool IsBalancedExtraction
+    {
+        get => ExtractionMode == ColorExtractionMode.Balanced;
+        set
+        {
+            if (value)
+            {
+                ExtractionMode = ColorExtractionMode.Balanced;
+            }
+        }
+    }
+
+    public bool IsVividExtraction
+    {
+        get => ExtractionMode == ColorExtractionMode.Vivid;
+        set
+        {
+            if (value)
+            {
+                ExtractionMode = ColorExtractionMode.Vivid;
+            }
+        }
+    }
+
+    public string ExtractionModeDescription => ExtractionMode switch
+    {
+        ColorExtractionMode.Balanced => "Follows the main colours.",
+        ColorExtractionMode.Vivid => "Picks out the boldest colours.",
+        _ => "Blends everything on screen.",
+    };
+
+    /// <summary>Quick toggle on Live sync: turns scene adaptation on (restoring last non-zero strength or 50%) or off (0%).</summary>
+    public bool IsSceneAdaptationEnabled
+    {
+        get => Color.SceneAdaptation > 0f;
+        set
+        {
+            if (value == IsSceneAdaptationEnabled)
+            {
+                return;
+            }
+
+            var next = value
+                ? (_lastNonZeroSceneAdaptation > 0f ? _lastNonZeroSceneAdaptation : ColorSettings.DefaultSceneAdaptation)
+                : 0f;
+            SetColor(Color.SceneAdaptation, next, v => Color.SceneAdaptation = v, [nameof(SceneAdaptationPercent)]);
+        }
+    }
+
+    /// <summary>Scene adaptation strength (0..100%) in Advanced colour tuning.</summary>
+    public double SceneAdaptationPercent
+    {
+        get => Math.Round(Color.SceneAdaptation * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            if (clamped > 0f)
+            {
+                _lastNonZeroSceneAdaptation = clamped;
+            }
+
+            SetColor(Color.SceneAdaptation, clamped, v => Color.SceneAdaptation = v, [nameof(IsSceneAdaptationEnabled)]);
+        }
+    }
+
+    /// <summary>LED vibrance boost (0..100%) in Advanced colour tuning.</summary>
+    public double VibrancePercent
+    {
+        get => Math.Round(Color.Vibrance * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            SetColor(Color.Vibrance, clamped, v => Color.Vibrance = v);
+        }
+    }
+
+    /// <summary>Scene-cut blend-speed boost (0..100%) in Advanced colour tuning.</summary>
+    public double SceneCutBoostPercent
+    {
+        get => Math.Round(Color.SceneCutBoost * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            SetColor(Color.SceneCutBoost, clamped, v => Color.SceneCutBoost = v);
+        }
+    }
+
     public double Gamma
     {
         get => Color.Gamma;
@@ -748,6 +865,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         _colorResetSnapshot = null;
         SyncPresets.Apply(Color, kind);
+        if (Color.SceneAdaptation > 0f)
+        {
+            _lastNonZeroSceneAdaptation = Color.SceneAdaptation;
+        }
+
         _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
         _main.ConfigChanged(rebuildLayers: false);
@@ -773,6 +895,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
         Config.Color = _colorResetSnapshot.Clone();
         _colorResetSnapshot = null;
+        if (Color.SceneAdaptation > 0f)
+        {
+            _lastNonZeroSceneAdaptation = Color.SceneAdaptation;
+        }
+
         _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
         _main.ConfigChanged(rebuildLayers: false);

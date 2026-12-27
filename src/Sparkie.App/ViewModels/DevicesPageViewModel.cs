@@ -385,6 +385,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     _ = CloseSegmentFinderAsync();
                 }
 
+                Editor?.Dispose();
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
@@ -1308,6 +1309,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        Editor?.Dispose();
+        Editor = null;
         Calibration?.Abort();
         Calibration?.Dispose();
         SegmentFinder?.Abort();
@@ -1836,10 +1839,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 }
 
 /// <summary>Pairs the selected light with the page's commands for the editor panel and holds a deferred room draft.</summary>
-public sealed partial class DeviceEditorViewModel : ObservableObject
+public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposable
 {
     private string _roomDraft;
     private bool _isRoomDraftDirty;
+    private bool _disposed;
 
     public DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
     {
@@ -1847,6 +1851,17 @@ public sealed partial class DeviceEditorViewModel : ObservableObject
         Device = device;
         _roomDraft = device.Room;
         Device.PropertyChanged += OnDevicePropertyChanged;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Device.PropertyChanged -= OnDevicePropertyChanged;
     }
 
     public DevicesPageViewModel Page { get; }

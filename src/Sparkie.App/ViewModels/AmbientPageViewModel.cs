@@ -1379,7 +1379,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 }
 
                 _main.ConfigChanged();
-                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                _main.Host.Engine.UpdateConfig(_main.BuildEngineConfigSnapshot());
                 _main.RefreshLightingStatus();
                 SyncControlsFromTarget();
                 return;
@@ -1423,7 +1423,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 }
 
                 _main.ConfigChanged();
-                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                _main.Host.Engine.UpdateConfig(_main.BuildEngineConfigSnapshot());
                 _main.RefreshLightingStatus();
                 SyncControlsFromTarget();
                 return;
