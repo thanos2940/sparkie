@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.Services;
@@ -930,6 +931,66 @@ public sealed class TrayFlyoutTests
             Assert.Equal(hiddenPos, flyout.Position);
             Assert.Equal(hiddenMovesBefore, positionChanges);
 
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_flyout_problem_text_wraps_to_two_lines_binds_tooltip_and_stays_anchored()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        try
+        {
+            var bottomArea = new PixelRect(0, 0, 1920, 1032);
+            var bottomAnchor = new TrayFlyoutAnchor(FullHd, bottomArea, Scaling: 1.0, Cursor: new PixelPoint(1750, 1060), MarginPx: 12);
+            flyout.MaxHeight = (bottomArea.Height / bottomAnchor.Scaling) - 24;
+            flyout.SetAnchor(bottomAnchor);
+            flyout.Place(TrayFlyoutPlacement.EstimateSize(null, flyout.MaxHeight));
+            flyout.Show();
+            UiHarness.Pump();
+
+            AssertAnchored(flyout, bottomAnchor);
+            var heightBeforeError = flyout.Bounds.Height;
+
+            var device = ui.Main.Devices[0];
+            const string longError = "Couldn't power off: timed out after 5s waiting for device acknowledgement on LAN";
+            device.SetPowerOffError(longError);
+            UiHarness.Pump();
+
+            var problemBlock = flyout.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Classes.Contains("caption") && t.Text == longError);
+            Assert.True(problemBlock.IsEffectivelyVisible);
+            Assert.Equal(TextWrapping.Wrap, problemBlock.TextWrapping);
+            Assert.Equal(2, problemBlock.MaxLines);
+            Assert.Equal(TextTrimming.CharacterEllipsis, problemBlock.TextTrimming);
+            Assert.Equal(device.ProblemText, ToolTip.GetTip(problemBlock));
+
+            Assert.True(flyout.Bounds.Height > heightBeforeError, $"Expected wrapped long error to increase flyout height ({flyout.Bounds.Height} > {heightBeforeError}).");
+            AssertAnchored(flyout, bottomAnchor);
+
+            // Healthy devices keep their ProblemText blocks collapsed.
+            Assert.False(ui.Main.Devices[1].HasProblem);
+            var collapsedProblemBlocks = flyout.GetVisualDescendants().OfType<TextBlock>()
+                .Where(t => t.DataContext is DeviceViewModel d && !d.HasProblem && t.Classes.Contains("caption") && (t.Classes.Contains("warning") || t.Classes.Contains("error")))
+                .ToList();
+            Assert.Equal(2, collapsedProblemBlocks.Count);
+            Assert.All(collapsedProblemBlocks, block =>
+            {
+                Assert.False(block.IsVisible);
+                Assert.Equal(TextWrapping.Wrap, block.TextWrapping);
+                Assert.Equal(2, block.MaxLines);
+                Assert.Equal(TextTrimming.CharacterEllipsis, block.TextTrimming);
+            });
+
+            UiHarness.Screenshot(flyout, "tray-flyout-long-problem-text");
             AssertNoBindingErrors(ui);
         }
         finally

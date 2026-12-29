@@ -372,6 +372,53 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_light_card_problem_text_wraps_to_two_lines_and_binds_tooltip()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var healthy = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        const string longPowerOffError = "Couldn't power off: timed out after 5s waiting for device acknowledgement on LAN";
+        const string longUnavailableError = "Calibration output failed: Bluetooth adapter disconnected while writing segment frame";
+        tv.SetPowerOffError(longPowerOffError);
+        desk.ApplyRuntime(OutputState.Unavailable, longUnavailableError);
+        UiHarness.Pump();
+
+        var cardControls = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, cardControls.Count);
+
+        var tvProblem = cardControls[1].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && t.Text == longPowerOffError);
+        Assert.True(tvProblem.IsEffectivelyVisible);
+        Assert.Equal(TextWrapping.Wrap, tvProblem.TextWrapping);
+        Assert.Equal(2, tvProblem.MaxLines);
+        Assert.Equal(TextTrimming.CharacterEllipsis, tvProblem.TextTrimming);
+        Assert.Equal(tv.ProblemText, ToolTip.GetTip(tvProblem));
+
+        var deskProblem = cardControls[2].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && t.Text == longUnavailableError);
+        Assert.True(deskProblem.IsEffectivelyVisible);
+        Assert.Equal(TextWrapping.Wrap, deskProblem.TextWrapping);
+        Assert.Equal(2, deskProblem.MaxLines);
+        Assert.Equal(TextTrimming.CharacterEllipsis, deskProblem.TextTrimming);
+        Assert.Equal(desk.ProblemText, ToolTip.GetTip(deskProblem));
+
+        // Healthy card keeps ProblemText collapsed and adds no visible error line.
+        Assert.False(healthy.HasProblem);
+        var healthyProblem = cardControls[0].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && (t.Classes.Contains("warning") || t.Classes.Contains("error")));
+        Assert.False(healthyProblem.IsVisible);
+        Assert.Equal(TextWrapping.Wrap, healthyProblem.TextWrapping);
+        Assert.Equal(2, healthyProblem.MaxLines);
+
+        ui.Screenshot("ambient-long-problem-text");
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_hue_updates_saturation_gradient_and_invalid_hex_reverts_on_focus_loss()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

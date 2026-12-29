@@ -16,7 +16,8 @@
             <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
             <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
                        Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
-                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                       TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
+                       ToolTip.Tip="{Binding ProblemText}" />
           </StackPanel>
           <Button Grid.Column="2" Classes="overrideBadge" IsVisible="{Binding HasLightingOverride}"
                   ToolTip.Tip="{Binding LightingModeToolTip}"
