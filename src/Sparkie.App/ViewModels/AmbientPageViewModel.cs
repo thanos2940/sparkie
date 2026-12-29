@@ -1933,6 +1933,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void ReloadFromConfig()
     {
+        InvalidateHardwareRampStopsCache();
         _selectedTarget = _allLightsTarget;
         IsAmbientAllConfirmationOpen = false;
         RefreshTargets();

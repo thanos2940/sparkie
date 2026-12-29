@@ -151,6 +151,235 @@ public sealed class HardwareModeTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Dragging_hardware_thresholds_while_syncing_debounces_engine_updates_skips_layer_rebuilds_and_preserves_ramp_cache()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 55, 29, 44, 52, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        var cfg = UiTests.DemoConfig();
+        cfg.Devices[0].Room = "Desk";
+        cfg.Devices[1].Room = "Desk";
+        cfg.Devices[2].Room = "Wall";
+
+        await using var ui = UiHarness.Create(cfg, telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.IsHardwareMode = true;
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.HardwareMetric, Timeout));
+        await Task.Delay(120, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+
+        string[] overrideProps =
+        [
+            nameof(AmbientPageViewModel.SelectedTargetHasOverride),
+            nameof(AmbientPageViewModel.HasAnyOverrides),
+            nameof(AmbientPageViewModel.ShowResetAllOverrides),
+            nameof(AmbientPageViewModel.ResetAllOverridesText),
+            nameof(AmbientPageViewModel.ShowAmbientAllButton),
+            nameof(AmbientPageViewModel.AmbientAllConfirmationText),
+        ];
+
+        var vmProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => vmProps.Add(e.PropertyName);
+
+        var deviceProps = new Dictionary<string, List<string?>>();
+        foreach (var d in ui.Main.Devices)
+        {
+            var list = new List<string?>();
+            deviceProps[d.Id] = list;
+            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
+        }
+
+        // 1. All lights target: 0 synchronous engine updates, unchanged Preview.Layers, no override/device notifications, cached ramp untouched.
+        var cachedStopsBefore = vm.HardwareRampStops;
+        var layersBeforeAll = ui.Main.Preview.Layers;
+        var engineUpdatesBeforeAll = ui.Host.Engine.ConfigUpdateCount;
+        vmProps.Clear();
+        foreach (var list in deviceProps.Values)
+        {
+            list.Clear();
+        }
+
+        for (var i = 0; i < 30; i++)
+        {
+            vm.HardwareLowThreshold = 25 + i;
+        }
+
+        for (var i = 0; i < 20; i++)
+        {
+            vm.HardwareHighThreshold = 80 + i;
+        }
+
+        Assert.Equal(engineUpdatesBeforeAll, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeAll, ui.Main.Preview.Layers);
+        Assert.Same(cachedStopsBefore, vm.HardwareRampStops);
+        Assert.Equal(54.0, vm.HardwareLowThreshold);
+        Assert.Equal(99.0, vm.HardwareHighThreshold);
+        Assert.Equal(54.0, ui.Host.Config.Lighting.HardwareMetric.LowThreshold, 4);
+        Assert.Equal(99.0, ui.Host.Config.Lighting.HardwareMetric.HighThreshold, 4);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.Contains(nameof(AmbientPageViewModel.HardwareLowThreshold), vmProps);
+        Assert.Contains(nameof(AmbientPageViewModel.HardwareHighThreshold), vmProps);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.All(deviceProps.Values, list => Assert.Empty(list));
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBeforeAll, Timeout));
+        Assert.Equal(engineUpdatesBeforeAll + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        // 2. Single-device target: first drag creates override and notifies once; subsequent ticks stay silent on override/device props.
+        var singleDevice = ui.Main.Devices[2];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, singleDevice));
+        UiHarness.Pump();
+
+        var engineUpdatesBeforeDevice = ui.Host.Engine.ConfigUpdateCount;
+        var layersBeforeDevice = ui.Main.Preview.Layers;
+        vmProps.Clear();
+        foreach (var list in deviceProps.Values)
+        {
+            list.Clear();
+        }
+
+        vm.HardwareLowThreshold = 35;
+        Assert.Equal(engineUpdatesBeforeDevice, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeDevice, ui.Main.Preview.Layers);
+        Assert.Contains(nameof(AmbientPageViewModel.SelectedTargetHasOverride), vmProps);
+        Assert.NotEmpty(deviceProps[singleDevice.Id]);
+
+        vmProps.Clear();
+        foreach (var list in deviceProps.Values)
+        {
+            list.Clear();
+        }
+
+        for (var i = 1; i <= 15; i++)
+        {
+            vm.HardwareLowThreshold = 35 + i;
+        }
+
+        Assert.Equal(engineUpdatesBeforeDevice, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBeforeDevice, ui.Main.Preview.Layers);
+        Assert.All(overrideProps, prop => Assert.DoesNotContain(prop, vmProps));
+        Assert.All(deviceProps.Values, list => Assert.Empty(list));
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBeforeDevice, Timeout));
+        Assert.Equal(engineUpdatesBeforeDevice + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Equal(50.0, ui.Host.Config.Devices[2].LightingOverride!.HardwareMetric.LowThreshold, 4);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_hardware_ramp_stop_debounces_engine_updates_and_caches_normalized_stops()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 55, 29, 44, 52, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.IsHardwareMode = true;
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.HardwareMetric, Timeout));
+        await Task.Delay(120, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+
+        // Repeated reads without mutation return the exact same cached list instance.
+        var initialStops = vm.HardwareRampStops;
+        Assert.Same(initialStops, vm.HardwareRampStops);
+
+        var rampStopNotifications = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AmbientPageViewModel.HardwareRampStops))
+            {
+                rampStopNotifications++;
+            }
+        };
+
+        var layersBefore = ui.Main.Preview.Layers;
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        var stopIndex = 1;
+        for (var i = 1; i <= 50; i++)
+        {
+            stopIndex = vm.MoveHardwareRampStop(stopIndex, 0.15 + (i * 0.014));
+        }
+
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBefore, ui.Main.Preview.Layers);
+        Assert.Equal(50, rampStopNotifications);
+        Assert.Equal(0.85, vm.HardwareRampStops[stopIndex].Position, 2);
+        Assert.True(ui.Main.HasPendingSave);
+
+        // Cache returns the same instance on repeated reads after drag.
+        var afterDragStops = vm.HardwareRampStops;
+        Assert.NotSame(initialStops, afterDragStops);
+        Assert.Same(afterDragStops, vm.HardwareRampStops);
+
+        // Debounce timer flushes once with the final ramp.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(engineUpdatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        // Discrete preset selection still applies immediately.
+        var engineUpdatesBeforePreset = ui.Host.Engine.ConfigUpdateCount;
+        vm.HardwareRampPresets[1].SelectCommand.Execute(null);
+        Assert.Equal(engineUpdatesBeforePreset + 1, ui.Host.Engine.ConfigUpdateCount);
+        var presetStops = vm.HardwareRampStops;
+        Assert.NotSame(afterDragStops, presetStops);
+        Assert.Same(presetStops, vm.HardwareRampStops);
+
+        // Cache invalidates on target switch.
+        var deviceTarget = vm.Targets.First(t => t.Device is not null);
+        vm.SelectedTarget = deviceTarget;
+        UiHarness.Pump();
+        var deviceStops = vm.HardwareRampStops;
+        Assert.NotSame(presetStops, deviceStops);
+        Assert.Same(deviceStops, vm.HardwareRampStops);
+
+        // Cache invalidates on config reload.
+        vm.ReloadFromConfig();
+        UiHarness.Pump();
+        var reloadedStops = vm.HardwareRampStops;
+        Assert.NotSame(deviceStops, reloadedStops);
+        Assert.Same(reloadedStops, vm.HardwareRampStops);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_hardware_controls_from_another_mode_activates_hardware_mode_immediately()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 55, 29, 44, 52, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+
+        vm.ColorSwatches[0].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Host.Config.Lighting.Mode == LightingMode.SolidColor, Timeout));
+
+        // Dragging a threshold while in SolidColor activates HardwareMetric immediately.
+        vm.HardwareLowThreshold = 35;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.Mode == LightingMode.HardwareMetric && vm.IsHardwareMode, Timeout));
+
+        // Switch back to SolidColor, then drag a ramp stop.
+        vm.ColorSwatches[1].SelectCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.Mode == LightingMode.SolidColor, Timeout));
+
+        vm.MoveHardwareRampStop(1, 0.5);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Config.Lighting.Mode == LightingMode.HardwareMetric && vm.IsHardwareMode, Timeout));
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private sealed class FakeHardwareTelemetryProvider(
         bool gpuTempSupported,
         string? gpuTempUnavailableReason = null) : IHardwareTelemetryProvider

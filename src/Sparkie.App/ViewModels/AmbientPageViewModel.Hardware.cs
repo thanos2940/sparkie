@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
@@ -62,6 +63,8 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private Action<HardwareTelemetrySnapshot>? _telemetryUpdatedHandler;
     private HardwareTelemetrySnapshot _latestTelemetry = HardwareTelemetrySnapshot.Unavailable;
+    private HardwareMetricSettings? _cachedHardwareRampTarget;
+    private List<CoreGradientStop>? _cachedHardwareRampStops;
     private int _selectedHardwareRampStopIndex;
     private string _hardwareStopHexColor = string.Empty;
     private bool _updatingHardwareStopHex;
@@ -95,21 +98,20 @@ public sealed partial class AmbientPageViewModel : IDisposable
         ? "Thermal colour ramp"
         : "Metric colour ramp";
 
-    public string HardwareRampStopCountText => $"{HardwareRampStops.Count} stops";
+    public string HardwareRampStopCountText => $"{GetCachedHardwareRampStops().Count} stops";
 
-    public IReadOnlyList<CoreGradientStop> HardwareRampStops =>
-        LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+    public IReadOnlyList<CoreGradientStop> HardwareRampStops => GetCachedHardwareRampStops();
 
     public int SelectedHardwareRampStopIndex
     {
         get
         {
-            var count = HardwareRampStops.Count;
+            var count = GetCachedHardwareRampStops().Count;
             return count == 0 ? 0 : Math.Clamp(_selectedHardwareRampStopIndex, 0, count - 1);
         }
         set
         {
-            var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+            var stops = GetCachedHardwareRampStops();
             var clamped = stops.Count == 0 ? 0 : Math.Clamp(value, 0, stops.Count - 1);
             if (_selectedHardwareRampStopIndex != clamped)
             {
@@ -120,9 +122,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
     }
 
-    public bool CanAddHardwareRampStop => HardwareRampStops.Count < LightingSettings.MaxGradientStops;
+    public bool CanAddHardwareRampStop => GetCachedHardwareRampStops().Count < LightingSettings.MaxGradientStops;
 
-    public bool CanRemoveHardwareRampStop => HardwareRampStops.Count > LightingSettings.MinGradientStops;
+    public bool CanRemoveHardwareRampStop => GetCachedHardwareRampStops().Count > LightingSettings.MinGradientStops;
 
     public string HardwareStopHexColor
     {
@@ -247,63 +249,94 @@ public sealed partial class AmbientPageViewModel : IDisposable
     public double HardwareLowThreshold
     {
         get => Math.Round(TargetHardwareMetric.LowThreshold);
-        set
-        {
-            if (!double.IsFinite(value))
-            {
-                return;
-            }
-
-            var (minBound, maxBound, _, _, _) = HardwareMetricSettings.GetMetricRange(ActiveHardwareMetric);
-            var clamped = Math.Clamp(Math.Round(value), minBound, Math.Min(maxBound - HardwareMetricSettings.MinThresholdGap, TargetHardwareMetric.HighThreshold - HardwareMetricSettings.MinThresholdGap));
-            if (Math.Abs(TargetHardwareMetric.LowThreshold - clamped) > 1e-6)
-            {
-                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-                foreach (var editable in lightings)
-                {
-                    editable.HardwareMetric ??= new HardwareMetricSettings();
-                    editable.HardwareMetric.LowThreshold = clamped;
-                    editable.HardwareMetric.Normalize();
-                }
-
-                NotifyHardwareThresholdProperties();
-                UpdateHardwareLiveVisuals();
-                NotifyOverridePropertiesChanged();
-                NotifyAffectedDevices(affectedDevices);
-                ApplyHardwareEditLive();
-            }
-        }
+        set => ApplyHardwareThreshold(value, isLow: true);
     }
 
     public double HardwareHighThreshold
     {
         get => Math.Round(TargetHardwareMetric.HighThreshold);
-        set
-        {
-            if (!double.IsFinite(value))
-            {
-                return;
-            }
+        set => ApplyHardwareThreshold(value, isLow: false);
+    }
 
-            var (minBound, maxBound, _, _, _) = HardwareMetricSettings.GetMetricRange(ActiveHardwareMetric);
-            var clamped = Math.Clamp(Math.Round(value), Math.Max(minBound + HardwareMetricSettings.MinThresholdGap, TargetHardwareMetric.LowThreshold + HardwareMetricSettings.MinThresholdGap), maxBound);
-            if (Math.Abs(TargetHardwareMetric.HighThreshold - clamped) > 1e-6)
+    private void ApplyHardwareThreshold(double value, bool isLow)
+    {
+        if (!double.IsFinite(value))
+        {
+            return;
+        }
+
+        var targetHw = TargetHardwareMetric;
+        var (minBound, maxBound, _, _, _) = HardwareMetricSettings.GetMetricRange(ActiveHardwareMetric);
+        var clamped = isLow
+            ? Math.Clamp(Math.Round(value), minBound, Math.Min(maxBound - HardwareMetricSettings.MinThresholdGap, targetHw.HighThreshold - HardwareMetricSettings.MinThresholdGap))
+            : Math.Clamp(Math.Round(value), Math.Max(minBound + HardwareMetricSettings.MinThresholdGap, targetHw.LowThreshold + HardwareMetricSettings.MinThresholdGap), maxBound);
+
+        var modeChanged = AnyTargetDiffers(l => l.Mode != LightingMode.HardwareMetric);
+        var shouldActivate = IsTargetingAllLights
+            ? (!IsAmbientActive || TargetLighting.Mode != LightingMode.HardwareMetric)
+            : (!_main.IsSyncing || modeChanged);
+
+        var changed = MutateTargetLighting(
+            differs: l => l.HardwareMetric is null || Math.Abs((isLow ? l.HardwareMetric.LowThreshold : l.HardwareMetric.HighThreshold) - clamped) > 1e-6,
+            apply: editable =>
             {
-                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-                foreach (var editable in lightings)
+                var hw = editable.HardwareMetric ??= new HardwareMetricSettings();
+                ApplyHardwareThresholdBounds(hw, clamped, isLow);
+                if (shouldActivate)
                 {
-                    editable.HardwareMetric ??= new HardwareMetricSettings();
-                    editable.HardwareMetric.HighThreshold = clamped;
-                    editable.HardwareMetric.Normalize();
+                    editable.Mode = LightingMode.HardwareMetric;
+                }
+            },
+            notifySpecific: () =>
+            {
+                if (shouldActivate)
+                {
+                    _activeAmbientTab = LightingMode.HardwareMetric;
+                    NotifyModeTabProperties();
                 }
 
-                NotifyHardwareThresholdProperties();
-                UpdateHardwareLiveVisuals();
-                NotifyOverridePropertiesChanged();
-                NotifyAffectedDevices(affectedDevices);
-                ApplyHardwareEditLive();
-            }
+                if (isLow)
+                {
+                    NotifyHardwareLowThresholdChanged();
+                }
+                else
+                {
+                    NotifyHardwareHighThresholdChanged();
+                }
+
+                UpdateHardwareLiveSwatch();
+            },
+            lightweightDrag: !shouldActivate,
+            updateEngineImmediately: false,
+            commitConfig: !shouldActivate);
+
+        if (changed && shouldActivate)
+        {
+            _ = EnsureAmbientRunningAsync(modeChanged);
         }
+    }
+
+    private static void ApplyHardwareThresholdBounds(HardwareMetricSettings hw, double value, bool isLow)
+    {
+        var (minBound, maxBound, defaultLow, defaultHigh, _) = HardwareMetricSettings.GetMetricRange(hw.Metric);
+        var low = double.IsFinite(hw.LowThreshold)
+            ? Math.Clamp(hw.LowThreshold, minBound, maxBound - HardwareMetricSettings.MinThresholdGap)
+            : defaultLow;
+        var high = double.IsFinite(hw.HighThreshold)
+            ? Math.Clamp(hw.HighThreshold, minBound + HardwareMetricSettings.MinThresholdGap, maxBound)
+            : defaultHigh;
+
+        if (isLow)
+        {
+            low = Math.Clamp(value, minBound, Math.Min(maxBound - HardwareMetricSettings.MinThresholdGap, high - HardwareMetricSettings.MinThresholdGap));
+        }
+        else
+        {
+            high = Math.Clamp(value, Math.Max(minBound + HardwareMetricSettings.MinThresholdGap, low + HardwareMetricSettings.MinThresholdGap), maxBound);
+        }
+
+        hw.LowThreshold = low;
+        hw.HighThreshold = high;
     }
 
     public string HardwareLowThresholdText => HardwareMetricSettings.FormatValue(ActiveHardwareMetric, HardwareLowThreshold);
@@ -457,6 +490,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             }
 
             NotifyAffectedDevices(affectedDevices);
+            InvalidateHardwareRampStopsCache();
         }
         else
         {
@@ -464,6 +498,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             TargetHardwareMetric.LowThreshold = defaultLow;
             TargetHardwareMetric.HighThreshold = defaultHigh;
             TargetHardwareMetric.Normalize();
+            InvalidateHardwareRampStopsCache();
         }
     }
 
@@ -544,7 +579,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
     [RelayCommand(CanExecute = nameof(CanAddHardwareRampStop))]
     private void AddHardwareRampStop()
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+        var stops = GetCachedHardwareRampStops();
         if (stops.Count >= LightingSettings.MaxGradientStops)
         {
             return;
@@ -567,14 +602,15 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public void InsertHardwareRampStopAt(double position)
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
-        if (stops.Count >= LightingSettings.MaxGradientStops)
+        var cached = GetCachedHardwareRampStops();
+        if (cached.Count >= LightingSettings.MaxGradientStops)
         {
             return;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : 0.5;
-        var sampledColor = LightingGradients.SampleSrgb(stops.ToArray(), clampedPos);
+        var sampledColor = LightingGradients.SampleSrgb(CollectionsMarshal.AsSpan(stops), clampedPos);
         var inserted = new CoreGradientStop(clampedPos, sampledColor);
 
         var insertIndex = 0;
@@ -590,12 +626,13 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public int MoveHardwareRampStop(int index, double position)
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
-        if (stops.Count == 0)
+        var cached = GetCachedHardwareRampStops();
+        if (cached.Count == 0)
         {
             return 0;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         var clampedIdx = Math.Clamp(index, 0, stops.Count - 1);
         var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : stops[clampedIdx].Position;
         var moved = stops[clampedIdx] with { Position = clampedPos };
@@ -609,19 +646,20 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         stops.Insert(newIndex, moved);
         _selectedHardwareRampStopIndex = newIndex;
-        ApplyHardwareRampStops(stops);
+        ApplyHardwareRampStops(stops, syncHex: true, lightweightDrag: true, alreadyNormalized: true);
         return newIndex;
     }
 
     [RelayCommand(CanExecute = nameof(CanRemoveHardwareRampStop))]
     private void RemoveSelectedHardwareRampStop()
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
-        if (stops.Count <= LightingSettings.MinGradientStops)
+        var cached = GetCachedHardwareRampStops();
+        if (cached.Count <= LightingSettings.MinGradientStops)
         {
             return;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
         stops.RemoveAt(idx);
         _selectedHardwareRampStopIndex = Math.Clamp(idx, 0, stops.Count - 1);
@@ -656,40 +694,104 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void SetSelectedHardwareRampStopColor(Rgb color)
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
-        var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
-        if (stops[idx].Color == color)
+        var cached = GetCachedHardwareRampStops();
+        var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, cached.Count - 1);
+        if (cached[idx].Color == color)
         {
             return;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         stops[idx] = stops[idx] with { Color = color };
         ApplyHardwareRampStops(stops, syncHex: false);
         HardwareSelectedStopBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
     }
 
-    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool syncHex = true)
+    private void ApplyHardwareRampStops(
+        List<CoreGradientStop> stops,
+        bool syncHex = true,
+        bool lightweightDrag = false,
+        bool alreadyNormalized = false)
     {
-        var normalized = LightingSettings.NormalizeGradientStops(stops);
-        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-        foreach (var editable in lightings)
+        var normalized = alreadyNormalized ? stops : LightingSettings.NormalizeGradientStops(stops);
+        var modeChanged = AnyTargetDiffers(l => l.Mode != LightingMode.HardwareMetric);
+        var shouldActivate = IsTargetingAllLights
+            ? (!IsAmbientActive || TargetLighting.Mode != LightingMode.HardwareMetric)
+            : (!_main.IsSyncing || modeChanged);
+        if (shouldActivate)
         {
-            editable.HardwareMetric ??= new HardwareMetricSettings();
-            editable.HardwareMetric.ColorRamp = [.. normalized];
+            _activeAmbientTab = LightingMode.HardwareMetric;
         }
 
-        _selectedHardwareRampStopIndex = Math.Clamp(_selectedHardwareRampStopIndex, 0, normalized.Count - 1);
-        if (syncHex)
+        var useLightweightDrag = lightweightDrag && !shouldActivate;
+
+        MutateTargetLighting(
+            differs: null,
+            apply: editable =>
+            {
+                editable.HardwareMetric ??= new HardwareMetricSettings();
+                editable.HardwareMetric.ColorRamp = [.. normalized];
+                if (shouldActivate)
+                {
+                    editable.Mode = LightingMode.HardwareMetric;
+                }
+            },
+            notifySpecific: () =>
+            {
+                var targetHw = TargetHardwareMetric;
+                if (RawStopsMatchCached(targetHw.ColorRamp, normalized))
+                {
+                    _cachedHardwareRampTarget = targetHw;
+                    _cachedHardwareRampStops = normalized;
+                }
+                else
+                {
+                    InvalidateHardwareRampStopsCache();
+                }
+
+                _selectedHardwareRampStopIndex = Math.Clamp(_selectedHardwareRampStopIndex, 0, normalized.Count - 1);
+                if (syncHex)
+                {
+                    SyncHardwareStopHexFromSelected();
+                }
+
+                NotifyHardwareRampProperties(countChanged: !useLightweightDrag);
+                RefreshHardwareRampPresetSelections();
+                UpdateHardwareLiveSwatch();
+                if (shouldActivate)
+                {
+                    NotifyModeTabProperties();
+                }
+            },
+            lightweightDrag: useLightweightDrag,
+            updateEngineImmediately: !useLightweightDrag,
+            commitConfig: !shouldActivate);
+
+        if (shouldActivate)
         {
-            SyncHardwareStopHexFromSelected();
+            _ = EnsureAmbientRunningAsync(modeChanged);
+        }
+    }
+
+    private List<CoreGradientStop> GetCachedHardwareRampStops()
+    {
+        var target = TargetHardwareMetric;
+        if (_cachedHardwareRampStops is not null &&
+            ReferenceEquals(_cachedHardwareRampTarget, target) &&
+            RawStopsMatchCached(target.ColorRamp, _cachedHardwareRampStops))
+        {
+            return _cachedHardwareRampStops;
         }
 
-        NotifyHardwareRampProperties();
-        RefreshHardwareRampPresetSelections();
-        UpdateHardwareLiveVisuals();
-        NotifyOverridePropertiesChanged();
-        NotifyAffectedDevices(affectedDevices);
-        ApplyHardwareEditLive();
+        _cachedHardwareRampTarget = target;
+        _cachedHardwareRampStops = LightingSettings.NormalizeGradientStops(target.ColorRamp);
+        return _cachedHardwareRampStops;
+    }
+
+    private void InvalidateHardwareRampStopsCache()
+    {
+        _cachedHardwareRampTarget = null;
+        _cachedHardwareRampStops = null;
     }
 
     private void ApplyHardwareEditLive()
@@ -733,6 +835,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void NotifyHardwarePropertiesChanged()
     {
+        InvalidateHardwareRampStopsCache();
         OnPropertyChanged(nameof(ActiveHardwareMetric));
         OnPropertyChanged(nameof(HardwareMetricDisplayName));
         OnPropertyChanged(nameof(HardwareRampTitle));
@@ -766,20 +869,44 @@ public sealed partial class AmbientPageViewModel : IDisposable
         OnPropertyChanged(nameof(HardwareRampTick3));
     }
 
-    private void NotifyHardwareRampProperties()
+    private void NotifyHardwareLowThresholdChanged()
+    {
+        OnPropertyChanged(nameof(HardwareHighThresholdMin));
+        OnPropertyChanged(nameof(HardwareLowThreshold));
+        OnPropertyChanged(nameof(HardwareLowThresholdText));
+        OnPropertyChanged(nameof(HardwareRampTick0));
+        OnPropertyChanged(nameof(HardwareRampTick1));
+        OnPropertyChanged(nameof(HardwareRampTick2));
+    }
+
+    private void NotifyHardwareHighThresholdChanged()
+    {
+        OnPropertyChanged(nameof(HardwareLowThresholdMax));
+        OnPropertyChanged(nameof(HardwareHighThreshold));
+        OnPropertyChanged(nameof(HardwareHighThresholdText));
+        OnPropertyChanged(nameof(HardwareCriticalPulseSubtitle));
+        OnPropertyChanged(nameof(HardwareRampTick1));
+        OnPropertyChanged(nameof(HardwareRampTick2));
+        OnPropertyChanged(nameof(HardwareRampTick3));
+    }
+
+    private void NotifyHardwareRampProperties(bool countChanged = true)
     {
         OnPropertyChanged(nameof(HardwareRampStops));
-        OnPropertyChanged(nameof(HardwareRampStopCountText));
         OnPropertyChanged(nameof(SelectedHardwareRampStopIndex));
-        OnPropertyChanged(nameof(CanAddHardwareRampStop));
-        OnPropertyChanged(nameof(CanRemoveHardwareRampStop));
-        AddHardwareRampStopCommand.NotifyCanExecuteChanged();
-        RemoveSelectedHardwareRampStopCommand.NotifyCanExecuteChanged();
+        if (countChanged)
+        {
+            OnPropertyChanged(nameof(HardwareRampStopCountText));
+            OnPropertyChanged(nameof(CanAddHardwareRampStop));
+            OnPropertyChanged(nameof(CanRemoveHardwareRampStop));
+            AddHardwareRampStopCommand.NotifyCanExecuteChanged();
+            RemoveSelectedHardwareRampStopCommand.NotifyCanExecuteChanged();
+        }
     }
 
     private void SyncHardwareStopHexFromSelected()
     {
-        var stops = HardwareRampStops;
+        var stops = GetCachedHardwareRampStops();
         if (stops.Count == 0)
         {
             return;
@@ -787,13 +914,22 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
         var color = stops[idx].Color;
+        var hex = color.ToHex();
+        var brushColor = Color.FromRgb(color.R, color.G, color.B);
         _updatingHardwareStopHex = true;
         try
         {
-            _hardwareStopHexColor = color.ToHex();
-            OnPropertyChanged(nameof(HardwareStopHexColor));
+            if (!string.Equals(_hardwareStopHexColor, hex, StringComparison.Ordinal))
+            {
+                _hardwareStopHexColor = hex;
+                OnPropertyChanged(nameof(HardwareStopHexColor));
+            }
+
             IsHardwareStopHexInvalid = false;
-            HardwareSelectedStopBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+            if (HardwareSelectedStopBrush is not ImmutableSolidColorBrush existing || existing.Color != brushColor)
+            {
+                HardwareSelectedStopBrush = new ImmutableSolidColorBrush(brushColor);
+            }
         }
         finally
         {
@@ -836,7 +972,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void RefreshHardwareRampPresetSelections()
     {
-        var stops = HardwareRampStops;
+        var stops = GetCachedHardwareRampStops();
         foreach (var preset in HardwareRampPresets)
         {
             var presetStops = preset.Model.Stops;
@@ -857,17 +993,25 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
     }
 
-    private void UpdateHardwareLiveVisuals()
+    private void UpdateHardwareLiveSwatch()
     {
         var hw = TargetHardwareMetric;
         var reading = _latestTelemetry.GetValue(hw.Metric) is double v && double.IsFinite(v)
             ? v
             : hw.LowThreshold;
         var normalized = HardwareMetricRenderer.NormalizeReading(reading, hw.LowThreshold, hw.HighThreshold);
-        var stops = HardwareRampStops;
-        var rgb = LightingGradients.SampleSrgb(stops.ToArray(), normalized);
-        HardwareLiveSwatchBrush = new ImmutableSolidColorBrush(Color.FromRgb(rgb.R, rgb.G, rgb.B));
+        var stops = GetCachedHardwareRampStops();
+        var rgb = LightingGradients.SampleSrgb(CollectionsMarshal.AsSpan(stops), normalized);
+        var brushColor = Color.FromRgb(rgb.R, rgb.G, rgb.B);
+        if (HardwareLiveSwatchBrush is not ImmutableSolidColorBrush existing || existing.Color != brushColor)
+        {
+            HardwareLiveSwatchBrush = new ImmutableSolidColorBrush(brushColor);
+        }
+    }
 
+    private void UpdateHardwareLiveVisuals()
+    {
+        UpdateHardwareLiveSwatch();
         OnPropertyChanged(nameof(HardwareLiveValueText));
         OnPropertyChanged(nameof(IsHardwareSensorLive));
         OnPropertyChanged(nameof(HardwareLiveStatusText));
