@@ -969,6 +969,45 @@ public sealed class AmbientPageTests
     }
 
     [AvaloniaFact]
+    public async Task Ambient_spatial_scenes_toggle_updates_engine_immediately_while_syncing()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var spatialToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "SpatialScenesToggle");
+        Assert.True(vm.SpatialScenes);
+        Assert.Equal(true, spatialToggle.IsChecked);
+
+        // Toggling SpatialScenes while syncing must push Engine.UpdateConfig immediately without waiting for the 80ms ApplyDelay timer.
+        var updatesBeforeOff = ui.Host.Engine.ConfigUpdateCount;
+        vm.SpatialScenes = false;
+        Assert.Equal(updatesBeforeOff + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.False(ui.Host.Config.Lighting.SpatialScenes);
+
+        UiHarness.Pump();
+        Assert.Equal(false, spatialToggle.IsChecked);
+        Assert.Equal("Per device", vm.SpatialModeText);
+
+        var updatesBeforeOn = ui.Host.Engine.ConfigUpdateCount;
+        vm.SpatialScenes = true;
+        Assert.Equal(updatesBeforeOn + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.True(ui.Host.Config.Lighting.SpatialScenes);
+
+        UiHarness.Pump();
+        Assert.Equal(true, spatialToggle.IsChecked);
+        Assert.Equal("Room sync", vm.SpatialModeText);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Lighting_activation_entry_points_share_consistent_behavior_from_idle_and_active_modes()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

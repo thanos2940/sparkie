@@ -1135,7 +1135,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             {
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SpatialModeText));
-            });
+            },
+            updateEngineImmediately: true);
     }
 
     public string SpatialModeText => TargetLighting.SpatialScenes ? "Room sync" : "Per device";
