@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
@@ -96,6 +97,9 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
     private static readonly IBrush ScopePillTextBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xE2, 0xE2, 0xE8));
     private static readonly IBrush TagTextHighlightBrush = Brushes.White;
     private static readonly Rgb NonTargetIdleColor = new(0x28, 0x36, 0x4E);
+    private static readonly ImmutableArray<CoreGradientStop> DefaultHardwareRamp =
+        ImmutableArray.CreateRange(HardwareMetricSettings.CreateDefaultColorRamp());
+    private readonly HardwareMetricSettings _hardwareSettingsScratch = new();
     private static readonly IPen CompassRingPen = new ImmutablePen(
         new ImmutableSolidColorBrush(Color.FromArgb(0x70, 0xA3, 0xAA, 0xB7)),
         1,
@@ -1058,6 +1062,35 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
         }
     }
 
+    private void EvaluateHardwareMetricColors(
+        PreviewLightingState state,
+        int segmentCount,
+        Span<Rgb> destination)
+    {
+        var hw = _hardwareSettingsScratch;
+        hw.DisplayStyle = state.HardwareDisplayStyle;
+        hw.LowThreshold = state.HardwareLowThreshold;
+        hw.HighThreshold = state.HardwareHighThreshold;
+        hw.CriticalPulse = state.HardwareCriticalPulse;
+
+        var ramp = state.HardwareColorRamp.IsDefaultOrEmpty ? DefaultHardwareRamp : state.HardwareColorRamp;
+        hw.ColorRamp.Clear();
+        for (var i = 0; i < ramp.Length; i++)
+        {
+            hw.ColorRamp.Add(ramp[i]);
+        }
+
+        var reading = double.IsFinite(state.HardwareReading)
+            ? state.HardwareReading
+            : state.HardwareLowThreshold + ((state.HardwareHighThreshold - state.HardwareLowThreshold) * 0.5);
+        var linearSpan = _linearBuffer.AsSpan(0, segmentCount);
+        HardwareMetricRenderer.Render(linearSpan, hw, reading, _sceneTime);
+        for (var i = 0; i < segmentCount; i++)
+        {
+            destination[i] = ToRgb(linearSpan[i], state.Brightness);
+        }
+    }
+
     private void ResolveNonTargetedPhysicalColors(
         PreviewLayer layer,
         DevicePhysicalLayout layout,
@@ -1101,6 +1134,12 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             {
                 var solid = ScaleRgb(state.SolidColor, state.Brightness);
                 destination.Fill(solid);
+                return;
+            }
+
+            if (state.Mode == LightingMode.HardwareMetric)
+            {
+                EvaluateHardwareMetricColors(state, segmentCount, destination);
                 return;
             }
         }
@@ -1216,6 +1255,10 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             else if (state.Mode == LightingMode.SolidColor)
             {
                 rgbSpan.Fill(ScaleRgb(state.SolidColor, state.Brightness));
+            }
+            else if (state.Mode == LightingMode.HardwareMetric)
+            {
+                EvaluateHardwareMetricColors(state, count, rgbSpan);
             }
             else
             {

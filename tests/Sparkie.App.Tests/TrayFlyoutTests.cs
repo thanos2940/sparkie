@@ -14,6 +14,7 @@ using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Telemetry;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -279,7 +280,7 @@ public sealed class TrayFlyoutTests
 
             var modeButtons = view.GetVisualDescendants().OfType<RadioButton>()
                 .Where(r => r.GroupName == "TrayLightingMode").ToList();
-            Assert.Equal(4, modeButtons.Count);
+            Assert.Equal(5, modeButtons.Count);
             var liveSyncBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Live sync"));
             var solidBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Solid"));
             var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
@@ -2375,7 +2376,7 @@ public sealed class TrayFlyoutTests
 
             var modeButtons = flyout.GetVisualDescendants().OfType<RadioButton>()
                 .Where(r => r.GroupName == "TrayLightingMode").ToList();
-            Assert.Equal(4, modeButtons.Count);
+            Assert.Equal(5, modeButtons.Count);
             var gradientBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Gradient"));
 
             // Switch to Gradient mode.
@@ -2927,7 +2928,7 @@ public sealed class TrayFlyoutTests
         await using var ui = UiHarness.Create(config);
         using var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
 
-        foreach (var mode in new[] { LightingMode.ScreenSync, LightingMode.SolidColor, LightingMode.Gradient, LightingMode.Scene })
+        foreach (var mode in new[] { LightingMode.ScreenSync, LightingMode.SolidColor, LightingMode.Gradient, LightingMode.Scene, LightingMode.HardwareMetric })
         {
             config.Lighting.Mode = mode;
             config.Lighting.SolidColor = new Rgb(255, 118, 92);
@@ -2943,6 +2944,215 @@ public sealed class TrayFlyoutTests
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Assert.Equal(0, allocated);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Hardware_mode_in_tray_shows_live_telemetry_switches_sensors_routes_to_ambient_and_pauses_when_hidden()
+    {
+        var telemetry = new FakeTrayHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(
+            GpuTemperatureC: 64.0,
+            GpuLoadPercent: 58.0,
+            CpuLoadPercent: 32.0,
+            VramUsagePercent: 47.0,
+            RamUsagePercent: 61.0,
+            TimestampUtc: DateTimeOffset.UtcNow,
+            GpuTemperatureSource: "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        var openWindowCalls = 0;
+        var vm = new TrayFlyoutViewModel(ui.Main, () => openWindowCalls++, () => { });
+        var view = new TrayFlyoutView { DataContext = vm };
+        var flyout = new TrayFlyoutWindow { DataContext = vm, Content = view };
+        try
+        {
+            flyout.Show();
+            UiHarness.Pump();
+            ui.Main.IsWindowVisible = false;
+            ui.Main.IsTrayFlyoutVisible = true;
+
+            await vm.TogglePowerCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+
+            var modeButtons = flyout.GetVisualDescendants().OfType<RadioButton>()
+                .Where(r => r.GroupName == "TrayLightingMode").ToList();
+            Assert.Equal(5, modeButtons.Count);
+            var hardwareBtn = modeButtons.Single(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Hardware"));
+
+            // Switch all lights to Hardware mode from the tray switcher.
+            hardwareBtn.IsChecked = true;
+            UiHarness.Pump();
+
+            Assert.True(vm.IsHardwareMetricMode);
+            Assert.True(hardwareBtn.IsChecked);
+            Assert.Equal(LightingMode.HardwareMetric, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("Ambient on", vm.PowerButtonText);
+            Assert.Equal("GPU Temperature", vm.HardwareMetricDisplayName);
+            Assert.Equal("64°C", vm.HardwareLiveValueText);
+            Assert.True(vm.IsHardwareSensorLive);
+            Assert.Equal("Live", vm.HardwareLiveStatusText);
+            Assert.NotEqual(Avalonia.Media.Brushes.Transparent, vm.HardwareLiveSwatchBrush);
+
+            var panel = view.FindControl<StackPanel>("TrayHardwarePanel");
+            Assert.NotNull(panel);
+            Assert.True(panel.IsVisible);
+
+            var visibleTexts = UiHarness.VisibleTexts(view).ToList();
+            foreach (var expected in new[] { "Hardware", "GPU Temperature", "64°C", "Live", "GPU temp", "GPU load", "CPU load", "VRAM", "RAM", "More hardware controls" })
+            {
+                Assert.Contains(expected, visibleTexts);
+            }
+
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Main.TrayHeadline == "Ambient · 3 lights tracking GPU Temperature", Timeout),
+                $"TrayHeadline: {ui.Main.TrayHeadline}");
+            UiHarness.Pump();
+            UiHarness.Screenshot(flyout, "tray-flyout-hardware");
+
+            // Click CPU load quick sensor pill: active sensor updates immediately.
+            var cpuPill = vm.QuickHardwareMetrics.Single(m => m.Metric == HardwareMetricKind.CpuLoad);
+            cpuPill.SelectCommand.Execute(null);
+            UiHarness.Pump();
+
+            Assert.Equal(HardwareMetricKind.CpuLoad, ui.Host.Config.Lighting.HardwareMetric.Metric);
+            Assert.True(cpuPill.IsSelected);
+            Assert.Equal("CPU Load", vm.HardwareMetricDisplayName);
+            Assert.Equal("32%", vm.HardwareLiveValueText);
+            Assert.True(await UiHarness.WaitUntilAsync(
+                () => ui.Main.TrayHeadline == "Ambient · 3 lights tracking CPU Load"
+                      && ui.Main.SyncHeadline == "Ambient · 3 lights tracking CPU Load", Timeout),
+                $"TrayHeadline: {ui.Main.TrayHeadline}");
+
+            // Pause telemetry updates while flyout is hidden (SetActive(false)).
+            var updatesBeforeHide = vm.TelemetryUpdatesAppliedCount;
+            flyout.HideFlyout();
+            UiHarness.Pump();
+
+            telemetry.Publish(new HardwareTelemetrySnapshot(70, 81, 79, 55, 64, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+            UiHarness.Pump();
+            Assert.Equal(updatesBeforeHide, vm.TelemetryUpdatesAppliedCount);
+            Assert.Equal("32%", vm.HardwareLiveValueText);
+
+            // Re-opening refreshes to latest snapshot and resumes live telemetry updates.
+            flyout.Show();
+            UiHarness.Pump();
+            Assert.Equal("79%", vm.HardwareLiveValueText);
+
+            telemetry.Publish(new HardwareTelemetrySnapshot(71, 82, 83, 55, 64, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+            Assert.True(await UiHarness.WaitUntilAsync(() => vm.HardwareLiveValueText == "83%", Timeout));
+            Assert.True(vm.TelemetryUpdatesAppliedCount > updatesBeforeHide);
+
+            // Per-light override menu in TrayDeviceRowTemplate includes Hardware and sets LightingMode.HardwareMetric.
+            await ui.Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: false, clearOverrides: true);
+            UiHarness.Pump();
+            var targetDevice = ui.Main.Devices[0];
+            targetDevice.SetLightingModeOverride(LightingMode.SolidColor);
+            UiHarness.Pump();
+
+            var overrideBadge = view.GetVisualDescendants().OfType<Button>()
+                .First(b => b.Classes.Contains("overrideBadge") && ReferenceEquals(b.DataContext, targetDevice));
+            var menuFlyout = Assert.IsType<MenuFlyout>(overrideBadge.Flyout);
+            menuFlyout.ShowAt(overrideBadge);
+            UiHarness.Pump();
+            var hardwareMenuItem = menuFlyout.Items.OfType<MenuItem>().Single(mi => Equals(mi.Header, "Hardware"));
+            Assert.Equal(LightingMode.HardwareMetric, hardwareMenuItem.CommandParameter);
+            hardwareMenuItem.Command!.Execute(hardwareMenuItem.CommandParameter);
+            menuFlyout.Hide();
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.HardwareMetric, targetDevice.EffectiveLightingMode);
+            Assert.True(targetDevice.HasLightingOverride);
+
+            // Clicking "More hardware controls" hides the flyout and opens Ambient directly on the Hardware tab.
+            var moreBtn = view.FindControl<Button>("TrayMoreHardwareControlsButton");
+            Assert.NotNull(moreBtn);
+            moreBtn.Command!.Execute(moreBtn.CommandParameter);
+            UiHarness.Pump();
+
+            Assert.False(flyout.IsVisible);
+            Assert.Equal(1, openWindowCalls);
+            Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
+            Assert.True(ui.Main.AmbientPage.IsHardwareMode);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+            vm.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Hardware_mode_in_tray_marks_unavailable_sensor_pills_disabled()
+    {
+        var telemetry = new FakeTrayHardwareTelemetryProvider(
+            gpuTempSupported: false,
+            gpuTempUnavailableReason: "GPU temperature unavailable on this adapter.");
+        telemetry.Publish(new HardwareTelemetrySnapshot(
+            GpuTemperatureC: null,
+            GpuLoadPercent: 45.0,
+            CpuLoadPercent: 28.0,
+            VramUsagePercent: 39.0,
+            RamUsagePercent: 52.0,
+            TimestampUtc: DateTimeOffset.UtcNow));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        var (window, view, vm) = ShowFlyout(ui);
+        try
+        {
+            vm.IsHardwareMetricMode = true;
+            UiHarness.Pump();
+
+            // Falls back to CPU Load because GPU temperature is unsupported.
+            Assert.Equal(HardwareMetricKind.CpuLoad, ui.Host.Config.Lighting.HardwareMetric.Metric);
+            Assert.Equal("28%", vm.HardwareLiveValueText);
+
+            var gpuTempOption = vm.QuickHardwareMetrics.Single(m => m.Metric == HardwareMetricKind.GpuTemperature);
+            Assert.False(gpuTempOption.IsAvailable);
+            Assert.False(gpuTempOption.SelectCommand.CanExecute(null));
+
+            var metricsList = view.FindControl<ItemsControl>("TrayHardwareMetricsList");
+            Assert.NotNull(metricsList);
+            var gpuTempButton = metricsList.GetVisualDescendants().OfType<Button>()
+                .Single(b => ReferenceEquals(b.DataContext, gpuTempOption));
+            Assert.False(gpuTempButton.IsEnabled);
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+            vm.Dispose();
+        }
+    }
+
+    private sealed class FakeTrayHardwareTelemetryProvider(
+        bool gpuTempSupported,
+        string? gpuTempUnavailableReason = null) : IHardwareTelemetryProvider
+    {
+        private volatile HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
+
+        public HardwareTelemetrySnapshot Current => _current;
+
+        public event Action<HardwareTelemetrySnapshot>? Updated;
+
+        public bool IsMetricSupported(HardwareMetricKind metric) =>
+            metric != HardwareMetricKind.GpuTemperature || gpuTempSupported;
+
+        public string? GetUnavailableReason(HardwareMetricKind metric) =>
+            metric == HardwareMetricKind.GpuTemperature && !gpuTempSupported
+                ? gpuTempUnavailableReason ?? "GPU temperature unavailable."
+                : null;
+
+        public void Publish(HardwareTelemetrySnapshot snapshot)
+        {
+            _current = snapshot;
+            Updated?.Invoke(snapshot);
+        }
+
+        public void Dispose()
+        {
         }
     }
 }

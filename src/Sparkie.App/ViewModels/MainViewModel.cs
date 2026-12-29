@@ -574,8 +574,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         LightingMode.Scene => "Your lights are playing an ambient scene. Switch to live sync to follow your screen.",
         LightingMode.Gradient => "Your lights are showing a static gradient. Switch to live sync to follow your screen.",
+        LightingMode.HardwareMetric => $"Your lights are tracking {GetActiveHardwareMetricDisplayName()}. Switch to live sync to follow your screen.",
         _ => "Your lights are showing a solid colour. Switch to live sync to follow your screen.",
     };
+
+    private string GetActiveHardwareMetricDisplayName()
+    {
+        HardwareMetricKind? commonMetric = null;
+        var found = false;
+        foreach (var device in Devices)
+        {
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || device.EffectiveLightingMode != LightingMode.HardwareMetric)
+            {
+                continue;
+            }
+
+            var metric = device.EffectiveLighting.HardwareMetric?.Metric ?? HardwareMetricKind.GpuTemperature;
+            if (!found)
+            {
+                found = true;
+                commonMetric = metric;
+            }
+            else if (commonMetric != metric)
+            {
+                return "hardware telemetry";
+            }
+        }
+
+        var resolved = commonMetric ?? Host.Config.Lighting.HardwareMetric?.Metric ?? HardwareMetricKind.GpuTemperature;
+        return HardwareMetricSettings.GetDisplayName(resolved);
+    }
 
     /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
     public double ActiveBrightnessPercent
@@ -4307,6 +4335,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             {
                 SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing {LightingScenes.Find(firstEffective.SceneId).Name}";
             }
+            else if (allSameMode && firstEffective.Mode == LightingMode.HardwareMetric &&
+                     active.All(d => (d.EffectiveLighting.HardwareMetric?.Metric ?? HardwareMetricKind.GpuTemperature) == (firstEffective.HardwareMetric?.Metric ?? HardwareMetricKind.GpuTemperature)))
+            {
+                var metric = firstEffective.HardwareMetric?.Metric ?? HardwareMetricKind.GpuTemperature;
+                SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} tracking {HardwareMetricSettings.GetDisplayName(metric)}";
+            }
             else
             {
                 SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} on custom modes";
@@ -4323,6 +4357,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         OnPropertyChanged(nameof(LightingMode));
+        OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         if (!IsSyncing)
         {
             RebuildLayers();
@@ -4427,16 +4462,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Preview.Layers = layers;
     }
 
-    private static PreviewLightingState CreatePreviewLightingState(LightingSettings lighting) => new(
-        lighting.Mode,
-        lighting.SolidColor,
-        LightingScenes.Find(lighting.SceneId).Id,
-        (float)Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness),
-        lighting.SpatialScenes,
-        (float)lighting.SceneDirectionDegrees,
-        ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(lighting.GradientStops)),
-        lighting.GradientSpatial,
-        (float)lighting.GradientAngleDegrees);
+    private PreviewLightingState CreatePreviewLightingState(LightingSettings lighting)
+    {
+        var hw = lighting.HardwareMetric ?? new HardwareMetricSettings();
+        var liveReading = Host.Telemetry.Current.GetValue(hw.Metric) is double reading && double.IsFinite(reading)
+            ? reading
+            : double.NaN;
+        return new PreviewLightingState(
+            lighting.Mode,
+            lighting.SolidColor,
+            LightingScenes.Find(lighting.SceneId).Id,
+            (float)Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness),
+            lighting.SpatialScenes,
+            (float)lighting.SceneDirectionDegrees,
+            ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(lighting.GradientStops)),
+            lighting.GradientSpatial,
+            (float)lighting.GradientAngleDegrees,
+            hw.DisplayStyle,
+            liveReading,
+            hw.LowThreshold,
+            hw.HighThreshold,
+            ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(hw.ColorRamp)),
+            hw.CriticalPulse);
+    }
 
     private LogDiagnosticSnapshot CreateLogDiagnostics()
     {

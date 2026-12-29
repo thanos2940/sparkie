@@ -41,6 +41,9 @@
                 <MenuItem Header="Scene"
                           Command="{Binding SetLightingModeCommand}"
                           CommandParameter="{x:Static lighting:LightingMode.Scene}" />
+                <MenuItem Header="Hardware"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}" />
                 <Separator IsVisible="{Binding HasLightingOverride}" />
                 <MenuItem Header="Follow shared mode"
                           IsVisible="{Binding HasLightingOverride}"
@@ -162,36 +165,47 @@
 
       <!-- Lighting mode switcher + inline override undo banner + mode-specific quick controls. -->
       <StackPanel Spacing="8">
-        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6">
-          <RadioButton Grid.Row="0" Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
-                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                       IsChecked="{Binding IsScreenSyncMode}"
-                       AutomationProperties.Name="Live sync"
-                       ToolTip.Tip="Follow colours from your screen in real time">
-            <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-          </RadioButton>
-          <RadioButton Grid.Row="0" Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
-                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                       IsChecked="{Binding IsSolidColorMode}"
-                       AutomationProperties.Name="Solid"
-                       ToolTip.Tip="Set every light to one steady colour or white warmth">
-            <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-          </RadioButton>
-          <RadioButton Grid.Row="1" Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
-                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                       IsChecked="{Binding IsGradientMode}"
-                       AutomationProperties.Name="Gradient"
-                       ToolTip.Tip="Blend a static multi-stop colour gradient across your lights">
-            <TextBlock Text="Gradient" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-          </RadioButton>
-          <RadioButton Grid.Row="1" Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
-                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                       IsChecked="{Binding IsSceneMode}"
-                       AutomationProperties.Name="Scenes"
-                       ToolTip.Tip="Play an animated ambient scene across your lights">
-            <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-          </RadioButton>
-        </Grid>
+        <StackPanel Spacing="6">
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+            <RadioButton Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                         IsChecked="{Binding IsScreenSyncMode}"
+                         AutomationProperties.Name="Live sync"
+                         ToolTip.Tip="Follow colours from your screen in real time">
+              <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </RadioButton>
+            <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                         IsChecked="{Binding IsSolidColorMode}"
+                         AutomationProperties.Name="Solid"
+                         ToolTip.Tip="Set every light to one steady colour or white warmth">
+              <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </RadioButton>
+          </Grid>
+          <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
+            <RadioButton Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="6,5" CornerRadius="8"
+                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                         IsChecked="{Binding IsGradientMode}"
+                         AutomationProperties.Name="Gradient"
+                         ToolTip.Tip="Blend a static multi-stop colour gradient across your lights">
+              <TextBlock Text="Gradient" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </RadioButton>
+            <RadioButton Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="6,5" CornerRadius="8"
+                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                         IsChecked="{Binding IsSceneMode}"
+                         AutomationProperties.Name="Scenes"
+                         ToolTip.Tip="Play an animated ambient scene across your lights">
+              <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </RadioButton>
+            <RadioButton Grid.Column="2" Classes="segment" GroupName="TrayLightingMode" Padding="6,5" CornerRadius="8"
+                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                         IsChecked="{Binding IsHardwareMetricMode}"
+                         AutomationProperties.Name="Hardware"
+                         ToolTip.Tip="Map live CPU, GPU, VRAM, or RAM telemetry to your lights">
+              <TextBlock Text="Hardware" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </RadioButton>
+          </Grid>
+        </StackPanel>
 
         <!-- Non-blocking inline undo banner after clearing per-light overrides. -->
         <Border Name="TrayClearedOverridesUndoBar" Classes="banner info" Padding="10,8"
@@ -322,6 +336,90 @@
               <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
             </StackPanel>
           </Button>
+        </StackPanel>
+
+        <StackPanel x:Name="TrayHardwarePanel" Spacing="8" IsVisible="{Binding IsHardwareMetricMode}">
+          <Border Background="{StaticResource SubtleFill2Brush}"
+                  BorderBrush="{StaticResource CardBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="10">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <Border x:Name="TrayHardwareLiveSwatch"
+                        Width="36" Height="36" CornerRadius="8"
+                        Background="{Binding HardwareLiveSwatchBrush}"
+                        BorderBrush="{StaticResource ControlBorderBrush}"
+                        BorderThickness="1"
+                        VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <TextBlock x:Name="TrayHardwareMetricNameText"
+                               Classes="caption"
+                               Text="{Binding HardwareMetricDisplayName}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <Border Grid.Column="1"
+                            Background="{StaticResource AccentFillBrush}"
+                            CornerRadius="4"
+                            Padding="6,2"
+                            VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Width="6" Height="6" CornerRadius="3"
+                                Background="{StaticResource AccentBrush}"
+                                IsVisible="{Binding IsHardwareSensorLive}"
+                                VerticalAlignment="Center" />
+                        <TextBlock x:Name="TrayHardwareLiveStatusText"
+                                   Text="{Binding HardwareLiveStatusText}"
+                                   FontSize="11" FontWeight="Medium"
+                                   Foreground="{StaticResource AccentTextBrush}"
+                                   VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+                  <TextBlock x:Name="TrayHardwareLiveValueText"
+                             Text="{Binding HardwareLiveValueText}"
+                             FontSize="20" FontWeight="SemiBold"
+                             Foreground="{StaticResource TextBrush}" />
+                </StackPanel>
+              </Grid>
+
+              <ItemsControl x:Name="TrayHardwareMetricsList" ItemsSource="{Binding QuickHardwareMetrics}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:HardwareMetricOptionViewModel">
+                    <Button Classes="trayPill"
+                            Padding="10,4"
+                            MinHeight="26"
+                            HorizontalAlignment="Left"
+                            Classes.selected="{Binding IsSelected}"
+                            IsEnabled="{Binding IsAvailable}"
+                            Command="{Binding SelectCommand}"
+                            ToolTip.Tip="{Binding ToolTip}"
+                            AutomationProperties.Name="{Binding DisplayName}">
+                      <TextBlock Text="{Binding PillText}" FontSize="11" FontWeight="Medium" />
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <Button x:Name="TrayMoreHardwareControlsButton"
+                      Classes="link"
+                      HorizontalAlignment="Right"
+                      Command="{Binding OpenAmbientCommand}"
+                      CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}"
+                      ToolTip.Tip="Open the Ambient page to adjust thresholds, colour ramp, and critical pulse">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <TextBlock Text="More hardware controls" FontSize="12" VerticalAlignment="Center" />
+                  <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </StackPanel>
 
