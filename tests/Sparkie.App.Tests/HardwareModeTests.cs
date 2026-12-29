@@ -151,6 +151,238 @@ public sealed class HardwareModeTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task HardwareMode_RampEditor_SupportsAddMoveRemove_AndClampsStopBounds()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 50, 30, 40, 45, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+
+        var addBtn = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AddHardwareRampStopButton");
+        var removeBtn = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "RemoveHardwareRampStopButton");
+        var instructionText = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "HardwareRampInstructionText");
+
+        Assert.True(instructionText.IsEffectivelyVisible);
+        Assert.Equal("Click bar to add stop, drag handles to blend", instructionText.Text);
+        Assert.True(addBtn.IsEffectivelyVisible);
+        Assert.True(removeBtn.IsEffectivelyVisible);
+
+        var initialCount = vm.HardwareRampStops.Count;
+        Assert.True(vm.CanAddHardwareRampStop);
+        Assert.True(vm.CanRemoveHardwareRampStop);
+
+        // Add stops up to MaxGradientStops (8) and verify + Add stop disables at 8.
+        while (vm.HardwareRampStops.Count < LightingSettings.MaxGradientStops)
+        {
+            Assert.True(vm.AddHardwareRampStopCommand.CanExecute(null));
+            vm.AddHardwareRampStopCommand.Execute(null);
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(LightingSettings.MaxGradientStops, vm.HardwareRampStops.Count);
+        Assert.False(vm.CanAddHardwareRampStop);
+        Assert.False(vm.AddHardwareRampStopCommand.CanExecute(null));
+        Assert.False(addBtn.IsEnabled);
+
+        // Move a middle stop across neighbours and verify sorted position and selected index update.
+        var movedIdx = vm.MoveHardwareRampStop(1, 0.92);
+        UiHarness.Pump();
+        Assert.Equal(movedIdx, vm.SelectedHardwareRampStopIndex);
+        Assert.Equal(0.92, vm.HardwareRampStops[movedIdx].Position, 2);
+        for (var i = 0; i < vm.HardwareRampStops.Count - 1; i++)
+        {
+            Assert.True(vm.HardwareRampStops[i].Position <= vm.HardwareRampStops[i + 1].Position);
+        }
+
+        // Remove stops down to MinGradientStops (2) and verify Remove stop disables at 2.
+        while (vm.HardwareRampStops.Count > LightingSettings.MinGradientStops)
+        {
+            Assert.True(vm.RemoveSelectedHardwareRampStopCommand.CanExecute(null));
+            vm.RemoveSelectedHardwareRampStopCommand.Execute(null);
+            UiHarness.Pump();
+        }
+
+        Assert.Equal(LightingSettings.MinGradientStops, vm.HardwareRampStops.Count);
+        Assert.False(vm.CanRemoveHardwareRampStop);
+        Assert.False(vm.RemoveSelectedHardwareRampStopCommand.CanExecute(null));
+        Assert.False(removeBtn.IsEnabled);
+        Assert.True(vm.CanAddHardwareRampStop);
+        Assert.True(addBtn.IsEnabled);
+
+        // Adding a stop from 2 stops inserts into the midpoint of the largest gap.
+        var s0 = vm.HardwareRampStops[0].Position;
+        var s1 = vm.HardwareRampStops[1].Position;
+        var expectedPos = s0 >= (s1 - s0) && s0 >= (1.0 - s1)
+            ? s0 * 0.5
+            : (s1 - s0) >= (1.0 - s1)
+                ? (s0 + s1) * 0.5
+                : s1 + ((1.0 - s1) * 0.5);
+        vm.AddHardwareRampStopCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(3, vm.HardwareRampStops.Count);
+        Assert.Equal(expectedPos, vm.HardwareRampStops[vm.SelectedHardwareRampStopIndex].Position, 2);
+        Assert.True(initialCount >= LightingSettings.MinGradientStops);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task HardwareMode_RampEditor_HueSaturationAndHexValidation_UpdateSelectedStop()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 50, 30, 40, 45, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+
+        var errorText = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "HardwareStopHexErrorText");
+        var hueSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "HardwareStopHueSlider");
+        var satSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "HardwareStopSaturationSlider");
+
+        Assert.True(hueSlider.IsEffectivelyVisible);
+        Assert.True(satSlider.IsEffectivelyVisible);
+        Assert.False(errorText.IsVisible);
+
+        vm.SelectHardwareRampStop(1);
+        UiHarness.Pump();
+
+        // Adjusting Hue and Saturation updates selected stop, swatch, and hex input in real time.
+        vm.HardwareStopHue = 120;
+        vm.HardwareStopSaturationPercent = 100;
+        UiHarness.Pump();
+
+        Assert.Equal("#00FF00", vm.HardwareStopHexColor);
+        Assert.Equal(new Sparkie.Core.Color.Rgb(0, 255, 0), vm.HardwareRampStops[1].Color);
+        Assert.False(vm.IsHardwareStopHexInvalid);
+        Assert.False(errorText.IsVisible);
+
+        // Typing invalid hex displays inline error hint.
+        vm.HardwareStopHexColor = "#ZZZZZZ";
+        UiHarness.Pump();
+        Assert.True(vm.IsHardwareStopHexInvalid);
+        Assert.Equal("Invalid hex — use #RRGGBB", vm.HardwareStopHexHint);
+        Assert.True(errorText.IsVisible);
+        Assert.Equal("Invalid hex — use #RRGGBB", errorText.Text);
+        Assert.Contains("error", errorText.Classes);
+
+        // Typing a valid hex updates stop colour, Hue/Saturation, and clears error hint.
+        vm.HardwareStopHexColor = "#ff9b3d";
+        UiHarness.Pump();
+        Assert.False(vm.IsHardwareStopHexInvalid);
+        Assert.False(errorText.IsVisible);
+        Assert.Equal(new Sparkie.Core.Color.Rgb(0xFF, 0x9B, 0x3D), vm.HardwareRampStops[1].Color);
+        Assert.InRange(vm.HardwareStopHue, 25, 35);
+        Assert.InRange(vm.HardwareStopSaturationPercent, 70, 80);
+
+        // Commit canonicalizes lowercase hex to uppercase.
+        vm.CommitOrRevertHardwareStopHex();
+        Assert.Equal("#FF9B3D", vm.HardwareStopHexColor);
+
+        // Invalid hex reverts on commit/blur.
+        vm.HardwareStopHexColor = "bad";
+        Assert.True(vm.IsHardwareStopHexInvalid);
+        vm.CommitOrRevertHardwareStopHex();
+        Assert.False(vm.IsHardwareStopHexInvalid);
+        Assert.Equal("#FF9B3D", vm.HardwareStopHexColor);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task HardwareMode_EmptyOrInactiveRoomTarget_HidesEffectiveBrightnessText()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 50, 30, 40, 45, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        var cfg = UiTests.DemoConfig();
+        cfg.Devices[0].Room = "Office";
+        cfg.Devices[0].Enabled = false;
+        cfg.Devices[1].Room = "Living Room";
+        cfg.Devices[1].Enabled = true;
+
+        await using var ui = UiHarness.Create(cfg, telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+
+        // Select the room with only an inactive/disabled device.
+        var inactiveRoomTarget = vm.Targets.Single(t => t.IsRoom && t.RoomName == "Office");
+        vm.SelectedTarget = inactiveRoomTarget;
+        UiHarness.Pump();
+
+        var effectiveText = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "HardwareEffectiveBrightnessText");
+        Assert.False(vm.HasEffectiveBrightnessText);
+        Assert.False(effectiveText.IsVisible);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task HardwareMode_DraggingThresholdsAndRampStops_WhileSyncing_DebouncesEngineUpdatesAndSkipsLayerRebuilds()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 50, 30, 40, 45, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive && ui.Host.Config.Lighting.Mode == LightingMode.HardwareMetric, Timeout));
+        await Task.Delay(120);
+        UiHarness.Pump();
+
+        var layersBefore = ui.Main.Preview.Layers;
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+
+        // Drag low threshold, high threshold, ramp stop handle, and stop Hue rapidly.
+        for (var i = 0; i < 20; i++)
+        {
+            vm.HardwareLowThreshold = 25 + i;
+        }
+
+        for (var i = 0; i < 20; i++)
+        {
+            vm.HardwareHighThreshold = 70 + i;
+        }
+
+        var stopIndex = 1;
+        for (var i = 1; i <= 20; i++)
+        {
+            stopIndex = vm.MoveHardwareRampStop(stopIndex, 0.20 + (i * 0.025));
+        }
+
+        for (var i = 1; i <= 20; i++)
+        {
+            vm.HardwareStopHue = i * 12.0;
+        }
+
+        // No synchronous engine pushes or preview layer rebuilds during the drags.
+        Assert.Equal(engineUpdatesBefore, ui.Host.Engine.ConfigUpdateCount);
+        Assert.Same(layersBefore, ui.Main.Preview.Layers);
+        Assert.Equal(44, vm.HardwareLowThreshold);
+        Assert.Equal(89, vm.HardwareHighThreshold);
+        Assert.Equal(0.70, vm.HardwareRampStops[stopIndex].Position, 2);
+        Assert.True(ui.Main.HasPendingSave);
+
+        // Once the debounce timer fires, a single coalesced engine update is pushed.
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore, Timeout));
+        Assert.Equal(engineUpdatesBefore + 1, ui.Host.Engine.ConfigUpdateCount);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private sealed class FakeHardwareTelemetryProvider(
         bool gpuTempSupported,
         string? gpuTempUnavailableReason = null) : IHardwareTelemetryProvider
