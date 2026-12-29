@@ -196,6 +196,167 @@ public sealed class HardwareTelemetryTests
     }
 
     [Fact]
+    public void HardwareMetricRenderer_LevelGauge_MatchesPerSegmentSampleLinearRgbBitForBit()
+    {
+        List<(string Name, List<GradientStop> Stops)> cases =
+        [
+            ("empty", []),
+            ("single", [new(0.42, new Rgb(120, 210, 60))]),
+            (
+                "three-stop",
+                [
+                    new(0.0, new Rgb(255, 0, 0)),
+                    new(0.5, new Rgb(0, 255, 0)),
+                    new(1.0, new Rgb(0, 0, 255)),
+                ]
+            ),
+            (
+                "four-stop",
+                [
+                    new(0.00, new Rgb(26, 189, 255)),
+                    new(0.35, new Rgb(16, 185, 129)),
+                    new(0.70, new Rgb(245, 158, 11)),
+                    new(1.00, new Rgb(239, 68, 68)),
+                ]
+            ),
+            (
+                "six-stop",
+                [
+                    new(0.00, new Rgb(30, 64, 175)),
+                    new(0.20, new Rgb(14, 165, 233)),
+                    new(0.40, new Rgb(16, 185, 129)),
+                    new(0.60, new Rgb(234, 179, 8)),
+                    new(0.80, new Rgb(249, 115, 22)),
+                    new(1.00, new Rgb(220, 38, 38)),
+                ]
+            ),
+            (
+                "eight-stop",
+                [
+                    new(0.00, new Rgb(255, 20, 20)),
+                    new(0.14, new Rgb(255, 160, 0)),
+                    new(0.28, new Rgb(240, 230, 30)),
+                    new(0.42, new Rgb(30, 210, 80)),
+                    new(0.57, new Rgb(0, 190, 220)),
+                    new(0.71, new Rgb(40, 90, 255)),
+                    new(0.85, new Rgb(160, 40, 240)),
+                    new(1.00, new Rgb(255, 40, 150)),
+                ]
+            ),
+            (
+                "over-max-ten-stop",
+                [
+                    new(0.00, new Rgb(255, 0, 0)),
+                    new(0.11, new Rgb(255, 128, 0)),
+                    new(0.22, new Rgb(255, 255, 0)),
+                    new(0.33, new Rgb(128, 255, 0)),
+                    new(0.44, new Rgb(0, 255, 0)),
+                    new(0.55, new Rgb(0, 255, 128)),
+                    new(0.66, new Rgb(0, 255, 255)),
+                    new(0.77, new Rgb(0, 128, 255)),
+                    new(0.88, new Rgb(0, 0, 255)),
+                    new(1.00, new Rgb(128, 0, 255)),
+                ]
+            ),
+            (
+                "unsorted",
+                [
+                    new(0.85, new Rgb(30, 144, 255)),
+                    new(0.10, new Rgb(255, 99, 71)),
+                    new(0.50, new Rgb(60, 179, 113)),
+                    new(0.30, new Rgb(238, 130, 238)),
+                ]
+            ),
+            (
+                "non-finite",
+                [
+                    new(double.NaN, new Rgb(255, 80, 40)),
+                    new(double.PositiveInfinity, new Rgb(40, 200, 120)),
+                    new(double.NegativeInfinity, new Rgb(60, 90, 255)),
+                ]
+            ),
+        ];
+
+        foreach (var preset in HardwareMetricRenderer.RampPresets)
+        {
+            cases.Add((preset.Id, [.. preset.Stops]));
+        }
+
+        int[] segmentCounts = [1, 15, 60, 128];
+        (string Label, double Reading, bool CriticalPulse, double Elapsed)[] scenarios =
+        [
+            ("zero-fill", 0.0, false, 0.0),
+            ("below-low", -10.0, false, 0.0),
+            ("partial-tip", 37.3, false, 0.0),
+            ("full-fill", 100.0, false, 0.0),
+            ("critical-peak", 100.0, true, 0.2),
+            ("critical-trough", 105.0, true, 0.6),
+        ];
+
+        var actual = new Vector3[128];
+
+        foreach (var (name, stops) in cases)
+        {
+            var stopSpan = stops.Count > 0
+                ? System.Runtime.InteropServices.CollectionsMarshal.AsSpan(stops)
+                : ReadOnlySpan<GradientStop>.Empty;
+
+            foreach (var (label, reading, criticalPulse, elapsed) in scenarios)
+            {
+                var settings = new HardwareMetricSettings
+                {
+                    Metric = HardwareMetricKind.CpuLoad,
+                    DisplayStyle = HardwareDisplayStyle.LevelGauge,
+                    LowThreshold = 0,
+                    HighThreshold = 100,
+                    CriticalPulse = criticalPulse,
+                    ColorRamp = stops,
+                };
+
+                // Empty destination must be a safe no-op.
+                HardwareMetricRenderer.Render(Span<Vector3>.Empty, settings, reading, elapsed);
+
+                var normalized = HardwareMetricRenderer.NormalizeReading(reading, settings.LowThreshold, settings.HighThreshold);
+                var pulse = HardwareMetricRenderer.ComputePulseScale(criticalPulse, reading, settings.HighThreshold, elapsed);
+
+                foreach (var n in segmentCounts)
+                {
+                    var dst = actual.AsSpan(0, n);
+                    dst.Fill(new Vector3(9f, 9f, 9f));
+                    HardwareMetricRenderer.Render(dst, settings, reading, elapsed);
+
+                    if (n == 1)
+                    {
+                        var expected = LightingGradients.SampleLinearRgb(stopSpan, normalized) * pulse;
+                        AssertBitIdentical(expected, dst[0], name, label, n, 0);
+                        continue;
+                    }
+
+                    var fillSegments = normalized * n;
+                    var denom = n - 1.0;
+                    for (var i = 0; i < n; i++)
+                    {
+                        var segmentFill = (float)Math.Clamp(fillSegments - i, 0.0, 1.0);
+                        var expected = segmentFill <= 0f
+                            ? Vector3.Zero
+                            : LightingGradients.SampleLinearRgb(stopSpan, i / denom) * (segmentFill * pulse);
+                        AssertBitIdentical(expected, dst[i], name, label, n, i);
+                    }
+                }
+            }
+        }
+
+        static void AssertBitIdentical(Vector3 expected, Vector3 got, string rampName, string scenario, int segmentCount, int index)
+        {
+            Assert.True(
+                BitConverter.SingleToInt32Bits(expected.X) == BitConverter.SingleToInt32Bits(got.X)
+                && BitConverter.SingleToInt32Bits(expected.Y) == BitConverter.SingleToInt32Bits(got.Y)
+                && BitConverter.SingleToInt32Bits(expected.Z) == BitConverter.SingleToInt32Bits(got.Z),
+                $"Bit mismatch for '{rampName}' ({scenario}, n={segmentCount}, i={index}): got {got}, expected {expected}.");
+        }
+    }
+
+    [Fact]
     public void DeviceSlot_HardwareMetric_HoldsLastGoodReadingForFiveSeconds_ThenFallsBackAndLogsOnce()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));

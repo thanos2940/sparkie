@@ -165,7 +165,7 @@ public static class LightingGradients
         Srgb.FromLinearUnit(linear.Y),
         Srgb.FromLinearUnit(linear.Z));
 
-    private static int PrepareStops(ReadOnlySpan<GradientStop> raw, Span<double> positions, Span<Vector3> labStops)
+    internal static int PrepareStops(ReadOnlySpan<GradientStop> raw, Span<double> positions, Span<Vector3> labStops)
     {
         if (raw.IsEmpty)
         {
@@ -209,7 +209,7 @@ public static class LightingGradients
         return count;
     }
 
-    private static Vector3 SampleLinear(ReadOnlySpan<double> positions, ReadOnlySpan<Vector3> labStops, double position)
+    internal static Vector3 SampleLinear(ReadOnlySpan<double> positions, ReadOnlySpan<Vector3> labStops, double position)
     {
         var t = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : 0.5;
         if (t <= positions[0])
