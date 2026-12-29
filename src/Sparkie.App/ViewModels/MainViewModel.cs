@@ -555,11 +555,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
                 : "Turn screen sync off and return your lights to normal. (Ctrl+Shift+S)";
 
-    /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
+    /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running, or whether capture is interrupted.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
+        : IsCaptureError ? (IsMixedMode ? "Sparkie · Mixed · Screen capture problem" : "Sparkie · Screen capture problem")
+        : IsCapturePaused ? (IsMixedMode ? "Sparkie · Mixed · Capture paused" : "Sparkie · Capture paused")
         : IsMixedMode ? "Sparkie · Mixed lighting on"
         : IsScreenSyncActive ? "Sparkie · Screen sync on"
         : "Sparkie · Ambient on";
+
+    /// <summary>Accessible name for the Sync navigation-rail dot reflecting active, paused, or errored capture.</summary>
+    public string SyncActiveDotAutomationName => IsCaptureError ? "Screen sync error"
+        : IsCapturePaused ? "Screen sync paused"
+        : "Screen sync active";
 
     public string SyncPreviewOverlayTitle => IsAmbientOnlyActive
         ? "Ambient lighting is active"
@@ -962,7 +969,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         nameof(IsPreviewDimmed),
         nameof(HasInformationalCaptureNotice),
         nameof(CapturePreviewOverlayTitle),
-        nameof(CapturePreviewOverlayCaption))]
+        nameof(CapturePreviewOverlayCaption),
+        nameof(TrayToolTipText),
+        nameof(SyncActiveDotAutomationName))]
     public partial CaptureHealthState CaptureState { get; private set; } = CaptureHealthState.Active;
 
     /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
@@ -1268,9 +1277,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    /// <summary>Focuses the inline Capture source bar when already on Sync, or navigates to Settings at the Screen capture section from other pages.</summary>
     [RelayCommand]
     private void ChooseCaptureTarget()
+    {
+        if (CurrentPage == AppPage.Sync)
+        {
+            SyncPage.RequestFocusCaptureSource();
+            return;
+        }
+
+        OpenCaptureTargetSettings();
+    }
+
+    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    internal void OpenCaptureTargetSettings()
     {
         CurrentPage = AppPage.Settings;
         SettingsPage.RequestScrollToCapture();
@@ -1281,6 +1302,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         if (kind != NoticeKind.None)
         {
+            NoticeNavigationRequested?.Invoke();
             ChooseCaptureTarget();
         }
     }
@@ -4212,6 +4234,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
+        OnPropertyChanged(nameof(SyncActiveDotAutomationName));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));

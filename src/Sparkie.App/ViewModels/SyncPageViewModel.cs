@@ -9,6 +9,12 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
 {
     public MainViewModel Main { get; } = main;
 
+    /// <summary>Raised when choosing a capture target while already on Sync to scroll to and focus the inline Capture source bar.</summary>
+    public event Action? FocusCaptureSourceRequested;
+
+    /// <summary>Requests the Sync view to scroll to the top and focus the active source control in the inline Capture source bar.</summary>
+    public void RequestFocusCaptureSource() => FocusCaptureSourceRequested?.Invoke();
+
     /// <summary>Whether the technical Details (capture facts, rates, per-light lines) are shown. Page-local, not saved.</summary>
     [ObservableProperty]
     public partial bool ShowDetails { get; set; }

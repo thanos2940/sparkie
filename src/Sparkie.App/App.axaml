@@ -1504,6 +1504,14 @@
       <Setter Property="Background" Value="{StaticResource AccentBrush}" />
       <Setter Property="BoxShadow" Value="0 0 8 1 #BFFFA94D" />
     </Style>
+    <Style Selector="Border.navDot.warning">
+      <Setter Property="Background" Value="{StaticResource WarningBrush}" />
+      <Setter Property="BoxShadow" Value="0 0 8 1 #BFFFB547" />
+    </Style>
+    <Style Selector="Border.navDot.error">
+      <Setter Property="Background" Value="{StaticResource ErrorBrush}" />
+      <Setter Property="BoxShadow" Value="0 0 8 1 #BFFF5D73" />
+    </Style>
     <Style Selector="ListBox.nav ListBoxItem TextBlock">
       <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
     </Style>
