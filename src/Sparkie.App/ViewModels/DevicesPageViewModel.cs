@@ -315,6 +315,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             {
                 if (previousTab == OverviewTab && _selectedDetailTab != OverviewTab)
                 {
+                    CommitPendingRoomDraft();
                     _ = CloseSegmentFinderAsync();
                 }
 
@@ -345,6 +346,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (_updatingProjection && value is null && _selectedDevice is not null)
             {
                 return;
+            }
+
+            if (!_updatingProjection && !ReferenceEquals(_selectedDevice, value))
+            {
+                CommitPendingRoomDraft();
             }
 
             var previous = _selectedDevice;
@@ -379,6 +385,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     _ = CloseSegmentFinderAsync();
                 }
 
+                Editor?.Dispose();
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
@@ -417,6 +424,15 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     /// <summary>The editor for the selected light (null when nothing is selected, so the editor's bindings never see a null light).</summary>
     public DeviceEditorViewModel? Editor { get; private set; }
+
+    /// <summary>Commits any uncommitted room edit on the active editor if its light is still configured.</summary>
+    public void CommitPendingRoomDraft()
+    {
+        if (Editor is { HasPendingRoomChange: true } editor && Devices.Contains(editor.Device))
+        {
+            editor.CommitRoomDraft();
+        }
+    }
 
     /// <summary>Active guided colour calibration session for the selected light, or null when closed.</summary>
     [ObservableProperty]
@@ -1037,6 +1053,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public void ReloadFromConfig()
     {
+        Editor?.RevertRoomDraft();
         ClearRemovedDeviceUndo();
         _pinnedEditedDevice = null;
         if (_searchQuery.Length > 0)
@@ -1295,6 +1312,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        Editor?.Dispose();
         Calibration?.Abort();
         Calibration?.Dispose();
         SegmentFinder?.Abort();
@@ -1822,10 +1840,89 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 }
 
-/// <summary>Pairs the selected light with the page's commands for the editor panel.</summary>
-public sealed partial class DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
+/// <summary>Pairs the selected light with the page's commands and buffered room draft for the editor panel.</summary>
+public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposable
 {
-    public DevicesPageViewModel Page { get; } = page;
+    private string _roomDraft;
+    private bool _disposed;
 
-    public DeviceViewModel Device { get; } = device;
+    public DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
+    {
+        Page = page;
+        Device = device;
+        _roomDraft = device.Room;
+        Device.PropertyChanged += OnDevicePropertyChanged;
+    }
+
+    public DevicesPageViewModel Page { get; }
+
+    public DeviceViewModel Device { get; }
+
+    /// <summary>Uncommitted room text shown in the Room input until explicitly applied.</summary>
+    public string RoomDraft
+    {
+        get => _roomDraft;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (SetProperty(ref _roomDraft, next))
+            {
+                NotifyRoomDraftStateChanged();
+            }
+        }
+    }
+
+    /// <summary>True when <see cref="RoomDraft"/> differs from the committed <see cref="DeviceViewModel.Room"/> after trimming.</summary>
+    public bool HasPendingRoomChange =>
+        !string.Equals(
+            RoomGroupSync.NormalizeRoomKey(_roomDraft),
+            RoomGroupSync.NormalizeRoomKey(Device.Room),
+            StringComparison.Ordinal);
+
+    [RelayCommand(CanExecute = nameof(HasPendingRoomChange))]
+    public void CommitRoomDraft()
+    {
+        var trimmed = RoomGroupSync.NormalizeRoomKey(_roomDraft);
+        if (!string.Equals(trimmed, Device.Room, StringComparison.Ordinal))
+        {
+            Device.Room = trimmed;
+        }
+
+        SyncRoomDraftFromDevice();
+    }
+
+    [RelayCommand(CanExecute = nameof(HasPendingRoomChange))]
+    public void RevertRoomDraft() => SyncRoomDraftFromDevice();
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Device.PropertyChanged -= OnDevicePropertyChanged;
+    }
+
+    private void OnDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(DeviceViewModel.Room))
+        {
+            SyncRoomDraftFromDevice();
+        }
+    }
+
+    private void SyncRoomDraftFromDevice()
+    {
+        SetProperty(ref _roomDraft, Device.Room, nameof(RoomDraft));
+        NotifyRoomDraftStateChanged();
+    }
+
+    private void NotifyRoomDraftStateChanged()
+    {
+        OnPropertyChanged(nameof(HasPendingRoomChange));
+        CommitRoomDraftCommand.NotifyCanExecuteChanged();
+        RevertRoomDraftCommand.NotifyCanExecuteChanged();
+    }
 }

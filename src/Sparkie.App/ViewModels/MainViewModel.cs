@@ -323,6 +323,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (oldValue == AppPage.Lights && newValue != AppPage.Lights)
         {
+            LightsPage.CommitPendingRoomDraft();
             _ = LightsPage.CloseSegmentFinderAsync();
             _ = LightsPage.CloseCalibrationAsync();
         }
@@ -1042,6 +1043,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             LayoutPage.ClearIdleSnapshot();
             _ = LayoutPage.StopWalkAsync();
             _ = LayoutPage.StopSelectionLightAsync();
+            LightsPage.CommitPendingRoomDraft();
             _ = LightsPage.CloseSegmentFinderAsync();
             _ = LightsPage.CloseCalibrationAsync();
         }

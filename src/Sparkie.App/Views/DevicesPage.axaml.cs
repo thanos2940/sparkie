@@ -15,6 +15,7 @@ public partial class DevicesPage : UserControl
     private DevicesPageViewModel? _viewModel;
     private TopLevel? _topLevel;
     private bool _syncingFlyout;
+    private bool _revertingRoomDraft;
 
     public DevicesPage()
     {
@@ -57,6 +58,7 @@ public partial class DevicesPage : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        _viewModel?.CommitPendingRoomDraft();
         HookTopLevel(null);
         HideFlyoutSafely();
         HookViewModel(null);
@@ -248,6 +250,88 @@ public partial class DevicesPage : UserControl
         }
 
         e.Handled = true;
+    }
+
+    private void OnRoomBoxAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (sender is AutoCompleteBox box)
+        {
+            box.AddHandler(KeyDownEvent, OnRoomBoxKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+        }
+    }
+
+    private void OnRoomBoxDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (sender is AutoCompleteBox box)
+        {
+            box.RemoveHandler(KeyDownEvent, OnRoomBoxKeyDown);
+        }
+    }
+
+    private void OnRoomBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is not AutoCompleteBox box ||
+            box.DataContext is not DeviceEditorViewModel editor ||
+            e.KeyModifiers != KeyModifiers.None)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Enter)
+        {
+            box.IsDropDownOpen = false;
+            editor.CommitRoomDraft();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            _revertingRoomDraft = true;
+            try
+            {
+                box.IsDropDownOpen = false;
+                editor.RevertRoomDraft();
+            }
+            finally
+            {
+                _revertingRoomDraft = false;
+            }
+
+            e.Handled = true;
+        }
+    }
+
+    private void OnRoomBoxDropDownClosed(object? sender, EventArgs e)
+    {
+        if (_revertingRoomDraft ||
+            sender is not AutoCompleteBox box ||
+            box.DataContext is not DeviceEditorViewModel editor)
+        {
+            return;
+        }
+
+        if (box.SelectedItem is string selected &&
+            string.Equals(selected, box.Text, StringComparison.Ordinal))
+        {
+            editor.CommitRoomDraft();
+        }
+    }
+
+    private void OnRoomEditorLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control container ||
+            container.DataContext is not DeviceEditorViewModel editor ||
+            !editor.HasPendingRoomChange)
+        {
+            return;
+        }
+
+        var focused = TopLevel.GetTopLevel(container)?.FocusManager?.GetFocusedElement() as Visual;
+        if (focused is not null && (ReferenceEquals(focused, container) || container.IsVisualAncestorOf(focused)))
+        {
+            return;
+        }
+
+        editor.CommitRoomDraft();
     }
 
     private void HideFlyoutSafely()
