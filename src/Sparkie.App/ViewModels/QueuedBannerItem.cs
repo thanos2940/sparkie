@@ -17,6 +17,7 @@ public enum NoticeKind
     LanListen,
     ConfigLoad,
     UpdateOutcomeRetryable,
+    AllLightsDisabled,
     NoLightsConfigured,
     UpdateAvailable,
     UpdateOutcomeInstalled,
@@ -97,6 +98,9 @@ public sealed partial class QueuedBannerItem : ObservableObject
     [ObservableProperty]
     public partial bool ShowChooseTargetAction { get; private set; }
 
+    [ObservableProperty]
+    public partial bool ShowReenableAllAction { get; private set; }
+
     public void Update(
         BannerSeverity severity,
         string title,
@@ -113,7 +117,8 @@ public sealed partial class QueuedBannerItem : ObservableObject
         bool isRetrying,
         bool showOpenLightsAction,
         bool showLogAction,
-        bool showChooseTargetAction = false)
+        bool showChooseTargetAction = false,
+        bool showReenableAllAction = false)
     {
         Severity = severity;
         Title = title;
@@ -131,5 +136,6 @@ public sealed partial class QueuedBannerItem : ObservableObject
         ShowOpenLightsAction = showOpenLightsAction;
         ShowLogAction = showLogAction;
         ShowChooseTargetAction = showChooseTargetAction;
+        ShowReenableAllAction = showReenableAllAction;
     }
 }

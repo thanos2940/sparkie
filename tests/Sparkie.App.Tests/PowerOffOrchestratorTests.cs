@@ -158,16 +158,27 @@ public sealed class PowerOffOrchestratorTests
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
 
             var light = ui.Main.Devices[0];
+            Assert.False(ui.Main.HasPendingSave);
             await light.PowerOffCommand.ExecuteAsync(null);
             UiHarness.Pump();
 
-            Assert.False(light.Enabled);
+            Assert.True(light.Enabled);
+            Assert.False(ui.Main.HasPendingSave);
             Assert.False(ui.Main.IsSyncing);
             Assert.False(ui.Host.Engine.IsRunning);
             Assert.Equal("Off — your lights are back to normal", ui.Main.SyncHeadline);
             Assert.Equal("Off · your lights are back to normal", ui.Main.TrayHeadline);
             Assert.DoesNotContain("No lights to send to", ui.Main.SyncHeadline);
             Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
+
+            // Restarting sync immediately after powering off the last light resumes frame delivery with no notice banner.
+            var framesBeforeRestart = ui.Light.RazerFrames.Count;
+            await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Light.RazerFrames.Count > framesBeforeRestart, Timeout));
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.HasBanner);
+            Assert.False(ui.Main.HasNotice);
             Assert.Empty(ui.BindingErrors);
         }
         finally
@@ -175,6 +186,113 @@ public sealed class PowerOffOrchestratorTests
             flyoutWindow.Close();
             flyoutVm.Dispose();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task Powering_off_last_active_room_preserves_enabled_and_restarts_sync_cleanly()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-strip",
+                    Name = "Desk Strip",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    LanMode = LanStreamMode.Razer,
+                    RazerStartDelayMs = 0,
+                    Room = "Desk",
+                    Enabled = true,
+                },
+                new DeviceConfig
+                {
+                    Id = "desk-lamp",
+                    Name = "Desk Lamp",
+                    Sku = "H6056",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    LanMode = LanStreamMode.Razer,
+                    RazerStartDelayMs = 0,
+                    Room = "Desk",
+                    Enabled = true,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+
+        var deskGroup = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+
+        ui.Main.FlushSave();
+        Assert.False(ui.Main.HasPendingSave);
+        await deskGroup.PowerOffRoomCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.All(ui.Main.Devices, d => Assert.True(d.Enabled));
+        Assert.False(ui.Main.HasPendingSave);
+        Assert.False(ui.Main.IsSyncing);
+
+        var framesBeforeRestart = ui.Light.RazerFrames.Count;
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && ui.Light.RazerFrames.Count > framesBeforeRestart, Timeout));
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasBanner);
+        Assert.False(ui.Main.HasNotice);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Power_off_tooltips_clarify_disabling_only_for_subset_during_active_sync()
+    {
+        await using var ui = UiHarness.Create(ThreeLightsConfig());
+        var deskStrip = ui.Main.Devices[0];
+        var monitorBacklight = ui.Main.Devices[1];
+        var cornerLamp = ui.Main.Devices[2];
+        var deskGroup = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
+        var livingRoomGroup = ui.Main.RoomGroups.Single(g => g.Name == "Living Room");
+
+        // While idle, tooltips do not claim the light will be disabled in Sparkie.
+        Assert.Equal("Power off Corner Lamp", cornerLamp.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Living Room", livingRoomGroup.PowerOffToolTip);
+
+        // Start sync with multiple active lights/rooms: subset tooltips clarify disabling in Sparkie.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal("Power off Corner Lamp and turn it off in Sparkie", cornerLamp.PowerOffToolTip);
+        Assert.Equal("Power off Desk Strip and turn it off in Sparkie", deskStrip.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Desk and turn them off in Sparkie", deskGroup.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Living Room and turn them off in Sparkie", livingRoomGroup.PowerOffToolTip);
+
+        // Powering off one lamp disables only that lamp while Desk keeps syncing uninterrupted.
+        await cornerLamp.PowerOffCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(cornerLamp.Enabled);
+        Assert.True(deskStrip.Enabled);
+        Assert.True(monitorBacklight.Enabled);
+        Assert.True(ui.Main.IsSyncing);
+
+        // Now Desk is the only active room: powering off Desk stops sync without disabling it, so its tooltip reflects that.
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+        // Individual lights within Desk still leave the other Desk light syncing.
+        Assert.Equal("Power off Desk Strip and turn it off in Sparkie", deskStrip.PowerOffToolTip);
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+
+        Assert.Equal("Power off Desk Strip", deskStrip.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+        Assert.Empty(ui.BindingErrors);
     }
 
     [AvaloniaFact]

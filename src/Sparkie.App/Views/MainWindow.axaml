@@ -63,6 +63,11 @@
             <TextBlock Text="{Binding Message}" FontSize="13" TextWrapping="Wrap" />
             <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding ShowUpdateError}" TextWrapping="Wrap" />
             <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="6">
+              <Button Classes="accent queuedAction"
+                      Content="Re-enable all &amp; start"
+                      IsVisible="{Binding ShowReenableAllAction}"
+                      Command="{Binding Owner.ReenableAllLightsFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="{Binding RetryText}"
                       IsVisible="{Binding CanRetry}"
@@ -273,6 +278,9 @@
                 </Button.Flyout>
               </Button>
               <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Name="NoticeReenableAllButton" Classes="accent" Content="Re-enable all &amp; start" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeReenableAllAction}"
+                        Command="{Binding ReenableAllLightsFromNoticeCommand}" />
                 <Button Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
                         IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
                         Command="{Binding RetryNoticeCommand}" />

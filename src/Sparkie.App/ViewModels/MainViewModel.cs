@@ -146,6 +146,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private UpdateOutcome? _updateOutcome;
     private bool _updateOutcomeDismissed;
     private string? _noLightsNotice;
+    private string? _allLightsDisabledNotice;
     private string? _generalNotice;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private DeviceViewModel? _calibrationDevice;
@@ -383,6 +384,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         NotifyModeStateChanged();
         UpdateSyncSummary();
+        RefreshPowerOffStates();
     }
 
     private EffectiveLightingSummary CountEffectiveModes()
@@ -854,6 +856,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>True when the active notice offers a direct shortcut to the Lights page.</summary>
     public bool ShowNoticeOpenLightsAction => ShowsOpenLightsAction(_activeNoticeKind);
 
+    /// <summary>True when the active notice offers a one-click action to re-enable all configured lights.</summary>
+    public bool ShowNoticeReenableAllAction => ShowsReenableAllAction(_activeNoticeKind);
+
     /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
     public bool ShowNoticeLogAction => ShowsLogAction(_activeNoticeKind);
 
@@ -885,7 +890,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             or NoticeKind.UpdateOutcomeRetryable
             or NoticeKind.UpdateOutcomeInstalled;
 
-    private static bool ShowsOpenLightsAction(NoticeKind kind) => kind == NoticeKind.NoLightsConfigured;
+    private static bool ShowsOpenLightsAction(NoticeKind kind) =>
+        kind is NoticeKind.NoLightsConfigured or NoticeKind.AllLightsDisabled;
+
+    private static bool ShowsReenableAllAction(NoticeKind kind) => kind == NoticeKind.AllLightsDisabled;
 
     private static bool ShowsLogAction(NoticeKind kind) => kind is NoticeKind.ConfigSave
         or NoticeKind.UiException
@@ -1221,6 +1229,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.ConfigLoad:
                 _configLoadDismissed = true;
                 break;
+            case NoticeKind.AllLightsDisabled:
+                _allLightsDisabledNotice = null;
+                break;
             case NoticeKind.NoLightsConfigured:
                 _noLightsNotice = null;
                 break;
@@ -1232,6 +1243,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         RefreshNotice();
+    }
+
+    [RelayCommand]
+    private void ReenableAllLightsFromNotice() => ReenableAllLightsFromNoticeKind(_activeNoticeKind);
+
+    [RelayCommand]
+    private void ReenableAllLightsFromNoticeKind(NoticeKind kind)
+    {
+        if (_disposed || kind != NoticeKind.AllLightsDisabled)
+        {
+            return;
+        }
+
+        var addressed = Devices.Where(d => d.HasAddress).ToList();
+        SetDevicesEnabled(addressed, enabled: true);
+
+        if (_allLightsDisabledNotice is not null)
+        {
+            _allLightsDisabledNotice = null;
+            RefreshNotice();
+        }
+
+        if (IsSyncing)
+        {
+            _applyTimer.Stop();
+            Host.Engine.UpdateConfig(Host.Config.Clone());
+            foreach (var device in addressed)
+            {
+                device.ClearRuntime("Starting...");
+            }
+
+            _lastStatusUpdate = -StatusIntervalMs;
+            UpdateSyncSummary();
+        }
     }
 
     [RelayCommand]
@@ -1478,9 +1523,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
                 _syncStartError = null;
                 _generalNotice = null;
-                _noLightsNotice = HasEnabledAddressedLight()
-                    ? null
-                    : "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                if (HasEnabledAddressedLight())
+                {
+                    _noLightsNotice = null;
+                    _allLightsDisabledNotice = null;
+                }
+                else if (HasAddressedLight())
+                {
+                    _noLightsNotice = null;
+                    _allLightsDisabledNotice = "All configured lights are turned off in Sparkie. Re-enable lights to send sync output; the preview shows what would be sent.";
+                }
+                else
+                {
+                    _allLightsDisabledNotice = null;
+                    _noLightsNotice = "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                }
+
                 RefreshNotice();
             }
             catch (Exception ex)
@@ -1587,18 +1645,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return results;
     }
 
+    private bool HasAddressedLight() =>
+        Devices.Any(d => d.HasAddress);
+
     private bool HasEnabledAddressedLight() =>
         Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address));
 
     private void ClearSyncNotices()
     {
-        if (_syncStartError is null && _noLightsNotice is null && _generalNotice is null)
+        if (_syncStartError is null && _noLightsNotice is null && _allLightsDisabledNotice is null && _generalNotice is null)
         {
             return;
         }
 
         _syncStartError = null;
         _noLightsNotice = null;
+        _allLightsDisabledNotice = null;
         _generalNotice = null;
         RefreshNotice();
     }
@@ -1799,7 +1861,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     await Task.WhenAll(stopTask, idleLanTask);
                     results.AddRange(await stopTask);
                     results.AddRange(await idleLanTask);
-                    SetDevicesEnabled(targets, false);
                 }
                 else
                 {
@@ -2594,8 +2655,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         output.Submit(buffer);
     }
 
+    internal bool WillPowerOffDisableInSparkie(DeviceViewModel device) =>
+        IsSyncing && device.Enabled && device.HasAddress
+        && Devices.Any(d => !ReferenceEquals(d, device) && d.Enabled && d.HasAddress);
+
+    internal bool WillPowerOffDisableInSparkie(DeviceRoomGroupViewModel group) =>
+        IsSyncing && group.Devices.Any(d => d.Enabled && d.HasAddress)
+        && Devices.Any(d => !group.Devices.Contains(d) && d.Enabled && d.HasAddress);
+
     private DeviceViewModel CreateDeviceViewModel(DeviceConfig device) =>
-        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d), () => IsBusy);
+        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d), () => IsBusy, WillPowerOffDisableInSparkie);
 
     public DeviceViewModel AddDevice(DeviceConfig device)
     {
@@ -2706,6 +2775,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
         RefreshLightingStatus();
+        RefreshPowerOffStates();
         ConfigChanged();
     }
 
@@ -2844,7 +2914,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             Devices,
             (group, enabled) => SetRoomEnabled(group.Key, enabled),
             (group, brightness) => SetRoomBrightness(group.Key, brightness),
-            powerOff: group => PowerOffRoomAsync(group.Key));
+            powerOff: group => PowerOffRoomAsync(group.Key),
+            willPowerOffDisable: WillPowerOffDisableInSparkie);
         HasRoomGroups = true;
         OnPropertyChanged(nameof(ShowFlatDevices));
         return groupsChanged;
@@ -3522,6 +3593,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             candidates.Add((NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome)));
         }
 
+        if (!string.IsNullOrEmpty(_allLightsDisabledNotice))
+        {
+            candidates.Add((NoticeKind.AllLightsDisabled, BannerSeverity.Warning, _allLightsDisabledNotice));
+        }
+
         if (!string.IsNullOrEmpty(_noLightsNotice))
         {
             candidates.Add((NoticeKind.NoLightsConfigured, BannerSeverity.Info, _noLightsNotice));
@@ -3595,6 +3671,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(CanRetryNotice));
             OnPropertyChanged(nameof(NoticeRetryText));
             OnPropertyChanged(nameof(ShowNoticeOpenLightsAction));
+            OnPropertyChanged(nameof(ShowNoticeReenableAllAction));
             OnPropertyChanged(nameof(ShowNoticeLogAction));
             OnPropertyChanged(nameof(ShowNoticeChooseTargetAction));
         }
@@ -3682,7 +3759,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 isRetrying: IsRetryingNotice,
                 showOpenLightsAction: !isUpdate && ShowsOpenLightsAction(kind),
                 showLogAction: !isUpdate && ShowsLogAction(kind),
-                showChooseTargetAction: !isUpdate && ShowsChooseTargetAction(kind));
+                showChooseTargetAction: !isUpdate && ShowsChooseTargetAction(kind),
+                showReenableAllAction: !isUpdate && ShowsReenableAllAction(kind));
         }
     }
 
@@ -4095,9 +4173,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             device.NotifyLightingModeChanged();
         }
 
-        if (_noLightsNotice is not null && HasEnabledAddressedLight())
+        if ((_noLightsNotice is not null || _allLightsDisabledNotice is not null) && HasEnabledAddressedLight())
         {
             _noLightsNotice = null;
+            _allLightsDisabledNotice = null;
             RefreshNotice();
         }
 

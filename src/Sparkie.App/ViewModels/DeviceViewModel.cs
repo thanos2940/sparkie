@@ -21,6 +21,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private readonly Func<LightingSettings>? _getGlobalLighting;
     private readonly Func<DeviceViewModel, Task>? _powerOff;
     private readonly Func<bool>? _isGlobalBusy;
+    private readonly Func<DeviceViewModel, bool>? _willPowerOffDisable;
     private bool _wasRunning;
     private string? _powerOffError;
     private DevicePhysicalLayout? _physicalLayout;
@@ -33,8 +34,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Action<DeviceViewModel> changed,
         Func<LightingSettings>? getGlobalLighting = null,
         Func<DeviceViewModel, Task>? powerOff = null,
-        Func<bool>? isGlobalBusy = null)
-        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff, isGlobalBusy)
+        Func<bool>? isGlobalBusy = null,
+        Func<DeviceViewModel, bool>? willPowerOffDisable = null)
+        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff, isGlobalBusy, willPowerOffDisable)
     {
     }
 
@@ -43,7 +45,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Action<DeviceViewModel, DeviceChangeScope> changed,
         Func<LightingSettings>? getGlobalLighting = null,
         Func<DeviceViewModel, Task>? powerOff = null,
-        Func<bool>? isGlobalBusy = null)
+        Func<bool>? isGlobalBusy = null,
+        Func<DeviceViewModel, bool>? willPowerOffDisable = null)
     {
         Model = model;
         Model.NormalizeAddresses();
@@ -52,6 +55,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _getGlobalLighting = getGlobalLighting;
         _powerOff = powerOff;
         _isGlobalBusy = isGlobalBusy;
+        _willPowerOffDisable = willPowerOffDisable;
         StatusText = "Not syncing";
         Colors = [];
         VisualColors = [];
@@ -164,7 +168,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
         ? $"Powering off {Title}…"
         : HasPowerOffError
             ? $"Retry power off {Title}"
-            : $"Power off {Title}";
+            : (_willPowerOffDisable?.Invoke(this) ?? false)
+                ? $"Power off {Title} and turn it off in Sparkie"
+                : $"Power off {Title}";
 
     [RelayCommand]
     private Task PowerOffAsync() => CanPowerOff ? (_powerOff?.Invoke(this) ?? Task.CompletedTask) : Task.CompletedTask;

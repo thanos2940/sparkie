@@ -1086,7 +1086,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     (group, brightness) => _main.SetDevicesBrightness(group.Devices, brightness),
                     isFiltered,
                     totalRoomCounts,
-                    group => _main.PowerOffDevicesAsync(group.Devices));
+                    group => _main.PowerOffDevicesAsync(group.Devices),
+                    group => _main.WillPowerOffDisableInSparkie(group));
                 ShowRoomGroups = FilteredRoomGroups.Count > 0;
             }
             else
