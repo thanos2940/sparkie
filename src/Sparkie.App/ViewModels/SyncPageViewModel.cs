@@ -20,6 +20,16 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
 
     public string SyncAllConfirmationText => Main.FormatOverrideClearMessage("Switching all lights to live sync");
 
+    public bool IsOverrideUndoVisible => Main.IsOverrideUndoVisible;
+
+    public string OverrideUndoText => Main.OverrideUndoText;
+
+    internal void NotifyOverrideUndoChanged()
+    {
+        OnPropertyChanged(nameof(IsOverrideUndoVisible));
+        OnPropertyChanged(nameof(OverrideUndoText));
+    }
+
     [RelayCommand]
     private void ToggleDetails()
     {
@@ -42,18 +52,24 @@ public sealed partial class SyncPageViewModel(MainViewModel main) : ObservableOb
         }
 
         IsSyncAllConfirmationOpen = false;
-        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
+        return Main.ApplySharedLightingClearingOverridesAsync(LightingMode.ScreenSync, startIfStopped: true);
     }
 
     [RelayCommand]
     private Task ConfirmSyncAllAsync()
     {
         IsSyncAllConfirmationOpen = false;
-        return Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: true, clearOverrides: true);
+        return Main.ApplySharedLightingClearingOverridesAsync(LightingMode.ScreenSync, startIfStopped: true);
     }
 
     [RelayCommand]
     private void CancelSyncAll() => IsSyncAllConfirmationOpen = false;
+
+    [RelayCommand]
+    private Task<bool> UndoClearedOverridesAsync() => Main.UndoClearedOverridesAsync();
+
+    [RelayCommand]
+    private void DismissOverrideUndo() => Main.ClearOverrideUndoSnapshot();
 
     public void NotifyState()
     {

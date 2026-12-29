@@ -76,7 +76,10 @@ public enum BannerSeverity
 
 public sealed record ClearedOverrideEntry(string DeviceId, string FallbackTitle, LightingSettings Override);
 
-public sealed record ClearedOverridesSnapshot(IReadOnlyList<ClearedOverrideEntry> Overrides, LightingMode? PreviousSharedMode);
+public sealed record ClearedOverridesSnapshot(
+    IReadOnlyList<ClearedOverrideEntry> Overrides,
+    LightingSettings? PreviousSharedLighting,
+    bool WasSyncing);
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyncDisposable
@@ -649,11 +652,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    /// <summary>Captures a deep snapshot of all current per-light overrides before they are cleared.</summary>
-    public ClearedOverridesSnapshot? CaptureOverridesSnapshot(LightingMode? previousSharedMode)
+    /// <summary>Captures a deep snapshot of all current per-light overrides and optional shared lighting state before they are cleared.</summary>
+    public ClearedOverridesSnapshot? CaptureOverridesSnapshot(bool captureSharedLighting = true) =>
+        CaptureOverridesSnapshot(Devices, captureSharedLighting);
+
+    /// <summary>Captures a deep snapshot of the specified per-light overrides and optional shared lighting state before they are cleared.</summary>
+    public ClearedOverridesSnapshot? CaptureOverridesSnapshot(
+        IEnumerable<DeviceViewModel> devices,
+        bool captureSharedLighting = true)
     {
         var entries = new List<ClearedOverrideEntry>();
-        foreach (var device in Devices)
+        foreach (var device in devices)
         {
             if (device.Model.LightingOverride is { } lightingOverride)
             {
@@ -661,10 +670,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
         }
 
-        return entries.Count > 0 ? new ClearedOverridesSnapshot(entries, previousSharedMode) : null;
+        return entries.Count > 0
+            ? new ClearedOverridesSnapshot(
+                entries,
+                captureSharedLighting ? Host.Config.Lighting.Clone() : null,
+                IsSyncing)
+            : null;
     }
 
-    /// <summary>Records an active override-clear undo snapshot shared across the tray flyout and Ambient page.</summary>
+    /// <summary>Records an active override-clear undo snapshot shared across Live sync, Ambient, and the tray flyout.</summary>
     public void SetOverrideUndoSnapshot(ClearedOverridesSnapshot? snapshot)
     {
         _clearedOverridesSnapshot = snapshot is { Overrides.Count: > 0 } ? snapshot : null;
@@ -715,55 +729,149 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         NotifyOverrideUndoChanged();
     }
 
-    /// <summary>Restores the prior shared lighting mode and every cleared per-light override from the active snapshot.</summary>
-    public bool UndoClearedOverrides()
+    /// <summary>
+    /// Captures a full undo snapshot before clearing all per-light overrides, applies the requested
+    /// shared lighting mode and optional shared lighting edits, starts or updates the engine, and
+    /// records the undo snapshot if any overrides were cleared.
+    /// </summary>
+    public Task ApplySharedLightingClearingOverridesAsync(
+        LightingMode mode,
+        bool startIfStopped,
+        Action<LightingSettings>? mutateSharedLighting = null)
     {
-        var snapshot = _clearedOverridesSnapshot;
-        if (snapshot is null)
+        if (_disposed)
         {
-            return false;
+            return Task.CompletedTask;
         }
 
-        ClearOverrideUndoSnapshot();
-
-        var modeChanged = false;
-        if (snapshot.PreviousSharedMode is { } previousMode && Host.Config.Lighting.Mode != previousMode)
+        var snapshot = CaptureOverridesSnapshot(captureSharedLighting: true);
+        var cleared = ClearAllLightingOverrides(notify: false);
+        var lighting = Host.Config.Lighting;
+        var modeChanged = cleared || lighting.Mode != mode;
+        if (!modeChanged && mutateSharedLighting is null && !startIfStopped)
         {
-            Host.Config.Lighting.Mode = previousMode;
-            modeChanged = true;
+            return Task.CompletedTask;
         }
 
-        var restoredAny = false;
-        foreach (var entry in snapshot.Overrides)
-        {
-            var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
-            if (device is null)
-            {
-                continue;
-            }
-
-            device.SetLightingOverride(entry.Override, notify: false);
-            restoredAny = true;
-        }
-
-        if (!restoredAny && !modeChanged)
-        {
-            return false;
-        }
-
+        lighting.Mode = mode;
+        mutateSharedLighting?.Invoke(lighting);
         ConfigChanged();
+
+        Task task;
         if (IsSyncing)
         {
             Host.Engine.UpdateConfig(Host.Config.Clone());
+            RefreshLightingStatus();
+            if (modeChanged)
+            {
+                SyncStateChanged?.Invoke();
+            }
+
+            task = Task.CompletedTask;
+        }
+        else
+        {
+            RefreshLightingStatus();
+            task = startIfStopped ? StartSyncAsync() : Task.CompletedTask;
         }
 
-        RefreshLightingStatus();
-        if (IsSyncing)
+        if (cleared && snapshot is not null)
+        {
+            SetOverrideUndoSnapshot(snapshot);
+        }
+        else if (modeChanged || mutateSharedLighting is not null)
+        {
+            ClearOverrideUndoSnapshot();
+        }
+
+        return task;
+    }
+
+    /// <summary>Restores the prior shared lighting settings, stopped state, and every cleared per-light override from the active snapshot.</summary>
+    public async Task<bool> UndoClearedOverridesAsync()
+    {
+        if (_disposed || IsBusy || _clearedOverridesSnapshot is null)
+        {
+            return false;
+        }
+
+        if (!await TryEnterGateAsync(_syncGate))
+        {
+            return false;
+        }
+
+        var shouldStop = false;
+        var shouldNotifySyncState = false;
+        try
+        {
+            if (_disposed || IsBusy)
+            {
+                return false;
+            }
+
+            var snapshot = _clearedOverridesSnapshot;
+            if (snapshot is null)
+            {
+                return false;
+            }
+
+            ClearOverrideUndoSnapshot();
+
+            var sharedChanged = false;
+            if (snapshot.PreviousSharedLighting is { } previousShared)
+            {
+                Host.Config.Lighting = previousShared.Clone();
+                sharedChanged = true;
+            }
+
+            var restoredAny = false;
+            foreach (var entry in snapshot.Overrides)
+            {
+                var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
+                if (device is null)
+                {
+                    continue;
+                }
+
+                device.SetLightingOverride(entry.Override.Clone(), notify: false);
+                restoredAny = true;
+            }
+
+            shouldStop = !snapshot.WasSyncing && (IsSyncing || Host.Engine.IsRunning);
+            if (!restoredAny && !sharedChanged && !shouldStop)
+            {
+                return false;
+            }
+
+            ConfigChanged();
+            if (!shouldStop)
+            {
+                if (IsSyncing)
+                {
+                    Host.Engine.UpdateConfig(Host.Config.Clone());
+                    shouldNotifySyncState = true;
+                }
+
+                RefreshLightingStatus();
+                AmbientPage?.SyncControlsFromTarget();
+            }
+        }
+        finally
+        {
+            ReleaseGate(_syncGate);
+        }
+
+        if (shouldStop)
+        {
+            await StopSyncAsync();
+            RefreshLightingStatus();
+            AmbientPage?.SyncControlsFromTarget();
+        }
+        else if (shouldNotifySyncState)
         {
             NotifySyncStateChanged();
         }
 
-        AmbientPage?.SyncControlsFromTarget();
         return true;
     }
 
@@ -771,6 +879,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         OnPropertyChanged(nameof(IsOverrideUndoVisible));
         OnPropertyChanged(nameof(OverrideUndoText));
+        SyncPage?.NotifyOverrideUndoChanged();
         AmbientPage?.NotifyOverrideUndoChanged();
     }
 
@@ -1158,7 +1267,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private Task ConfirmSyncOverrideClearAsync()
     {
         IsSyncOverrideConfirmationOpen = false;
-        return ActivateLightingModeAsync(LightingMode.ScreenSync);
+        return ApplySharedLightingClearingOverridesAsync(LightingMode.ScreenSync, startIfStopped: true);
     }
 
     [RelayCommand]

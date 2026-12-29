@@ -2945,6 +2945,111 @@ public sealed class TrayFlyoutTests
             Assert.Equal(0, allocated);
         }
     }
+
+    [AvaloniaFact]
+    public async Task Tray_preset_undo_from_stopped_state_restores_shared_presets_overrides_and_stopped_state()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var desk = ui.Main.Devices[2];
+
+        var initialStops = new List<GradientStop>
+        {
+            new(0.0, new Rgb(10, 20, 30)),
+            new(1.0, new Rgb(40, 50, 60)),
+        };
+
+        ui.Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ui.Host.Config.Lighting.SolidColor = new Rgb(12, 34, 56);
+        ui.Host.Config.Lighting.SolidKelvin = 3500;
+        ui.Host.Config.Lighting.GradientStops = [.. initialStops];
+        ui.Host.Config.Lighting.SceneId = "fireplace";
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 180, 90),
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+
+        var (window, _, vm) = ShowFlyout(ui);
+        try
+        {
+            // 1. Solid swatch from stopped state -> starts lighting, mutates SolidColor/SolidKelvin, clears override; Undo restores all and stops lighting.
+            vm.QuickSwatches[0].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+            Assert.NotEqual(new Rgb(12, 34, 56), ui.Host.Config.Lighting.SolidColor);
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsOverrideUndoVisible);
+            Assert.True(ui.Main.SyncPage.IsOverrideUndoVisible);
+            Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
+
+            await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(vm.IsOverrideUndoVisible);
+            Assert.False(ui.Main.SyncPage.IsOverrideUndoVisible);
+            Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.Equal(new Rgb(12, 34, 56), ui.Host.Config.Lighting.SolidColor);
+            Assert.Equal(3500, ui.Host.Config.Lighting.SolidKelvin);
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+            // 2. Gradient preset from stopped state -> starts lighting, mutates GradientStops, clears override; Undo restores stops and stops lighting.
+            vm.QuickGradients[1].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+            Assert.False(LightingSettings.GradientStopsMatch(initialStops, ui.Host.Config.Lighting.GradientStops));
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsOverrideUndoVisible);
+
+            await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(vm.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(LightingSettings.GradientStopsMatch(initialStops, ui.Host.Config.Lighting.GradientStops));
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+            // 3. Scene preset from stopped state -> starts lighting, mutates SceneId, clears override; Undo restores SceneId and stops lighting.
+            vm.QuickScenes[0].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.NotEqual("fireplace", ui.Host.Config.Lighting.SceneId);
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsOverrideUndoVisible);
+
+            await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(vm.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("fireplace", ui.Host.Config.Lighting.SceneId);
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 }
 
 internal static class TrayFlyoutWindowTestExtensions

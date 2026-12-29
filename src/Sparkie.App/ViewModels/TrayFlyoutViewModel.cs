@@ -326,7 +326,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ResetAllOverrides()
     {
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: null);
+        var snapshot = Main.CaptureOverridesSnapshot(captureSharedLighting: false);
         if (Main.ClearAllLightingOverrides())
         {
             Main.SetOverrideUndoSnapshot(snapshot);
@@ -335,7 +335,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void UndoClearedOverrides() => Main.UndoClearedOverrides();
+    private Task<bool> UndoClearedOverridesAsync() => Main.UndoClearedOverridesAsync();
 
     [RelayCommand]
     private void DismissOverrideUndo() => Main.ClearOverrideUndoSnapshot();
@@ -395,81 +395,39 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void SetLightingMode(LightingMode mode)
     {
-        var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != mode ? previousMode : null);
-        _ = Main.SetLightingModeAsync(mode, startIfStopped: false, clearOverrides: true);
-        if (snapshot is not null && !Main.HasAnyLightingOverrides)
-        {
-            Main.SetOverrideUndoSnapshot(snapshot);
-        }
+        _ = Main.ApplySharedLightingClearingOverridesAsync(mode, startIfStopped: false);
     }
 
     private void SelectGlobalSwatch(LightingSwatch swatch)
     {
-        var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.SolidColor ? previousMode : null);
-        var cleared = Main.ClearAllLightingOverrides(notify: false);
-        var lighting = Main.Host.Config.Lighting;
-        var modeChanged = cleared || lighting.Mode != LightingMode.SolidColor;
-        lighting.Mode = LightingMode.SolidColor;
-        lighting.SolidColor = swatch.Color;
-        lighting.SolidKelvin = swatch.Kelvin;
-        ApplyGlobalAmbientEdit(modeChanged);
-        if (cleared && snapshot is not null)
-        {
-            Main.SetOverrideUndoSnapshot(snapshot);
-        }
+        _ = Main.ApplySharedLightingClearingOverridesAsync(
+            LightingMode.SolidColor,
+            startIfStopped: true,
+            lighting =>
+            {
+                lighting.SolidColor = swatch.Color;
+                lighting.SolidKelvin = swatch.Kelvin;
+            });
+        Main.AmbientPage.SyncFromGlobalLighting();
+        NotifyModeState();
     }
 
     private void SelectGlobalGradient(LightingGradientPreset preset)
     {
-        var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.Gradient ? previousMode : null);
-        var cleared = Main.ClearAllLightingOverrides(notify: false);
-        var lighting = Main.Host.Config.Lighting;
-        var modeChanged = cleared || lighting.Mode != LightingMode.Gradient;
-        lighting.Mode = LightingMode.Gradient;
-        lighting.GradientStops = [.. LightingSettings.NormalizeGradientStops([.. preset.Stops])];
-        ApplyGlobalAmbientEdit(modeChanged);
-        if (cleared && snapshot is not null)
-        {
-            Main.SetOverrideUndoSnapshot(snapshot);
-        }
+        _ = Main.ApplySharedLightingClearingOverridesAsync(
+            LightingMode.Gradient,
+            startIfStopped: true,
+            lighting => lighting.GradientStops = [.. LightingSettings.NormalizeGradientStops([.. preset.Stops])]);
+        Main.AmbientPage.SyncFromGlobalLighting();
+        NotifyModeState();
     }
 
     private void SelectGlobalScene(string sceneId)
     {
-        var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.Scene ? previousMode : null);
-        var cleared = Main.ClearAllLightingOverrides(notify: false);
-        var lighting = Main.Host.Config.Lighting;
-        var modeChanged = cleared || lighting.Mode != LightingMode.Scene;
-        lighting.Mode = LightingMode.Scene;
-        lighting.SceneId = LightingScenes.Find(sceneId).Id;
-        ApplyGlobalAmbientEdit(modeChanged);
-        if (cleared && snapshot is not null)
-        {
-            Main.SetOverrideUndoSnapshot(snapshot);
-        }
-    }
-
-    private void ApplyGlobalAmbientEdit(bool modeChanged)
-    {
-        Main.ConfigChanged();
-        if (!Main.IsSyncing)
-        {
-            _ = Main.StartSyncAsync();
-        }
-        else
-        {
-            Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
-            Main.RefreshLightingStatus();
-            if (modeChanged)
-            {
-                Main.NotifySyncStateChanged();
-            }
-        }
-
+        _ = Main.ApplySharedLightingClearingOverridesAsync(
+            LightingMode.Scene,
+            startIfStopped: true,
+            lighting => lighting.SceneId = LightingScenes.Find(sceneId).Id);
         Main.AmbientPage.SyncFromGlobalLighting();
         NotifyModeState();
     }

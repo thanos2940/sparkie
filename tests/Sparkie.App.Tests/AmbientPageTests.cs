@@ -3887,4 +3887,60 @@ public sealed class AmbientPageTests
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task Ambient_all_from_stopped_state_undo_restores_shared_settings_overrides_and_stopped_state()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var desk = ui.Main.Devices[2];
+
+        ui.Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ui.Host.Config.Lighting.SolidColor = new Rgb(18, 44, 88);
+        ui.Host.Config.Lighting.SolidKelvin = 4000;
+        ui.Host.Config.Lighting.Brightness = 0.80;
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "sunset",
+            Brightness = 0.55,
+        });
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.True(desk.HasLightingOverride);
+
+        await vm.RequestAmbientAllCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(vm.IsAmbientAllConfirmationOpen);
+
+        await vm.ConfirmAmbientAllCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+
+        Assert.False(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsOverrideUndoVisible);
+        Assert.True(ui.Main.SyncPage.IsOverrideUndoVisible);
+
+        await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.False(ui.Main.SyncPage.IsOverrideUndoVisible);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(new Rgb(18, 44, 88), ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(4000, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(0.80, ui.Host.Config.Lighting.Brightness, 3);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, desk.Model.LightingOverride!.Mode);
+        Assert.Equal("sunset", desk.Model.LightingOverride.SceneId);
+        Assert.Equal(0.55, desk.Model.LightingOverride.Brightness, 3);
+
+        Assert.Empty(ui.BindingErrors);
+    }
 }

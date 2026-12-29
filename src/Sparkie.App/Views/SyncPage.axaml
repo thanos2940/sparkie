@@ -51,6 +51,18 @@
         </Grid>
       </Border>
 
+      <!-- Inline undo bar after clearing per-light overrides -->
+      <Border Name="ClearedOverridesUndoBar" Classes="banner info" IsVisible="{Binding IsOverrideUndoVisible}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+          <Border Classes="bannerAccent" />
+          <TextBlock Grid.Column="1" Text="{Binding OverrideUndoText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="2" Name="UndoClearedOverridesButton" Classes="accent" Content="Undo" VerticalAlignment="Center"
+                  Command="{Binding UndoClearedOverridesCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+          <Button Grid.Column="3" Name="DismissClearedOverridesButton" Content="Dismiss" VerticalAlignment="Center"
+                  Command="{Binding DismissOverrideUndoCommand}" />
+        </Grid>
+      </Border>
+
       <!-- Informational picture notices (such as DRM blackouts) while live capture continues normally. -->
       <TextBlock Name="InformationalCaptureNoticeText" Classes="caption" TextWrapping="Wrap"
                  Text="{Binding Main.CaptureNotice}" IsVisible="{Binding Main.HasInformationalCaptureNotice}" />
