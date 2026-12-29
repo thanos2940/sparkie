@@ -497,6 +497,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         set => SetColor(Color.MinBrightness, (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 0.25), v => Color.MinBrightness = v);
     }
 
+    /// <summary>Default Reaction speed slider value corresponding to <see cref="ColorSettings.SmoothingMs"/> (90 ms).</summary>
+    public static readonly double DefaultReactionSpeed =
+        ReactionSpeedScale.FromSmoothingMs(new ColorSettings().SmoothingMs);
+
+    /// <summary>Default Ignore small changes slider value corresponding to <see cref="ColorSettings.DefaultBlendDeadband"/> (0.02).</summary>
+    public static readonly double DefaultIgnoreSmallChanges =
+        Math.Round(100 * Math.Sqrt(ColorSettings.DefaultBlendDeadband / ColorSettings.MaxBlendDeadband), 1);
+
     /// <summary>
     /// Reaction speed, 0 (smooth) .. 100 (instant), mapped onto <see cref="ColorConfig.SmoothingMs"/>. It writes the
     /// smoothing time directly (to 0.1 ms) so the slider moves smoothly without coarse step jumps.

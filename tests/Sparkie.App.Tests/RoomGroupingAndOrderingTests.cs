@@ -920,7 +920,7 @@ public sealed class RoomGroupingAndOrderingTests
         var syncDeskSlider = Assert.Single(
             ui.Window.GetVisualDescendants().OfType<Slider>(),
             s => AutomationProperties.GetName(s) == "Light cap for Desk");
-        Assert.Equal("Light cap for enabled lights in Desk", ToolTip.GetTip(syncDeskSlider));
+        Assert.Equal("Light cap for enabled lights in Desk (double-click to reset)", ToolTip.GetTip(syncDeskSlider));
         Assert.Equal(50, syncDeskSlider.Value);
         Assert.True(syncDeskSlider.IsEnabled);
 
@@ -943,7 +943,7 @@ public sealed class RoomGroupingAndOrderingTests
         var lightsWallSlider = Assert.Single(
             ui.Window.GetVisualDescendants().OfType<Slider>(),
             s => AutomationProperties.GetName(s) == "Light cap for Wall");
-        Assert.Equal("Light cap for enabled lights in Wall", ToolTip.GetTip(lightsWallSlider));
+        Assert.Equal("Light cap for enabled lights in Wall (double-click to reset)", ToolTip.GetTip(lightsWallSlider));
         Assert.Equal(40, lightsWallSlider.Value);
         Assert.True(lightsWallSlider.IsEnabled);
 
@@ -976,7 +976,7 @@ public sealed class RoomGroupingAndOrderingTests
             var trayDeskSlider = Assert.Single(
                 flyoutView.GetVisualDescendants().OfType<Slider>(),
                 s => AutomationProperties.GetName(s) == "Light cap for Desk");
-            Assert.Equal("Light cap for enabled lights in Desk", ToolTip.GetTip(trayDeskSlider));
+            Assert.Equal("Light cap for enabled lights in Desk (double-click to reset)", ToolTip.GetTip(trayDeskSlider));
             Assert.Equal(75, trayDeskSlider.Value);
             Assert.True(trayDeskSlider.IsEnabled);
 

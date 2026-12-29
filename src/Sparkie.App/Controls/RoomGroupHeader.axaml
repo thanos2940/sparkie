@@ -77,7 +77,7 @@
       <TextBlock Classes="caption" Text="Light cap" VerticalAlignment="Center"
                  ToolTip.Tip="{Binding BrightnessToolTip}" />
       <Slider Grid.Column="1" Classes="inlineBrightness roomBrightness" Minimum="0" Maximum="100"
-              Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+              Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="100" VerticalAlignment="Center"
               IsEnabled="{Binding AnyEnabled}"
               ToolTip.Tip="{Binding BrightnessToolTip}"
               AutomationProperties.Name="{Binding Name, StringFormat='Light cap for {0}'}" />

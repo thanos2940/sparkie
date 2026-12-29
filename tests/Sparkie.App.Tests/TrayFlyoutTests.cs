@@ -1832,7 +1832,7 @@ public sealed class TrayFlyoutTests
             Assert.False(vm.ShowDualBrightnessSliders);
             Assert.Equal("Brightness", vm.BrightnessLabel);
             Assert.Equal("Brightness", AutomationProperties.GetName(primarySlider));
-            Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
+            Assert.Equal("How bright the synced colours are (double-click to reset)", ToolTip.GetTip(primarySlider));
             Assert.True(primarySlider.IsEffectivelyVisible);
             Assert.False(ambientSlider.IsEffectivelyVisible);
 
@@ -1856,8 +1856,8 @@ public sealed class TrayFlyoutTests
 
             Assert.Equal("Live sync brightness", AutomationProperties.GetName(primarySlider));
             Assert.Equal("Ambient brightness", AutomationProperties.GetName(ambientSlider));
-            Assert.Equal("How bright the synced colours are", ToolTip.GetTip(primarySlider));
-            Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(ambientSlider));
+            Assert.Equal("How bright the synced colours are (double-click to reset)", ToolTip.GetTip(primarySlider));
+            Assert.Equal("How bright the ambient lighting is (double-click to reset)", ToolTip.GetTip(ambientSlider));
             Assert.Equal(85, primarySlider.Value);
             Assert.Equal(40, ambientSlider.Value);
 
@@ -1975,7 +1975,7 @@ public sealed class TrayFlyoutTests
             Assert.False(vm.ShowDualBrightnessSliders);
             Assert.Equal("Ambient brightness", vm.BrightnessLabel);
             Assert.Equal("Ambient brightness", AutomationProperties.GetName(primarySlider));
-            Assert.Equal("How bright the ambient lighting is", ToolTip.GetTip(primarySlider));
+            Assert.Equal("How bright the ambient lighting is (double-click to reset)", ToolTip.GetTip(primarySlider));
             Assert.True(primarySlider.IsEffectivelyVisible);
             Assert.False(ambientSlider.IsEffectivelyVisible);
             Assert.Equal(55, vm.BrightnessPercent);

@@ -832,6 +832,7 @@
                                                    IsVisible="{Binding ShowBlackLevelControls}"
                                                    ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}"
+                                                c:SliderReset.DefaultValue="10"
                                                 IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Black threshold"
                                                 ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <TextBlock Grid.Row="0" Grid.Column="2" Classes="value"
@@ -842,6 +843,7 @@
                                                    IsVisible="{Binding ShowBlackLevelControls}"
                                                    ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}"
+                                                c:SliderReset.DefaultValue="0"
                                                 IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness"
                                                 ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <TextBlock Grid.Row="1" Grid.Column="2" Classes="value"
@@ -852,6 +854,7 @@
                                                    IsVisible="{Binding ShowSaturationControl}"
                                                    ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <Slider Grid.Row="2" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}"
+                                                c:SliderReset.DefaultValue="125"
                                                 IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
                                                 ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <TextBlock Grid.Row="2" Grid.Column="2" Classes="value"

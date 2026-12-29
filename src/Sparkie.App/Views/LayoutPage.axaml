@@ -577,6 +577,7 @@
                 <Grid ColumnDefinitions="Auto,*,44">
                   <TextBlock Classes="sliderName" Text="Depth" Margin="0,0,12,0" />
                   <Slider Grid.Column="1" Minimum="5" Maximum="50" Value="{Binding RegionDepthPercent}"
+                          c:SliderReset.DefaultValue="{x:Static vm:LayoutPageViewModel.DefaultRegionDepthPercent}"
                           AutomationProperties.Name="Depth" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding RegionDepthPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>

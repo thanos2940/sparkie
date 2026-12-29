@@ -63,7 +63,7 @@
         <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
               Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
           <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
-                  Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+                  Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="100" VerticalAlignment="Center"
                   ToolTip.Tip="Brightness for this light"
                   AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
           <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
@@ -334,6 +334,7 @@
                        Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
           </Grid>
           <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                  c:SliderReset.DefaultValue="100"
                   AutomationProperties.Name="{Binding BrightnessLabel}"
                   ToolTip.Tip="{Binding BrightnessToolTip}" />
         </StackPanel>
@@ -345,6 +346,7 @@
                        Text="{Binding AmbientBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
           </Grid>
           <Slider x:Name="AmbientBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding AmbientBrightnessPercent}"
+                  c:SliderReset.DefaultValue="85"
                   AutomationProperties.Name="Ambient brightness"
                   ToolTip.Tip="How bright the ambient lighting is" />
         </StackPanel>
