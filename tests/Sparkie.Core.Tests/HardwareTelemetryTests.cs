@@ -16,6 +16,26 @@ namespace Sparkie.Core.Tests;
 public sealed class HardwareTelemetryTests
 {
     [Fact]
+    public void NullHardwareTelemetryProvider_ReportsUnavailableHealth_PlainLanguageCopy_AndSafeReprobe()
+    {
+        var provider = NullHardwareTelemetryProvider.Instance;
+        Assert.Equal(TimeSpan.FromSeconds(5), HardwareTelemetrySnapshot.StallThreshold);
+        foreach (var metric in Enum.GetValues<HardwareMetricKind>())
+        {
+            Assert.False(provider.IsMetricSupported(metric));
+            Assert.Equal(HardwareMetricHealth.Unavailable, provider.GetMetricHealth(metric));
+            var reason = provider.GetUnavailableReason(metric);
+            Assert.False(string.IsNullOrWhiteSpace(reason));
+            Assert.DoesNotContain("NVML", reason, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ADL", reason, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("DXGI", reason, StringComparison.OrdinalIgnoreCase);
+        }
+
+        provider.Reprobe();
+        Assert.Equal(HardwareTelemetrySnapshot.Unavailable, provider.Current);
+    }
+
+    [Fact]
     public void HardwareMetricSettings_JsonRoundTrip_Normalization_And_Cloning()
     {
         var config = new AppConfig();
@@ -378,7 +398,14 @@ public sealed class HardwareTelemetryTests
 
         public bool IsMetricSupported(HardwareMetricKind metric) => true;
 
+        public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) =>
+            _current.HasValidValue(metric) ? HardwareMetricHealth.Live : HardwareMetricHealth.WarmingUp;
+
         public string? GetUnavailableReason(HardwareMetricKind metric) => null;
+
+        public void Reprobe()
+        {
+        }
 
         public void Publish(HardwareTelemetrySnapshot snapshot)
         {

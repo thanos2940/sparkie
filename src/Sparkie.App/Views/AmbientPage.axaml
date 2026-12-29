@@ -145,6 +145,32 @@
       <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="Border.hwStatus">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.hwStatus TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="Border.hwStatus Border.hwStatusDot">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="Border.hwStatus.stalled">
+      <Setter Property="Background" Value="{StaticResource BannerWarningBackgroundBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BannerWarningBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="10,4" />
+    </Style>
+    <Style Selector="Border.hwStatus.stalled TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+    </Style>
+    <Style Selector="Border.hwStatus.stalled Border.hwStatusDot">
+      <Setter Property="Background" Value="{StaticResource WarningBrush}" />
+    </Style>
   </UserControl.Styles>
   <ScrollViewer>
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
@@ -672,97 +698,175 @@
       <!-- HARDWARE TELEMETRY -->
       <Border Name="HardwareModeCard" Classes="card" IsVisible="{Binding IsHardwareMode}">
         <StackPanel Spacing="16">
-          <!-- Top Bar: Live Readout + Whole light / Level gauge toggle -->
-          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,14">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
-              <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
-                <Border Name="HardwareLiveSwatch"
-                        Width="38" Height="38" CornerRadius="10"
-                        Background="{Binding HardwareLiveSwatchBrush}"
-                        BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
-                        VerticalAlignment="Center" />
-                <StackPanel Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Name="HardwareMetricNameText" Classes="caption" Text="{Binding HardwareMetricDisplayName}" />
-                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
-                    <TextBlock Name="HardwareLiveValueText"
-                               Text="{Binding HardwareLiveValueText}"
-                               FontSize="24" FontWeight="SemiBold"
-                               Foreground="{StaticResource TextBrush}"
-                               VerticalAlignment="Center" />
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="2,4,0,0">
-                      <Border Width="6" Height="6" CornerRadius="3"
-                              Background="{StaticResource AccentBrush}"
-                              IsVisible="{Binding IsHardwareSensorLive}"
-                              VerticalAlignment="Center" />
-                      <TextBlock Name="HardwareLiveStatusText"
-                                 Text="{Binding HardwareLiveStatusText}"
-                                 FontSize="11" FontWeight="Medium"
-                                 Foreground="{StaticResource AccentTextBrush}"
-                                 VerticalAlignment="Center" />
+          <!-- Zero-sensor empty state -->
+          <Border Name="HardwareEmptyStateBanner"
+                  Classes="banner warning"
+                  IsVisible="{Binding HasNoSupportedHardwareMetrics}">
+            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
+              <Border Classes="bannerAccent" />
+              <PathIcon Grid.Column="1"
+                        Width="18" Height="18"
+                        Data="{StaticResource IconWarning}"
+                        Foreground="{StaticResource WarningBrush}"
+                        VerticalAlignment="Top"
+                        Margin="0,2,0,0" />
+              <StackPanel Grid.Column="2" Spacing="10">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="No hardware sensors available" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" />
+                  <TextBlock Name="HardwareEmptyStateText"
+                             Classes="caption"
+                             Text="{Binding HardwareEmptyStateDescription}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <WrapPanel Orientation="Horizontal">
+                  <Button Name="EmptyStateRetryHardwareSensorsButton"
+                          Margin="0,0,8,4"
+                          Padding="10,6"
+                          Classes.busy="{Binding IsReprobingHardwareSensors}"
+                          Command="{Binding RetryHardwareSensorsCommand}"
+                          IsEnabled="{Binding CanRetryHardwareSensors}"
+                          AutomationProperties.Name="Retry sensors"
+                          ToolTip.Tip="Re-detect hardware telemetry sensors">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                      <TextBlock Text="{Binding RetryHardwareSensorsText}" VerticalAlignment="Center" />
                     </StackPanel>
-                  </StackPanel>
-                </StackPanel>
+                  </Button>
+                  <Button Name="SwitchToSolidColorButton"
+                          Margin="0,0,0,4"
+                          Classes="accent"
+                          Content="Switch to Solid colour"
+                          Command="{Binding SwitchToSolidColorCommand}"
+                          AutomationProperties.Name="Switch to Solid colour" />
+                </WrapPanel>
               </StackPanel>
-
-              <Border Grid.Column="1"
-                      Background="{StaticResource WindowBrush}"
-                      BorderBrush="{StaticResource CardBorderBrush}"
-                      BorderThickness="1"
-                      CornerRadius="10"
-                      Padding="3"
-                      VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                  <RadioButton Name="HardwareWholeLightRadio"
-                               Classes="hwToggle"
-                               GroupName="HardwareDisplayStyle"
-                               Content="Whole light"
-                               IsChecked="{Binding IsHardwareWholeLight}"
-                               AutomationProperties.Name="Whole light display style" />
-                  <RadioButton Name="HardwareLevelGaugeRadio"
-                               Classes="hwToggle"
-                               GroupName="HardwareDisplayStyle"
-                               Content="Level gauge"
-                               IsChecked="{Binding IsHardwareLevelGauge}"
-                               AutomationProperties.Name="Level gauge display style" />
-                </StackPanel>
-              </Border>
             </Grid>
           </Border>
 
-          <!-- Sensor Pills + Optional Unavailable Note -->
-          <StackPanel Spacing="8">
-            <ItemsControl Name="HardwareMetricsList" ItemsSource="{Binding HardwareMetrics}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                  <WrapPanel />
-                </ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:HardwareMetricOptionViewModel">
-                  <Button Classes="swatchPill"
-                          Margin="0,0,8,6" Padding="12,6"
-                          CornerRadius="16"
-                          Classes.selected="{Binding IsSelected}"
-                          IsEnabled="{Binding IsAvailable}"
-                          Command="{Binding SelectCommand}"
-                          ToolTip.Tip="{Binding ToolTip}"
-                          AutomationProperties.Name="{Binding DisplayName}">
-                    <TextBlock Text="{Binding PillText}" FontSize="12" FontWeight="Medium" />
+          <!-- Active hardware telemetry controls (visible when at least one sensor is supported) -->
+          <StackPanel Name="HardwareActiveControlsPanel" Spacing="16" IsVisible="{Binding HasAnySupportedHardwareMetric}">
+            <!-- Top Bar: Live Readout + Retry sensors + Whole light / Level gauge toggle -->
+            <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,14">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                  <Border Name="HardwareLiveSwatch"
+                          Width="38" Height="38" CornerRadius="10"
+                          Background="{Binding HardwareLiveSwatchBrush}"
+                          BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
+                          VerticalAlignment="Center" />
+                  <StackPanel Spacing="1" VerticalAlignment="Center">
+                    <TextBlock Name="HardwareMetricNameText" Classes="caption" Text="{Binding HardwareMetricDisplayName}" />
+                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Bottom">
+                      <TextBlock Name="HardwareLiveValueText"
+                                 Text="{Binding HardwareLiveValueText}"
+                                 FontSize="24" FontWeight="SemiBold"
+                                 Foreground="{StaticResource TextBrush}"
+                                 VerticalAlignment="Center" />
+                      <Border Name="HardwareLiveStatusBadge"
+                              Classes="hwStatus"
+                              Classes.stalled="{Binding IsHardwareSensorStalled}"
+                              Margin="0,2,0,0">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                          <Border Classes="hwStatusDot"
+                                  Width="6" Height="6" CornerRadius="3"
+                                  IsVisible="{Binding ShowHardwareStatusDot}"
+                                  VerticalAlignment="Center" />
+                          <TextBlock Name="HardwareLiveStatusText"
+                                     Text="{Binding HardwareLiveStatusText}"
+                                     FontSize="11" FontWeight="Medium"
+                                     VerticalAlignment="Center" />
+                        </StackPanel>
+                      </Border>
+                    </StackPanel>
+                  </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                  <Button Name="RetryHardwareSensorsButton"
+                          Padding="10,6"
+                          IsVisible="{Binding ShowRetryHardwareSensors}"
+                          Classes.busy="{Binding IsReprobingHardwareSensors}"
+                          Command="{Binding RetryHardwareSensorsCommand}"
+                          IsEnabled="{Binding CanRetryHardwareSensors}"
+                          AutomationProperties.Name="Retry sensors"
+                          ToolTip.Tip="Re-detect hardware telemetry sensors">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                      <TextBlock Text="{Binding RetryHardwareSensorsText}" VerticalAlignment="Center" />
+                    </StackPanel>
                   </Button>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
 
-            <TextBlock Name="HardwareUnavailableNoteText"
-                       Classes="caption"
-                       Foreground="{StaticResource WarningBrush}"
-                       Text="{Binding HardwareUnavailableNote}"
-                       IsVisible="{Binding HasHardwareUnavailableNote}"
-                       TextWrapping="Wrap" />
-          </StackPanel>
+                  <Border Background="{StaticResource WindowBrush}"
+                          BorderBrush="{StaticResource CardBorderBrush}"
+                          BorderThickness="1"
+                          CornerRadius="10"
+                          Padding="3"
+                          VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                      <RadioButton Name="HardwareWholeLightRadio"
+                                   Classes="hwToggle"
+                                   GroupName="HardwareDisplayStyle"
+                                   Content="Whole light"
+                                   IsChecked="{Binding IsHardwareWholeLight}"
+                                   AutomationProperties.Name="Whole light display style" />
+                      <RadioButton Name="HardwareLevelGaugeRadio"
+                                   Classes="hwToggle"
+                                   GroupName="HardwareDisplayStyle"
+                                   Content="Level gauge"
+                                   IsChecked="{Binding IsHardwareLevelGauge}"
+                                   AutomationProperties.Name="Level gauge display style" />
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </Grid>
+            </Border>
 
-          <!-- Bottom Split: Colour Ramp Editor (left) + 2x2 Control Tiles (right) -->
-          <c:ResponsiveSplitPanel Name="HardwareSplitStage" MinSideBySideWidth="820" PrimaryFraction="0.44" Spacing="14">
+            <!-- Sensor Pills + Optional Scoped Warning Banner -->
+            <StackPanel Spacing="10">
+              <ItemsControl Name="HardwareMetricsList" ItemsSource="{Binding HardwareMetrics}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:HardwareMetricOptionViewModel">
+                    <Button Classes="swatchPill"
+                            Margin="0,0,8,6" Padding="12,6"
+                            CornerRadius="16"
+                            Classes.selected="{Binding IsSelected}"
+                            IsEnabled="{Binding IsAvailable}"
+                            Command="{Binding SelectCommand}"
+                            ToolTip.Tip="{Binding ToolTip}"
+                            AutomationProperties.Name="{Binding DisplayName}">
+                      <TextBlock Text="{Binding PillText}" FontSize="12" FontWeight="Medium" />
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <Border Name="HardwareStatusBanner"
+                      Classes="banner warning"
+                      IsVisible="{Binding HasHardwareUnavailableNote}">
+                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10">
+                  <Border Classes="bannerAccent" />
+                  <PathIcon Grid.Column="1"
+                            Width="16" Height="16"
+                            Data="{StaticResource IconWarning}"
+                            Foreground="{StaticResource WarningBrush}"
+                            VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2"
+                             Name="HardwareUnavailableNoteText"
+                             Text="{Binding HardwareUnavailableNote}"
+                             Foreground="{StaticResource TextBrush}"
+                             TextWrapping="Wrap"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+            </StackPanel>
+
+            <!-- Bottom Split: Colour Ramp Editor (left) + 2x2 Control Tiles (right) -->
+            <c:ResponsiveSplitPanel Name="HardwareSplitStage" MinSideBySideWidth="820" PrimaryFraction="0.44" Spacing="14">
             <Border Classes="sceneControlTile" Padding="14">
               <StackPanel Spacing="12">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -896,6 +1000,7 @@
               </Border>
             </Grid>
           </c:ResponsiveSplitPanel>
+          </StackPanel>
         </StackPanel>
       </Border>
 

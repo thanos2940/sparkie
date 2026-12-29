@@ -2173,7 +2173,7 @@ public sealed class SyncEngine : IAsyncDisposable
         private int _lastGradientStopCount;
         private bool _wasTest;
         private double _sceneTime;
-        private static readonly TimeSpan TelemetryHoldDuration = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan TelemetryHoldDuration = HardwareTelemetrySnapshot.StallThreshold;
         private bool _hasLastTelemetryValue;
         private HardwareMetricKind _lastTelemetryMetric;
         private double _lastTelemetryValue;

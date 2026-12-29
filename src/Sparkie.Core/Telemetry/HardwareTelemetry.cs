@@ -2,6 +2,15 @@ using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Telemetry;
 
+/// <summary>Health state of a single hardware telemetry metric.</summary>
+public enum HardwareMetricHealth
+{
+    Live,
+    WarmingUp,
+    Stalled,
+    Unavailable,
+}
+
 /// <summary>Immutable point-in-time snapshot of live system hardware metrics.</summary>
 public sealed record HardwareTelemetrySnapshot(
     double? GpuTemperatureC,
@@ -12,6 +21,9 @@ public sealed record HardwareTelemetrySnapshot(
     DateTimeOffset TimestampUtc,
     string? GpuTemperatureSource = null)
 {
+    /// <summary>Duration a supported sensor may return missing readings before entering the stalled fallback state.</summary>
+    public static readonly TimeSpan StallThreshold = TimeSpan.FromSeconds(5);
+
     public static HardwareTelemetrySnapshot Unavailable { get; } = new(
         GpuTemperatureC: null,
         GpuLoadPercent: null,
@@ -51,8 +63,14 @@ public interface IHardwareTelemetryProvider : IDisposable
     /// <summary>Returns true when this platform/hardware can supply readings for <paramref name="metric"/>.</summary>
     bool IsMetricSupported(HardwareMetricKind metric);
 
+    /// <summary>Returns the current health state for <paramref name="metric"/>.</summary>
+    HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric);
+
     /// <summary>Optional brief user-facing reason explaining why <paramref name="metric"/> is unavailable.</summary>
     string? GetUnavailableReason(HardwareMetricKind metric);
+
+    /// <summary>Disposes and re-initializes native sensor handles, then triggers an immediate poll.</summary>
+    void Reprobe();
 }
 
 /// <summary>No-op telemetry provider used on non-Windows platforms and headless fallback builds.</summary>
@@ -74,7 +92,13 @@ public sealed class NullHardwareTelemetryProvider : IHardwareTelemetryProvider
 
     public bool IsMetricSupported(HardwareMetricKind metric) => false;
 
+    public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) => HardwareMetricHealth.Unavailable;
+
     public string? GetUnavailableReason(HardwareMetricKind metric) => "Hardware telemetry is only available on Windows.";
+
+    public void Reprobe()
+    {
+    }
 
     public void Dispose()
     {

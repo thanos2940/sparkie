@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Logging;
 using Sparkie.Core.Telemetry;
 using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
@@ -71,6 +72,25 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public ObservableCollection<GradientPresetItemViewModel> HardwareRampPresets { get; } = [];
 
+    public bool HasAnySupportedHardwareMetric
+    {
+        get
+        {
+            var telemetry = _main.Host.Telemetry;
+            foreach (var metric in AllHardwareMetrics)
+            {
+                if (telemetry.IsMetricSupported(metric))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public bool HasNoSupportedHardwareMetrics => !HasAnySupportedHardwareMetric;
+
     public bool IsHardwareMode
     {
         get => _activeAmbientTab == LightingMode.HardwareMetric;
@@ -78,6 +98,19 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             if (value)
             {
+                if (!HasAnySupportedHardwareMetric)
+                {
+                    if (_activeAmbientTab != LightingMode.HardwareMetric)
+                    {
+                        _activeAmbientTab = LightingMode.HardwareMetric;
+                        NotifyModeTabProperties();
+                        NotifyHardwarePropertiesChanged();
+                        OnPropertyChanged(nameof(AmbientHeadline));
+                    }
+
+                    return;
+                }
+
                 EnsureAvailableHardwareMetricFallback();
                 SetTab(LightingMode.HardwareMetric);
             }
@@ -168,22 +201,41 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
     }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRetryHardwareSensors))]
+    [NotifyPropertyChangedFor(nameof(RetryHardwareSensorsText))]
+    [NotifyPropertyChangedFor(nameof(ShowRetryHardwareSensors))]
+    [NotifyCanExecuteChangedFor(nameof(RetryHardwareSensorsCommand))]
+    public partial bool IsReprobingHardwareSensors { get; private set; }
+
+    public bool CanRetryHardwareSensors => !IsReprobingHardwareSensors;
+
+    public string RetryHardwareSensorsText => IsReprobingHardwareSensors ? "Retrying…" : "Retry sensors";
+
+    public HardwareMetricHealth ActiveHardwareMetricHealth =>
+        _main.Host.Telemetry.GetMetricHealth(ActiveHardwareMetric);
+
     public bool IsHardwareSensorLive =>
-        _latestTelemetry.HasValidValue(ActiveHardwareMetric);
+        ActiveHardwareMetricHealth == HardwareMetricHealth.Live;
 
-    public string HardwareLiveStatusText
-    {
-        get
+    public bool IsHardwareSensorStalled =>
+        ActiveHardwareMetricHealth == HardwareMetricHealth.Stalled;
+
+    public bool ShowHardwareStatusDot =>
+        IsHardwareSensorLive || IsHardwareSensorStalled;
+
+    public bool ShowRetryHardwareSensors =>
+        IsReprobingHardwareSensors
+        || ActiveHardwareMetricHealth is HardwareMetricHealth.Stalled or HardwareMetricHealth.Unavailable;
+
+    public string HardwareLiveStatusText =>
+        ActiveHardwareMetricHealth switch
         {
-            var metric = ActiveHardwareMetric;
-            if (_latestTelemetry.HasValidValue(metric))
-            {
-                return "Live";
-            }
-
-            return _main.Host.Telemetry.IsMetricSupported(metric) ? "Waiting…" : "Unavailable";
-        }
-    }
+            HardwareMetricHealth.Live => "Live",
+            HardwareMetricHealth.WarmingUp => "Waiting…",
+            HardwareMetricHealth.Stalled => "Stalled · Holding low colour",
+            _ => "Unavailable",
+        };
 
     public bool HasHardwareUnavailableNote => !string.IsNullOrEmpty(HardwareUnavailableNote);
 
@@ -192,23 +244,70 @@ public sealed partial class AmbientPageViewModel : IDisposable
         get
         {
             var telemetry = _main.Host.Telemetry;
-            if (!telemetry.IsMetricSupported(HardwareMetricKind.GpuTemperature))
+            if (!HasAnySupportedHardwareMetric)
             {
-                var reason = telemetry.GetUnavailableReason(HardwareMetricKind.GpuTemperature);
-                if (!string.IsNullOrWhiteSpace(reason))
-                {
-                    return reason;
-                }
+                return telemetry.GetUnavailableReason(ActiveHardwareMetric)
+                    ?? "No hardware sensors are available on this device.";
             }
 
-            if (!telemetry.IsMetricSupported(ActiveHardwareMetric))
+            return ActiveHardwareMetricHealth switch
             {
-                return telemetry.GetUnavailableReason(ActiveHardwareMetric) ?? "Selected sensor is unavailable on this hardware.";
-            }
-
-            return string.Empty;
+                HardwareMetricHealth.Stalled =>
+                    $"{HardwareMetricDisplayName} stopped reporting for over 5 seconds. Lights are holding the low-threshold colour until readings resume or you pick another sensor.",
+                HardwareMetricHealth.Unavailable =>
+                    telemetry.GetUnavailableReason(ActiveHardwareMetric)
+                    ?? $"{HardwareMetricDisplayName} isn't available on this device.",
+                _ => string.Empty,
+            };
         }
     }
+
+    public string HardwareEmptyStateDescription
+    {
+        get
+        {
+            var reason = _main.Host.Telemetry.GetUnavailableReason(ActiveHardwareMetric);
+            return string.IsNullOrWhiteSpace(reason)
+                ? "No hardware sensors were detected on this device. Retry sensor detection or switch to Solid colour."
+                : $"{reason} Retry sensor detection or switch to Solid colour.";
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRetryHardwareSensors))]
+    private async Task RetryHardwareSensorsAsync()
+    {
+        if (IsReprobingHardwareSensors)
+        {
+            return;
+        }
+
+        IsReprobingHardwareSensors = true;
+        try
+        {
+            await Task.Run(() => _main.Host.Telemetry.Reprobe());
+        }
+        catch (Exception ex)
+        {
+            _main.Host.Log.Warn("Telemetry", $"Hardware sensor re-probe failed: {ex.Message}");
+        }
+        finally
+        {
+            if (!_hardwareDisposed)
+            {
+                _latestTelemetry = _main.Host.Telemetry.Current;
+                EnsureAvailableHardwareMetricFallback(persist: false);
+                IsReprobingHardwareSensors = false;
+                NotifyHardwarePropertiesChanged();
+            }
+            else
+            {
+                IsReprobingHardwareSensors = false;
+            }
+        }
+    }
+
+    [RelayCommand]
+    private void SwitchToSolidColor() => IsSolidMode = true;
 
     public bool IsHardwareWholeLight
     {
@@ -507,6 +606,11 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public void SetHardwareDisplayStyle(HardwareDisplayStyle style)
     {
+        if (!HasAnySupportedHardwareMetric)
+        {
+            return;
+        }
+
         if (TargetHardwareMetric.DisplayStyle == style && TargetLighting.Mode == LightingMode.HardwareMetric)
         {
             return;
@@ -694,6 +798,11 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void ApplyHardwareEditLive()
     {
+        if (!HasAnySupportedHardwareMetric)
+        {
+            return;
+        }
+
         var shouldActivate = IsTargetingAllLights
             ? (!IsAmbientActive || TargetLighting.Mode != LightingMode.HardwareMetric)
             : (!_main.IsSyncing || TargetLighting.Mode != LightingMode.HardwareMetric);
@@ -733,7 +842,11 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void NotifyHardwarePropertiesChanged()
     {
+        OnPropertyChanged(nameof(HasAnySupportedHardwareMetric));
+        OnPropertyChanged(nameof(HasNoSupportedHardwareMetrics));
+        OnPropertyChanged(nameof(HardwareEmptyStateDescription));
         OnPropertyChanged(nameof(ActiveHardwareMetric));
+        OnPropertyChanged(nameof(ActiveHardwareMetricHealth));
         OnPropertyChanged(nameof(HardwareMetricDisplayName));
         OnPropertyChanged(nameof(HardwareRampTitle));
         OnPropertyChanged(nameof(IsHardwareWholeLight));
@@ -741,6 +854,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         OnPropertyChanged(nameof(HardwareCriticalPulse));
         OnPropertyChanged(nameof(HasHardwareUnavailableNote));
         OnPropertyChanged(nameof(HardwareUnavailableNote));
+        OnPropertyChanged(nameof(ShowRetryHardwareSensors));
         NotifyHardwareThresholdProperties();
         NotifyHardwareRampProperties();
         SyncHardwareStopHexFromSelected();
@@ -868,8 +982,15 @@ public sealed partial class AmbientPageViewModel : IDisposable
         var rgb = LightingGradients.SampleSrgb(stops.ToArray(), normalized);
         HardwareLiveSwatchBrush = new ImmutableSolidColorBrush(Color.FromRgb(rgb.R, rgb.G, rgb.B));
 
+        OnPropertyChanged(nameof(HasAnySupportedHardwareMetric));
+        OnPropertyChanged(nameof(HasNoSupportedHardwareMetrics));
+        OnPropertyChanged(nameof(HardwareEmptyStateDescription));
         OnPropertyChanged(nameof(HardwareLiveValueText));
+        OnPropertyChanged(nameof(ActiveHardwareMetricHealth));
         OnPropertyChanged(nameof(IsHardwareSensorLive));
+        OnPropertyChanged(nameof(IsHardwareSensorStalled));
+        OnPropertyChanged(nameof(ShowHardwareStatusDot));
+        OnPropertyChanged(nameof(ShowRetryHardwareSensors));
         OnPropertyChanged(nameof(HardwareLiveStatusText));
         OnPropertyChanged(nameof(HasHardwareUnavailableNote));
         OnPropertyChanged(nameof(HardwareUnavailableNote));

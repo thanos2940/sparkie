@@ -19,10 +19,13 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(750);
 
     private readonly ILog _log;
+    private readonly TimeProvider _timeProvider;
     private readonly Lock _nativeGate = new();
     private readonly Timer _timer;
+    private readonly long[] _lastValidTimestamps = new long[5];
 
     private HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
+    private long _probeTimestamp;
     private int _polling;
     private volatile bool _disposed;
 
@@ -39,15 +42,16 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
     private NvmlBackend? _nvml;
     private AdlBackend? _adl;
 
-    private bool _cpuSupported;
-    private bool _gpuLoadSupported;
-    private bool _vramSupported;
-    private bool _gpuTempSupported;
+    private volatile bool _cpuSupported;
+    private volatile bool _gpuLoadSupported;
+    private volatile bool _vramSupported;
+    private volatile bool _gpuTempSupported;
     private string? _gpuTempSource;
 
-    public WindowsHardwareTelemetryProvider(ILog log)
+    public WindowsHardwareTelemetryProvider(ILog log, TimeProvider? timeProvider = null)
     {
         _log = log;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         InitializeSensors();
         _timer = new Timer(OnTimerTick, null, TimeSpan.Zero, PollInterval);
     }
@@ -67,6 +71,34 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
             _ => false,
         };
 
+    public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric)
+    {
+        if (!IsMetricSupported(metric))
+        {
+            return HardwareMetricHealth.Unavailable;
+        }
+
+        if (Current.HasValidValue(metric))
+        {
+            return HardwareMetricHealth.Live;
+        }
+
+        var idx = (int)metric;
+        var lastValid = (uint)idx < (uint)_lastValidTimestamps.Length
+            ? Volatile.Read(ref _lastValidTimestamps[idx])
+            : 0;
+        var baseline = lastValid != 0 ? lastValid : Volatile.Read(ref _probeTimestamp);
+        if (baseline == 0)
+        {
+            return HardwareMetricHealth.WarmingUp;
+        }
+
+        var elapsed = _timeProvider.GetElapsedTime(baseline, _timeProvider.GetTimestamp());
+        return elapsed > HardwareTelemetrySnapshot.StallThreshold
+            ? HardwareMetricHealth.Stalled
+            : HardwareMetricHealth.WarmingUp;
+    }
+
     public string? GetUnavailableReason(HardwareMetricKind metric)
     {
         if (IsMetricSupported(metric))
@@ -76,21 +108,63 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
         return metric switch
         {
-            HardwareMetricKind.GpuTemperature => "No supported NVIDIA (NVML) or AMD (ADL) GPU temperature driver detected.",
-            HardwareMetricKind.GpuLoad => "Windows GPU performance counters are unavailable on this system.",
-            HardwareMetricKind.VramUsage => "No compatible DXGI graphics adapter detected for VRAM monitoring.",
-            HardwareMetricKind.CpuLoad => "Windows CPU performance counters are unavailable on this system.",
-            _ => "Sensor unavailable on this hardware.",
+            HardwareMetricKind.GpuTemperature => "GPU temperature requires a supported NVIDIA or AMD graphics driver.",
+            HardwareMetricKind.GpuLoad => "GPU load sensors aren't available on this device.",
+            HardwareMetricKind.VramUsage => "Video memory monitoring isn't available on this graphics adapter.",
+            HardwareMetricKind.CpuLoad => "CPU load sensors aren't available on this device.",
+            _ => "This sensor isn't available on this device.",
         };
+    }
+
+    public void Reprobe()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _log.Info(Source, "Re-probing Windows hardware telemetry sensors.");
+        HardwareTelemetrySnapshot? snapshot = null;
+        lock (_nativeGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            CleanupSensorsLocked();
+            InitializeSensorsLocked();
+            snapshot = ReadSnapshotLocked();
+        }
+
+        if (snapshot is not null)
+        {
+            PublishSnapshot(snapshot);
+        }
     }
 
     private void InitializeSensors()
     {
         lock (_nativeGate)
         {
-            InitializePdh();
-            InitializeDxgiVram();
-            InitializeGpuTemperature();
+            InitializeSensorsLocked();
+        }
+    }
+
+    private void InitializeSensorsLocked()
+    {
+        ResetHealthTimestamps();
+        InitializePdh();
+        InitializeDxgiVram();
+        InitializeGpuTemperature();
+    }
+
+    private void ResetHealthTimestamps()
+    {
+        Volatile.Write(ref _probeTimestamp, _timeProvider.GetTimestamp());
+        for (var i = 0; i < _lastValidTimestamps.Length; i++)
+        {
+            Volatile.Write(ref _lastValidTimestamps[i], 0);
         }
     }
 
@@ -221,23 +295,10 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
                     return;
                 }
 
-                var (cpuLoad, gpuLoad) = ReadPdhMetrics();
-                var ramUsage = ReadRamUsage();
-                var vramUsage = ReadVramUsage();
-                var gpuTemp = ReadGpuTemperature();
-
-                snapshot = new HardwareTelemetrySnapshot(
-                    GpuTemperatureC: gpuTemp,
-                    GpuLoadPercent: gpuLoad,
-                    CpuLoadPercent: cpuLoad,
-                    VramUsagePercent: vramUsage,
-                    RamUsagePercent: ramUsage,
-                    TimestampUtc: DateTimeOffset.UtcNow,
-                    GpuTemperatureSource: _gpuTempSource);
+                snapshot = ReadSnapshotLocked();
             }
 
-            Volatile.Write(ref _current, snapshot);
-            Updated?.Invoke(snapshot);
+            PublishSnapshot(snapshot);
         }
         catch (Exception ex)
         {
@@ -247,6 +308,55 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         {
             Volatile.Write(ref _polling, 0);
         }
+    }
+
+    private HardwareTelemetrySnapshot ReadSnapshotLocked()
+    {
+        var (cpuLoad, gpuLoad) = ReadPdhMetrics();
+        var ramUsage = ReadRamUsage();
+        var vramUsage = ReadVramUsage();
+        var gpuTemp = ReadGpuTemperature();
+
+        return new HardwareTelemetrySnapshot(
+            GpuTemperatureC: gpuTemp,
+            GpuLoadPercent: gpuLoad,
+            CpuLoadPercent: cpuLoad,
+            VramUsagePercent: vramUsage,
+            RamUsagePercent: ramUsage,
+            TimestampUtc: _timeProvider.GetUtcNow(),
+            GpuTemperatureSource: _gpuTempSource);
+    }
+
+    private void PublishSnapshot(HardwareTelemetrySnapshot snapshot)
+    {
+        var nowTs = _timeProvider.GetTimestamp();
+        if (snapshot.HasValidValue(HardwareMetricKind.GpuTemperature))
+        {
+            Volatile.Write(ref _lastValidTimestamps[(int)HardwareMetricKind.GpuTemperature], nowTs);
+        }
+
+        if (snapshot.HasValidValue(HardwareMetricKind.GpuLoad))
+        {
+            Volatile.Write(ref _lastValidTimestamps[(int)HardwareMetricKind.GpuLoad], nowTs);
+        }
+
+        if (snapshot.HasValidValue(HardwareMetricKind.CpuLoad))
+        {
+            Volatile.Write(ref _lastValidTimestamps[(int)HardwareMetricKind.CpuLoad], nowTs);
+        }
+
+        if (snapshot.HasValidValue(HardwareMetricKind.VramUsage))
+        {
+            Volatile.Write(ref _lastValidTimestamps[(int)HardwareMetricKind.VramUsage], nowTs);
+        }
+
+        if (snapshot.HasValidValue(HardwareMetricKind.RamUsage))
+        {
+            Volatile.Write(ref _lastValidTimestamps[(int)HardwareMetricKind.RamUsage], nowTs);
+        }
+
+        Volatile.Write(ref _current, snapshot);
+        Updated?.Invoke(snapshot);
     }
 
     private (double? CpuLoad, double? GpuLoad) ReadPdhMetrics()
@@ -388,6 +498,20 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         _gpuLoadSupported = false;
     }
 
+    private void CleanupSensorsLocked()
+    {
+        CleanupPdh();
+        _vramAdapter?.Dispose();
+        _vramAdapter = null;
+        _vramSupported = false;
+        _nvml?.Dispose();
+        _nvml = null;
+        _adl?.Dispose();
+        _adl = null;
+        _gpuTempSupported = false;
+        _gpuTempSource = null;
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -400,13 +524,7 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
         lock (_nativeGate)
         {
-            CleanupPdh();
-            _vramAdapter?.Dispose();
-            _vramAdapter = null;
-            _nvml?.Dispose();
-            _nvml = null;
-            _adl?.Dispose();
-            _adl = null;
+            CleanupSensorsLocked();
         }
     }
 

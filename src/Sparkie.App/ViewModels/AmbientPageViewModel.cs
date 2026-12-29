@@ -1475,6 +1475,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return;
             }
 
+            if (_activeAmbientTab == LightingMode.HardwareMetric && !HasAnySupportedHardwareMetric)
+            {
+                return;
+            }
+
             var (lightings, affectedDevices) = GetOrCreateEditableTargets();
             foreach (var editable in lightings)
             {
@@ -1519,6 +1524,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return;
             }
 
+            if (_activeAmbientTab == LightingMode.HardwareMetric && !HasAnySupportedHardwareMetric)
+            {
+                return;
+            }
+
             var (lightings, affectedDevices) = GetOrCreateEditableTargets();
             foreach (var editable in lightings)
             {
@@ -1534,6 +1544,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             await _main.StopSyncAsync();
             NotifyState();
+            return;
+        }
+
+        if (_activeAmbientTab == LightingMode.HardwareMetric && !HasAnySupportedHardwareMetric)
+        {
             return;
         }
 
