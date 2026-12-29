@@ -1547,7 +1547,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private void SelectSwatch(Rgb color, int? kelvin)
     {
-        _activeAmbientTab = LightingMode.SolidColor;
+        SetActiveAmbientTab(LightingMode.SolidColor);
         var (lightings, affectedDevices) = GetOrCreateEditableTargets();
         var modeChanged = lightings.Any(l => l.Mode != LightingMode.SolidColor);
         foreach (var editable in lightings)
@@ -1568,7 +1568,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void SelectScene(string sceneId)
     {
-        _activeAmbientTab = LightingMode.Scene;
+        SetActiveAmbientTab(LightingMode.Scene);
         var (lightings, affectedDevices) = GetOrCreateEditableTargets();
         var modeChanged = lightings.Any(l => l.Mode != LightingMode.Scene);
         var resolvedSceneId = LightingScenes.Find(sceneId).Id;
@@ -1593,7 +1593,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void SelectGradientPreset(LightingGradientPreset preset)
     {
-        _activeAmbientTab = LightingMode.Gradient;
+        SetActiveAmbientTab(LightingMode.Gradient);
         var modeChanged = AnyTargetDiffers(l => l.Mode != LightingMode.Gradient);
         var normalized = LightingSettings.NormalizeGradientStops([.. preset.Stops]);
         MutateTargetLighting(
@@ -1744,7 +1744,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             : (!_main.IsSyncing || modeChanged);
         if (shouldActivate)
         {
-            _activeAmbientTab = LightingMode.Gradient;
+            SetActiveAmbientTab(LightingMode.Gradient);
         }
 
         MutateTargetLighting(
@@ -1996,7 +1996,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         if (TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric)
         {
-            _activeAmbientTab = TargetLighting.Mode;
+            SetActiveAmbientTab(TargetLighting.Mode);
         }
 
         if (IsAmbientAllConfirmationOpen && (!ShowAmbientAllButton || !HasAnyOverrides))
@@ -2119,7 +2119,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         var target = TargetLighting;
         if (target.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric)
         {
-            _activeAmbientTab = target.Mode;
+            SetActiveAmbientTab(target.Mode);
         }
 
         SyncColorControlsForActiveTab();
@@ -2169,7 +2169,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             return;
         }
 
-        _activeAmbientTab = mode;
+        SetActiveAmbientTab(mode);
         OnPropertyChanged(nameof(IsSolidMode));
         OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
@@ -2246,7 +2246,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             : (!_main.IsSyncing || lightings.Any(l => l.Mode != LightingMode.SolidColor)));
         if (shouldActivate)
         {
-            _activeAmbientTab = LightingMode.SolidColor;
+            SetActiveAmbientTab(LightingMode.SolidColor);
             var modeChanged = lightings.Any(l => l.Mode != LightingMode.SolidColor);
             foreach (var editable in lightings)
             {

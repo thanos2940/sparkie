@@ -16,15 +16,12 @@ namespace Sparkie.Platform.Windows.Telemetry;
 public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetryProvider
 {
     private const string Source = "Telemetry";
+    private const int InitialGpuArrayBufferSize = 64 * 1024;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan PrimingFollowUpDelay = TimeSpan.FromMilliseconds(200);
 
     private readonly ILog _log;
-    private readonly Lock _nativeGate = new();
-    private readonly Timer _timer;
-
-    private HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
-    private int _polling;
-    private volatile bool _disposed;
+    private readonly DemandGatedTelemetryPoller _poller;
 
     // PDH handles (CPU & GPU engine load)
     private nint _pdhQuery;
@@ -48,16 +45,37 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
     public WindowsHardwareTelemetryProvider(ILog log)
     {
         _log = log;
-        InitializeSensors();
-        _timer = new Timer(OnTimerTick, null, TimeSpan.Zero, PollInterval);
+        _poller = new DemandGatedTelemetryPoller(
+            log,
+            InitializeSensorsLocked,
+            PollSensorsLocked,
+            CleanupSensorsLocked,
+            PollInterval,
+            PrimingFollowUpDelay);
     }
 
-    public HardwareTelemetrySnapshot Current => Volatile.Read(ref _current);
+    public HardwareTelemetrySnapshot Current => _poller.Current;
 
-    public event Action<HardwareTelemetrySnapshot>? Updated;
+    public event Action<HardwareTelemetrySnapshot>? Updated
+    {
+        add => _poller.Updated += value;
+        remove => _poller.Updated -= value;
+    }
 
-    public bool IsMetricSupported(HardwareMetricKind metric) =>
-        metric switch
+    public IDisposable AcquireLease() => _poller.AcquireLease();
+
+    public bool IsMetricSupported(HardwareMetricKind metric)
+    {
+        if (!_poller.IsInitialized)
+        {
+            return metric is HardwareMetricKind.GpuTemperature
+                or HardwareMetricKind.GpuLoad
+                or HardwareMetricKind.CpuLoad
+                or HardwareMetricKind.VramUsage
+                or HardwareMetricKind.RamUsage;
+        }
+
+        return metric switch
         {
             HardwareMetricKind.GpuTemperature => _gpuTempSupported,
             HardwareMetricKind.GpuLoad => _gpuLoadSupported,
@@ -66,6 +84,7 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
             HardwareMetricKind.RamUsage => true,
             _ => false,
         };
+    }
 
     public string? GetUnavailableReason(HardwareMetricKind metric)
     {
@@ -84,14 +103,11 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         };
     }
 
-    private void InitializeSensors()
+    private void InitializeSensorsLocked()
     {
-        lock (_nativeGate)
-        {
-            InitializePdh();
-            InitializeDxgiVram();
-            InitializeGpuTemperature();
-        }
+        InitializePdh();
+        InitializeDxgiVram();
+        InitializeGpuTemperature();
     }
 
     private void InitializePdh()
@@ -204,49 +220,26 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         _log.Info(Source, "GPU temperature unavailable: neither NVIDIA nvml.dll nor AMD atiadlxx.dll was found.");
     }
 
-    private void OnTimerTick(object? state)
+    private TelemetryPollResult PollSensorsLocked(bool justInitialized)
     {
-        if (_disposed || Interlocked.Exchange(ref _polling, 1) != 0)
-        {
-            return;
-        }
+        var (cpuLoad, gpuLoad) = ReadPdhMetrics();
+        var ramUsage = ReadRamUsage();
+        var vramUsage = ReadVramUsage();
+        var gpuTemp = ReadGpuTemperature();
 
-        try
-        {
-            HardwareTelemetrySnapshot snapshot;
-            lock (_nativeGate)
-            {
-                if (_disposed)
-                {
-                    return;
-                }
+        var snapshot = new HardwareTelemetrySnapshot(
+            GpuTemperatureC: gpuTemp,
+            GpuLoadPercent: gpuLoad,
+            CpuLoadPercent: cpuLoad,
+            VramUsagePercent: vramUsage,
+            RamUsagePercent: ramUsage,
+            TimestampUtc: DateTimeOffset.UtcNow,
+            GpuTemperatureSource: _gpuTempSource);
 
-                var (cpuLoad, gpuLoad) = ReadPdhMetrics();
-                var ramUsage = ReadRamUsage();
-                var vramUsage = ReadVramUsage();
-                var gpuTemp = ReadGpuTemperature();
+        var needsPrimingFollowUp = justInitialized &&
+            ((_cpuSupported && cpuLoad is null) || (_gpuLoadSupported && gpuLoad is null));
 
-                snapshot = new HardwareTelemetrySnapshot(
-                    GpuTemperatureC: gpuTemp,
-                    GpuLoadPercent: gpuLoad,
-                    CpuLoadPercent: cpuLoad,
-                    VramUsagePercent: vramUsage,
-                    RamUsagePercent: ramUsage,
-                    TimestampUtc: DateTimeOffset.UtcNow,
-                    GpuTemperatureSource: _gpuTempSource);
-            }
-
-            Volatile.Write(ref _current, snapshot);
-            Updated?.Invoke(snapshot);
-        }
-        catch (Exception ex)
-        {
-            _log.Warn(Source, $"Hardware telemetry poll failed: {ex.Message}");
-        }
-        finally
-        {
-            Volatile.Write(ref _polling, 0);
-        }
+        return new TelemetryPollResult(snapshot, needsPrimingFollowUp);
     }
 
     private (double? CpuLoad, double? GpuLoad) ReadPdhMetrics()
@@ -281,42 +274,49 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
     private double? ReadGpuEngineUtilization()
     {
-        uint bufferSize = 0;
-        uint itemCount = 0;
-        var status = PdhGetFormattedCounterArrayW(_gpuCounter, PdhFmtDouble, ref bufferSize, ref itemCount, nint.Zero);
-        if (status != PdhMoreData || bufferSize == 0 || itemCount == 0)
-        {
-            return null;
-        }
+        _gpuArrayBuffer ??= new byte[InitialGpuArrayBufferSize];
 
-        if (_gpuArrayBuffer is null || _gpuArrayBuffer.Length < bufferSize)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            _gpuArrayBuffer = new byte[bufferSize];
-        }
+            var bufferSize = (uint)_gpuArrayBuffer.Length;
+            uint itemCount = 0;
+            uint status;
+            fixed (byte* ptr = _gpuArrayBuffer)
+            {
+                status = PdhGetFormattedCounterArrayW(_gpuCounter, PdhFmtDouble, ref bufferSize, ref itemCount, (nint)ptr);
+                if (status == 0)
+                {
+                    if (itemCount == 0)
+                    {
+                        return null;
+                    }
 
-        fixed (byte* ptr = _gpuArrayBuffer)
-        {
-            var size = (uint)_gpuArrayBuffer.Length;
-            status = PdhGetFormattedCounterArrayW(_gpuCounter, PdhFmtDouble, ref size, ref itemCount, (nint)ptr);
-            if (status != 0)
+                    var items = (PdhFmtCounterValueItem*)ptr;
+                    var total = 0.0;
+                    var anyValid = false;
+                    for (var i = 0; i < itemCount; i++)
+                    {
+                        if (items[i].FmtValue.CStatus == 0 && double.IsFinite(items[i].FmtValue.DoubleValue))
+                        {
+                            total += Math.Max(0.0, items[i].FmtValue.DoubleValue);
+                            anyValid = true;
+                        }
+                    }
+
+                    return anyValid ? Math.Clamp(total, 0.0, 100.0) : null;
+                }
+            }
+
+            if (status != PdhMoreData || bufferSize == 0)
             {
                 return null;
             }
 
-            var items = (PdhFmtCounterValueItem*)ptr;
-            var total = 0.0;
-            var anyValid = false;
-            for (var i = 0; i < itemCount; i++)
-            {
-                if (items[i].FmtValue.CStatus == 0 && double.IsFinite(items[i].FmtValue.DoubleValue))
-                {
-                    total += Math.Max(0.0, items[i].FmtValue.DoubleValue);
-                    anyValid = true;
-                }
-            }
-
-            return anyValid ? Math.Clamp(total, 0.0, 100.0) : null;
+            var nextSize = (int)Math.Min(Math.Max((ulong)bufferSize, (ulong)_gpuArrayBuffer.Length * 2UL), int.MaxValue);
+            _gpuArrayBuffer = new byte[nextSize];
         }
+
+        return null;
     }
 
     private static double? ReadRamUsage()
@@ -388,27 +388,18 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         _gpuLoadSupported = false;
     }
 
-    public void Dispose()
+    private void CleanupSensorsLocked()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _timer.Dispose();
-
-        lock (_nativeGate)
-        {
-            CleanupPdh();
-            _vramAdapter?.Dispose();
-            _vramAdapter = null;
-            _nvml?.Dispose();
-            _nvml = null;
-            _adl?.Dispose();
-            _adl = null;
-        }
+        CleanupPdh();
+        _vramAdapter?.Dispose();
+        _vramAdapter = null;
+        _nvml?.Dispose();
+        _nvml = null;
+        _adl?.Dispose();
+        _adl = null;
     }
+
+    public void Dispose() => _poller.Dispose();
 
     // --- Win32 PDH & GlobalMemoryStatusEx P/Invoke ---
 

@@ -349,6 +349,256 @@ public sealed class HardwareTelemetryTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task DemandGatedTelemetryPoller_DoesNotInitOrPollWithoutLeases_AndRefCountsConcurrently()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var initCalls = 0;
+        var pollCalls = 0;
+        var cleanupCalls = 0;
+        using var firstSnapshotReady = new ManualResetEventSlim(false);
+
+        using var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => Interlocked.Increment(ref initCalls),
+            pollLocked: _ =>
+            {
+                var n = Interlocked.Increment(ref pollCalls);
+                return new TelemetryPollResult(
+                    new HardwareTelemetrySnapshot(55, 25, n, 40, 50, DateTimeOffset.UtcNow),
+                    NeedsPrimingFollowUp: false);
+            },
+            cleanupLocked: () => Interlocked.Increment(ref cleanupCalls),
+            pollInterval: TimeSpan.FromMilliseconds(40),
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(15));
+
+        poller.Updated += _ => firstSnapshotReady.Set();
+
+        // Idle window with zero leases: no init, no ticks.
+        await Task.Delay(120, ct);
+        Assert.False(poller.IsInitialized);
+        Assert.Equal(0, Volatile.Read(ref initCalls));
+        Assert.Equal(0, Volatile.Read(ref pollCalls));
+        Assert.Equal(0, poller.ActiveLeaseCount);
+
+        // Concurrent lease acquisition from multiple threads.
+        const int consumerCount = 8;
+        var leases = await Task.WhenAll(Enumerable.Range(0, consumerCount).Select(_ =>
+            Task.Run(() => poller.AcquireLease(), ct)));
+
+        Assert.Equal(consumerCount, poller.ActiveLeaseCount);
+        Assert.True(firstSnapshotReady.Wait(TimeSpan.FromSeconds(5), ct));
+        Assert.True(poller.IsInitialized);
+        Assert.Equal(1, Volatile.Read(ref initCalls));
+        Assert.True(Volatile.Read(ref pollCalls) >= 1);
+
+        // Idempotent disposal on one lease must only decrement once.
+        leases[0].Dispose();
+        leases[0].Dispose();
+        leases[0].Dispose();
+        Assert.Equal(consumerCount - 1, poller.ActiveLeaseCount);
+
+        // Release remaining leases concurrently.
+        await Task.WhenAll(leases.Skip(1).Select(l => Task.Run(l.Dispose, ct)));
+        Assert.Equal(0, poller.ActiveLeaseCount);
+
+        // Wait briefly for any in-flight tick to finish, then confirm timer stays paused.
+        await Task.Delay(80, ct);
+        var pollsAfterPause = Volatile.Read(ref pollCalls);
+        await Task.Delay(150, ct);
+        Assert.Equal(pollsAfterPause, Volatile.Read(ref pollCalls));
+
+        poller.Dispose();
+        Assert.Equal(1, Volatile.Read(ref cleanupCalls));
+
+        // Acquiring after Dispose returns a no-op lease and does not throw or poll.
+        using var postDisposeLease = poller.AcquireLease();
+        Assert.Equal(0, poller.ActiveLeaseCount);
+    }
+
+    [Fact]
+    public async Task DemandGatedTelemetryPoller_SchedulesSinglePrimingFollowUp_WhenFirstTickNeedsPriming()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pollCalls = 0;
+        var updatesReceived = 0;
+        using var secondUpdateReady = new ManualResetEventSlim(false);
+
+        using var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => { },
+            pollLocked: justInitialized =>
+            {
+                var n = Interlocked.Increment(ref pollCalls);
+                var cpu = justInitialized ? (double?)null : 42.0;
+                return new TelemetryPollResult(
+                    new HardwareTelemetrySnapshot(60, null, cpu, 30, 50, DateTimeOffset.UtcNow),
+                    NeedsPrimingFollowUp: justInitialized && cpu is null);
+            },
+            cleanupLocked: () => { },
+            pollInterval: TimeSpan.FromSeconds(30),
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(50));
+
+        poller.Updated += _ =>
+        {
+            if (Interlocked.Increment(ref updatesReceived) >= 2)
+            {
+                secondUpdateReady.Set();
+            }
+        };
+
+        using var lease = poller.AcquireLease();
+
+        // Even though pollInterval is 30 s, the 50 ms priming follow-up must deliver the second reading promptly.
+        Assert.True(secondUpdateReady.Wait(TimeSpan.FromSeconds(5), ct));
+        Assert.Equal(42.0, poller.Current.CpuLoadPercent);
+        Assert.Equal(2, Volatile.Read(ref pollCalls));
+
+        // Confirm it resumed the long pollInterval and did not keep firing at 50 ms.
+        await Task.Delay(150, ct);
+        Assert.Equal(2, Volatile.Read(ref pollCalls));
+    }
+
+    [Fact]
+    public async Task DemandGatedTelemetryPoller_DisposeDuringActiveTick_DoesNotDeadlockAndDoesNotBlockLeases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var tickEnteredNative = new ManualResetEventSlim(false);
+        using var allowTickToFinish = new ManualResetEventSlim(false);
+        var cleanupStartedWhileInNative = false;
+        var inNative = 0;
+        var cleanupCalls = 0;
+
+        var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => { },
+            pollLocked: _ =>
+            {
+                Interlocked.Exchange(ref inNative, 1);
+                tickEnteredNative.Set();
+                allowTickToFinish.Wait(TimeSpan.FromSeconds(5), ct);
+                Interlocked.Exchange(ref inNative, 0);
+                return new TelemetryPollResult(
+                    new HardwareTelemetrySnapshot(61, 40, 30, 20, 50, DateTimeOffset.UtcNow),
+                    NeedsPrimingFollowUp: false);
+            },
+            cleanupLocked: () =>
+            {
+                if (Volatile.Read(ref inNative) != 0)
+                {
+                    cleanupStartedWhileInNative = true;
+                }
+
+                Interlocked.Increment(ref cleanupCalls);
+            },
+            pollInterval: TimeSpan.FromMilliseconds(50),
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(20));
+
+        var lease1 = poller.AcquireLease();
+        Assert.True(tickEnteredNative.Wait(TimeSpan.FromSeconds(5), ct));
+
+        // While _nativeGate is held by OnTimerTick, AcquireLease() and lease.Dispose() must NOT block.
+        var lease2 = poller.AcquireLease();
+        Assert.Equal(2, poller.ActiveLeaseCount);
+        lease2.Dispose();
+        Assert.Equal(1, poller.ActiveLeaseCount);
+
+        // Start Dispose() concurrently while OnTimerTick still holds _nativeGate.
+        var disposeTask = Task.Run(poller.Dispose, ct);
+        await Task.Delay(40, ct);
+        Assert.Equal(0, Volatile.Read(ref cleanupCalls));
+
+        // Release native tick; Dispose() should complete cleanly after cleanup runs.
+        allowTickToFinish.Set();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        lease1.Dispose();
+
+        Assert.False(cleanupStartedWhileInNative);
+        Assert.Equal(1, Volatile.Read(ref cleanupCalls));
+    }
+
+    [Fact]
+    public async Task SyncEngine_AcquiresTelemetryLeaseOnlyForHardwareMetric_AndReleasesOnModeSwitchAndStop()
+    {
+        using var light = new FakeGoveeLanDevice(0, "H6008");
+        var telemetry = new LeaseTrackingHardwareTelemetryProvider();
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(0, 255, 0),
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "dev-1",
+                    Name = "Desk Strip",
+                    Address = "127.0.0.1",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    SegmentCount = 1,
+                    Brightness = 1.0,
+                    Enabled = true,
+                },
+            ],
+        };
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = 0,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        lan.Start();
+
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            new LightOutputFactory(lan, null, NullLog.Instance),
+            NullLog.Instance,
+            telemetry: telemetry);
+
+        // Starting in SolidColor must not acquire a telemetry lease.
+        engine.Start(config);
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+        Assert.Equal(0, telemetry.AcquireCount);
+
+        // Switching to HardwareMetric acquires exactly one lease.
+        config.Lighting.Mode = LightingMode.HardwareMetric;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+        Assert.Equal(1, telemetry.AcquireCount);
+
+        // Redundant config update while still in HardwareMetric keeps the single lease.
+        config.Lighting.HardwareMetric.Metric = HardwareMetricKind.CpuLoad;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+        Assert.Equal(1, telemetry.AcquireCount);
+
+        // Switching back to ScreenSync releases the lease.
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+
+        // Per-device HardwareMetric override acquires a lease, and StopAsync releases it.
+        config.Devices[0].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.HardwareMetric,
+            Brightness = 1.0,
+        };
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+
+        await engine.StopAsync();
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+    }
+
     private static async Task<bool> WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -388,6 +638,52 @@ public sealed class HardwareTelemetryTests
 
         public void Dispose()
         {
+        }
+    }
+
+    private sealed class LeaseTrackingHardwareTelemetryProvider : IHardwareTelemetryProvider
+    {
+        private int _activeLeases;
+        private int _acquireCount;
+
+        public int ActiveLeaseCount => Volatile.Read(ref _activeLeases);
+
+        public int AcquireCount => Volatile.Read(ref _acquireCount);
+
+        public HardwareTelemetrySnapshot Current => HardwareTelemetrySnapshot.Unavailable;
+
+        public event Action<HardwareTelemetrySnapshot>? Updated
+        {
+            add { }
+            remove { }
+        }
+
+        public bool IsMetricSupported(HardwareMetricKind metric) => true;
+
+        public string? GetUnavailableReason(HardwareMetricKind metric) => null;
+
+        public IDisposable AcquireLease()
+        {
+            Interlocked.Increment(ref _acquireCount);
+            Interlocked.Increment(ref _activeLeases);
+            return new TrackedLease(this);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class TrackedLease(LeaseTrackingHardwareTelemetryProvider owner) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._activeLeases);
+                }
+            }
         }
     }
 

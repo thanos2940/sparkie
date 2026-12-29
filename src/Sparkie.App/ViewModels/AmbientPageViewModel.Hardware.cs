@@ -61,10 +61,12 @@ public sealed partial class AmbientPageViewModel : IDisposable
     ];
 
     private Action<HardwareTelemetrySnapshot>? _telemetryUpdatedHandler;
+    private IDisposable? _telemetryLease;
     private HardwareTelemetrySnapshot _latestTelemetry = HardwareTelemetrySnapshot.Unavailable;
     private int _selectedHardwareRampStopIndex;
     private string _hardwareStopHexColor = string.Empty;
     private bool _updatingHardwareStopHex;
+    private bool _isPageActive;
     private bool _hardwareDisposed;
 
     public ObservableCollection<HardwareMetricOptionViewModel> HardwareMetrics { get; } = [];
@@ -386,6 +388,49 @@ public sealed partial class AmbientPageViewModel : IDisposable
         UpdateHardwareLiveVisuals();
     }
 
+    internal void SetActive(bool active)
+    {
+        if (_isPageActive == active)
+        {
+            return;
+        }
+
+        _isPageActive = active;
+        UpdateHardwareTelemetryLease();
+    }
+
+    private void SetActiveAmbientTab(LightingMode mode)
+    {
+        if (_activeAmbientTab == mode)
+        {
+            return;
+        }
+
+        _activeAmbientTab = mode;
+        UpdateHardwareTelemetryLease();
+    }
+
+    private void UpdateHardwareTelemetryLease()
+    {
+        var shouldHoldLease = !_hardwareDisposed && _isPageActive && IsHardwareMode;
+        if (shouldHoldLease)
+        {
+            if (_telemetryLease is null)
+            {
+                _telemetryLease = _main.Host.Telemetry.AcquireLease();
+                _latestTelemetry = _main.Host.Telemetry.Current;
+                RefreshHardwareMetricPills();
+                UpdateHardwareLiveVisuals();
+            }
+        }
+        else if (_telemetryLease is not null)
+        {
+            var lease = _telemetryLease;
+            _telemetryLease = null;
+            lease.Dispose();
+        }
+    }
+
     public void Dispose()
     {
         if (_hardwareDisposed)
@@ -394,6 +439,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
 
         _hardwareDisposed = true;
+        UpdateHardwareTelemetryLease();
         if (_telemetryUpdatedHandler is not null)
         {
             _main.Host.Telemetry.Updated -= _telemetryUpdatedHandler;
@@ -404,17 +450,32 @@ public sealed partial class AmbientPageViewModel : IDisposable
     private void ApplyTelemetrySnapshot(HardwareTelemetrySnapshot snapshot)
     {
         _latestTelemetry = snapshot;
-        RefreshHardwareMetricPills();
-        UpdateHardwareLiveVisuals();
+        if (EnsureAvailableHardwareMetricFallback(persist: IsHardwareMode))
+        {
+            NotifyHardwarePropertiesChanged();
+            if (IsHardwareMode)
+            {
+                _main.ConfigChanged();
+                if (_main.IsSyncing)
+                {
+                    _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                }
+            }
+        }
+        else
+        {
+            RefreshHardwareMetricPills();
+            UpdateHardwareLiveVisuals();
+        }
     }
 
-    private void EnsureAvailableHardwareMetricFallback(bool persist = true)
+    private bool EnsureAvailableHardwareMetricFallback(bool persist = true)
     {
         var telemetry = _main.Host.Telemetry;
         var current = TargetHardwareMetric.Metric;
         if (telemetry.IsMetricSupported(current))
         {
-            return;
+            return false;
         }
 
         HardwareMetricKind? fallback = null;
@@ -440,7 +501,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         if (fallback is not { } next || next == current)
         {
-            return;
+            return false;
         }
 
         var (_, _, defaultLow, defaultHigh, _) = HardwareMetricSettings.GetMetricRange(next);
@@ -465,6 +526,8 @@ public sealed partial class AmbientPageViewModel : IDisposable
             TargetHardwareMetric.HighThreshold = defaultHigh;
             TargetHardwareMetric.Normalize();
         }
+
+        return true;
     }
 
     public void SelectHardwareMetric(HardwareMetricKind metric)
@@ -495,7 +558,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             editable.Mode = LightingMode.HardwareMetric;
         }
 
-        _activeAmbientTab = LightingMode.HardwareMetric;
+        SetActiveAmbientTab(LightingMode.HardwareMetric);
         NotifyModeTabProperties();
         NotifyHardwarePropertiesChanged();
         OnPropertyChanged(nameof(AmbientHeadline));
@@ -521,7 +584,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             editable.Mode = LightingMode.HardwareMetric;
         }
 
-        _activeAmbientTab = LightingMode.HardwareMetric;
+        SetActiveAmbientTab(LightingMode.HardwareMetric);
         NotifyModeTabProperties();
         OnPropertyChanged(nameof(IsHardwareWholeLight));
         OnPropertyChanged(nameof(IsHardwareLevelGauge));
@@ -700,7 +763,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         if (shouldActivate)
         {
-            _activeAmbientTab = LightingMode.HardwareMetric;
+            SetActiveAmbientTab(LightingMode.HardwareMetric);
             var (lightings, affectedDevices) = GetOrCreateEditableTargets();
             var modeChanged = lightings.Any(l => l.Mode != LightingMode.HardwareMetric);
             foreach (var editable in lightings)

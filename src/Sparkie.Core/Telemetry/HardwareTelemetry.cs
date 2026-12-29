@@ -53,6 +53,26 @@ public interface IHardwareTelemetryProvider : IDisposable
 
     /// <summary>Optional brief user-facing reason explaining why <paramref name="metric"/> is unavailable.</summary>
     string? GetUnavailableReason(HardwareMetricKind metric);
+
+    /// <summary>
+    /// Acquires an active demand lease for hardware telemetry polling.
+    /// Providers may defer native sensor initialization and pause background polling while no leases are held.
+    /// Disposing the returned handle is idempotent.
+    /// </summary>
+    IDisposable AcquireLease() => NoOpTelemetryLease.Instance;
+}
+
+internal sealed class NoOpTelemetryLease : IDisposable
+{
+    public static NoOpTelemetryLease Instance { get; } = new();
+
+    private NoOpTelemetryLease()
+    {
+    }
+
+    public void Dispose()
+    {
+    }
 }
 
 /// <summary>No-op telemetry provider used on non-Windows platforms and headless fallback builds.</summary>
@@ -75,6 +95,8 @@ public sealed class NullHardwareTelemetryProvider : IHardwareTelemetryProvider
     public bool IsMetricSupported(HardwareMetricKind metric) => false;
 
     public string? GetUnavailableReason(HardwareMetricKind metric) => "Hardware telemetry is only available on Windows.";
+
+    public IDisposable AcquireLease() => NoOpTelemetryLease.Instance;
 
     public void Dispose()
     {

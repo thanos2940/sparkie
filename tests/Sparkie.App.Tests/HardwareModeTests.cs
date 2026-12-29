@@ -151,6 +151,199 @@ public sealed class HardwareModeTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task AmbientPageViewModel_AcquiresTelemetryLeaseOnlyWhenVisibleOnHardwareTab_AndReleasesOnNavigationTabHideDispose()
+    {
+        var telemetry = new LeaseTrackingTelemetryProvider(gpuTempSupported: true);
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+
+        // Default startup opens on Sync page — zero telemetry leases held.
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+        Assert.Equal(0, telemetry.AcquireCount);
+
+        // Navigating to Ambient page on default Solid tab still holds zero leases.
+        ui.ShowPage(AppPage.Ambient);
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+
+        // Switching to Hardware tab while Ambient page is visible acquires one lease.
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+        Assert.Equal(1, telemetry.AcquireCount);
+
+        // Switching away to Solid tab releases the lease.
+        vm.IsSolidMode = true;
+        UiHarness.Pump();
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+
+        // Switching back to Hardware tab re-acquires a lease.
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+
+        // Navigating away from Ambient page releases the lease.
+        ui.ShowPage(AppPage.Sync);
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+
+        // Navigating back to Ambient page (still on Hardware tab) re-acquires the lease.
+        ui.ShowPage(AppPage.Ambient);
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+
+        // Hiding the window to the tray releases the lease; showing it again re-acquires it.
+        ui.Main.IsWindowVisible = false;
+        UiHarness.Pump();
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+
+        ui.Main.IsWindowVisible = true;
+        UiHarness.Pump();
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+
+        // Disposing releases the lease.
+        vm.Dispose();
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task HardwareMode_LazyInit_ShowsWaitingBeforeProbe_ThenFallsBackToCpuLoadOnFirstSnapshot()
+    {
+        var telemetry = new LazyProbeTelemetryProvider();
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+
+        // Before native probe completes, GPU Temperature reports supported -> UI shows "Waiting…" without premature fallback.
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+        Assert.Equal(HardwareMetricKind.GpuTemperature, vm.ActiveHardwareMetric);
+        Assert.Equal("Waiting…", vm.HardwareLiveStatusText);
+        Assert.False(vm.HasHardwareUnavailableNote);
+
+        // Probe completes: GPU temperature is unsupported, CPU load is 33%.
+        telemetry.CompleteProbe(
+            gpuTempSupported: false,
+            snapshot: new HardwareTelemetrySnapshot(
+                GpuTemperatureC: null,
+                GpuLoadPercent: 45.0,
+                CpuLoadPercent: 33.0,
+                VramUsagePercent: 40.0,
+                RamUsagePercent: 52.0,
+                TimestampUtc: DateTimeOffset.UtcNow));
+
+        Assert.True(await UiHarness.WaitUntilAsync(() => vm.ActiveHardwareMetric == HardwareMetricKind.CpuLoad, Timeout));
+        Assert.Equal("33%", vm.HardwareLiveValueText);
+        Assert.Equal("Live", vm.HardwareLiveStatusText);
+        Assert.True(vm.HasHardwareUnavailableNote);
+        Assert.False(vm.HardwareMetrics.Single(m => m.Metric == HardwareMetricKind.GpuTemperature).IsAvailable);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private sealed class LeaseTrackingTelemetryProvider(bool gpuTempSupported) : IHardwareTelemetryProvider
+    {
+        private int _activeLeases;
+        private int _acquireCount;
+
+        public int ActiveLeaseCount => Volatile.Read(ref _activeLeases);
+
+        public int AcquireCount => Volatile.Read(ref _acquireCount);
+
+        public HardwareTelemetrySnapshot Current => HardwareTelemetrySnapshot.Unavailable;
+
+        public event Action<HardwareTelemetrySnapshot>? Updated
+        {
+            add { }
+            remove { }
+        }
+
+        public bool IsMetricSupported(HardwareMetricKind metric) =>
+            metric != HardwareMetricKind.GpuTemperature || gpuTempSupported;
+
+        public string? GetUnavailableReason(HardwareMetricKind metric) =>
+            metric == HardwareMetricKind.GpuTemperature && !gpuTempSupported
+                ? "GPU temperature unavailable."
+                : null;
+
+        public IDisposable AcquireLease()
+        {
+            Interlocked.Increment(ref _acquireCount);
+            Interlocked.Increment(ref _activeLeases);
+            return new Lease(this);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Lease(LeaseTrackingTelemetryProvider owner) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._activeLeases);
+                }
+            }
+        }
+    }
+
+    private sealed class LazyProbeTelemetryProvider : IHardwareTelemetryProvider
+    {
+        private volatile bool _probed;
+        private volatile bool _gpuTempSupported;
+        private volatile HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
+        private int _activeLeases;
+
+        public int ActiveLeaseCount => Volatile.Read(ref _activeLeases);
+
+        public HardwareTelemetrySnapshot Current => _current;
+
+        public event Action<HardwareTelemetrySnapshot>? Updated;
+
+        public bool IsMetricSupported(HardwareMetricKind metric) =>
+            !_probed || metric != HardwareMetricKind.GpuTemperature || _gpuTempSupported;
+
+        public string? GetUnavailableReason(HardwareMetricKind metric) =>
+            _probed && metric == HardwareMetricKind.GpuTemperature && !_gpuTempSupported
+                ? "No supported NVIDIA (NVML) or AMD (ADL) GPU temperature driver detected."
+                : null;
+
+        public IDisposable AcquireLease()
+        {
+            Interlocked.Increment(ref _activeLeases);
+            return new Lease(this);
+        }
+
+        public void CompleteProbe(bool gpuTempSupported, HardwareTelemetrySnapshot snapshot)
+        {
+            _gpuTempSupported = gpuTempSupported;
+            _probed = true;
+            _current = snapshot;
+            Updated?.Invoke(snapshot);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Lease(LazyProbeTelemetryProvider owner) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._activeLeases);
+                }
+            }
+        }
+    }
+
     private sealed class FakeHardwareTelemetryProvider(
         bool gpuTempSupported,
         string? gpuTempUnavailableReason = null) : IHardwareTelemetryProvider

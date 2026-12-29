@@ -277,6 +277,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RebuildLayers();
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
     }
 
     public AppHost Host { get; }
@@ -347,6 +348,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
         if (IsPreviewPageVisible)
         {
             RebuildLayers();
@@ -1035,6 +1037,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
         if (!value)
         {
             // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
@@ -4340,6 +4343,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Log flushing only runs while the Logs page is actually visible.</summary>
     private void UpdateLogPageActive() =>
         LogPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Log);
+
+    /// <summary>Hardware telemetry UI polling only runs while the Ambient page is visible on the Hardware tab.</summary>
+    private void UpdateAmbientPageActive() =>
+        AmbientPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Ambient);
 
     private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {

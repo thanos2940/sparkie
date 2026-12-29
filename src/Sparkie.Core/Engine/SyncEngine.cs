@@ -56,6 +56,7 @@ public sealed class SyncEngine : IAsyncDisposable
     private Thread? _thread;
     private Task<IReadOnlyList<PowerOffResult>>? _stopTask;
     private IDisposable? _timingPeriod;
+    private IDisposable? _telemetryLease;
     private long _loopIterationCount;
     private long _lightingProcessLinearCount;
     private long _screenAverageComputeCount;
@@ -368,6 +369,7 @@ public sealed class SyncEngine : IAsyncDisposable
         finally
         {
             IDisposable? timingPeriod;
+            IDisposable? telemetryLease;
             lock (_gate)
             {
                 _thread = null;
@@ -375,6 +377,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 _stopTask = null;
                 timingPeriod = _timingPeriod;
                 _timingPeriod = null;
+                telemetryLease = _telemetryLease;
+                _telemetryLease = null;
             }
 
             _tests.Clear();
@@ -382,6 +386,15 @@ public sealed class SyncEngine : IAsyncDisposable
             try
             {
                 timingPeriod?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                failure ??= ex;
+            }
+
+            try
+            {
+                telemetryLease?.Dispose();
             }
             catch (Exception ex)
             {
@@ -492,7 +505,18 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        IDisposable? telemetryLease;
+        lock (_gate)
+        {
+            telemetryLease = _telemetryLease;
+            _telemetryLease = null;
+        }
+
+        telemetryLease?.Dispose();
+    }
 
     internal bool TryGetSlotConfig(string deviceId, out DeviceSlot.SlotConfig config)
     {
@@ -741,8 +765,24 @@ public sealed class SyncEngine : IAsyncDisposable
         var hasAmbient = entries.Length == 0
             ? lightingCopy.Mode != LightingMode.ScreenSync
             : entries.Any(static e => e.Config.Lighting.Mode != LightingMode.ScreenSync);
+        var hasHardwareMetric = entries.Any(static e => e.Config.Lighting.Mode == LightingMode.HardwareMetric);
+        UpdateTelemetryLeaseLocked(hasHardwareMetric);
         var ambientDescription = DescribeAmbient(entries, lightingCopy);
         _pipeline = new Pipeline(config.Capture.Clone(), colorCopy, lightingCopy, hasScreenSync, hasAmbient, ambientDescription, entries);
+    }
+
+    private void UpdateTelemetryLeaseLocked(bool hasHardwareMetric)
+    {
+        if (hasHardwareMetric)
+        {
+            _telemetryLease ??= _telemetry.AcquireLease();
+        }
+        else if (_telemetryLease is not null)
+        {
+            var lease = _telemetryLease;
+            _telemetryLease = null;
+            lease.Dispose();
+        }
     }
 
     private static bool CanReuseSlotConfig(DeviceConfig device, ColorSettings color, DeviceSlot.SlotConfig priorConfig) =>
