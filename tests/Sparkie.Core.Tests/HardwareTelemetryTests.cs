@@ -349,6 +349,357 @@ public sealed class HardwareTelemetryTests
         await engine.StopAsync();
     }
 
+    [Fact]
+    public async Task SyncEngine_HardwareMetric_SteadyStateSixDevices128Segments_ParksAndReleasesPrecisionTiming()
+    {
+        var devices = Enumerable.Range(1, 6).Select(i => new DeviceConfig
+        {
+            Id = $"hw-strip-{i}",
+            Name = $"Strip {i}",
+            Address = $"127.0.0.{i}",
+            Transport = TransportKind.Lan,
+            LanMode = LanStreamMode.Razer,
+            SegmentCount = 128,
+            MaxFps = 60,
+            Brightness = 1.0,
+            Enabled = true,
+        }).ToList();
+
+        var config = new AppConfig
+        {
+            Capture = new CaptureSettings { TargetFps = 60 },
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.HardwareMetric,
+                Brightness = 1.0,
+                HardwareMetric = new HardwareMetricSettings
+                {
+                    Metric = HardwareMetricKind.GpuTemperature,
+                    DisplayStyle = HardwareDisplayStyle.LevelGauge,
+                    LowThreshold = 40,
+                    HighThreshold = 85,
+                    CriticalPulse = true,
+                },
+            },
+            Devices = devices,
+        };
+
+        var telemetry = new FakeHardwareTelemetryProvider();
+        telemetry.Publish(new HardwareTelemetrySnapshot(55.0, 40.0, 25.0, 50.0, 45.0, DateTimeOffset.UtcNow));
+
+        var timing = new CountingPrecisionTiming();
+        var outputs = new Dictionary<string, RecordingLightOutput>();
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            d =>
+            {
+                var output = new RecordingLightOutput(d);
+                outputs[d.Id] = output;
+                return output;
+            },
+            NullLog.Instance,
+            timing,
+            telemetry);
+
+        engine.Start(config);
+
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+        Assert.All(outputs.Values, o => Assert.Equal(128, o.LastFrame.Length));
+
+        // Sample over 1 second while parked: ~4 loops/s (250 ms HiddenSnapshotInterval) and 0 ProcessLinear calls.
+        var loopsAtPark = engine.LoopIterationCount;
+        var processLinearAtPark = engine.LightingProcessLinearCount;
+        await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        var loopsDelta = engine.LoopIterationCount - loopsAtPark;
+        var processLinearDelta = engine.LightingProcessLinearCount - processLinearAtPark;
+
+        Assert.Equal(0, timing.ActiveCount);
+        Assert.Equal(0, processLinearDelta);
+        Assert.InRange(loopsDelta, 2, 6);
+
+        await engine.StopAsync();
+        Assert.Equal(0, telemetry.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task SyncEngine_HardwareMetric_WakesOnUpdated_BlendsToSettle_ThenParksAgain()
+    {
+        var config = CreateSingleDeviceHardwareMetricConfig(
+            HardwareMetricKind.GpuTemperature,
+            lowThreshold: 40,
+            highThreshold: 85,
+            criticalPulse: false);
+
+        var telemetry = new FakeHardwareTelemetryProvider();
+        telemetry.Publish(new HardwareTelemetrySnapshot(40.0, 10.0, 10.0, 20.0, 20.0, DateTimeOffset.UtcNow));
+
+        var timing = new CountingPrecisionTiming();
+        RecordingLightOutput? output = null;
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            d => output = new RecordingLightOutput(d),
+            NullLog.Instance,
+            timing,
+            telemetry);
+
+        engine.Start(config);
+        Assert.Equal(1, telemetry.SubscriberCount);
+
+        // Initial blue reading settles and parks.
+        Assert.True(await WaitUntilAsync(
+            () => timing.ActiveCount == 0 && output is { LastFrame: [{ B: > 200, R: < 30 }] },
+            TimeSpan.FromSeconds(5)));
+
+        var beginCountBeforeWake = timing.BeginCount;
+        var processLinearBeforeWake = engine.LightingProcessLinearCount;
+
+        // Publish hot reading via Updated: wakes immediately, reacquires precision timing, blends to red, and re-parks.
+        telemetry.Publish(new HardwareTelemetrySnapshot(85.0, 90.0, 50.0, 60.0, 50.0, DateTimeOffset.UtcNow));
+
+        Assert.True(await WaitUntilAsync(
+            () => output is { LastFrame: [{ R: > 200, B: < 30 }] },
+            TimeSpan.FromSeconds(5)));
+        Assert.True(timing.BeginCount > beginCountBeforeWake);
+        Assert.True(engine.LightingProcessLinearCount > processLinearBeforeWake);
+
+        // Settles and releases precision timing again.
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+        var processLinearAfterRepark = engine.LightingProcessLinearCount;
+        await Task.Delay(TimeSpan.FromMilliseconds(400), TestContext.Current.CancellationToken);
+        Assert.Equal(0, timing.ActiveCount);
+        Assert.Equal(processLinearAfterRepark, engine.LightingProcessLinearCount);
+
+        await engine.StopAsync();
+        Assert.Equal(0, telemetry.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task SyncEngine_HardwareMetric_CriticalPulse_StaysUnparkedAtOrAboveHighThreshold_AndParksWhenCleared()
+    {
+        var config = CreateSingleDeviceHardwareMetricConfig(
+            HardwareMetricKind.GpuTemperature,
+            lowThreshold: 40,
+            highThreshold: 85,
+            criticalPulse: true);
+
+        var telemetry = new FakeHardwareTelemetryProvider();
+        telemetry.Publish(new HardwareTelemetrySnapshot(50.0, 20.0, 20.0, 20.0, 20.0, DateTimeOffset.UtcNow));
+
+        var timing = new CountingPrecisionTiming();
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            d => new RecordingLightOutput(d),
+            NullLog.Instance,
+            timing,
+            telemetry);
+
+        engine.Start(config);
+
+        // Below HighThreshold: parks cleanly.
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+
+        // Cross HighThreshold with CriticalPulse enabled: wakes and stays unparked with continuous animation.
+        telemetry.Publish(new HardwareTelemetrySnapshot(86.0, 95.0, 60.0, 70.0, 50.0, DateTimeOffset.UtcNow));
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 1, TimeSpan.FromSeconds(5)));
+
+        var processLinearDuringPulse = engine.LightingProcessLinearCount;
+        Assert.True(await WaitUntilAsync(
+            () => engine.LightingProcessLinearCount >= processLinearDuringPulse + 6,
+            TimeSpan.FromSeconds(2)));
+        Assert.Equal(1, timing.ActiveCount);
+
+        // Drop below HighThreshold: blends back and parks again.
+        telemetry.Publish(new HardwareTelemetrySnapshot(60.0, 40.0, 30.0, 40.0, 40.0, DateTimeOffset.UtcNow));
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+
+        // Re-enter CriticalPulse, then disable CriticalPulse via UpdateConfig: must park again.
+        telemetry.Publish(new HardwareTelemetrySnapshot(90.0, 99.0, 70.0, 80.0, 60.0, DateTimeOffset.UtcNow));
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 1, TimeSpan.FromSeconds(5)));
+
+        var updated = config.Clone();
+        updated.Lighting.HardwareMetric.CriticalPulse = false;
+        engine.UpdateConfig(updated);
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_HardwareMetric_UpdateConfigWhileParked_InvalidatesCacheAndRendersImmediately()
+    {
+        var config = CreateSingleDeviceHardwareMetricConfig(
+            HardwareMetricKind.GpuTemperature,
+            lowThreshold: 40,
+            highThreshold: 85,
+            criticalPulse: false);
+
+        var telemetry = new FakeHardwareTelemetryProvider();
+        telemetry.Publish(new HardwareTelemetrySnapshot(62.5, 40.0, 30.0, 40.0, 40.0, DateTimeOffset.UtcNow));
+
+        var timing = new CountingPrecisionTiming();
+        RecordingLightOutput? output = null;
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            d => output = new RecordingLightOutput(d),
+            NullLog.Instance,
+            timing,
+            telemetry);
+
+        engine.Start(config);
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0 && output is { LastFrame.Length: 1 }, TimeSpan.FromSeconds(5)));
+        var midColor = output!.LastFrame[0];
+
+        // Change thresholds via UpdateConfig so 62.5C is now at HighThreshold (red) and brightness is updated.
+        var updated = config.Clone();
+        updated.Lighting.HardwareMetric.LowThreshold = 20;
+        updated.Lighting.HardwareMetric.HighThreshold = 60;
+        updated.Lighting.Brightness = 0.8;
+        engine.UpdateConfig(updated);
+
+        Assert.True(await WaitUntilAsync(
+            () => output.LastFrame.Length == 1 && output.LastFrame[0] != midColor && output.LastFrame[0].R > 150 && output.LastFrame[0].B < 30,
+            TimeSpan.FromSeconds(5)));
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_HardwareMetric_SilentCurrentUpdateWithoutEvent_DetectedOnParkedWake()
+    {
+        var config = CreateSingleDeviceHardwareMetricConfig(
+            HardwareMetricKind.CpuLoad,
+            lowThreshold: 0,
+            highThreshold: 100,
+            criticalPulse: false);
+
+        var telemetry = new FakeHardwareTelemetryProvider();
+        telemetry.Publish(new HardwareTelemetrySnapshot(45.0, 20.0, 5.0, 30.0, 40.0, DateTimeOffset.UtcNow));
+
+        var timing = new CountingPrecisionTiming();
+        RecordingLightOutput? output = null;
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            d => output = new RecordingLightOutput(d),
+            NullLog.Instance,
+            timing,
+            telemetry);
+
+        engine.Start(config);
+        Assert.True(await WaitUntilAsync(
+            () => timing.ActiveCount == 0 && output is { LastFrame: [{ B: > 180, R: < 80 }] },
+            TimeSpan.FromSeconds(5)));
+
+        // Update Current without raising Updated: the 250 ms parked wake must detect the new snapshot reference.
+        telemetry.SetCurrentWithoutEvent(new HardwareTelemetrySnapshot(45.0, 20.0, 95.0, 30.0, 40.0, DateTimeOffset.UtcNow));
+
+        Assert.True(await WaitUntilAsync(
+            () => output is { LastFrame: [{ R: > 180, B: < 80 }] },
+            TimeSpan.FromSeconds(5)));
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
+
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_HardwareMetric_DisconnectedTelemetry_HoldsUnparkedThenFallsBackAndParks()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var log = new RecordingLog();
+        var config = CreateSingleDeviceHardwareMetricConfig(
+            HardwareMetricKind.GpuTemperature,
+            lowThreshold: 40,
+            highThreshold: 85,
+            criticalPulse: false);
+
+        var telemetry = new FakeHardwareTelemetryProvider();
+        telemetry.Publish(new HardwareTelemetrySnapshot(85.0, 90.0, 40.0, 70.0, 50.0, clock.GetUtcNow()));
+
+        var timing = new CountingPrecisionTiming();
+        RecordingLightOutput? output = null;
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            d => output = new RecordingLightOutput(d),
+            log,
+            timing,
+            telemetry)
+        {
+            TimeProvider = clock,
+            Sleep = _ => Thread.Sleep(5),
+        };
+
+        engine.Start(config);
+
+        // Advance manual clock slightly while settling initial red reading so ColorProcessor settles and parks.
+        Assert.True(await WaitUntilAsync(() =>
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+            return timing.ActiveCount == 0 && output is { LastFrame: [{ R: > 200, B: < 30 }] };
+        }, TimeSpan.FromSeconds(5)));
+
+        // Disconnect telemetry: must wake, hold red for <= 5 s, and stay unparked during the hold.
+        telemetry.Publish(HardwareTelemetrySnapshot.Unavailable);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 1, TimeSpan.FromSeconds(5)));
+        Assert.True(output is { LastFrame: [{ R: > 200, B: < 30 }] });
+        Assert.DoesNotContain(log.Warnings, w => w.Contains("Hardware sensor", StringComparison.OrdinalIgnoreCase));
+
+        // Advance past 5-second hold: falls back to LowThreshold (blue), logs once, settles, and parks again.
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.True(await WaitUntilAsync(() =>
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            return timing.ActiveCount == 0 && output is { LastFrame: [{ B: > 200, R: < 30 }] };
+        }, TimeSpan.FromSeconds(5)));
+
+        Assert.Single(log.Warnings, w => w.Contains("Hardware sensor", StringComparison.OrdinalIgnoreCase));
+
+        await engine.StopAsync();
+    }
+
+    private static AppConfig CreateSingleDeviceHardwareMetricConfig(
+        HardwareMetricKind metric,
+        double lowThreshold,
+        double highThreshold,
+        bool criticalPulse) =>
+        new()
+        {
+            Capture = new CaptureSettings { TargetFps = 60 },
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.HardwareMetric,
+                Brightness = 1.0,
+                HardwareMetric = new HardwareMetricSettings
+                {
+                    Metric = metric,
+                    DisplayStyle = HardwareDisplayStyle.WholeLight,
+                    LowThreshold = lowThreshold,
+                    HighThreshold = highThreshold,
+                    CriticalPulse = criticalPulse,
+                    ColorRamp =
+                    [
+                        new GradientStop(0.0, new Rgb(0, 128, 255)),
+                        new GradientStop(1.0, new Rgb(255, 0, 0)),
+                    ],
+                },
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "hw-dev-1",
+                    Name = "Desk Lamp",
+                    Address = "127.0.0.1",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    SegmentCount = 1,
+                    MaxFps = 60,
+                    Brightness = 1.0,
+                    Enabled = true,
+                },
+            ],
+        };
+
     private static async Task<bool> WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -365,16 +716,68 @@ public sealed class HardwareTelemetryTests
         return predicate();
     }
 
+    private sealed class CountingPrecisionTiming : IPrecisionTiming
+    {
+        private int _beginCount;
+        private int _activeCount;
+
+        public int BeginCount => Volatile.Read(ref _beginCount);
+
+        public int ActiveCount => Volatile.Read(ref _activeCount);
+
+        public IDisposable Begin()
+        {
+            Interlocked.Increment(ref _beginCount);
+            Interlocked.Increment(ref _activeCount);
+            return new Period(this);
+        }
+
+        private sealed class Period(CountingPrecisionTiming owner) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._activeCount);
+                }
+            }
+        }
+    }
+
     private sealed class FakeHardwareTelemetryProvider : IHardwareTelemetryProvider
     {
         private volatile HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
+        private Action<HardwareTelemetrySnapshot>? _updated;
+        private int _subscriberCount;
 
         public bool ThrowOnRead { get; set; }
+
+        public int SubscriberCount => Volatile.Read(ref _subscriberCount);
 
         public HardwareTelemetrySnapshot Current =>
             ThrowOnRead ? throw new InvalidOperationException("Simulated telemetry failure") : _current;
 
-        public event Action<HardwareTelemetrySnapshot>? Updated;
+        public event Action<HardwareTelemetrySnapshot>? Updated
+        {
+            add
+            {
+                _updated += value;
+                if (value is not null)
+                {
+                    Interlocked.Increment(ref _subscriberCount);
+                }
+            }
+            remove
+            {
+                _updated -= value;
+                if (value is not null)
+                {
+                    Interlocked.Decrement(ref _subscriberCount);
+                }
+            }
+        }
 
         public bool IsMetricSupported(HardwareMetricKind metric) => true;
 
@@ -383,7 +786,12 @@ public sealed class HardwareTelemetryTests
         public void Publish(HardwareTelemetrySnapshot snapshot)
         {
             _current = snapshot;
-            Updated?.Invoke(snapshot);
+            _updated?.Invoke(snapshot);
+        }
+
+        public void SetCurrentWithoutEvent(HardwareTelemetrySnapshot snapshot)
+        {
+            _current = snapshot;
         }
 
         public void Dispose()

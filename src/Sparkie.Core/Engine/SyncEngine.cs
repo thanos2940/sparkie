@@ -61,6 +61,8 @@ public sealed class SyncEngine : IAsyncDisposable
     private long _screenAverageComputeCount;
     private long _allModeLinearComputeCount;
     private long _configUpdateCount;
+    private long _telemetryVersion;
+    private bool _telemetrySubscribed;
     private double _processMs;
     private string _captureDescription = string.Empty;
     private string? _captureError;
@@ -188,6 +190,8 @@ public sealed class SyncEngine : IAsyncDisposable
             _wakeSignal.Reset();
             ApplyLocked(config);
             _timingPeriod = BeginPreciseTiming();
+            _telemetry.Updated += OnTelemetryUpdated;
+            _telemetrySubscribed = true;
             _thread = new Thread(Loop) { IsBackground = true, Name = "Sparkie sync", Priority = ThreadPriority.AboveNormal };
             _thread.Start();
         }
@@ -368,6 +372,7 @@ public sealed class SyncEngine : IAsyncDisposable
         finally
         {
             IDisposable? timingPeriod;
+            bool unsubscribeTelemetry;
             lock (_gate)
             {
                 _thread = null;
@@ -375,6 +380,20 @@ public sealed class SyncEngine : IAsyncDisposable
                 _stopTask = null;
                 timingPeriod = _timingPeriod;
                 _timingPeriod = null;
+                unsubscribeTelemetry = _telemetrySubscribed;
+                _telemetrySubscribed = false;
+            }
+
+            if (unsubscribeTelemetry)
+            {
+                try
+                {
+                    _telemetry.Updated -= OnTelemetryUpdated;
+                }
+                catch (Exception ex)
+                {
+                    failure ??= ex;
+                }
             }
 
             _tests.Clear();
@@ -1089,6 +1108,12 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
+    private void OnTelemetryUpdated(HardwareTelemetrySnapshot _)
+    {
+        Interlocked.Increment(ref _telemetryVersion);
+        _wakeSignal.Set();
+    }
+
     private IDisposable? BeginPreciseTiming()
     {
         try
@@ -1147,6 +1172,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             Interlocked.Increment(ref _loopIterationCount);
 
+            var telemetryVersion = Volatile.Read(ref _telemetryVersion);
             var pipeline = _pipeline;
             if (pipeline is null)
             {
@@ -1201,7 +1227,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
-                var isStaticAmbient = pipeline.Slots.All(static entry => entry.Config.Lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient);
+                var isStaticAmbient = pipeline.Slots.All(static entry => entry.Config.Lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric);
                 var hasOverrides = !_tests.IsEmpty || !_staticFrames.IsEmpty;
 
                 if (solidColorParked)
@@ -1214,7 +1240,7 @@ public sealed class SyncEngine : IAsyncDisposable
                             var deviceId = entry.Config.Device.Id;
                             TestPattern? test = _tests.TryGetValue(deviceId, out var p) ? p : null;
                             var staticFrame = _staticFrames.TryGetValue(deviceId, out var sf) ? sf : null;
-                            if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame))
+                            if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame, _telemetry, telemetryVersion))
                             {
                                 stillIdle = false;
                                 break;
@@ -1257,7 +1283,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(device.Id, out var sf) ? sf : null;
                     try
                     {
-                        if (!entry.Slot.ProcessLighting(entry.Config, dtLighting, nowLighting.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount))
+                        if (!entry.Slot.ProcessLighting(entry.Config, dtLighting, nowLighting.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, telemetryVersion, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount))
                         {
                             allSlotsIdle = false;
                         }
@@ -1343,7 +1369,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         && last is not null
                         && _tests.IsEmpty
                         && _staticFrames.IsEmpty
-                        && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+                        && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
                     var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
                     var frame = capture.CaptureFrame(captureTimeoutMs, settled: useIdleWait);
                     lastFrameArrived = frame is not null;
@@ -1516,7 +1542,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                     else
                     {
-                        entry.Slot.ProcessLighting(config, dt, now.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount);
+                        entry.Slot.ProcessLighting(config, dt, now.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, telemetryVersion, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount);
                     }
                 }
                 catch (Exception ex)
@@ -1537,7 +1563,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 && _captureState != CaptureHealthState.Paused
                 && _tests.IsEmpty
                 && _staticFrames.IsEmpty
-                && AreAllSlotsSettledForIdleCapture(pipeline, last, content);
+                && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
 
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
@@ -1557,7 +1583,7 @@ public sealed class SyncEngine : IAsyncDisposable
         _lastPublishedDevices = null;
     }
 
-    private bool AreAllSlotsSettledForIdleCapture(Pipeline pipeline, ScreenFrame last, RectN content)
+    private bool AreAllSlotsSettledForIdleCapture(Pipeline pipeline, ScreenFrame last, RectN content, long telemetryVersion)
     {
         foreach (var entry in pipeline.Slots)
         {
@@ -1572,9 +1598,9 @@ public sealed class SyncEngine : IAsyncDisposable
                     return false;
                 }
             }
-            else if (mode is LightingMode.SolidColor or LightingMode.Gradient)
+            else if (mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric)
             {
-                if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame))
+                if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame, _telemetry, telemetryVersion))
                 {
                     return false;
                 }
@@ -2179,6 +2205,11 @@ public sealed class SyncEngine : IAsyncDisposable
         private double _lastTelemetryValue;
         private long _lastTelemetryTimestamp;
         private bool _loggedTelemetryFallback;
+        private long _lastTelemetryVersion;
+        private HardwareTelemetrySnapshot? _lastTelemetrySnapshot;
+        private bool _lastTelemetryHolding;
+        private bool _lastTelemetryCriticalPulse;
+        private bool _lastTelemetryReadFailed;
 
         private readonly HashSet<string> _endpointKeys;
         private DeviceConfig _endpointDevice;
@@ -2238,10 +2269,15 @@ public sealed class SyncEngine : IAsyncDisposable
             return _endpointDevice.Name;
         }
 
-        public bool IsStaticAmbientIdle(SlotConfig config, TestPattern? test, Rgb[]? staticFrame)
+        public bool IsStaticAmbientIdle(
+            SlotConfig config,
+            TestPattern? test,
+            Rgb[]? staticFrame,
+            IHardwareTelemetryProvider? telemetry = null,
+            long telemetryVersion = 0)
         {
             var lighting = config.Lighting;
-            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode is not (LightingMode.SolidColor or LightingMode.Gradient))
+            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode is not (LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric))
             {
                 return false;
             }
@@ -2252,7 +2288,7 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
-            return MatchesStaticAmbientCache(config, lighting, brightness) &&
+            return MatchesStaticAmbientCache(config, lighting, brightness, telemetry, telemetryVersion) &&
                 _processor.IsSettled &&
                 _repeats >= UnchangedRepeats;
         }
@@ -2274,7 +2310,7 @@ public sealed class SyncEngine : IAsyncDisposable
         }
 
         public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount) =>
-            ProcessLighting(config, dt, seconds, globalSceneTime, test, staticFrame, NullHardwareTelemetryProvider.Instance, TimeProvider.System, NullLog.Instance, null, ref processLinearCount);
+            ProcessLighting(config, dt, seconds, globalSceneTime, test, staticFrame, NullHardwareTelemetryProvider.Instance, 0, TimeProvider.System, NullLog.Instance, null, ref processLinearCount);
 
         public bool ProcessLighting(
             SlotConfig config,
@@ -2284,6 +2320,21 @@ public sealed class SyncEngine : IAsyncDisposable
             TestPattern? test,
             Rgb[]? staticFrame,
             IHardwareTelemetryProvider telemetry,
+            TimeProvider timeProvider,
+            ILog log,
+            LogThrottle? throttle,
+            ref long processLinearCount) =>
+            ProcessLighting(config, dt, seconds, globalSceneTime, test, staticFrame, telemetry, 0, timeProvider, log, throttle, ref processLinearCount);
+
+        public bool ProcessLighting(
+            SlotConfig config,
+            double dt,
+            double seconds,
+            double globalSceneTime,
+            TestPattern? test,
+            Rgb[]? staticFrame,
+            IHardwareTelemetryProvider telemetry,
+            long telemetryVersion,
             TimeProvider timeProvider,
             ILog log,
             LogThrottle? throttle,
@@ -2319,8 +2370,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 : 0;
 
             if (!_wasTest &&
-                lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient &&
-                MatchesStaticAmbientCache(config, lighting, brightness) &&
+                lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric &&
+                MatchesStaticAmbientCache(config, lighting, brightness, telemetry, telemetryVersion) &&
                 _processor.IsSettled)
             {
                 var cachedHardware = config.IsIdentityMapping || config.VisualToHardware.Length != channels ? _visualOutput : _hardwareOutput;
@@ -2333,6 +2384,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _lightingColor.Brightness = brightness;
             var ambientAdjust = device.ColorAdjust with { RelativeBrightness = 0f };
             Interlocked.Increment(ref processLinearCount);
+            var canParkAfterSubmit = lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient;
             if (lighting.Mode == LightingMode.SolidColor)
             {
                 var c = lighting.SolidColor;
@@ -2346,6 +2398,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _lastSolidKelvin = lighting.SolidKelvin;
                 _lastLightingBrightness = brightness;
                 _lastGradientStopCount = 0;
+                _lastTelemetrySnapshot = null;
                 _lastSlotConfig = config;
             }
             else if (lighting.Mode == LightingMode.Gradient)
@@ -2376,9 +2429,9 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             else if (lighting.Mode == LightingMode.HardwareMetric)
             {
-                ClearLightingCache();
                 var hw = lighting.HardwareMetric ?? new HardwareMetricSettings();
-                var reading = ResolveTelemetryReading(hw, telemetry, timeProvider, log, throttle);
+                var reading = ResolveTelemetryReading(hw, telemetry, timeProvider, log, throttle, out var snapshot, out var isHoldingStale, out var readFailed);
+                var criticalPulseActive = IsCriticalPulseActive(hw, reading);
                 var dst = _visualRawLinear.AsSpan(0, channels);
                 HardwareMetricRenderer.Render(dst, hw, reading, seconds);
 
@@ -2390,6 +2443,18 @@ public sealed class SyncEngine : IAsyncDisposable
                 ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
                 var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
                 _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
+
+                _lastLightingMode = LightingMode.HardwareMetric;
+                _lastSolidKelvin = null;
+                _lastGradientStopCount = 0;
+                _lastLightingBrightness = brightness;
+                _lastSlotConfig = config;
+                _lastTelemetryVersion = telemetryVersion;
+                _lastTelemetrySnapshot = snapshot;
+                _lastTelemetryHolding = isHoldingStale;
+                _lastTelemetryCriticalPulse = criticalPulseActive;
+                _lastTelemetryReadFailed = readFailed;
+                canParkAfterSubmit = !isHoldingStale && !criticalPulseActive && !readFailed;
             }
             else
             {
@@ -2429,7 +2494,24 @@ public sealed class SyncEngine : IAsyncDisposable
 
             ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
             MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
-            return lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient && _processor.IsSettled && _repeats >= UnchangedRepeats;
+            return canParkAfterSubmit && _processor.IsSettled && _repeats >= UnchangedRepeats;
+        }
+
+        private static bool IsCriticalPulseActive(HardwareMetricSettings settings, double reading) =>
+            settings.CriticalPulse && double.IsFinite(reading) && reading >= settings.HighThreshold;
+
+        private static bool TryReadCurrentSnapshot(IHardwareTelemetryProvider telemetry, out HardwareTelemetrySnapshot snapshot)
+        {
+            try
+            {
+                snapshot = telemetry.Current;
+                return true;
+            }
+            catch
+            {
+                snapshot = HardwareTelemetrySnapshot.Unavailable;
+                return false;
+            }
         }
 
         private double ResolveTelemetryReading(
@@ -2437,7 +2519,10 @@ public sealed class SyncEngine : IAsyncDisposable
             IHardwareTelemetryProvider telemetry,
             TimeProvider timeProvider,
             ILog log,
-            LogThrottle? throttle)
+            LogThrottle? throttle,
+            out HardwareTelemetrySnapshot snapshot,
+            out bool isHoldingStale,
+            out bool readFailed)
         {
             var metric = settings.Metric;
             if (_hasLastTelemetryValue && _lastTelemetryMetric != metric)
@@ -2446,7 +2531,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 _loggedTelemetryFallback = false;
             }
 
-            HardwareTelemetrySnapshot snapshot;
+            isHoldingStale = false;
+            readFailed = false;
             try
             {
                 snapshot = telemetry.Current;
@@ -2454,6 +2540,7 @@ public sealed class SyncEngine : IAsyncDisposable
             catch (Exception ex)
             {
                 snapshot = HardwareTelemetrySnapshot.Unavailable;
+                readFailed = true;
                 if (throttle?.ShouldLog("telemetry-ex-" + metric) ?? true)
                 {
                     log.Warn(Source, $"Hardware telemetry read failed for {HardwareMetricSettings.GetDisplayName(metric)}: {ex.Message}");
@@ -2473,6 +2560,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             if (_hasLastTelemetryValue && timeProvider.GetElapsedTime(_lastTelemetryTimestamp, nowTs) <= TelemetryHoldDuration)
             {
+                isHoldingStale = true;
                 return _lastTelemetryValue;
             }
 
@@ -2488,7 +2576,12 @@ public sealed class SyncEngine : IAsyncDisposable
             return settings.LowThreshold;
         }
 
-        private bool MatchesStaticAmbientCache(SlotConfig config, LightingSettings lighting, double brightness)
+        private bool MatchesStaticAmbientCache(
+            SlotConfig config,
+            LightingSettings lighting,
+            double brightness,
+            IHardwareTelemetryProvider? telemetry = null,
+            long telemetryVersion = 0)
         {
             if (_lastLightingMode != lighting.Mode ||
                 brightness != _lastLightingBrightness ||
@@ -2501,6 +2594,17 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 return lighting.SolidColor == _lastSolidColor &&
                     lighting.SolidKelvin == _lastSolidKelvin;
+            }
+
+            if (lighting.Mode == LightingMode.HardwareMetric)
+            {
+                return telemetry is not null &&
+                    !_lastTelemetryHolding &&
+                    !_lastTelemetryCriticalPulse &&
+                    !_lastTelemetryReadFailed &&
+                    telemetryVersion == _lastTelemetryVersion &&
+                    TryReadCurrentSnapshot(telemetry, out var currentSnapshot) &&
+                    ReferenceEquals(currentSnapshot, _lastTelemetrySnapshot);
             }
 
             if (lighting.Mode != LightingMode.Gradient ||
@@ -2540,6 +2644,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var count = Math.Min(stops.Length, LightingSettings.MaxGradientStops);
             stops[..count].CopyTo(_lastGradientStops);
             _lastGradientStopCount = count;
+            _lastTelemetrySnapshot = null;
             _lastSlotConfig = config;
         }
 
@@ -2719,6 +2824,11 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastLightingMode = null;
             _lastSolidKelvin = null;
             _lastGradientStopCount = 0;
+            _lastTelemetrySnapshot = null;
+            _lastTelemetryVersion = 0;
+            _lastTelemetryHolding = false;
+            _lastTelemetryCriticalPulse = false;
+            _lastTelemetryReadFailed = false;
         }
 
         private void EnsureChannelBuffers(int channels)
