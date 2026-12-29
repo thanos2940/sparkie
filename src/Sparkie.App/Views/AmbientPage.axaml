@@ -145,6 +145,14 @@
       <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="Border.badge.diy">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource NoticeBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.badge.diy > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
   </UserControl.Styles>
   <ScrollViewer>
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
@@ -196,7 +204,7 @@
 
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
-        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="10" MaxWidth="860" Margin="0,0,16,8">
+        <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="10" MaxWidth="980" Margin="0,0,16,8">
           <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
             <StackPanel Spacing="2">
@@ -223,6 +231,13 @@
             <StackPanel Spacing="2">
               <TextBlock Text="Hardware" FontWeight="SemiBold" />
               <TextBlock Classes="caption" Text="Live CPU, GPU &amp; RAM" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="4" Name="DeviceScenesModeRadio" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsDeviceSceneMode}" AutomationProperties.Name="Device scenes">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Device scenes" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="Built-in Govee scenes &amp; DIY" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </RadioButton>
         </Grid>
@@ -896,6 +911,286 @@
               </Border>
             </Grid>
           </c:ResponsiveSplitPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- DEVICE SCENES (GOVEE OPENAPI V2 NATIVE SCENES & DIY) -->
+      <Border Name="DeviceScenesCard" Classes="card" IsVisible="{Binding IsDeviceSceneMode}">
+        <StackPanel Spacing="14">
+          <!-- Top Autonomous Playback Status Strip -->
+          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,12">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Background="{StaticResource AccentFillBrush}"
+                        BorderBrush="{StaticResource NoticeBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="999"
+                        Padding="10,4"
+                        Margin="0,0,10,4"
+                        VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="Autonomous on device"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource AccentTextBrush}"
+                               VerticalAlignment="Center" />
+                  </StackPanel>
+                </Border>
+                <TextBlock Classes="muted"
+                           Text="Host streaming paused — scene stays active if Sparkie closes"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Margin="0,0,0,4" />
+              </WrapPanel>
+              <Button Grid.Column="1"
+                      Name="DeviceScenesApiKeyButton"
+                      VerticalAlignment="Center"
+                      Command="{Binding ToggleDeviceSceneApiKeyEditorCommand}"
+                      AutomationProperties.Name="Manage Govee API key">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Width="13" Height="13"
+                            Foreground="{StaticResource AccentBrush}"
+                            IsVisible="{Binding HasGoveeApiKey}"
+                            Data="{StaticResource IconCheck}" />
+                  <TextBlock Text="{Binding DeviceSceneApiKeyButtonText}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </Grid>
+          </Border>
+
+          <!-- Inline Govee API Key Setup / Management Card -->
+          <Border Name="DeviceSceneApiKeySetupCard"
+                  Classes="sceneControlTile"
+                  Padding="16"
+                  IsVisible="{Binding ShowDeviceSceneApiKeySetup}">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Connect your Govee OpenAPI key" FontSize="15" FontWeight="SemiBold" />
+              <TextBlock Classes="caption"
+                         Text="In the Govee Home app, open Profile → Settings → Apply for API Key. Sparkie stores your key in OS-protected user storage (never in config.json) and uses it to load built-in firmware scenes and saved DIY modes."
+                         TextWrapping="Wrap" />
+              <WrapPanel Orientation="Horizontal">
+                <TextBox Name="DeviceSceneApiKeyBox"
+                         Width="320"
+                         Margin="0,0,8,6"
+                         Text="{Binding DeviceSceneApiKeyInput}"
+                         PasswordChar="•"
+                         PlaceholderText="Paste your Govee API key"
+                         AutomationProperties.Name="Govee OpenAPI key">
+                  <TextBox.KeyBindings>
+                    <KeyBinding Gesture="Enter" Command="{Binding SaveDeviceSceneApiKeyCommand}" />
+                  </TextBox.KeyBindings>
+                </TextBox>
+                <Button Name="SaveDeviceSceneApiKeyButton"
+                        Classes="accent"
+                        Margin="0,0,8,6"
+                        Content="Save &amp; load scenes"
+                        IsEnabled="{Binding CanSaveDeviceSceneApiKey}"
+                        Command="{Binding SaveDeviceSceneApiKeyCommand}" />
+                <Button Name="TestDeviceSceneApiKeyButton"
+                        Margin="0,0,8,6"
+                        Content="Test key"
+                        IsEnabled="{Binding CanTestDeviceSceneApiKey}"
+                        Command="{Binding TestDeviceSceneApiKeyCommand}" />
+                <Button Name="ClearDeviceSceneApiKeyButton"
+                        Margin="0,0,0,6"
+                        Content="Clear key"
+                        IsVisible="{Binding HasGoveeApiKey}"
+                        IsEnabled="{Binding !IsTestingDeviceSceneApiKey}"
+                        Command="{Binding ClearDeviceSceneApiKeyCommand}" />
+              </WrapPanel>
+              <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsTestingDeviceSceneApiKey}" />
+              <TextBlock Name="DeviceSceneApiKeyStatusText"
+                         Classes="caption"
+                         Classes.error="{Binding IsDeviceSceneApiKeyStatusError}"
+                         Text="{Binding DeviceSceneApiKeyStatus}"
+                         IsVisible="{Binding HasDeviceSceneApiKeyStatus}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- Unsupported / Bluetooth-only Lights Notice -->
+          <Border Name="DeviceSceneUnsupportedBanner"
+                  Classes="banner warning"
+                  IsVisible="{Binding HasUnsupportedDeviceSceneTargets}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+              <Border Classes="bannerAccent" />
+              <TextBlock Grid.Column="1"
+                         Name="DeviceSceneUnsupportedText"
+                         Text="{Binding UnsupportedDeviceSceneTargetsText}"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+
+          <!-- Cloud Error Banner with Recovery Actions -->
+          <Border Name="DeviceSceneErrorBanner"
+                  Classes="banner error"
+                  IsVisible="{Binding HasDeviceSceneError}">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+              <Border Classes="bannerAccent" />
+              <TextBlock Grid.Column="1"
+                         Name="DeviceSceneErrorText"
+                         Text="{Binding DeviceSceneError}"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="2"
+                      Name="DeviceSceneUpdateKeyButton"
+                      Content="Update API key"
+                      IsVisible="{Binding ShowDeviceSceneUpdateKeyAction}"
+                      Command="{Binding OpenDeviceSceneApiKeyEditorCommand}"
+                      VerticalAlignment="Center" />
+              <Button Grid.Column="3"
+                      Name="DeviceSceneRetryButton"
+                      Content="Retry"
+                      IsEnabled="{Binding CanRefreshDeviceScenes}"
+                      Command="{Binding RefreshDeviceScenesCommand}"
+                      VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+
+          <!-- Scene Browser (Search, Built-in/DIY Toggle, Category Chips, Refresh, 4-Col Grid) -->
+          <StackPanel Name="DeviceSceneBrowserPanel" Spacing="12" IsVisible="{Binding ShowDeviceSceneBrowser}">
+            <WrapPanel Orientation="Horizontal">
+              <!-- Search Box -->
+              <Grid Width="260" Margin="0,0,10,6" VerticalAlignment="Center">
+                <TextBox Name="DeviceSceneSearchBox"
+                         Padding="30,6,10,6"
+                         Text="{Binding DeviceSceneSearchQuery}"
+                         PlaceholderText="Search scenes &amp; DIY..."
+                         AutomationProperties.Name="Search firmware scenes and DIY" />
+                <PathIcon Width="13" Height="13"
+                          HorizontalAlignment="Left"
+                          VerticalAlignment="Center"
+                          Margin="10,0,0,0"
+                          IsHitTestVisible="False"
+                          Foreground="{StaticResource MutedBrush}"
+                          Data="{StaticResource IconSearch}" />
+              </Grid>
+
+              <!-- 3-Way Source Toggle (All / Built-in / DIY) -->
+              <Border Background="{StaticResource WindowBrush}"
+                      BorderBrush="{StaticResource ControlBorderBrush}"
+                      BorderThickness="1"
+                      CornerRadius="9"
+                      Padding="2"
+                      Margin="0,0,12,6"
+                      VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <RadioButton Name="DeviceSceneSourceAllRadio"
+                               Classes="hwToggle"
+                               GroupName="DeviceSceneSource"
+                               Content="All"
+                               IsChecked="{Binding IsDeviceSceneSourceAll}" />
+                  <RadioButton Name="DeviceSceneSourceBuiltInRadio"
+                               Classes="hwToggle"
+                               GroupName="DeviceSceneSource"
+                               Content="Built-in"
+                               IsChecked="{Binding IsDeviceSceneSourceBuiltIn}" />
+                  <RadioButton Name="DeviceSceneSourceDiyRadio"
+                               Classes="hwToggle"
+                               GroupName="DeviceSceneSource"
+                               Content="DIY"
+                               IsChecked="{Binding IsDeviceSceneSourceDiy}" />
+                </StackPanel>
+              </Border>
+
+              <!-- Category Chips -->
+              <ItemsControl Name="DeviceSceneCategoryChips"
+                            ItemsSource="{Binding DeviceSceneCategories}"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:DeviceSceneCategoryChipViewModel">
+                    <Button Classes="swatchPill"
+                            Margin="0,0,6,6"
+                            Padding="11,5"
+                            CornerRadius="14"
+                            Classes.selected="{Binding IsSelected}"
+                            Command="{Binding SelectCommand}">
+                      <TextBlock Text="{Binding Name}" FontSize="12" />
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <!-- Manual Refresh -->
+              <Button Name="RefreshDeviceScenesButton"
+                      Margin="0,0,0,6"
+                      VerticalAlignment="Center"
+                      IsEnabled="{Binding CanRefreshDeviceScenes}"
+                      Command="{Binding RefreshDeviceScenesCommand}"
+                      AutomationProperties.Name="Refresh device scenes">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                  <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </WrapPanel>
+
+            <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsLoadingDeviceScenes}" />
+
+            <!-- Responsive 4-Column Scene Grid -->
+            <ItemsControl Name="DeviceScenesList" ItemsSource="{Binding FilteredDeviceScenes}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <c:ResponsiveUniformGrid MinColumnWidth="210" MaxColumns="4" ColumnSpacing="12" RowSpacing="12" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:DeviceSceneItemViewModel">
+                  <Button Classes="sceneCard"
+                          Padding="0"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch"
+                          Classes.selected="{Binding IsSelected}"
+                          Command="{Binding SelectCommand}"
+                          AutomationProperties.Name="{Binding Name}">
+                    <StackPanel Spacing="0">
+                      <Border Height="6"
+                              CornerRadius="11,11,0,0"
+                              Background="{Binding AccentStripeBrush}" />
+                      <StackPanel Margin="14,12,14,12" Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                          <TextBlock Text="{Binding Name}"
+                                     FontWeight="SemiBold"
+                                     TextTrimming="CharacterEllipsis"
+                                     VerticalAlignment="Center" />
+                          <Border Grid.Column="1"
+                                  Classes="badge"
+                                  Classes.diy="{Binding IsDiy}"
+                                  VerticalAlignment="Center">
+                            <TextBlock Text="{Binding SourceBadgeText}" />
+                          </Border>
+                        </Grid>
+                        <TextBlock Classes="caption"
+                                   Text="{Binding Category}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- Empty State -->
+            <Border Name="DeviceSceneEmptyStateCard"
+                    Classes="sceneControlTile"
+                    Padding="20"
+                    IsVisible="{Binding ShowDeviceSceneEmptyState}">
+              <TextBlock Classes="muted"
+                         Text="{Binding DeviceSceneEmptyStateText}"
+                         TextWrapping="Wrap"
+                         HorizontalAlignment="Center" />
+            </Border>
+          </StackPanel>
         </StackPanel>
       </Border>
 

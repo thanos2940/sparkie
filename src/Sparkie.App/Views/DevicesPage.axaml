@@ -85,9 +85,10 @@
                     VerticalOffset="6"
                     FlyoutPresenterClasses="goveeNames">
               <StackPanel Width="326" Spacing="10">
-                <TextBlock Text="Names from Govee Home" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="Names &amp; Govee API key" FontSize="14" FontWeight="SemiBold" />
                 <TextBlock Classes="caption"
-                           Text="In Govee Home, open Profile, Settings, Apply for API Key. Sparkie uses it once and never saves it." />
+                           Text="{Binding SavedApiKeyCaption}"
+                           TextWrapping="Wrap" />
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBox x:Name="GoveeApiKeyBox"
                            Text="{Binding ApiKey}"
@@ -105,6 +106,17 @@
                           IsEnabled="{Binding CanFetchNames}"
                           Command="{Binding GetNamesCommand}" />
                 </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button Name="SaveLightsApiKeyButton"
+                          Content="Save &amp; test key"
+                          IsEnabled="{Binding CanSaveApiKey}"
+                          Command="{Binding SaveApiKeyCommand}" />
+                  <Button Name="ClearLightsApiKeyButton"
+                          Content="Clear saved key"
+                          IsVisible="{Binding HasSavedApiKey}"
+                          IsEnabled="{Binding !IsFetchingNames}"
+                          Command="{Binding ClearSavedApiKeyCommand}" />
+                </StackPanel>
                 <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
                 <TextBlock Classes="caption error" Text="{Binding NamesStatus}" IsVisible="{Binding HasNamesError}" />
               </StackPanel>

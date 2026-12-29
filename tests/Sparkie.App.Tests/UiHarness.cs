@@ -11,6 +11,7 @@ using Sparkie.App.Tests.Fakes;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Telemetry;
@@ -33,7 +34,8 @@ public sealed class UiHarness : IAsyncDisposable
         IStartupRegistration? startup,
         IScreenCaptureProvider? captureProvider,
         ConfigDirectorySource configSource,
-        IHardwareTelemetryProvider? telemetryProvider)
+        IHardwareTelemetryProvider? telemetryProvider,
+        ISecretStore? secretStore)
     {
         Logger.Sink = _sink;
         Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
@@ -59,9 +61,12 @@ public sealed class UiHarness : IAsyncDisposable
         UpdateTarget = Path.Combine(appFolder, "Sparkie.exe");
         Bluetooth = new FakeBluetooth();
         Cloud = new FakeGoveeCloud();
+        Secrets = secretStore ?? new InMemorySecretStore();
         Host = AppHost.Create(new AppHostOptions
         {
             CloudHandler = Cloud,
+            SecretStore = Secrets,
+            SceneCachePath = Path.Combine(Directory, "govee-scene-cache.json"),
             UpdateHandler = updateHandler ?? new EmptyUpdateHandler(),
             Updater = new AppUpdater(Path.Combine(Directory, "local"), UpdateTarget, canInstallUpdates),
             ConfigPath = ConfigPath,
@@ -103,6 +108,8 @@ public sealed class UiHarness : IAsyncDisposable
     /// <summary>Govee's cloud, for reading names from the Govee Home app.</summary>
     public FakeGoveeCloud Cloud { get; }
 
+    public ISecretStore Secrets { get; }
+
     public AppHost Host { get; }
 
     public MainViewModel Main { get; }
@@ -121,8 +128,9 @@ public sealed class UiHarness : IAsyncDisposable
         IStartupRegistration? startup = null,
         IScreenCaptureProvider? captureProvider = null,
         ConfigDirectorySource configSource = ConfigDirectorySource.Default,
-        IHardwareTelemetryProvider? telemetryProvider = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider);
+        IHardwareTelemetryProvider? telemetryProvider = null,
+        ISecretStore? secretStore = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, secretStore);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

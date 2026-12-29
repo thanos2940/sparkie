@@ -1,5 +1,6 @@
 using Sparkie.Core.Ble;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Engine;
 using Sparkie.Core.Logging;
 using Sparkie.Core.Telemetry;
@@ -33,6 +34,14 @@ public sealed record PlatformServices(
     IPrecisionTiming? Timing = null,
     IHardwareTelemetryProvider? Telemetry = null)
 {
+    public static ISecretStore CreateSecretStore(string directory)
+    {
+#if WINDOWS
+        return new WindowsSecretStore(directory);
+#else
+        return new UserFileSecretStore(directory);
+#endif
+    }
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",

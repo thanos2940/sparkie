@@ -33,6 +33,12 @@ public sealed class AppHostOptions
     /// <summary>Where downloaded updates are kept and which exe they replace (tests use a temporary folder).</summary>
     public AppUpdater? Updater { get; init; }
 
+    /// <summary>Optional secret store override (tests use <see cref="InMemorySecretStore"/>).</summary>
+    public ISecretStore? SecretStore { get; init; }
+
+    /// <summary>Optional disk path override for the Govee scene catalog cache (null disables disk persistence in tests).</summary>
+    public string? SceneCachePath { get; init; }
+
     public static AppHostOptions FromResolution(ConfigDirectoryResolution resolution)
     {
         ArgumentNullException.ThrowIfNull(resolution);
@@ -97,6 +103,16 @@ public sealed class AppHost : IAsyncDisposable
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         Cloud = new GoveeCloudClient(_http);
 
+        var configDir = Path.GetDirectoryName(ConfigPath);
+        if (string.IsNullOrWhiteSpace(configDir))
+        {
+            configDir = ConfigStore.DefaultDirectory;
+        }
+
+        Secrets = options.SecretStore ?? PlatformServices.CreateSecretStore(configDir);
+        var cachePath = options.SceneCachePath ?? Path.Combine(configDir, GoveeSceneCache.CacheFileName);
+        SceneCache = new GoveeSceneCache(cachePath);
+
         _updateHttp = options.UpdateHandler is { } updateHandler
             ? new HttpClient(updateHandler, disposeHandler: false)
             : new HttpClient();
@@ -139,8 +155,14 @@ public sealed class AppHost : IAsyncDisposable
 
     public DeviceTestRunner Tests { get; }
 
-    /// <summary>Reads light names from the Govee Home app (only when asked, with a key the person pastes).</summary>
+    /// <summary>Reads light names and native device scenes from Govee OpenAPI v2.</summary>
     public GoveeCloudClient Cloud { get; }
+
+    /// <summary>OS-protected storage for the optional Govee API key (never written to config.json).</summary>
+    public ISecretStore Secrets { get; }
+
+    /// <summary>Memory and disk cache for per-device Govee firmware scenes and saved DIY modes.</summary>
+    public GoveeSceneCache SceneCache { get; }
 
     public GitHubReleaseClient Updates { get; }
 

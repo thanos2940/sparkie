@@ -1,3 +1,4 @@
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 
 namespace Sparkie.Core.Lighting;
@@ -18,6 +19,80 @@ public enum LightingMode
 
     /// <summary>Maps live hardware telemetry (CPU, GPU, VRAM, RAM) to light colours or a segment level gauge.</summary>
     HardwareMetric,
+
+    /// <summary>Runs a native Govee firmware scene or saved DIY mode autonomously on the light via OpenAPI v2.</summary>
+    DeviceScene,
+}
+
+/// <summary>Active native Govee firmware scene or saved DIY mode metadata for <see cref="LightingMode.DeviceScene"/>.</summary>
+public sealed class DeviceSceneSelection
+{
+    public int SceneId { get; set; }
+
+    public int? ParamId { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public GoveeDeviceSceneKind Kind { get; set; } = GoveeDeviceSceneKind.BuiltIn;
+
+    public string Category { get; set; } = string.Empty;
+
+    public string Instance { get; set; } = GoveeDeviceScene.BuiltInInstance;
+
+    public string CapabilityType { get; set; } = GoveeDeviceScene.DynamicSceneCapabilityType;
+
+    public bool HasSelection => SceneId > 0 && !string.IsNullOrWhiteSpace(Name);
+
+    public string DisplayName => string.IsNullOrWhiteSpace(Name)
+        ? (Kind == GoveeDeviceSceneKind.Diy ? "DIY mode" : "Device scene")
+        : Name;
+
+    public static DeviceSceneSelection FromScene(GoveeDeviceScene scene)
+    {
+        ArgumentNullException.ThrowIfNull(scene);
+        return new DeviceSceneSelection
+        {
+            SceneId = scene.Id,
+            ParamId = scene.ParamId,
+            Name = scene.Name,
+            Kind = scene.Kind,
+            Category = scene.Category,
+            Instance = scene.Instance,
+            CapabilityType = scene.CapabilityType,
+        };
+    }
+
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(Kind))
+        {
+            Kind = GoveeDeviceSceneKind.BuiltIn;
+        }
+
+        Name = (Name ?? string.Empty).Trim();
+        Category = (Category ?? string.Empty).Trim();
+        Instance = string.IsNullOrWhiteSpace(Instance)
+            ? (Kind == GoveeDeviceSceneKind.Diy ? GoveeDeviceScene.DiyInstance : GoveeDeviceScene.BuiltInInstance)
+            : Instance.Trim();
+        CapabilityType = string.IsNullOrWhiteSpace(CapabilityType)
+            ? GoveeDeviceScene.DynamicSceneCapabilityType
+            : CapabilityType.Trim();
+    }
+
+    public DeviceSceneSelection Clone() => (DeviceSceneSelection)MemberwiseClone();
+
+    public bool Matches(DeviceSceneSelection? other)
+    {
+        if (other is null)
+        {
+            return false;
+        }
+
+        return SceneId == other.SceneId &&
+            ParamId == other.ParamId &&
+            Kind == other.Kind &&
+            string.Equals(Name, other.Name, StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 public enum HardwareMetricKind
@@ -221,6 +296,9 @@ public sealed class LightingSettings
     /// <summary>Settings for <see cref="LightingMode.HardwareMetric"/>.</summary>
     public HardwareMetricSettings HardwareMetric { get; set; } = new();
 
+    /// <summary>Active native Govee firmware scene or saved DIY mode metadata for <see cref="LightingMode.DeviceScene"/>.</summary>
+    public DeviceSceneSelection? DeviceScene { get; set; }
+
     public static List<GradientStop> CreateDefaultGradientStops() =>
     [
         new(0.0, new Rgb(255, 107, 74)),
@@ -266,6 +344,7 @@ public sealed class LightingSettings
         copy.HardwareMetric = HardwareMetric is not null
             ? HardwareMetric.Clone()
             : new HardwareMetricSettings();
+        copy.DeviceScene = DeviceScene?.Clone();
         return copy;
     }
 
@@ -301,6 +380,8 @@ public sealed class LightingSettings
             LightingMode.HardwareMetric =>
                 Math.Abs(Brightness - other.Brightness) <= 1e-6 &&
                 (HardwareMetric ?? new HardwareMetricSettings()).Matches(other.HardwareMetric ?? new HardwareMetricSettings()),
+            LightingMode.DeviceScene =>
+                DeviceScene is null ? other.DeviceScene is null : DeviceScene.Matches(other.DeviceScene),
             _ => true,
         };
     }

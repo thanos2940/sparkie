@@ -590,6 +590,7 @@ public static class ConfigStore
         lighting.GradientAngleDegrees = NormalizeDegrees(lighting.GradientAngleDegrees);
         lighting.HardwareMetric ??= new HardwareMetricSettings();
         lighting.HardwareMetric.Normalize();
+        lighting.DeviceScene?.Normalize();
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>

@@ -262,6 +262,61 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Applies <paramref name="config"/> to the running engine and waits for any released outputs matching
+    /// <paramref name="deviceIds"/> to finish stopping (including sending <c>GoveeRazer.Disable</c>) before returning.
+    /// Used when handing Wi-Fi lights over to native Govee firmware scenes via OpenAPI v2.
+    /// </summary>
+    public async Task UpdateConfigAndReleaseAsync(
+        AppConfig config,
+        IReadOnlyCollection<string> deviceIds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(deviceIds);
+
+        Task[] stopsToAwait;
+        lock (_gate)
+        {
+            if (_thread is null || _stopRequested)
+            {
+                return;
+            }
+
+            var targetEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in deviceIds)
+            {
+                if (_slots.TryGetValue(id, out var existingSlot))
+                {
+                    targetEndpoints.UnionWith(existingSlot.SnapshotEndpointKeys());
+                }
+            }
+
+            foreach (var device in config.Devices)
+            {
+                if (deviceIds.Contains(device.Id))
+                {
+                    targetEndpoints.UnionWith(LightOutputFactory.EndpointKeys(device));
+                }
+            }
+
+            Interlocked.Increment(ref _configUpdateCount);
+            ApplyLocked(config);
+            _wakeSignal.Set();
+
+            var targetEndpointArray = targetEndpoints.ToArray();
+            stopsToAwait = _pendingStops
+                .Where(s => !s.Task.IsCompleted && (targetEndpointArray.Length == 0 || s.Overlaps(targetEndpointArray)))
+                .Select(s => s.Task)
+                .ToArray();
+        }
+
+        if (stopsToAwait.Length > 0)
+        {
+            await Task.WhenAll(stopsToAwait).WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
     public Task StopAsync() => StopCoreEntryAsync(powerOffOutputs: false, CancellationToken.None);
 
     /// <summary>Stops sync and sends hardware power-off to all active outputs before disposing them.</summary>
@@ -529,7 +584,8 @@ public sealed class SyncEngine : IAsyncDisposable
         var wanted = new Dictionary<string, DeviceConfig>(config.Devices.Count, StringComparer.Ordinal);
         foreach (var device in config.Devices)
         {
-            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address))
+            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
+            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address) && effectiveMode != LightingMode.DeviceScene)
             {
                 wanted.TryAdd(device.Id, device);
             }
@@ -668,7 +724,8 @@ public sealed class SyncEngine : IAsyncDisposable
         for (var i = 0; i < config.Devices.Count; i++)
         {
             var device = config.Devices[i];
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || effectiveMode == LightingMode.DeviceScene)
             {
                 continue;
             }
@@ -708,7 +765,8 @@ public sealed class SyncEngine : IAsyncDisposable
         for (var i = 0; i < config.Devices.Count; i++)
         {
             var device = config.Devices[i];
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || effectiveMode == LightingMode.DeviceScene)
             {
                 continue;
             }
@@ -1039,6 +1097,7 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingMode.Gradient => "Gradient",
             LightingMode.Scene => $"Scene · {LightingScenes.Find(firstSceneId).Name}",
             LightingMode.HardwareMetric => $"Hardware · {HardwareMetricSettings.GetDisplayName(firstMetric ?? HardwareMetricKind.GpuTemperature)}",
+            LightingMode.DeviceScene => DescribeSingleAmbientMode(fallback),
             _ => DescribeSingleAmbientMode(fallback),
         };
     }
@@ -1049,6 +1108,9 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingMode.SolidColor => "Solid colour",
             LightingMode.Gradient => "Gradient",
             LightingMode.HardwareMetric => $"Hardware · {HardwareMetricSettings.GetDisplayName((lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric)}",
+            LightingMode.DeviceScene => lighting.DeviceScene is { HasSelection: true } ds
+                ? (ds.Kind == Cloud.GoveeDeviceSceneKind.Diy ? $"DIY · {ds.DisplayName}" : $"Device scene · {ds.DisplayName}")
+                : "Device scene",
             _ => $"Scene · {LightingScenes.Find(lighting.SceneId).Name}",
         };
 
@@ -2290,9 +2352,9 @@ public sealed class SyncEngine : IAsyncDisposable
             ref long processLinearCount)
         {
             var lighting = config.Lighting;
-            if (lighting.Mode == LightingMode.ScreenSync)
+            if (lighting.Mode is LightingMode.ScreenSync or LightingMode.DeviceScene)
             {
-                return false;
+                return lighting.Mode == LightingMode.DeviceScene;
             }
 
             var device = config.Device;
