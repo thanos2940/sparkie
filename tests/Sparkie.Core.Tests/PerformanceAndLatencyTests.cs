@@ -615,6 +615,71 @@ public class PerformanceAndLatencyTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void HardwareMetricRenderer_LevelGauge_AllocatesZeroBytesPerFrame()
+    {
+        var fourStopSettings = new HardwareMetricSettings
+        {
+            Metric = HardwareMetricKind.CpuLoad,
+            DisplayStyle = HardwareDisplayStyle.LevelGauge,
+            LowThreshold = 0,
+            HighThreshold = 100,
+            CriticalPulse = true,
+        };
+        var eightStopSettings = new HardwareMetricSettings
+        {
+            Metric = HardwareMetricKind.GpuTemperature,
+            DisplayStyle = HardwareDisplayStyle.LevelGauge,
+            LowThreshold = 30,
+            HighThreshold = 90,
+            CriticalPulse = true,
+            ColorRamp =
+            [
+                new(0.00, new Rgb(255, 20, 20)),
+                new(0.14, new Rgb(255, 160, 0)),
+                new(0.28, new Rgb(240, 230, 30)),
+                new(0.42, new Rgb(30, 210, 80)),
+                new(0.57, new Rgb(0, 190, 220)),
+                new(0.71, new Rgb(40, 90, 255)),
+                new(0.85, new Rgb(160, 40, 240)),
+                new(1.00, new Rgb(255, 40, 150)),
+            ],
+        };
+
+        var dst = new Vector3[128];
+
+        // JIT warmup across zero-fill, partial-fill, and critical-pulse full-fill paths.
+        HardwareMetricRenderer.Render(dst, fourStopSettings, 0.0, 0.0);
+        HardwareMetricRenderer.Render(dst, fourStopSettings, 63.5, 0.1);
+        HardwareMetricRenderer.Render(dst, fourStopSettings, 100.0, 0.25);
+        HardwareMetricRenderer.Render(dst, eightStopSettings, 30.0, 0.0);
+        HardwareMetricRenderer.Render(dst, eightStopSettings, 72.5, 0.4);
+        HardwareMetricRenderer.Render(dst, eightStopSettings, 95.0, 0.6);
+
+        const int iterations = 1_000;
+        long allocated = 0;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var gcBefore = GC.CollectionCount(0);
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < iterations; i++)
+            {
+                HardwareMetricRenderer.Render(dst, fourStopSettings, 63.5, i * 0.008);
+                HardwareMetricRenderer.Render(dst, eightStopSettings, 95.0, i * 0.008);
+                HardwareMetricRenderer.Render(dst, fourStopSettings, 0.0, i * 0.008);
+            }
+
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            if (allocated == 0 || GC.CollectionCount(0) == gcBefore)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(0, allocated);
+        output.WriteLine($"HardwareMetricRenderer.Render (128 segments, 4-stop + 8-stop + zero-fill) x {iterations}: {allocated} bytes allocated.");
+    }
+
+    [Fact]
     public async Task FiveConcurrentBleDevices_PreserveAntiLagBrightnessAndSingleColorAltCap()
     {
         var ct = TestContext.Current.CancellationToken;

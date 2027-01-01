@@ -24,6 +24,9 @@ public sealed class AppHostOptions
     /// <summary>Overrides the platform services (tests use the portable capture provider and fake Bluetooth).</summary>
     public Func<ILog, PlatformServices>? Platform { get; init; }
 
+    /// <summary>Times the pause before recovering from system events (tests).</summary>
+    public TimeProvider? LifecycleTimeProvider { get; init; }
+
     /// <summary>Answers requests to Govee's cloud in place of the internet (tests).</summary>
     public HttpMessageHandler? CloudHandler { get; init; }
 
@@ -51,6 +54,7 @@ public sealed class AppHost : IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly HttpClient _updateHttp;
+    private readonly CaptureRecoveryCoordinator? _captureRecovery;
     private readonly Lock _saveGate = new();
 
     internal Lock SaveGate => _saveGate;
@@ -107,6 +111,11 @@ public sealed class AppHost : IAsyncDisposable
         Telemetry = Platform.Telemetry ?? NullHardwareTelemetryProvider.Instance;
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
         Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing, Telemetry);
+        if (Platform.Lifecycle is { } lifecycle)
+        {
+            _captureRecovery = new CaptureRecoveryCoordinator(lifecycle, OnSystemSettled, Log, options.LifecycleTimeProvider);
+        }
+
         Tests = new DeviceTestRunner(Factory);
         Log.Info("App", $"Sparkie {typeof(AppHost).Assembly.GetName().Version?.ToString(3)} started. Settings: {ConfigPath}");
     }
@@ -146,6 +155,19 @@ public sealed class AppHost : IAsyncDisposable
 
     /// <summary>Keeps downloaded updates and starts the installer that puts one in place of this Sparkie.exe.</summary>
     public AppUpdater Updater { get; }
+
+    /// <summary>Raised on a background thread once the displays have settled after one was connected, removed or changed.</summary>
+    public event Action? DisplaysChanged;
+
+    private void OnSystemSettled(bool displaysChanged)
+    {
+        Log.Debug("System", displaysChanged ? "Displays changed; refreshing screen capture." : "PC woke up or was unlocked; checking screen capture.");
+        Engine.RecoverCapture(displaysChanged);
+        if (displaysChanged)
+        {
+            DisplaysChanged?.Invoke();
+        }
+    }
 
     public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
 
@@ -319,6 +341,8 @@ public sealed class AppHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _captureRecovery?.Dispose();
+        Platform.Lifecycle?.Dispose();
         await Tests.DisposeAsync().ConfigureAwait(false);
         await Engine.DisposeAsync().ConfigureAwait(false);
         Telemetry.Dispose();

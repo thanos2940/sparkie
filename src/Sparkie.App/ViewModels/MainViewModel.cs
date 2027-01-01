@@ -114,6 +114,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
+    private readonly Action _displaysChanged;
     private readonly Action<string?> _configSaveResult;
     private readonly Dictionary<string, (RectN?[] Zones, RectN?[]? PlacementZones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
@@ -277,6 +278,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
         host.Lan.ListenStateChanged += _lanListenStateChanged;
         host.ConfigSaveResult += _configSaveResult;
+        _displaysChanged = () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                SettingsPage.RefreshMonitors();
+            }
+        });
+        host.DisplaysChanged += _displaysChanged;
         _configLoadWarning = host.ConfigProblem;
         _lanWarning = host.LanProblem ?? host.Lan.ListenWarning;
         RefreshNotice();
@@ -285,6 +294,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RebuildLayers();
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
     }
 
     public AppHost Host { get; }
@@ -356,6 +366,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
         if (IsPreviewPageVisible)
         {
             RebuildLayers();
@@ -1124,6 +1135,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
         if (!value)
         {
             // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
@@ -3305,6 +3317,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         Host.Lan.ListenStateChanged -= _lanListenStateChanged;
         Host.ConfigSaveResult -= _configSaveResult;
+        Host.DisplaysChanged -= _displaysChanged;
         AmbientPage.Dispose();
         LayoutPage.Dispose();
         LightsPage.Dispose();
@@ -4585,6 +4598,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Log flushing only runs while the Logs page is actually visible.</summary>
     private void UpdateLogPageActive() =>
         LogPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Log);
+
+    /// <summary>Hardware sensors are only read for the Ambient page while it is actually visible.</summary>
+    private void UpdateAmbientPageActive() =>
+        AmbientPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Ambient);
 
     private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {

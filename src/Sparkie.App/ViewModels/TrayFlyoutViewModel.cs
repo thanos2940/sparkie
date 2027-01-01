@@ -19,6 +19,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private bool _disposed;
     private bool _isActive = true;
     private bool _dirtyWhileInactive;
+    private string? _notifiedHardwareSummary;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
     {
@@ -34,6 +35,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged += OnAmbientPropertyChanged;
+        Main.AmbientPage.HardwareTelemetryApplied += OnHardwareTelemetryApplied;
+        UpdateHardwareDemand();
     }
 
     internal int RefreshSelectionsCount { get; private set; }
@@ -53,6 +56,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             NotifyCaptureAlertState();
             OnPropertyChanged(nameof(IsOverrideUndoVisible));
             OnPropertyChanged(nameof(OverrideUndoText));
+        }
+
+        UpdateHardwareDemand();
+    }
+
+    /// <summary>Sensors are read for the tray only while it is open and shows a reading.</summary>
+    private void UpdateHardwareDemand() =>
+        Main.AmbientPage.SetTrayShowsHardware(!_disposed && _isActive && IsHardwareMode);
+
+    private void OnHardwareTelemetryApplied()
+    {
+        // The Ambient page may be showing another light's sensor, so its own notifications aren't enough here.
+        var summary = _isActive ? HardwareSummaryText : null;
+        if (summary is not null && summary != _notifiedHardwareSummary)
+        {
+            _notifiedHardwareSummary = summary;
+            OnPropertyChanged(nameof(HardwareSummaryText));
         }
     }
 
@@ -679,6 +699,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(BrightnessToolTip));
         NotifyCaptureAlertState();
         RefreshSelections();
+        UpdateHardwareDemand();
     }
 
     internal void RefreshSelections()
@@ -787,6 +808,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         Main.PropertyChanged -= OnMainPropertyChanged;
         Main.SettingsPage.PropertyChanged -= OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
+        Main.AmbientPage.HardwareTelemetryApplied -= OnHardwareTelemetryApplied;
+        UpdateHardwareDemand();
     }
 
     private static List<LightingSwatchItemViewModel> BuildQuickSwatches(Action<LightingSwatch> select)

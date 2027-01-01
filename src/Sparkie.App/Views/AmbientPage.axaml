@@ -770,21 +770,25 @@
                        TextWrapping="Wrap" />
           </StackPanel>
 
-          <!-- Bottom Split: Colour Ramp Editor (left) + 2x2 Control Tiles (right) -->
-          <c:ResponsiveSplitPanel Name="HardwareSplitStage" MinSideBySideWidth="820" PrimaryFraction="0.44" Spacing="14"
-                                  IsEnabled="{Binding HasAnyAvailableHardwareMetric}">
-            <Border Classes="sceneControlTile" Padding="14">
+          <StackPanel Name="HardwareControlsPanel" Spacing="12" IsEnabled="{Binding HasAnyAvailableHardwareMetric}">
+            <!-- Full-width colour ramp editor -->
+            <Border Name="HardwareRampEditorBand" Classes="sceneControlTile" Padding="14">
               <StackPanel Spacing="12">
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
                   <TextBlock Text="{Binding HardwareRampTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Classes="caption" Text="{Binding HardwareRampStopCountText}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                  <Button Grid.Column="2" Name="AddHardwareRampStopButton"
+                  <TextBlock Grid.Column="1" Classes="caption" Text="{Binding HardwareRampStopCountText}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Name="HardwareRampInstructionText"
+                             Classes="caption"
+                             Text="Click bar to add stop, drag handles to blend"
+                             TextTrimming="CharacterEllipsis"
+                             HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" />
+                  <Button Grid.Column="3" Name="AddHardwareRampStopButton"
                           Content="+ Add"
                           Padding="8,3" MinHeight="24" FontSize="11"
                           Command="{Binding AddHardwareRampStopCommand}"
                           IsEnabled="{Binding CanAddHardwareRampStop}"
                           ToolTip.Tip="Add a new colour stop to the ramp (up to 8 stops)" />
-                  <Button Grid.Column="3" Name="RemoveHardwareRampStopButton"
+                  <Button Grid.Column="4" Name="RemoveHardwareRampStopButton"
                           Content="Remove"
                           Padding="8,3" MinHeight="24" FontSize="11"
                           Command="{Binding RemoveSelectedHardwareRampStopCommand}"
@@ -811,7 +815,7 @@
                   </Grid>
                 </StackPanel>
 
-                <!-- Ramp Presets + Compact Selected Stop Controls -->
+                <!-- Presets + selected stop -->
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                   <ItemsControl Name="HardwareRampPresetsList" ItemsSource="{Binding HardwareRampPresets}">
                     <ItemsControl.ItemsPanel>
@@ -851,7 +855,7 @@
                     <TextBlock Name="HardwareStopHexErrorText"
                                Classes="caption error"
                                FontSize="11"
-                               Text="Use 6-digit hex"
+                               Text="Use #RRGGBB"
                                IsVisible="{Binding IsHardwareStopHexInvalid}"
                                HorizontalAlignment="Right" />
                   </StackPanel>
@@ -859,9 +863,9 @@
               </StackPanel>
             </Border>
 
-            <!-- Right: 2x2 Grid of Compact Control Tiles -->
-            <Grid Name="HardwareControlsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10">
-              <Border Grid.Row="0" Grid.Column="0" Classes="sceneControlTile">
+            <!-- Thresholds, brightness and pulse: two columns, one when narrow -->
+            <c:ResponsiveUniformGrid Name="HardwareControlsGrid" MinColumnWidth="280" MaxColumns="2" ColumnSpacing="10" RowSpacing="10">
+              <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="sliderName" Text="Low threshold" VerticalAlignment="Center" />
@@ -875,7 +879,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="0" Grid.Column="1" Classes="sceneControlTile">
+              <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="sliderName" Text="High threshold" VerticalAlignment="Center" />
@@ -889,7 +893,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="1" Grid.Column="0" Classes="sceneControlTile">
+              <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
@@ -909,7 +913,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="1" Grid.Column="1" Classes="sceneControlTile">
+              <Border Classes="sceneControlTile">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                   <StackPanel Spacing="2" VerticalAlignment="Center">
                     <TextBlock Classes="sliderName" Text="Critical pulse" />
@@ -924,8 +928,8 @@
                                 ToolTip.Tip="Pulse light brightness when the sensor reaches or exceeds the high threshold" />
                 </Grid>
               </Border>
-            </Grid>
-          </c:ResponsiveSplitPanel>
+            </c:ResponsiveUniformGrid>
+          </StackPanel>
         </StackPanel>
       </Border>
 
