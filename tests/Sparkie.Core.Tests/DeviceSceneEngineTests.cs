@@ -91,7 +91,9 @@ public sealed class DeviceSceneEngineTests
         var deviceSceneConfig = CreateLanConfig(LightingMode.DeviceScene, sceneSelection);
         await engine.UpdateConfigAndReleaseAsync(deviceSceneConfig, ["desk-bars"], ct);
 
-        Assert.True(light.RazerDisables >= 1, "Expected GoveeRazer.Disable before handing off to native device scene.");
+        Assert.True(
+            SpinWait.SpinUntil(() => light.RazerDisables >= 3, Timeout),
+            $"Expected all 3 GoveeRazer.Disable packets before handing off to native device scene, got {light.RazerDisables}.");
         var framesAfterRelease = light.RazerFrames.Count;
         var disablesAfterRelease = light.RazerDisables;
         var turnsAfterRelease = light.TurnValues.Count;
@@ -112,9 +114,11 @@ public sealed class DeviceSceneEngineTests
 
         // 4. Switch to DeviceScene again, then stop Sparkie -> light is NOT turned off or disabled again.
         await engine.UpdateConfigAndReleaseAsync(deviceSceneConfig, ["desk-bars"], ct);
+        Assert.True(
+            SpinWait.SpinUntil(() => light.RazerDisables >= disablesAfterRelease + 3, Timeout),
+            $"Expected all 3 GoveeRazer.Disable packets on second handoff, got {light.RazerDisables} (was {disablesAfterRelease}).");
         var disablesBeforeStop = light.RazerDisables;
         var turnsBeforeStop = light.TurnValues.Count;
-        Assert.True(disablesBeforeStop > disablesAfterRelease);
 
         await engine.StopAsync();
         await Task.Delay(100, ct);
