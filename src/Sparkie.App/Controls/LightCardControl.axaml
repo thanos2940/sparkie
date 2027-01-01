@@ -30,6 +30,7 @@
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
+                  ToolTip.ShowOnDisabled="True"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
             <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
           </Button>

@@ -191,6 +191,10 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public string PowerOffToolTip => IsPoweringOff
         ? $"Powering off {Title}…"
+        : !HasAddress
+            ? $"Power off {Title} (enter its address first)"
+        : _isGlobalBusy?.Invoke() ?? false
+            ? $"Power off {Title} (available once Sparkie has finished starting or stopping)"
         : HasPowerOffError
             ? $"Retry power off {Title}"
             : IsSessionPoweredOff

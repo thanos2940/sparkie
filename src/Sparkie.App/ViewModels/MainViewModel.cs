@@ -560,11 +560,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool CanPowerOffAllLights => !IsBusy && !IsPoweringOffAny && HasAddressableLights;
 
-    public string PowerOffAllToolTip => IsBusy || IsPoweringOffAny
+    public string PowerOffAllToolTip => IsPoweringOffAny
         ? "Powering off lights…"
-        : HasAddressableLights
-            ? "Stop lighting and turn all lights physically off"
-            : "Add a light with an address to power off";
+        : !HasAddressableLights
+            ? "Add a light with an address to power off"
+            : IsBusy
+                ? "Available once Sparkie has finished starting or stopping"
+                : "Stop lighting and turn all lights physically off";
 
     /// <summary>Native tray menu action label reflecting the active lighting mode.</summary>
     public string SyncButtonText => !IsSyncing ? "Start sync"
@@ -589,11 +591,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
                 : "Turn screen sync off and return your lights to normal. (Ctrl+Shift+S)";
 
-    /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
+    /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running, or whether capture is interrupted.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
+        : IsCaptureError ? (IsMixedMode ? "Sparkie · Mixed · Screen capture problem" : "Sparkie · Screen capture problem")
+        : IsCapturePaused ? (IsMixedMode ? "Sparkie · Mixed · Capture paused" : "Sparkie · Capture paused")
         : IsMixedMode ? "Sparkie · Mixed lighting on"
         : IsScreenSyncActive ? "Sparkie · Screen sync on"
         : "Sparkie · Ambient on";
+
+    /// <summary>Accessible name for the Sync navigation-rail dot reflecting active, paused, or errored capture.</summary>
+    public string SyncActiveDotAutomationName => IsCaptureError ? "Screen sync error"
+        : IsCapturePaused ? "Screen sync paused"
+        : "Screen sync active";
 
     public string SyncPreviewOverlayTitle => IsAmbientOnlyActive
         ? "Ambient lighting is active"
@@ -609,9 +618,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         LightingMode.Scene => "Your lights are playing an ambient scene. Switch to live sync to follow your screen.",
         LightingMode.Gradient => "Your lights are showing a static gradient. Switch to live sync to follow your screen.",
         LightingMode.DeviceScene => "Your lights are playing their own scene. Switch to live sync to follow your screen.",
-        LightingMode.HardwareMetric => $"Your lights are showing {HardwareMetricSettings.GetDisplayName((Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric)}. Switch to live sync to follow your screen.",
+        LightingMode.HardwareMetric => $"Your lights are showing {DescribeActiveHardwareMetric()}. Switch to live sync to follow your screen.",
         _ => "Your lights are showing a solid colour. Switch to live sync to follow your screen.",
     };
+
+    /// <summary>The sensor the active lights show, which per-light overrides can make a different one than the shared setting.</summary>
+    private string DescribeActiveHardwareMetric()
+    {
+        HardwareMetricKind? shown = null;
+        foreach (var device in Devices)
+        {
+            if (!device.Enabled || device.IsSessionPoweredOff || !device.HasAddress || device.EffectiveLightingMode != LightingMode.HardwareMetric)
+            {
+                continue;
+            }
+
+            var metric = (device.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric;
+            if (shown is { } other && other != metric)
+            {
+                return "hardware sensors";
+            }
+
+            shown = metric;
+        }
+
+        return HardwareMetricSettings.GetDisplayName(shown ?? (Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric);
+    }
 
     /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
     public double ActiveBrightnessPercent
@@ -778,8 +810,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Restores the prior shared lighting settings, every cleared per-light override, and prior running state.</summary>
     public bool UndoClearedOverrides()
     {
+        // While sync is starting or stopping, the running state can't be put back yet: keep the undo for afterwards.
         var snapshot = _clearedOverridesSnapshot;
-        if (snapshot is null)
+        if (_disposed || IsBusy || snapshot is null)
         {
             return false;
         }
@@ -803,7 +836,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public async Task UndoClearedOverridesAsync()
     {
         var snapshot = _clearedOverridesSnapshot;
-        if (snapshot is null)
+        if (_disposed || IsBusy || snapshot is null)
         {
             return;
         }
@@ -959,6 +992,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             item.IsRetrying = value;
         }
+
+        RefreshPowerOffRetryState();
+    }
+
+    /// <summary>Re-evaluates Retry on the power-off failure banner, whether it is on top or queued.</summary>
+    private void RefreshPowerOffRetryState()
+    {
+        if (_activeNoticeKind == NoticeKind.PowerOffFailed)
+        {
+            OnPropertyChanged(nameof(CanRetryNotice));
+        }
+
+        foreach (var item in QueuedBanners)
+        {
+            if (item.Kind == NoticeKind.PowerOffFailed)
+            {
+                item.CanRetry = CanRetryNoticeKind(item.Kind);
+            }
+        }
     }
 
     /// <summary>True when the active notice offers a direct shortcut to the Lights page.</summary>
@@ -976,7 +1028,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool CanRetryNoticeKind(NoticeKind kind) => kind switch
     {
         NoticeKind.ConfigSave => true,
-        NoticeKind.PowerOffFailed => !IsBusy && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasAddress)),
+        // While the retry itself runs the button stays in place (disabled) instead of disappearing.
+        NoticeKind.PowerOffFailed => !IsBusy && (IsRetryingNotice || !IsPoweringOffAny) && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasAddress)),
         NoticeKind.SyncStartError => true,
         NoticeKind.CaptureError or NoticeKind.CapturePaused => IsSyncing && HasScreenSyncLights,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
@@ -1077,7 +1130,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         nameof(IsPreviewDimmed),
         nameof(HasInformationalCaptureNotice),
         nameof(CapturePreviewOverlayTitle),
-        nameof(CapturePreviewOverlayCaption))]
+        nameof(CapturePreviewOverlayCaption),
+        nameof(TrayToolTipText),
+        nameof(SyncActiveDotAutomationName))]
     public partial CaptureHealthState CaptureState { get; private set; } = CaptureHealthState.Active;
 
     /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
@@ -1158,6 +1213,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             LayoutPage.ClearIdleSnapshot();
             _ = LayoutPage.StopWalkAsync();
             _ = LayoutPage.StopSelectionLightAsync();
+            LightsPage.CommitPendingRoomDraft();
             _ = LightsPage.CloseSegmentFinderAsync();
             _ = LightsPage.CloseCalibrationAsync();
         }
@@ -1414,9 +1470,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    /// <summary>Focuses the inline Capture source bar when already on Sync, or navigates to Settings at the Screen capture section from other pages.</summary>
     [RelayCommand]
     private void ChooseCaptureTarget()
+    {
+        if (CurrentPage == AppPage.Sync)
+        {
+            SyncPage.RequestFocusCaptureSource();
+            return;
+        }
+
+        OpenCaptureTargetSettings();
+    }
+
+    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    internal void OpenCaptureTargetSettings()
     {
         CurrentPage = AppPage.Settings;
         SettingsPage.RequestScrollToCapture();
@@ -1427,6 +1495,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         if (kind != NoticeKind.None)
         {
+            NoticeNavigationRequested?.Invoke();
             ChooseCaptureTarget();
         }
     }
@@ -1869,31 +1938,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         ct.ThrowIfCancellationRequested();
-        await StopActiveTestsAndCalibrationAsync();
-        if (_disposed)
-        {
-            return;
-        }
 
-        ct.ThrowIfCancellationRequested();
-
-        var targets = Devices.Where(d => d.HasAddress).ToList();
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
+        // Claim every light before the first await: a second click during test teardown must find them busy.
+        var claimed = Devices.Where(d => d.HasAddress).ToList();
         IsBusy = true;
-        foreach (var device in targets)
-        {
-            device.IsPoweringOff = true;
-            device.ClearPowerOffError();
-        }
-
-        RefreshPowerOffStates();
+        ClaimForPowerOff(claimed);
 
         try
         {
+            await StopActiveTestsAndCalibrationAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var targets = claimed.Where(d => Devices.Contains(d) && d.HasAddress).ToList();
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
             var results = new List<PowerOffResult>(targets.Count);
             HashSet<string> activeEndpoints = [];
             if (IsSyncing || Host.Engine.IsRunning)
@@ -1944,7 +2010,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            foreach (var device in targets)
+            foreach (var device in claimed)
             {
                 device.IsPoweringOff = false;
             }
@@ -1991,41 +2057,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         ct.ThrowIfCancellationRequested();
 
-        var targets = devices
+        var claimed = devices
             .Where(d => Devices.Contains(d) && d.HasAddress && !d.IsPoweringOff)
             .Distinct()
             .ToList();
-        if (targets.Count == 0)
+        if (claimed.Count == 0)
         {
             return;
         }
 
-        await StopActiveTestsAndCalibrationAsync(targets);
-        if (_disposed)
-        {
-            return;
-        }
-
-        ct.ThrowIfCancellationRequested();
-
-        targets = targets
-            .Where(d => Devices.Contains(d) && d.HasAddress && !d.IsPoweringOff)
-            .ToList();
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
-        foreach (var device in targets)
-        {
-            device.IsPoweringOff = true;
-            device.ClearPowerOffError();
-        }
-
-        RefreshPowerOffStates();
+        // Claim the lights before the first await: a second click during test teardown must find them busy.
+        ClaimForPowerOff(claimed);
 
         try
         {
+            await StopActiveTestsAndCalibrationAsync(claimed);
+            if (_disposed)
+            {
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var targets = claimed.Where(d => Devices.Contains(d) && d.HasAddress).ToList();
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
             var results = new List<PowerOffResult>(targets.Count);
             HashSet<string> activeEndpoints = [];
             if (IsSyncing || Host.Engine.IsRunning)
@@ -2096,13 +2155,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            foreach (var device in targets)
+            foreach (var device in claimed)
             {
                 device.IsPoweringOff = false;
             }
 
             RefreshPowerOffStates();
         }
+    }
+
+    /// <summary>Marks lights as powering off, so every power-off and retry button treats them as busy at once.</summary>
+    private void ClaimForPowerOff(List<DeviceViewModel> devices)
+    {
+        foreach (var device in devices)
+        {
+            device.IsPoweringOff = true;
+            device.ClearPowerOffError();
+        }
+
+        RefreshPowerOffStates();
     }
 
     private static HashSet<string> ActiveEndpointKeys(IReadOnlyList<ILightOutput> activeOutputs)
@@ -2364,10 +2435,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage?.RefreshRoomGroupStates();
-        if (_activeNoticeKind == NoticeKind.PowerOffFailed)
-        {
-            OnPropertyChanged(nameof(CanRetryNotice));
-        }
+        RefreshPowerOffRetryState();
     }
 
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
@@ -3142,7 +3210,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     partial void OnIsSavePendingChanged(bool value) => SaveStateChanged?.Invoke();
 
-    /// <summary>Raised when <see cref="IsSavePending"/> changes (an edit queued a save or a save flushed to disk).</summary>
+    /// <summary>True when the last save failed, so the newest edits are not on disk (also after its banner is dismissed).</summary>
+    public bool HasSaveError => _configSaveWarning is not null;
+
+    /// <summary>Raised when <see cref="IsSavePending"/> or <see cref="HasSaveError"/> changes (an edit queued a save, or a save finished or failed).</summary>
     public event Action? SaveStateChanged;
 
     /// <summary>Call after any settings edit: applies it to the running sync shortly and saves.</summary>
@@ -3596,7 +3667,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         if (!_disposed)
         {
             ApplyConfigSaveResult(saveError);
-            if (saveError is null && !_saveTimer.IsEnabled && IsLatestConfigSave(sequence))
+            // A failed save is no longer pending either: HasSaveError tells the two apart.
+            if (!_saveTimer.IsEnabled && IsLatestConfigSave(sequence))
             {
                 SetSavePending(false);
             }
@@ -3645,6 +3717,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void ApplyConfigSaveResult(string? error)
     {
+        var hadSaveError = HasSaveError;
         if (error is null)
         {
             _configSaveWarning = null;
@@ -3654,6 +3727,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             _configSaveWarning = error;
             _configSaveDismissed = false;
+        }
+
+        if (hadSaveError != HasSaveError)
+        {
+            OnPropertyChanged(nameof(HasSaveError));
+            SaveStateChanged?.Invoke();
         }
 
         RefreshNotice();
@@ -4498,6 +4577,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
+        OnPropertyChanged(nameof(SyncActiveDotAutomationName));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));

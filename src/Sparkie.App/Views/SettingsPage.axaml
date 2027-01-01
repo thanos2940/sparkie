@@ -340,7 +340,7 @@
           <Border x:Name="ImportConfirmationBanner"
                   Classes="notice"
                   Padding="16,14"
-                  IsVisible="{Binding HasPendingImport}">
+                  IsVisible="{Binding HasPendingTransfer}">
             <StackPanel Spacing="10">
               <StackPanel Spacing="4">
                 <TextBlock x:Name="PendingImportTitleText"
@@ -356,9 +356,10 @@
                            Classes="caption"
                            Text="{Binding PendingImportCaptureSummary}"
                            TextWrapping="Wrap" />
-                <TextBlock Classes="caption"
+                <TextBlock x:Name="PendingTransferBackupNoteText"
+                           Classes="caption"
                            Margin="0,4,0,0"
-                           Text="Your current settings will be backed up to config.json.bak before applying."
+                           Text="{Binding PendingTransferBackupNote}"
                            TextWrapping="Wrap" />
               </StackPanel>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
@@ -367,7 +368,7 @@
                         Command="{Binding CancelPendingImportCommand}" />
                 <Button x:Name="ConfirmImportButton"
                         Classes="accent"
-                        Content="Replace settings"
+                        Content="{Binding PendingTransferConfirmText}"
                         Command="{Binding ConfirmImportSettingsCommand}" />
               </StackPanel>
             </StackPanel>
@@ -381,19 +382,38 @@
                          VerticalAlignment="Center"
                          Text="{Binding ConfigTransferStatus}"
                          TextWrapping="Wrap" />
-              <Button x:Name="BannerRestoreBackupButton"
-                      Grid.Column="1"
-                      Content="Restore previous settings"
-                      VerticalAlignment="Center"
-                      IsVisible="{Binding ShowStatusRestoreButton}"
-                      Command="{Binding RestoreBackupSettingsCommand}" />
+              <StackPanel Grid.Column="1"
+                          Orientation="Horizontal"
+                          VerticalAlignment="Center"
+                          Spacing="8">
+                <Button x:Name="BannerRestoreBackupButton"
+                        Content="Restore previous settings"
+                        VerticalAlignment="Center"
+                        IsVisible="{Binding ShowStatusRestoreButton}"
+                        Command="{Binding RestoreBackupSettingsCommand}" />
+                <Button x:Name="DismissConfigTransferStatusButton"
+                        Content="Dismiss"
+                        VerticalAlignment="Center"
+                        Command="{Binding DismissConfigTransferStatusCommand}" />
+              </StackPanel>
             </Grid>
           </Border>
-          <TextBlock x:Name="ConfigTransferErrorText"
-                     Classes="caption error"
-                     Text="{Binding ConfigTransferError}"
-                     TextWrapping="Wrap"
-                     IsVisible="{Binding HasConfigTransferError}" />
+          <Border x:Name="ConfigTransferErrorBanner"
+                  Classes="notice"
+                  IsVisible="{Binding HasConfigTransferError}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <TextBlock x:Name="ConfigTransferErrorText"
+                         Classes="caption error"
+                         Text="{Binding ConfigTransferError}"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+              <Button x:Name="DismissConfigTransferErrorButton"
+                      Grid.Column="1"
+                      Content="Dismiss"
+                      VerticalAlignment="Center"
+                      Command="{Binding DismissConfigTransferErrorCommand}" />
+            </Grid>
+          </Border>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Main.DownloadProgressPercent}" IsVisible="{Binding Main.IsDownloadingUpdate}" />
           <TextBlock Classes="caption" Text="{Binding Main.UpdateStatusText}" IsVisible="{Binding Main.HasUpdateStatus}" />
           <TextBlock Classes="caption error" Text="{Binding Main.UpdateError}" IsVisible="{Binding Main.HasUpdateError}" />

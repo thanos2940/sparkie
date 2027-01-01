@@ -58,6 +58,7 @@ public partial class DevicesPage : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        _viewModel?.CommitPendingRoomDraft();
         HookTopLevel(null);
         HideFlyoutSafely();
         HookViewModel(null);
@@ -253,6 +254,15 @@ public partial class DevicesPage : UserControl
         e.Handled = true;
     }
 
+    private void OnRoomAutoCompleteAttached(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        // The box marks Enter and Esc as handled while its list is open, but they must still save or cancel the draft.
+        (sender as AutoCompleteBox)?.AddHandler(KeyDownEvent, OnRoomAutoCompleteKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private void OnRoomAutoCompleteDetached(object? sender, VisualTreeAttachmentEventArgs e) =>
+        (sender as AutoCompleteBox)?.RemoveHandler(KeyDownEvent, OnRoomAutoCompleteKeyDown);
+
     private void OnRoomAutoCompleteKeyDown(object? sender, KeyEventArgs e)
     {
         if (sender is not AutoCompleteBox box || box.DataContext is not DeviceEditorViewModel editor)
@@ -262,17 +272,16 @@ public partial class DevicesPage : UserControl
 
         if (e.Key == Key.Enter)
         {
-            if (!box.IsDropDownOpen)
-            {
-                editor.CommitRoomDraft();
-                e.Handled = true;
-            }
+            box.IsDropDownOpen = false;
+            editor.CommitRoomDraft();
+            e.Handled = true;
         }
         else if (e.Key == Key.Escape)
         {
             _revertingRoomDraft = true;
             try
             {
+                box.IsDropDownOpen = false;
                 editor.RevertRoomDraft();
             }
             finally

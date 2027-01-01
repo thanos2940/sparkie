@@ -305,7 +305,7 @@ public sealed class AppHost : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 Log.Error("Config", $"Couldn't export settings to {destinationPath}", ex);
-                error = $"Couldn't export settings to {destinationPath}: {ex.Message}";
+                error = $"Couldn't export settings to {Path.GetFileName(destinationPath)}: {FileErrorText.Describe(ex)}";
                 return false;
             }
         }
@@ -350,7 +350,7 @@ public sealed class AppHost : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 Log.Error("Config", $"Couldn't import settings from {sourcePath}", ex);
-                error = $"Couldn't import settings: {ex.Message}";
+                error = $"Couldn't import settings: {FileErrorText.Describe(ex)}";
                 return false;
             }
         }
@@ -363,8 +363,10 @@ public sealed class AppHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Validates <see cref="BackupConfigPath"/> (<c>config.json.bak</c>), restores it atomically into
-    /// <see cref="ConfigPath"/>, replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// Validates <see cref="BackupConfigPath"/> (<c>config.json.bak</c>), preserves the current active config in a
+    /// temporary snapshot, restores the backup atomically into <see cref="ConfigPath"/>, replaces
+    /// <see cref="BackupConfigPath"/> with the pre-restore snapshot so the restore can be reversed, replaces
+    /// <see cref="Config"/>, and updates LAN scan targets.
     /// </summary>
     public bool RestoreBackupConfig(out string? error)
     {
@@ -383,9 +385,30 @@ public sealed class AppHost : IAsyncDisposable
 
         lock (_saveGate)
         {
+            string? rollbackTempPath = null;
             try
             {
+                if (File.Exists(ConfigPath))
+                {
+                    rollbackTempPath = backupPath + ".rollback.tmp";
+                    File.Copy(ConfigPath, rollbackTempPath, overwrite: true);
+                }
+
                 ConfigStore.Save(restored, ConfigPath);
+
+                if (rollbackTempPath is not null)
+                {
+                    try
+                    {
+                        File.Move(rollbackTempPath, backupPath, overwrite: true);
+                        rollbackTempPath = null;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Log.Warn("Config", $"Restored settings from {backupPath}, but couldn't save rollback backup", ex);
+                    }
+                }
+
                 Config = restored;
                 ApplyLanScanTargets();
                 LastConfigSaveError = null;
@@ -394,14 +417,36 @@ public sealed class AppHost : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 Log.Error("Config", $"Couldn't restore settings from {backupPath}", ex);
-                error = $"Couldn't restore previous settings: {ex.Message}";
+                error = $"Couldn't restore previous settings: {FileErrorText.Describe(ex)}";
                 return false;
+            }
+            finally
+            {
+                if (rollbackTempPath is not null)
+                {
+                    TryDeleteFile(rollbackTempPath);
+                }
             }
         }
 
         Log.Info("Config", $"Restored previous settings from {backupPath}");
         ConfigSaveResult?.Invoke(null);
         return true;
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort cleanup of temporary rollback file.
+        }
     }
 
     public async ValueTask DisposeAsync()

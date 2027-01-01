@@ -345,10 +345,34 @@ public class ConfigPortabilityAndTransferTests
 
         ui.Screenshot("settings-about-post-import-restore");
 
-        // Restore previous settings from config.json.bak.
+        // Step 1: Clicking Restore stages inline confirmation with preview and hides duplicate action-bar restore button.
+        var preRestoreDiskText = File.ReadAllText(ui.ConfigPath);
         await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
         UiHarness.Pump();
+        ui.ScrollToEnd();
+        UiHarness.Pump();
 
+        Assert.True(ui.Main.SettingsPage.HasPendingRestore);
+        Assert.True(ui.Main.SettingsPage.HasPendingTransfer);
+        Assert.False(ui.Main.SettingsPage.HasPendingImport);
+        Assert.False(ui.Main.SettingsPage.ShowActionBarRestoreButton);
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferStatus);
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.Contains("config.json.bak", ui.Main.SettingsPage.PendingImportTitle!, StringComparison.Ordinal);
+        Assert.Equal("Lights: 1 light → 1 light", ui.Main.SettingsPage.PendingImportLightsSummary);
+        Assert.Equal("Screen capture: Window (Windows Graphics Capture) → Display (Desktop Duplication)", ui.Main.SettingsPage.PendingImportCaptureSummary);
+        Assert.Equal("Restore settings", ui.Main.SettingsPage.PendingTransferConfirmText);
+        Assert.Equal("imported-bar", Assert.Single(ui.Main.Devices).Id);
+        Assert.Equal(preRestoreDiskText, File.ReadAllText(ui.ConfigPath));
+
+        ui.Screenshot("settings-about-restore-confirm");
+
+        // Step 2: Confirm restoring previous settings from config.json.bak.
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasPendingRestore);
+        Assert.False(ui.Main.SettingsPage.HasPendingTransfer);
         Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
         Assert.True(ui.Main.SettingsPage.HasConfigTransferStatus);
         Assert.Contains("restored", ui.Main.SettingsPage.ConfigTransferStatus!, StringComparison.OrdinalIgnoreCase);
@@ -362,6 +386,13 @@ public class ConfigPortabilityAndTransferTests
         Assert.Equal(CaptureBackendKind.DesktopDuplication, ui.Main.SettingsPage.Backend.Value);
         Assert.Contains(ui.Main.SettingsPage.Backends, b => b.Value == CaptureBackendKind.DesktopDuplication);
         Assert.Contains(ui.Main.SettingsPage.Backends, b => b.Value == CaptureBackendKind.Gdi);
+
+        // Rollback swap: config.json.bak now holds the pre-restore active config so the restore can be reversed.
+        var rollbackBackup = ConfigStore.Load(ui.ConfigPath + ".bak", out var rollbackProblem);
+        Assert.Null(rollbackProblem);
+        Assert.Equal("imported-bar", Assert.Single(rollbackBackup.Devices).Id);
+        Assert.True(ui.Main.SettingsPage.CanRestoreBackup);
+        Assert.True(ui.Main.SettingsPage.ShowActionBarRestoreButton);
 
         // Per-light PowerOffCommand stays wired after backup restore (sends hardware power-off even when idle).
         var restoredDevice = Assert.Single(ui.Main.Devices);
@@ -819,6 +850,308 @@ public class ConfigPortabilityAndTransferTests
         Assert.True(File.Exists(exportPath));
         Assert.True(ui.Main.SettingsPage.HasConfigTransferStatus);
         Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_RestoreCancel_DismissesConfirmation_RestoresActionBarButton_AndLeavesConfigUntouched()
+    {
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "active-strip", Name = "Active Strip", Address = "LAN", SegmentCount = 10 },
+            ],
+        };
+        var backup = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "backup-bar-1", Name = "Backup Bar 1", Room = "Desk", Address = "LAN", SegmentCount = 6 },
+                new DeviceConfig { Id = "backup-bar-2", Name = "Backup Bar 2", Room = "Desk", Address = "LAN", SegmentCount = 6 },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ConfigStore.Save(backup, ui.ConfigPath + ".bak");
+        ui.Main.SettingsPage.ReloadFromConfig();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.CanRestoreBackup, AsyncTimeout),
+            "Timed out waiting for async backup detection.");
+
+        ui.ShowPage(AppPage.Settings);
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+
+        var originalDiskText = File.ReadAllText(ui.ConfigPath);
+        var originalBackupText = File.ReadAllText(ui.ConfigPath + ".bak");
+
+        await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.SettingsPage.HasPendingRestore);
+        Assert.True(ui.Main.SettingsPage.HasPendingTransfer);
+        Assert.False(ui.Main.SettingsPage.ShowActionBarRestoreButton);
+        Assert.Equal("Lights: 1 light → 2 lights (Desk)", ui.Main.SettingsPage.PendingImportLightsSummary);
+
+        ui.Main.SettingsPage.CancelPendingImportCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasPendingRestore);
+        Assert.False(ui.Main.SettingsPage.HasPendingTransfer);
+        Assert.True(ui.Main.SettingsPage.ShowActionBarRestoreButton);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.Equal("active-strip", Assert.Single(ui.Main.Devices).Id);
+        Assert.Equal(originalDiskText, File.ReadAllText(ui.ConfigPath));
+        Assert.Equal(originalBackupText, File.ReadAllText(ui.ConfigPath + ".bak"));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_RestoreRollbackSwap_FlushesPendingEdits_AllowsUndo_AndPreservesBackupOnSaveFailure()
+    {
+        var initial = new AppConfig
+        {
+            StartSyncOnLaunch = false,
+            Devices =
+            [
+                new DeviceConfig { Id = "active-v1", Name = "Active V1", Address = "LAN", SegmentCount = 10 },
+            ],
+        };
+        var backup = new AppConfig
+        {
+            StartSyncOnLaunch = false,
+            Devices =
+            [
+                new DeviceConfig { Id = "backup-v0", Name = "Backup V0", Address = "LAN", SegmentCount = 6 },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ConfigStore.Save(backup, ui.ConfigPath + ".bak");
+        ui.Main.SettingsPage.ReloadFromConfig();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.CanRestoreBackup, AsyncTimeout),
+            "Timed out waiting for async backup detection.");
+
+        ui.ShowPage(AppPage.Settings);
+
+        // Make an unsaved edit before restoring; confirmation must flush it so the rollback backup preserves it.
+        ui.Main.SettingsPage.StartSyncOnLaunch = true;
+        Assert.True(ui.Main.HasPendingSave);
+
+        await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.SettingsPage.HasPendingRestore);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasPendingSave);
+        Assert.Equal("backup-v0", Assert.Single(ui.Main.Devices).Id);
+        Assert.False(ui.Main.SettingsPage.StartSyncOnLaunch);
+
+        var swappedBackup = ConfigStore.Load(ui.ConfigPath + ".bak", out var swapProblem);
+        Assert.Null(swapProblem);
+        Assert.Equal("active-v1", Assert.Single(swappedBackup.Devices).Id);
+        Assert.True(swappedBackup.StartSyncOnLaunch);
+
+        // A second restore reverses the first restore and brings back the flushed edits.
+        await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.Equal("active-v1", Assert.Single(ui.Main.Devices).Id);
+        Assert.True(ui.Main.SettingsPage.StartSyncOnLaunch);
+        Assert.Equal("backup-v0", Assert.Single(ConfigStore.Load(ui.ConfigPath + ".bak", out _).Devices).Id);
+
+        // If ConfigStore.Save fails during restore, the rollback temp file is cleaned up and original backup stays intact.
+        var originalBackupText = File.ReadAllText(ui.ConfigPath + ".bak");
+        var tempBlocker = ui.ConfigPath + ".tmp";
+        Directory.CreateDirectory(tempBlocker);
+        try
+        {
+            await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+            Assert.True(ui.Main.SettingsPage.HasPendingRestore);
+            await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.SettingsPage.HasPendingRestore);
+            Assert.True(ui.Main.SettingsPage.HasConfigTransferError);
+            Assert.False(ui.Main.SettingsPage.HasConfigTransferStatus);
+            Assert.Equal("active-v1", Assert.Single(ui.Main.Devices).Id);
+            Assert.Equal(originalBackupText, File.ReadAllText(ui.ConfigPath + ".bak"));
+            Assert.False(File.Exists(ui.ConfigPath + ".bak.rollback.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(tempBlocker, recursive: true);
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_RestoreBackupMissingOrCorruptedBetweenStageAndConfirm_ClearsConfirmation_AndShowsError()
+    {
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "keep-active", Name = "Keep Active", Address = "LAN", SegmentCount = 10 },
+            ],
+        };
+        var backup = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "old-backup", Name = "Old Backup", Address = "LAN", SegmentCount = 6 },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        var backupPath = ui.ConfigPath + ".bak";
+        ConfigStore.Save(backup, backupPath);
+        ui.Main.SettingsPage.ReloadFromConfig();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.CanRestoreBackup, AsyncTimeout));
+
+        ui.ShowPage(AppPage.Settings);
+
+        // Case 1: Backup deleted between staging and confirmation.
+        await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.SettingsPage.HasPendingRestore);
+        File.Delete(backupPath);
+
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasPendingRestore);
+        Assert.False(ui.Main.SettingsPage.HasPendingTransfer);
+        Assert.False(ui.Main.SettingsPage.CanRestoreBackup);
+        Assert.True(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferStatus);
+        Assert.Contains("No previous settings backup", ui.Main.SettingsPage.ConfigTransferError!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("keep-active", Assert.Single(ui.Main.Devices).Id);
+
+        // Case 2: Backup corrupted between staging and confirmation.
+        ConfigStore.Save(backup, backupPath);
+        await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.SettingsPage.HasPendingRestore);
+        File.WriteAllText(backupPath, "{ corrupted backup");
+
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasPendingRestore);
+        Assert.False(ui.Main.SettingsPage.HasPendingTransfer);
+        Assert.False(ui.Main.SettingsPage.CanRestoreBackup);
+        Assert.True(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.Contains("invalid", ui.Main.SettingsPage.ConfigTransferError!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("keep-active", Assert.Single(ui.Main.Devices).Id);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_AsyncBackupDetection_UpdatesOnUiThread_AndIgnoresDisposedViewModel()
+    {
+        var initial = new AppConfig();
+        await using var ui = UiHarness.Create(initial);
+        Assert.False(ui.Main.SettingsPage.CanRestoreBackup);
+
+        // Creating a valid backup and reloading updates CanRestoreBackup asynchronously.
+        ConfigStore.Save(initial, ui.ConfigPath + ".bak");
+        ui.Main.SettingsPage.ReloadFromConfig();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.CanRestoreBackup, AsyncTimeout),
+            "Expected ReloadFromConfig to detect valid backup asynchronously.");
+
+        // Removing the backup and reloading clears CanRestoreBackup asynchronously.
+        File.Delete(ui.ConfigPath + ".bak");
+        ui.Main.SettingsPage.ReloadFromConfig();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !ui.Main.SettingsPage.CanRestoreBackup, AsyncTimeout),
+            "Expected ReloadFromConfig to clear CanRestoreBackup asynchronously after backup deletion.");
+
+        // Disposing SettingsPageViewModel ignores any in-flight backup availability callback.
+        ConfigStore.Save(initial, ui.ConfigPath + ".bak");
+        using var standalone = new SettingsPageViewModel(ui.Main);
+        standalone.Dispose();
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        Assert.False(standalone.CanRestoreBackup);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_TransferStatusAndErrorBanners_HaveDismissButtons_AndDismissCleanly()
+    {
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "light-a", Name = "Light A", Address = "LAN", SegmentCount = 10 },
+            ],
+        };
+        var imported = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "light-b", Name = "Light B", Address = "LAN", SegmentCount = 6 },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ui.ShowPage(AppPage.Settings);
+
+        var importPath = Path.Combine(ui.Directory, "dismiss-test-import.json");
+        ConfigStore.Save(imported, importPath);
+
+        ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        ui.ScrollToEnd();
+        UiHarness.Pump();
+
+        var page = Assert.Single(ui.Window.GetVisualDescendants().OfType<SettingsPage>());
+        var statusBanner = page.FindControl<Border>("ConfigTransferStatusBanner")!;
+        var dismissStatusButton = page.FindControl<Button>("DismissConfigTransferStatusButton")!;
+        Assert.True(statusBanner.IsVisible);
+        Assert.True(dismissStatusButton.IsVisible);
+        Assert.True(ui.Main.SettingsPage.ShowStatusRestoreButton);
+        Assert.False(ui.Main.SettingsPage.ShowActionBarRestoreButton);
+
+        ui.Screenshot("settings-about-status-banner-dismiss");
+
+        // Dismissing the status banner hides it and restores the action-bar Restore button.
+        ui.Main.SettingsPage.DismissConfigTransferStatusCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferStatus);
+        Assert.False(statusBanner.IsVisible);
+        Assert.False(ui.Main.SettingsPage.ShowStatusRestoreButton);
+        Assert.True(ui.Main.SettingsPage.ShowActionBarRestoreButton);
+
+        // Trigger a transfer error and verify ConfigTransferErrorBanner renders with a working Dismiss button.
+        var badPath = Path.Combine(ui.Directory, "bad-import.json");
+        File.WriteAllText(badPath, "{ not valid json");
+        ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(badPath);
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        ui.ScrollToEnd();
+        UiHarness.Pump();
+
+        var errorBanner = page.FindControl<Border>("ConfigTransferErrorBanner")!;
+        var dismissErrorButton = page.FindControl<Button>("DismissConfigTransferErrorButton")!;
+        Assert.True(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.True(errorBanner.IsVisible);
+        Assert.True(dismissErrorButton.IsVisible);
+
+        ui.Screenshot("settings-about-error-banner-dismiss");
+
+        ui.Main.SettingsPage.DismissConfigTransferErrorCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
+        Assert.False(errorBanner.IsVisible);
         Assert.Empty(ui.BindingErrors);
     }
 }

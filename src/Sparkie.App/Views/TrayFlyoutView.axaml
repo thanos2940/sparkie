@@ -61,6 +61,7 @@
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
+                  ToolTip.ShowOnDisabled="True"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
             <PathIcon Width="12" Height="12" Data="{StaticResource IconPower}" />
           </Button>
@@ -159,7 +160,8 @@
             <Button x:Name="PowerOffAllLightsButton" Classes="powerOffSecondary" HorizontalAlignment="Stretch"
                     Command="{Binding PowerOffAllLightsCommand}" IsEnabled="{Binding Main.CanPowerOffAllLights}"
                     AutomationProperties.Name="Power off all lights"
-                    ToolTip.Tip="{Binding Main.PowerOffAllToolTip}">
+                    ToolTip.Tip="{Binding Main.PowerOffAllToolTip}"
+                    ToolTip.ShowOnDisabled="True">
               <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                 <PathIcon Width="15" Height="15" Data="{StaticResource IconPower}" />
                 <TextBlock Text="Power off all lights" VerticalAlignment="Center" />

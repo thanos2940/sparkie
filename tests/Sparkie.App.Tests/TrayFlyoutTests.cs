@@ -24,6 +24,171 @@ public sealed class TrayFlyoutTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
     [AvaloniaFact]
+    public async Task Tray_flyout_problem_text_wraps_to_two_lines_binds_tooltip_and_stays_anchored()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var vm = new TrayFlyoutViewModel(ui.Main, () => { }, () => { });
+        var flyout = new TrayFlyoutWindow { DataContext = vm };
+
+        try
+        {
+            var bottomArea = new PixelRect(0, 0, 1920, 1032);
+            var bottomAnchor = new TrayFlyoutAnchor(FullHd, bottomArea, Scaling: 1.0, Cursor: new PixelPoint(1750, 1060), MarginPx: 12);
+            flyout.MaxHeight = (bottomArea.Height / bottomAnchor.Scaling) - 24;
+            flyout.SetAnchor(bottomAnchor);
+            flyout.Place(TrayFlyoutPlacement.EstimateSize(null, flyout.MaxHeight));
+            flyout.Show();
+            UiHarness.Pump();
+
+            AssertAnchored(flyout, bottomAnchor);
+            var heightBeforeError = flyout.Bounds.Height;
+
+            var device = ui.Main.Devices[0];
+            const string longError = "Couldn't power off: timed out after 5s waiting for device acknowledgement on LAN";
+            device.SetPowerOffError(longError);
+            UiHarness.Pump();
+
+            var problemBlock = flyout.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Classes.Contains("caption") && t.Text == longError);
+            Assert.True(problemBlock.IsEffectivelyVisible);
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, problemBlock.TextWrapping);
+            Assert.Equal(2, problemBlock.MaxLines);
+            Assert.Equal(Avalonia.Media.TextTrimming.CharacterEllipsis, problemBlock.TextTrimming);
+            Assert.Equal(device.ProblemText, ToolTip.GetTip(problemBlock));
+
+            Assert.True(flyout.Bounds.Height > heightBeforeError, $"Expected wrapped long error to increase flyout height ({flyout.Bounds.Height} > {heightBeforeError}).");
+            AssertAnchored(flyout, bottomAnchor);
+
+            // Healthy devices keep their ProblemText blocks collapsed.
+            Assert.False(ui.Main.Devices[1].HasProblem);
+            var collapsedProblemBlocks = flyout.GetVisualDescendants().OfType<TextBlock>()
+                .Where(t => t.DataContext is DeviceViewModel d && !d.HasProblem && t.Classes.Contains("caption") && (t.Classes.Contains("warning") || t.Classes.Contains("error")))
+                .ToList();
+            Assert.Equal(2, collapsedProblemBlocks.Count);
+            Assert.All(collapsedProblemBlocks, block =>
+            {
+                Assert.False(block.IsVisible);
+                Assert.Equal(Avalonia.Media.TextWrapping.Wrap, block.TextWrapping);
+                Assert.Equal(2, block.MaxLines);
+                Assert.Equal(Avalonia.Media.TextTrimming.CharacterEllipsis, block.TextTrimming);
+            });
+
+            UiHarness.Screenshot(flyout, "tray-flyout-long-problem-text");
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            flyout.AllowClose = true;
+            flyout.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_preset_undo_from_stopped_state_restores_shared_presets_overrides_and_stopped_state()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        var desk = ui.Main.Devices[2];
+
+        var initialStops = new List<GradientStop>
+        {
+            new(0.0, new Rgb(10, 20, 30)),
+            new(1.0, new Rgb(40, 50, 60)),
+        };
+
+        ui.Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ui.Host.Config.Lighting.SolidColor = new Rgb(12, 34, 56);
+        ui.Host.Config.Lighting.SolidKelvin = 3500;
+        ui.Host.Config.Lighting.GradientStops = [.. initialStops];
+        ui.Host.Config.Lighting.SceneId = "fireplace";
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 180, 90),
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+
+        var (window, _, vm) = ShowFlyout(ui);
+        try
+        {
+            // 1. Solid swatch from stopped state -> starts lighting, mutates SolidColor/SolidKelvin, clears override; Undo restores all and stops lighting.
+            vm.QuickSwatches[0].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+            Assert.NotEqual(new Rgb(12, 34, 56), ui.Host.Config.Lighting.SolidColor);
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsOverrideUndoVisible);
+            Assert.True(ui.Main.IsOverrideUndoVisible);
+            Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
+
+            await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(vm.IsOverrideUndoVisible);
+            Assert.False(ui.Main.IsOverrideUndoVisible);
+            Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.Equal(new Rgb(12, 34, 56), ui.Host.Config.Lighting.SolidColor);
+            Assert.Equal(3500, ui.Host.Config.Lighting.SolidKelvin);
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+            // 2. Gradient preset from stopped state -> starts lighting, mutates GradientStops, clears override; Undo restores stops and stops lighting.
+            vm.QuickGradients[1].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Gradient, ui.Host.Config.Lighting.Mode);
+            Assert.False(LightingSettings.GradientStopsMatch(initialStops, ui.Host.Config.Lighting.GradientStops));
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsOverrideUndoVisible);
+
+            await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(vm.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.True(LightingSettings.GradientStopsMatch(initialStops, ui.Host.Config.Lighting.GradientStops));
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+            // 3. Scene preset from stopped state -> starts lighting, mutates SceneId, clears override; Undo restores SceneId and stops lighting.
+            vm.QuickScenes[0].SelectCommand.Execute(null);
+            Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+            UiHarness.Pump();
+
+            Assert.Equal(LightingMode.Scene, ui.Host.Config.Lighting.Mode);
+            Assert.NotEqual("fireplace", ui.Host.Config.Lighting.SceneId);
+            Assert.False(desk.HasLightingOverride);
+            Assert.True(vm.IsOverrideUndoVisible);
+
+            await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(vm.IsOverrideUndoVisible);
+            Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+            Assert.Equal("fireplace", ui.Host.Config.Lighting.SceneId);
+            Assert.True(desk.HasLightingOverride);
+            Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+            AssertNoBindingErrors(ui);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task Idle_flyout_shows_status_power_mode_brightness_lights_and_actions()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());

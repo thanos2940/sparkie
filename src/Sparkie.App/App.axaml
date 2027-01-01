@@ -300,6 +300,7 @@
       <Setter Property="OnContent" Value="" />
       <Setter Property="OffContent" Value="" />
       <Setter Property="MinWidth" Value="0" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
       <Setter Property="Template">
         <ControlTemplate TargetType="ToggleSwitch">
           <Grid Background="{TemplateBinding Background}"
@@ -311,6 +312,19 @@
                   Background="{DynamicResource ToggleSwitchContainerBackground}"
                   Margin="0,5"
                   TemplatedControl.IsTemplateFocusTarget="True" />
+
+            <!-- Drawn just outside the track by negative margins, so focusing never changes the switch's size. -->
+            <Border x:Name="FocusRing"
+                    Grid.Row="1"
+                    Height="26"
+                    Width="46"
+                    Margin="-3"
+                    HorizontalAlignment="Left"
+                    CornerRadius="13"
+                    BorderBrush="{StaticResource FocusRingBrush}"
+                    BorderThickness="2"
+                    Opacity="0"
+                    IsHitTestVisible="False" />
 
             <Border x:Name="OuterBorder"
                     Grid.Row="1"
@@ -351,6 +365,9 @@
           </Grid>
         </ControlTemplate>
       </Setter>
+    </Style>
+    <Style Selector="ToggleSwitch.bare:focus-visible /template/ Border#FocusRing">
+      <Setter Property="Opacity" Value="1" />
     </Style>
     <!-- Partial room switch: some lights in the room are on; amber tint and knob distinguish it from both off and all-on. -->
     <Style Selector="ToggleSwitch.bare.partial /template/ Border#OuterBorder">
@@ -1506,6 +1523,14 @@
       <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Background" Value="{StaticResource AccentBrush}" />
       <Setter Property="BoxShadow" Value="0 0 8 1 #BFFFA94D" />
+    </Style>
+    <Style Selector="Border.navDot.warning">
+      <Setter Property="Background" Value="{StaticResource WarningBrush}" />
+      <Setter Property="BoxShadow" Value="0 0 8 1 #BFFFB547" />
+    </Style>
+    <Style Selector="Border.navDot.error">
+      <Setter Property="Background" Value="{StaticResource ErrorBrush}" />
+      <Setter Property="BoxShadow" Value="0 0 8 1 #BFFF5D73" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem TextBlock">
       <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />

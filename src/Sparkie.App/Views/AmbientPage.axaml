@@ -399,21 +399,12 @@
                                      ToolTip.Tip="Drag the arrow or click cardinal markers to adjust gradient flow direction" />
 
               <StackPanel Name="GradientControlsPanel" Spacing="10">
-                <Border Classes="sceneControlTile">
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                      <TextBlock Classes="sliderName" Text="Spatial sync" />
-                      <TextBlock Classes="caption" Text="{Binding GradientSpatialModeText}" />
-                    </StackPanel>
-                    <ToggleSwitch Grid.Column="1"
-                                  Name="GradientSpatialToggle"
-                                  Classes="bare"
-                                  VerticalAlignment="Center"
-                                  IsChecked="{Binding GradientSpatial}"
-                                  AutomationProperties.Name="Spatial sync"
-                                  ToolTip.Tip="Project the gradient across your room layout (Room sync) or stretch it along each light (Per device)" />
-                  </Grid>
-                </Border>
+                <c:AmbientToggleTile Title="Spatial sync"
+                                     Subtitle="{Binding GradientSpatialModeText}"
+                                     IsChecked="{Binding GradientSpatial}"
+                                     ToggleName="GradientSpatialToggle"
+                                     ToggleAutomationName="Spatial sync"
+                                     ToggleToolTip="Project the gradient across your room layout (Room sync) or stretch it along each light (Per device)" />
 
                 <Border Classes="sceneControlTile">
                   <StackPanel Spacing="2">
@@ -616,21 +607,13 @@
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="1" Grid.Column="0" Classes="sceneControlTile">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                  <StackPanel Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Classes="sliderName" Text="Spatial sync" />
-                    <TextBlock Classes="caption" Text="{Binding SpatialModeText}" />
-                  </StackPanel>
-                  <ToggleSwitch Grid.Column="1"
-                                Name="SpatialScenesToggle"
-                                Classes="bare"
-                                VerticalAlignment="Center"
-                                IsChecked="{Binding SpatialScenes}"
-                                AutomationProperties.Name="Spatial sync"
-                                ToolTip.Tip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />
-                </Grid>
-              </Border>
+              <c:AmbientToggleTile Grid.Row="1" Grid.Column="0"
+                                   Title="Spatial sync"
+                                   Subtitle="{Binding SpatialModeText}"
+                                   IsChecked="{Binding SpatialScenes}"
+                                   ToggleName="SpatialScenesToggle"
+                                   ToggleAutomationName="Spatial sync"
+                                   ToggleToolTip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />
 
               <Border Grid.Row="1" Grid.Column="1" Classes="sceneControlTile">
                 <StackPanel Spacing="2">
@@ -928,21 +911,12 @@
                 </StackPanel>
               </Border>
 
-              <Border Classes="sceneControlTile">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                  <StackPanel Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Classes="sliderName" Text="Critical pulse" />
-                    <TextBlock Name="HardwareCriticalPulseSubtitleText" Classes="caption" Text="{Binding HardwareCriticalPulseSubtitle}" />
-                  </StackPanel>
-                  <ToggleSwitch Grid.Column="1"
-                                Name="HardwareCriticalPulseToggle"
-                                Classes="bare"
-                                VerticalAlignment="Center"
-                                IsChecked="{Binding HardwareCriticalPulse}"
-                                AutomationProperties.Name="Critical pulse"
-                                ToolTip.Tip="Pulse light brightness when the sensor reaches or exceeds the high threshold" />
-                </Grid>
-              </Border>
+              <c:AmbientToggleTile Title="Critical pulse"
+                                   Subtitle="{Binding HardwareCriticalPulseSubtitle}"
+                                   IsChecked="{Binding HardwareCriticalPulse}"
+                                   ToggleName="HardwareCriticalPulseToggle"
+                                   ToggleAutomationName="Critical pulse"
+                                   ToggleToolTip="Pulse light brightness when the sensor reaches or exceeds the high threshold" />
             </c:ResponsiveUniformGrid>
           </StackPanel>
         </StackPanel>

@@ -351,7 +351,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             var previous = _selectedDevice;
             if (!ReferenceEquals(previous, value) && previous is not null && ReferenceEquals(Editor?.Device, previous))
             {
-                Editor.CommitRoomDraft();
+                CommitPendingRoomDraft();
             }
 
             if (SetProperty(ref _selectedDevice, value))
@@ -1332,8 +1332,17 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return Devices.IndexOf(siblings[targetPos]);
     }
 
-    /// <summary>Commits any unsaved room draft on the current editor (e.g. when leaving the Lights page).</summary>
-    public void CommitPendingRoomDraft() => Editor?.CommitRoomDraft();
+    /// <summary>
+    /// Commits any unsaved room draft on the current editor (e.g. when leaving the Lights page). A light that was removed
+    /// or replaced by reloaded settings keeps its room: its draft must not queue a save of the new settings.
+    /// </summary>
+    public void CommitPendingRoomDraft()
+    {
+        if (Editor is { } editor && Devices.Contains(editor.Device))
+        {
+            editor.CommitRoomDraft();
+        }
+    }
 
     internal event Action<string>? RoomCommitted;
 

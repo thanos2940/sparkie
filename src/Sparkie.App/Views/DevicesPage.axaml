@@ -397,7 +397,8 @@
                                   Margin="0,0,12,8" Command="{Binding Device.PowerOffCommand}"
                                   IsEnabled="{Binding Device.CanPowerOff}"
                                   AutomationProperties.Name="Power off"
-                                  ToolTip.Tip="{Binding Device.PowerOffToolTip}">
+                                  ToolTip.Tip="{Binding Device.PowerOffToolTip}"
+                                  ToolTip.ShowOnDisabled="True">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                               <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
                               <TextBlock Text="Power off" />
@@ -554,7 +555,8 @@
                                            FilterMode="Contains"
                                            MinimumPrefixLength="0"
                                            PlaceholderText="Optional, e.g. Desk or Living room"
-                                           KeyDown="OnRoomAutoCompleteKeyDown"
+                                           AttachedToVisualTree="OnRoomAutoCompleteAttached"
+                                           DetachedFromVisualTree="OnRoomAutoCompleteDetached"
                                            DropDownClosed="OnRoomAutoCompleteDropDownClosed"
                                            LostFocus="OnRoomAutoCompleteLostFocus"
                                            AutomationProperties.Name="Room">
@@ -867,7 +869,8 @@
                                                    ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="60" Value="{Binding Settings.BlackThreshold}"
                                                 IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Black threshold"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                                c:SliderReset.DefaultValue="10"
+                                                c:SliderReset.Tip="Applies to all synced lights, not just this light." />
                                         <TextBlock Grid.Row="0" Grid.Column="2" Classes="value"
                                                    Text="{Binding Settings.BlackThreshold, Converter={x:Static c:Converters.Whole}}"
                                                    IsVisible="{Binding ShowBlackLevelControls}" />
@@ -877,7 +880,8 @@
                                                    ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="25" Value="{Binding Settings.MinBrightnessPercent}"
                                                 IsVisible="{Binding ShowBlackLevelControls}" AutomationProperties.Name="Min brightness"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                                c:SliderReset.DefaultValue="0"
+                                                c:SliderReset.Tip="Applies to all synced lights, not just this light." />
                                         <TextBlock Grid.Row="1" Grid.Column="2" Classes="value"
                                                    Text="{Binding Settings.MinBrightnessPercent, Converter={x:Static c:Converters.Percent}}"
                                                    IsVisible="{Binding ShowBlackLevelControls}" />
@@ -887,7 +891,8 @@
                                                    ToolTip.Tip="Applies to all synced lights, not just this light." />
                                         <Slider Grid.Row="2" Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding Settings.SaturationPercent}"
                                                 IsVisible="{Binding ShowSaturationControl}" AutomationProperties.Name="Saturation"
-                                                ToolTip.Tip="Applies to all synced lights, not just this light." />
+                                                c:SliderReset.DefaultValue="125"
+                                                c:SliderReset.Tip="Applies to all synced lights, not just this light." />
                                         <TextBlock Grid.Row="2" Grid.Column="2" Classes="value"
                                                    Text="{Binding Settings.SaturationPercent, Converter={x:Static c:Converters.Percent}}"
                                                    IsVisible="{Binding ShowSaturationControl}" />

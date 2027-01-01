@@ -10,7 +10,7 @@
       <Setter Property="Opacity" Value="0.4" />
     </Style>
   </UserControl.Styles>
-  <ScrollViewer>
+  <ScrollViewer Name="SyncScrollViewer">
     <StackPanel Margin="32,26,32,32" Spacing="18" MaxWidth="1240">
 
       <!-- Header: title and plain status, the Details chip, optional Turn off / Sync all, and the big power button. -->
@@ -72,24 +72,24 @@
             <Border Grid.Column="1" Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource CardBorderBrush}"
                     BorderThickness="1" CornerRadius="10" Padding="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" Spacing="4">
-                <RadioButton Classes="segment" GroupName="SyncCaptureSource" Padding="12,4" CornerRadius="8"
+                <RadioButton Name="SyncDisplaySourceRadio" Classes="segment" GroupName="SyncCaptureSource" Padding="12,4" CornerRadius="8"
                              Content="Display" IsChecked="{Binding Main.SettingsPage.IsDisplayTarget}"
                              IsEnabled="{Binding Main.SettingsPage.IsCaptureSourceEnabled}"
                              AutomationProperties.Name="Display capture source" />
-                <RadioButton Classes="segment" GroupName="SyncCaptureSource" Padding="12,4" CornerRadius="8"
+                <RadioButton Name="SyncWindowSourceRadio" Classes="segment" GroupName="SyncCaptureSource" Padding="12,4" CornerRadius="8"
                              Content="Window" IsChecked="{Binding Main.SettingsPage.IsWindowTarget}"
                              IsEnabled="{Binding Main.SettingsPage.IsCaptureSourceEnabled}"
                              AutomationProperties.Name="Window capture source" />
               </StackPanel>
             </Border>
             <Grid Grid.Column="2" VerticalAlignment="Center">
-              <ComboBox HorizontalAlignment="Stretch" MinWidth="140"
+              <ComboBox Name="SyncDisplayComboBox" HorizontalAlignment="Stretch" MinWidth="140"
                         IsVisible="{Binding Main.SettingsPage.IsDisplayTarget}"
                         ItemsSource="{Binding Main.SettingsPage.Monitors}"
                         SelectedItem="{Binding Main.SettingsPage.Monitor}"
                         IsEnabled="{Binding Main.SettingsPage.IsCaptureSourceEnabled}"
                         AutomationProperties.Name="Capture display" />
-              <ComboBox HorizontalAlignment="Stretch" MinWidth="140"
+              <ComboBox Name="SyncWindowComboBox" HorizontalAlignment="Stretch" MinWidth="140"
                         IsVisible="{Binding Main.SettingsPage.IsWindowTarget}"
                         ItemsSource="{Binding Main.SettingsPage.Windows}"
                         SelectedItem="{Binding Main.SettingsPage.Window}"
@@ -108,7 +108,7 @@
               </StackPanel>
             </Button>
             <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">
-              <Button Classes="link" HorizontalAlignment="Right"
+              <Button Name="SyncCaptureSettingsButton" Classes="link" HorizontalAlignment="Right"
                       Command="{Binding Main.NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}"
                       ToolTip.Tip="Open screen capture settings">
                 <StackPanel Orientation="Horizontal" Spacing="5">
@@ -393,7 +393,7 @@
                   <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center" ItemSpacing="8" LineSpacing="6" Margin="0,4,0,0">
                     <Button Name="PreviewRetryCaptureButton" Content="Retry capture"
                             Padding="10,5" FontSize="12"
-                            IsVisible="{Binding Main.IsCaptureError}"
+                            IsVisible="{Binding Main.IsCaptureInterrupted}"
                             Command="{Binding Main.RetryCaptureCommand}" />
                     <Button Name="PreviewChooseTargetButton" Classes="accent" Content="Choose target"
                             Padding="12,5" FontSize="12" FontWeight="SemiBold"

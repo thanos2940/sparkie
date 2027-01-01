@@ -280,7 +280,7 @@ public static class ConfigStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            error = $"Couldn't read settings file: {ex.Message}";
+            error = $"Couldn't read settings file: {FileErrorText.Describe(ex)}";
             return false;
         }
 

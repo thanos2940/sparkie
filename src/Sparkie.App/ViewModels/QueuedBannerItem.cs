@@ -81,7 +81,7 @@ public sealed partial class QueuedBannerItem : ObservableObject
     public partial bool ShowUpdateError { get; private set; }
 
     [ObservableProperty]
-    public partial bool CanRetry { get; private set; }
+    public partial bool CanRetry { get; internal set; }
 
     [ObservableProperty]
     public partial string RetryText { get; private set; } = string.Empty;

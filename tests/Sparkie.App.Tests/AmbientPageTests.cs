@@ -25,6 +25,105 @@ public sealed class AmbientPageTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
     [AvaloniaFact]
+    public async Task Ambient_light_card_problem_text_wraps_to_two_lines_and_binds_tooltip()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var healthy = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        const string longPowerOffError = "Couldn't power off: timed out after 5s waiting for device acknowledgement on LAN";
+        const string longUnavailableError = "Calibration output failed: Bluetooth adapter disconnected while writing segment frame";
+        tv.SetPowerOffError(longPowerOffError);
+        desk.ApplyRuntime(OutputState.Unavailable, longUnavailableError);
+        UiHarness.Pump();
+
+        var cardControls = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, cardControls.Count);
+
+        var tvProblem = cardControls[1].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && t.Text == longPowerOffError);
+        Assert.True(tvProblem.IsEffectivelyVisible);
+        Assert.Equal(TextWrapping.Wrap, tvProblem.TextWrapping);
+        Assert.Equal(2, tvProblem.MaxLines);
+        Assert.Equal(TextTrimming.CharacterEllipsis, tvProblem.TextTrimming);
+        Assert.Equal(tv.ProblemText, ToolTip.GetTip(tvProblem));
+
+        var deskProblem = cardControls[2].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && t.Text == longUnavailableError);
+        Assert.True(deskProblem.IsEffectivelyVisible);
+        Assert.Equal(TextWrapping.Wrap, deskProblem.TextWrapping);
+        Assert.Equal(2, deskProblem.MaxLines);
+        Assert.Equal(TextTrimming.CharacterEllipsis, deskProblem.TextTrimming);
+        Assert.Equal(desk.ProblemText, ToolTip.GetTip(deskProblem));
+
+        // Healthy card keeps ProblemText collapsed and adds no visible error line.
+        Assert.False(healthy.HasProblem);
+        var healthyProblem = cardControls[0].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && (t.Classes.Contains("warning") || t.Classes.Contains("error")));
+        Assert.False(healthyProblem.IsVisible);
+        Assert.Equal(TextWrapping.Wrap, healthyProblem.TextWrapping);
+        Assert.Equal(2, healthyProblem.MaxLines);
+
+        ui.Screenshot("ambient-long-problem-text");
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_all_from_stopped_state_undo_restores_shared_settings_overrides_and_stopped_state()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var desk = ui.Main.Devices[2];
+
+        ui.Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ui.Host.Config.Lighting.SolidColor = new Rgb(18, 44, 88);
+        ui.Host.Config.Lighting.SolidKelvin = 4000;
+        ui.Host.Config.Lighting.Brightness = 0.80;
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "sunset",
+            Brightness = 0.55,
+        });
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.True(desk.HasLightingOverride);
+
+        await vm.RequestAmbientAllCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+
+        Assert.False(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsOverrideUndoVisible);
+        Assert.True(ui.Main.IsOverrideUndoVisible);
+
+        await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.False(ui.Main.IsOverrideUndoVisible);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(new Rgb(18, 44, 88), ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(4000, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(0.80, ui.Host.Config.Lighting.Brightness, 3);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, desk.Model.LightingOverride!.Mode);
+        Assert.Equal("sunset", desk.Model.LightingOverride.SceneId);
+        Assert.Equal(0.55, desk.Model.LightingOverride.Brightness, 3);
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_page_renders_solid_and_scene_controls_and_drives_lights()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -963,6 +1062,45 @@ public sealed class AmbientPageTests
         Assert.Equal(false, spatialToggle.IsChecked);
         Assert.False(directionSlider.IsEnabled);
         Assert.True(ui.Main.IsSyncing);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_spatial_scenes_toggle_updates_engine_immediately_while_syncing()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var spatialToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "SpatialScenesToggle");
+        Assert.True(vm.SpatialScenes);
+        Assert.Equal(true, spatialToggle.IsChecked);
+
+        // Toggling SpatialScenes while syncing must push Engine.UpdateConfig immediately without waiting for the 80ms ApplyDelay timer.
+        var updatesBeforeOff = ui.Host.Engine.ConfigUpdateCount;
+        vm.SpatialScenes = false;
+        Assert.Equal(updatesBeforeOff + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.False(ui.Host.Config.Lighting.SpatialScenes);
+
+        UiHarness.Pump();
+        Assert.Equal(false, spatialToggle.IsChecked);
+        Assert.Equal("Per device", vm.SpatialModeText);
+
+        var updatesBeforeOn = ui.Host.Engine.ConfigUpdateCount;
+        vm.SpatialScenes = true;
+        Assert.Equal(updatesBeforeOn + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.True(ui.Host.Config.Lighting.SpatialScenes);
+
+        UiHarness.Pump();
+        Assert.Equal(true, spatialToggle.IsChecked);
+        Assert.Equal("Room sync", vm.SpatialModeText);
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);

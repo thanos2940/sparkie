@@ -481,7 +481,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ChooseCaptureTarget()
     {
-        Main.ChooseCaptureTargetCommand.Execute(null);
+        Main.OpenCaptureTargetSettings();
         CloseRequested?.Invoke();
         _openWindow();
     }

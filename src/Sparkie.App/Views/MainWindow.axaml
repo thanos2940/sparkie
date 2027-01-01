@@ -123,7 +123,8 @@
                   Command="{Binding PowerOffAllLightsCommand}"
                   IsEnabled="{Binding CanPowerOffAllLights}"
                   AutomationProperties.Name="Power off all lights"
-                  ToolTip.Tip="{Binding PowerOffAllToolTip}">
+                  ToolTip.Tip="{Binding PowerOffAllToolTip}"
+                  ToolTip.ShowOnDisabled="True">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="18" Height="18" HorizontalAlignment="Center" Data="{StaticResource IconPower}" />
               <TextBlock Text="Power off all" FontSize="11" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
@@ -138,9 +139,12 @@
                 <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconScreen}" />
                 <TextBlock Text="Sync" FontSize="11" HorizontalAlignment="Center" />
               </StackPanel>
-              <Border Name="SyncActiveDot" Classes="navDot" IsVisible="{Binding IsScreenSyncActive}"
+              <Border Name="SyncActiveDot" Classes="navDot"
+                      Classes.warning="{Binding IsCapturePaused}"
+                      Classes.error="{Binding IsCaptureError}"
+                      IsVisible="{Binding IsScreenSyncActive}"
                       HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,8,0" IsHitTestVisible="False"
-                      AutomationProperties.Name="Screen sync active" />
+                      AutomationProperties.Name="{Binding SyncActiveDotAutomationName}" />
             </Panel>
           </ListBoxItem>
           <ListBoxItem AutomationProperties.Name="Ambient" ToolTip.Tip="Solid colours, white warmth, and animated scenes (Ctrl+2)">
