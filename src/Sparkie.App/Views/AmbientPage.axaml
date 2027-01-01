@@ -769,32 +769,33 @@
           </StackPanel>
 
           <StackPanel Name="HardwareControlsPanel" Spacing="12" IsEnabled="{Binding HasAnyAvailableHardwareMetric}">
-            <!-- Full-width colour ramp editor -->
-            <Border Name="HardwareRampEditorBand" Classes="sceneControlTile" Padding="14">
-              <StackPanel Spacing="12">
-                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
-                  <TextBlock Text="{Binding HardwareRampTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Classes="caption" Text="{Binding HardwareRampStopCountText}" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="2" Name="HardwareRampInstructionText"
-                             Classes="caption"
-                             Text="Click bar to add stop, drag handles to blend"
-                             TextTrimming="CharacterEllipsis"
-                             HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" />
-                  <Button Grid.Column="3" Name="AddHardwareRampStopButton"
-                          Content="+ Add"
-                          Padding="8,3" MinHeight="24" FontSize="11"
-                          Command="{Binding AddHardwareRampStopCommand}"
-                          IsEnabled="{Binding CanAddHardwareRampStop}"
-                          ToolTip.Tip="Add a new colour stop to the ramp (up to 8 stops)" />
-                  <Button Grid.Column="4" Name="RemoveHardwareRampStopButton"
-                          Content="Remove"
-                          Padding="8,3" MinHeight="24" FontSize="11"
-                          Command="{Binding RemoveSelectedHardwareRampStopCommand}"
-                          IsEnabled="{Binding CanRemoveHardwareRampStop}"
-                          ToolTip.Tip="Remove the selected colour stop (minimum 2 stops)" />
+            <!-- Full-Width Colour Ramp Editor Band -->
+            <Border Name="HardwareRampEditorBand" Classes="sceneControlTile" Padding="16">
+              <StackPanel Spacing="14">
+                <!-- Header Row: Title + Stop Count Pill + Instructional Caption + Add Stop Button -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding HardwareRampTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Border Classes="badge" VerticalAlignment="Center">
+                      <TextBlock Name="HardwareRampStopCountText" Text="{Binding HardwareRampStopCountText}" />
+                    </Border>
+                  </StackPanel>
+
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <TextBlock Name="HardwareRampInstructionText"
+                               Classes="caption"
+                               Text="Click bar to add stop, drag handles to blend"
+                               VerticalAlignment="Center" />
+                    <Button Name="AddHardwareRampStopButton"
+                            Content="+ Add stop"
+                            Command="{Binding AddHardwareRampStopCommand}"
+                            IsEnabled="{Binding CanAddHardwareRampStop}"
+                            ToolTip.Tip="Add a new colour stop (up to 8 stops)" />
+                  </StackPanel>
                 </Grid>
 
-                <StackPanel Spacing="4">
+                <!-- Gradient Stop Bar & Threshold Ticks -->
+                <StackPanel Spacing="6">
                   <c:GradientStopBar Name="HardwareRampStopBar"
                                      Height="40"
                                      Stops="{Binding HardwareRampStops}"
@@ -813,56 +814,108 @@
                   </Grid>
                 </StackPanel>
 
-                <!-- Presets + selected stop -->
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                  <ItemsControl Name="HardwareRampPresetsList" ItemsSource="{Binding HardwareRampPresets}">
-                    <ItemsControl.ItemsPanel>
-                      <ItemsPanelTemplate>
-                        <WrapPanel />
-                      </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="vm:GradientPresetItemViewModel">
-                        <Button Classes="swatchPill" Margin="0,0,6,4" Padding="10,5" CornerRadius="14"
-                                Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
-                          <TextBlock Text="{Binding Name}" FontSize="12" />
-                        </Button>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-
-                  <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Top">
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <c:ColorSwatchPicker Name="HardwareStopColorPicker"
-                                           SelectedColor="{Binding HardwareSelectedStopColor, Mode=TwoWay}"
-                                           VerticalAlignment="Center" />
-                      <TextBox Name="HardwareStopHexInput"
-                               Width="84"
-                               Text="{Binding HardwareStopHexColor}"
-                               Classes.invalid="{Binding IsHardwareStopHexInvalid}"
-                               FontFamily="{StaticResource MonoFont}"
-                               FontSize="12"
-                               Padding="6,4"
-                               HorizontalContentAlignment="Center"
-                               MaxLength="9"
-                               LostFocus="OnHardwareStopHexLostFocus"
-                               KeyDown="OnHardwareStopHexKeyDown"
-                               AutomationProperties.Name="Selected ramp stop hex colour"
-                               ToolTip.Tip="Hex colour for the selected ramp stop" />
+                <!-- Selected-Stop Editor Row: Swatch + Picker + Hex Input + Remove Stop + Hue/Saturation Sliders -->
+                <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="24">
+                    <StackPanel Spacing="8" Width="210" VerticalAlignment="Center">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <Border Name="HardwareSelectedStopSwatch"
+                                Width="56" Height="56" CornerRadius="10"
+                                Background="{Binding HardwareSelectedStopBrush}"
+                                BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
+                                VerticalAlignment="Top" />
+                        <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                            <c:ColorSwatchPicker Name="HardwareStopColorPicker"
+                                                 SelectedColor="{Binding HardwareSelectedStopColor, Mode=TwoWay}"
+                                                 VerticalAlignment="Center" />
+                            <TextBox Grid.Column="1"
+                                     Name="HardwareStopHexInput"
+                                     Text="{Binding HardwareStopHexColor}"
+                                     Classes.invalid="{Binding IsHardwareStopHexInvalid}"
+                                     FontFamily="{StaticResource MonoFont}"
+                                     HorizontalContentAlignment="Center"
+                                     MaxLength="9"
+                                     LostFocus="OnHardwareStopHexLostFocus"
+                                     KeyDown="OnHardwareStopHexKeyDown"
+                                     AutomationProperties.Name="Selected ramp stop hex colour"
+                                     ToolTip.Tip="Hex colour code for the selected ramp stop, e.g. #FF9B3D" />
+                          </Grid>
+                          <Button Name="RemoveHardwareRampStopButton"
+                                  Content="Remove stop"
+                                  Command="{Binding RemoveSelectedHardwareRampStopCommand}"
+                                  IsEnabled="{Binding CanRemoveHardwareRampStop}"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Center"
+                                  ToolTip.Tip="Remove the selected colour stop (minimum 2 stops)" />
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock Name="HardwareStopHexErrorText"
+                                 Classes="caption"
+                                 Classes.error="{Binding IsHardwareStopHexInvalid}"
+                                 FontSize="11"
+                                 Text="{Binding HardwareStopHexHint}"
+                                 IsVisible="{Binding IsHardwareStopHexInvalid}" />
                     </StackPanel>
-                    <TextBlock Name="HardwareStopHexErrorText"
-                               Classes="caption error"
-                               FontSize="11"
-                               Text="Use #RRGGBB"
-                               IsVisible="{Binding IsHardwareStopHexInvalid}"
-                               HorizontalAlignment="Right" />
-                  </StackPanel>
-                </Grid>
+
+                    <c:ResponsiveUniformGrid Grid.Column="1"
+                                             MinColumnWidth="180"
+                                             MaxColumns="2"
+                                             ColumnSpacing="18"
+                                             RowSpacing="10"
+                                             VerticalAlignment="Center">
+                      <StackPanel Spacing="2">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Classes="sliderName" Text="Hue" />
+                          <TextBlock Name="HardwareStopHueValueText" Grid.Column="1" Classes="value" Text="{Binding HardwareStopHue, StringFormat='{}{0:0}°'}" />
+                        </Grid>
+                        <Slider Name="HardwareStopHueSlider"
+                                Classes="gradient"
+                                Minimum="0" Maximum="360"
+                                Value="{Binding HardwareStopHue}"
+                                Background="{StaticResource HueSpectrumBrush}"
+                                Foreground="{Binding HardwareStopHueBrush}"
+                                AutomationProperties.Name="Hardware stop hue" />
+                      </StackPanel>
+
+                      <StackPanel Spacing="2">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Classes="sliderName" Text="Saturation" />
+                          <TextBlock Name="HardwareStopSaturationValueText" Grid.Column="1" Classes="value" Text="{Binding HardwareStopSaturationPercent, Converter={x:Static c:Converters.Percent}}" />
+                        </Grid>
+                        <Slider Name="HardwareStopSaturationSlider"
+                                Classes="gradient"
+                                Minimum="0" Maximum="100"
+                                Value="{Binding HardwareStopSaturationPercent}"
+                                Background="{Binding HardwareStopSaturationTrackBrush}"
+                                Foreground="{Binding HardwareSelectedStopBrush}"
+                                AutomationProperties.Name="Hardware stop saturation" />
+                      </StackPanel>
+                    </c:ResponsiveUniformGrid>
+                  </Grid>
+                </Border>
+
+                <!-- Ramp Preset Pills -->
+                <ItemsControl Name="HardwareRampPresetsList" ItemsSource="{Binding HardwareRampPresets}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <WrapPanel />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:GradientPresetItemViewModel">
+                      <Button Classes="swatchPill" Margin="0,0,8,4" Padding="10,5" CornerRadius="14"
+                              Classes.selected="{Binding IsSelected}" Command="{Binding SelectCommand}">
+                        <TextBlock Text="{Binding Name}" FontSize="12" />
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </StackPanel>
             </Border>
 
             <!-- Thresholds, brightness and pulse: two columns, one when narrow -->
-            <c:ResponsiveUniformGrid Name="HardwareControlsGrid" MinColumnWidth="280" MaxColumns="2" ColumnSpacing="10" RowSpacing="10">
+            <c:ResponsiveUniformGrid Name="HardwareControlsGrid" MinColumnWidth="280" MaxColumns="2" ColumnSpacing="12" RowSpacing="12">
               <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">

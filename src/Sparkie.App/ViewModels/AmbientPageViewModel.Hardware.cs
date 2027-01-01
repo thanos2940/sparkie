@@ -76,6 +76,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
     private DateTimeOffset? _lastTelemetryReceivedUtc;
     private int _selectedHardwareRampStopIndex;
     private string _hardwareStopHexColor = string.Empty;
+    private double _hardwareStopHue;
+    private double _hardwareStopSaturation = 100;
+    private Color? _lastHardwareHueColor;
     private bool _updatingHardwareStopHex;
     private bool _hardwareDisposed;
 
@@ -132,7 +135,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             if (!_updatingHardwareStopHex)
             {
-                SetSelectedHardwareRampStopColor(value);
+                SetSelectedHardwareRampStopColor(value, updateHsb: true, syncHex: true);
             }
         }
     }
@@ -167,7 +170,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             {
                 _selectedHardwareRampStopIndex = clamped;
                 OnPropertyChanged();
-                SyncHardwareStopHexFromSelected();
+                SyncHardwareStopColorFromSelected();
             }
         }
     }
@@ -175,6 +178,43 @@ public sealed partial class AmbientPageViewModel : IDisposable
     public bool CanAddHardwareRampStop => HardwareRampStops.Count < LightingSettings.MaxGradientStops;
 
     public bool CanRemoveHardwareRampStop => HardwareRampStops.Count > LightingSettings.MinGradientStops;
+
+    public double HardwareStopHue
+    {
+        get => _hardwareStopHue;
+        set
+        {
+            if (!double.IsFinite(value) || _updatingHardwareStopHex)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp(value, 0, 360);
+            if (SetProperty(ref _hardwareStopHue, clamped))
+            {
+                UpdateHardwareStopHueBrushes();
+                ApplyHardwareStopHsb();
+            }
+        }
+    }
+
+    public double HardwareStopSaturationPercent
+    {
+        get => _hardwareStopSaturation;
+        set
+        {
+            if (!double.IsFinite(value) || _updatingHardwareStopHex)
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp(value, 0, 100);
+            if (SetProperty(ref _hardwareStopSaturation, clamped))
+            {
+                ApplyHardwareStopHsb();
+            }
+        }
+    }
 
     public string HardwareStopHexColor
     {
@@ -187,7 +227,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
                 if (Rgb.TryParseHex(next, out var parsed))
                 {
                     IsHardwareStopHexInvalid = false;
-                    SetSelectedHardwareRampStopColor(parsed);
+                    SetSelectedHardwareRampStopColor(parsed, updateHsb: true, syncHex: false);
                 }
                 else
                 {
@@ -198,13 +238,24 @@ public sealed partial class AmbientPageViewModel : IDisposable
     }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HardwareStopHexHint))]
     public partial bool IsHardwareStopHexInvalid { get; private set; }
+
+    public string HardwareStopHexHint => IsHardwareStopHexInvalid
+        ? "Invalid hex — use #RRGGBB"
+        : "Use 6-digit hex, e.g. #FF9B3D";
 
     [ObservableProperty]
     public partial IBrush HardwareLiveSwatchBrush { get; private set; } = Brushes.Transparent;
 
     [ObservableProperty]
     public partial IBrush HardwareSelectedStopBrush { get; private set; } = Brushes.Transparent;
+
+    [ObservableProperty]
+    public partial IBrush HardwareStopHueBrush { get; private set; } = Brushes.Red;
+
+    [ObservableProperty]
+    public partial IBrush HardwareStopSaturationTrackBrush { get; private set; } = Brushes.Transparent;
 
     public string HardwareLiveValueText
     {
@@ -523,7 +574,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             _main.Host.Telemetry.Updated += _telemetryProbedHandler;
         }
 
-        SyncHardwareStopHexFromSelected();
+        SyncHardwareStopColorFromSelected();
         RefreshHardwareMetricPills();
         RefreshHardwareRampPresetSelections();
         UpdateHardwareLiveSwatch();
@@ -866,7 +917,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         stops.Insert(newIndex, moved);
         _selectedHardwareRampStopIndex = newIndex;
-        ApplyHardwareRampStops(stops, isDrag: true);
+        ApplyHardwareRampStops(stops, isDrag: true, updateHsb: false, syncHex: false);
         return newIndex;
     }
 
@@ -908,28 +959,39 @@ public sealed partial class AmbientPageViewModel : IDisposable
             return;
         }
 
-        SyncHardwareStopHexFromSelected();
+        SyncHardwareStopColorFromSelected();
     }
 
-    private void SetSelectedHardwareRampStopColor(Rgb color)
+    private void ApplyHardwareStopHsb()
+    {
+        var color = Rgb.FromHsv(_hardwareStopHue / 360.0, _hardwareStopSaturation / 100.0, 1.0);
+        SetSelectedHardwareRampStopColor(color, updateHsb: false, syncHex: true);
+    }
+
+    private void SetSelectedHardwareRampStopColor(Rgb color, bool updateHsb = true, bool syncHex = false)
     {
         List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
         var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
-        if (stops[idx].Color == color)
+        if (stops[idx].Color == color && (!syncHex || !IsHardwareStopHexInvalid))
         {
+            if (updateHsb)
+            {
+                SyncHardwareStopColorFromSelected(updateHsb: true, syncHex: false);
+            }
+
             return;
         }
 
         // The colour picker sends a stream of colours while dragging.
         stops[idx] = stops[idx] with { Color = color };
-        ApplyHardwareRampStops(stops, isDrag: true);
+        ApplyHardwareRampStops(stops, isDrag: true, updateHsb: updateHsb, syncHex: syncHex);
     }
 
     /// <param name="isDrag">
     /// One of many quick edits with the same number of stops: the lights follow at the config debounce (80 ms) instead
     /// of on every pointer move, and the previews aren't rebuilt.
     /// </param>
-    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool isDrag = false)
+    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool isDrag = false, bool updateHsb = true, bool syncHex = true)
     {
         var normalized = LightingSettings.NormalizeGradientStops(stops);
         var shouldActivate = ShouldActivateHardware(out var modeChanged);
@@ -953,7 +1015,17 @@ public sealed partial class AmbientPageViewModel : IDisposable
                 }
 
                 _selectedHardwareRampStopIndex = Math.Clamp(_selectedHardwareRampStopIndex, 0, normalized.Count - 1);
-                SyncHardwareStopHexFromSelected();
+                if (updateHsb || syncHex)
+                {
+                    SyncHardwareStopColorFromSelected(updateHsb, syncHex);
+                }
+                else
+                {
+                    var selectedColor = normalized[_selectedHardwareRampStopIndex].Color;
+                    HardwareSelectedStopBrush = WithColor(HardwareSelectedStopBrush, selectedColor);
+                    OnPropertyChanged(nameof(HardwareSelectedStopColor));
+                }
+
                 NotifyHardwareRampProperties(countChanged: !isDrag);
                 RefreshHardwareRampPresetSelections();
                 UpdateHardwareLiveSwatch();
@@ -1040,7 +1112,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         OnPropertyChanged(nameof(HardwareCriticalPulse));
         NotifyHardwareThresholdProperties();
         NotifyHardwareRampProperties();
-        SyncHardwareStopHexFromSelected();
+        SyncHardwareStopColorFromSelected();
         RefreshHardwareMetricPills();
         RefreshHardwareRampPresetSelections();
         UpdateHardwareLiveVisuals();
@@ -1101,7 +1173,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         RemoveSelectedHardwareRampStopCommand.NotifyCanExecuteChanged();
     }
 
-    private void SyncHardwareStopHexFromSelected()
+    private void SyncHardwareStopColorFromSelected(bool updateHsb = true, bool syncHex = true)
     {
         var stops = HardwareRampStops;
         if (stops.Count == 0)
@@ -1114,16 +1186,53 @@ public sealed partial class AmbientPageViewModel : IDisposable
         _updatingHardwareStopHex = true;
         try
         {
-            _hardwareStopHexColor = color.ToHex();
-            OnPropertyChanged(nameof(HardwareStopHexColor));
+            if (updateHsb)
+            {
+                var (h, s) = ToHueSaturation(color);
+                _hardwareStopHue = Math.Round(h, 1);
+                _hardwareStopSaturation = Math.Round(s, 1);
+                OnPropertyChanged(nameof(HardwareStopHue));
+                OnPropertyChanged(nameof(HardwareStopSaturationPercent));
+                UpdateHardwareStopHueBrushes();
+            }
+
+            if (syncHex)
+            {
+                _hardwareStopHexColor = color.ToHex();
+                OnPropertyChanged(nameof(HardwareStopHexColor));
+                IsHardwareStopHexInvalid = false;
+            }
+
             OnPropertyChanged(nameof(HardwareSelectedStopColor));
-            IsHardwareStopHexInvalid = false;
             HardwareSelectedStopBrush = WithColor(HardwareSelectedStopBrush, color);
         }
         finally
         {
             _updatingHardwareStopHex = false;
         }
+    }
+
+    private void UpdateHardwareStopHueBrushes()
+    {
+        var pureHue = Rgb.FromHsv(_hardwareStopHue / 360.0, 1.0, 1.0);
+        var hueColor = Color.FromRgb(pureHue.R, pureHue.G, pureHue.B);
+        if (_lastHardwareHueColor == hueColor)
+        {
+            return;
+        }
+
+        _lastHardwareHueColor = hueColor;
+        HardwareStopHueBrush = new ImmutableSolidColorBrush(hueColor);
+        HardwareStopSaturationTrackBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
+            GradientStops =
+            [
+                new Avalonia.Media.GradientStop(Color.FromRgb(0xF1, 0xF5, 0xF9), 0.0),
+                new Avalonia.Media.GradientStop(hueColor, 1.0),
+            ],
+        };
     }
 
     private void RefreshHardwareMetricPills()

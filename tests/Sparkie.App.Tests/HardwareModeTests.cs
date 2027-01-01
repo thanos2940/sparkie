@@ -731,6 +731,71 @@ public sealed class HardwareModeTests
     }
 
     [AvaloniaFact]
+    public async Task HardwareMode_RampEditor_HueSaturationAndHexValidation_UpdateSelectedStop()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(64, 50, 30, 40, 45, DateTimeOffset.UtcNow, "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+
+        var errorText = ui.Window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "HardwareStopHexErrorText");
+        var hueSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "HardwareStopHueSlider");
+        var satSlider = ui.Window.GetVisualDescendants().OfType<Slider>().Single(s => s.Name == "HardwareStopSaturationSlider");
+
+        Assert.True(hueSlider.IsEffectivelyVisible);
+        Assert.True(satSlider.IsEffectivelyVisible);
+        Assert.False(errorText.IsVisible);
+
+        vm.SelectHardwareRampStop(1);
+        UiHarness.Pump();
+
+        // Adjusting Hue and Saturation updates selected stop, swatch, and hex input in real time.
+        vm.HardwareStopHue = 120;
+        vm.HardwareStopSaturationPercent = 100;
+        UiHarness.Pump();
+
+        Assert.Equal("#00FF00", vm.HardwareStopHexColor);
+        Assert.Equal(new Sparkie.Core.Color.Rgb(0, 255, 0), vm.HardwareRampStops[1].Color);
+        Assert.False(vm.IsHardwareStopHexInvalid);
+        Assert.False(errorText.IsVisible);
+
+        // Typing invalid hex displays inline error hint.
+        vm.HardwareStopHexColor = "#ZZZZZZ";
+        UiHarness.Pump();
+        Assert.True(vm.IsHardwareStopHexInvalid);
+        Assert.Equal("Invalid hex — use #RRGGBB", vm.HardwareStopHexHint);
+        Assert.True(errorText.IsVisible);
+        Assert.Equal("Invalid hex — use #RRGGBB", errorText.Text);
+        Assert.Contains("error", errorText.Classes);
+
+        // Typing a valid hex updates stop colour, Hue/Saturation, and clears error hint.
+        vm.HardwareStopHexColor = "#ff9b3d";
+        UiHarness.Pump();
+        Assert.False(vm.IsHardwareStopHexInvalid);
+        Assert.False(errorText.IsVisible);
+        Assert.Equal(new Sparkie.Core.Color.Rgb(0xFF, 0x9B, 0x3D), vm.HardwareRampStops[1].Color);
+        Assert.InRange(vm.HardwareStopHue, 25, 35);
+        Assert.InRange(vm.HardwareStopSaturationPercent, 70, 80);
+
+        // Commit canonicalizes lowercase hex to uppercase.
+        vm.CommitOrRevertHardwareStopHex();
+        Assert.Equal("#FF9B3D", vm.HardwareStopHexColor);
+
+        // Invalid hex reverts on commit/blur.
+        vm.HardwareStopHexColor = "bad";
+        Assert.True(vm.IsHardwareStopHexInvalid);
+        vm.CommitOrRevertHardwareStopHex();
+        Assert.False(vm.IsHardwareStopHexInvalid);
+        Assert.Equal("#FF9B3D", vm.HardwareStopHexColor);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task HardwareMode_EmptyOrInactiveRoomTarget_HidesEffectiveBrightnessText()
     {
         var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
@@ -779,7 +844,7 @@ public sealed class HardwareModeTests
         var layersBefore = ui.Main.Preview.Layers;
         var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
 
-        // Drag low threshold, high threshold, ramp stop handle, and stop colour rapidly.
+        // Drag low threshold, high threshold, ramp stop handle, stop Hue, and stop colour rapidly.
         for (var i = 0; i < 20; i++)
         {
             vm.HardwareLowThreshold = 25 + i;
@@ -798,6 +863,7 @@ public sealed class HardwareModeTests
 
         for (var i = 1; i <= 20; i++)
         {
+            vm.HardwareStopHue = i * 12.0;
             vm.HardwareSelectedStopColor = new Rgb((byte)(i * 12), 128, 64);
         }
 
