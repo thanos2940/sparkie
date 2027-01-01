@@ -980,6 +980,82 @@ public sealed class WindowCaptureSettingsUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task RapidDisplayWindowToggleDuringInFlightScan_KeepsRefreshingTrueUntilQueuedRerunFinishes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var firstStarted = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        using var secondStarted = new ManualResetEventSlim(false);
+        using var releaseSecond = new ManualResetEventSlim(false);
+
+        var callNumber = 0;
+        var provider = new FakeWgcCaptureProvider();
+        provider.OnGetWindows = () =>
+        {
+            var call = Interlocked.Increment(ref callNumber);
+            if (call == 1)
+            {
+                firstStarted.Set();
+                releaseFirst.Wait(AsyncTimeout, ct);
+            }
+            else if (call == 2)
+            {
+                secondStarted.Set();
+                releaseSecond.Wait(AsyncTimeout, ct);
+            }
+        };
+
+        var config = new AppConfig();
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        ui.ShowPage(AppPage.Settings);
+
+        var settings = ui.Main.SettingsPage;
+
+        // Display -> Window (scan #1 starts).
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(firstStarted.Wait(AsyncTimeout, ct), "First window scan did not start.");
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+
+        // Window -> Display (cancels scan #1).
+        settings.IsDisplayTarget = true;
+        UiHarness.Pump();
+        Assert.False(settings.IsRefreshingWindows);
+
+        // Display -> Window while scan #1 is still blocked (queues scan #2).
+        settings.IsWindowTarget = true;
+        UiHarness.Pump();
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.True(settings.IsRefreshingActiveTarget);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Scanning...", settings.WindowRefreshButtonText);
+
+        // Finish scan #1; scan #2 starts immediately and IsRefreshingWindows must stay true.
+        releaseFirst.Set();
+        Assert.True(secondStarted.Wait(AsyncTimeout, ct), "Queued second window scan did not start.");
+        UiHarness.Pump();
+        Assert.True(settings.IsRefreshingWindows);
+        Assert.False(settings.ShowWindowEmptyState);
+
+        // Finish scan #2; windows populate and IsRefreshingWindows clears without flashing the empty banner.
+        releaseSecond.Set();
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => !settings.IsRefreshingWindows && settings.HasWindows, AsyncTimeout),
+            "Timed out waiting for queued window scan to finish.");
+
+        Assert.False(settings.IsRefreshingWindows);
+        Assert.False(settings.IsRefreshingActiveTarget);
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Refresh", settings.ActiveTargetRefreshButtonText);
+        Assert.Equal("Refresh", settings.WindowRefreshButtonText);
+        Assert.Equal(2, provider.GetWindowsCalls);
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;
