@@ -1,0 +1,31 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sparkie.App.ViewModels"
+             x:Class="Sparkie.App.Controls.UndoBar"
+             x:DataType="vm:MainViewModel"
+             IsVisible="{Binding IsOverrideUndoVisible}">
+  <Border Name="UndoBarBorder" Classes="undoBar">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+      <TextBlock Name="UndoBarMessage"
+                 Grid.Column="0"
+                 Text="{Binding OverrideUndoText}"
+                 TextWrapping="Wrap"
+                 VerticalAlignment="Center" />
+      <Button Name="UndoBarActionButton"
+              Grid.Column="1"
+              Classes="accent"
+              Content="Undo"
+              VerticalAlignment="Center"
+              Command="{Binding UndoClearedOverridesCommand}"
+              IsEnabled="{Binding !IsBusy}"
+              AutomationProperties.Name="Undo lighting change"
+              ToolTip.Tip="Restore the previous lighting mode and custom light settings (Ctrl+Z)" />
+      <Button Name="UndoBarDismissButton"
+              Grid.Column="2"
+              Content="Dismiss"
+              VerticalAlignment="Center"
+              Command="{Binding DismissOverrideUndoCommand}"
+              AutomationProperties.Name="Dismiss undo bar" />
+    </Grid>
+  </Border>
+</UserControl>
