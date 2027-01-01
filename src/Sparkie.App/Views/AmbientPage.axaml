@@ -124,10 +124,13 @@
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="Medium" />
       <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
       <Setter Property="Template">
         <ControlTemplate TargetType="RadioButton">
           <Border Name="PART_Border"
                   Background="{TemplateBinding Background}"
+                  BorderBrush="Transparent"
+                  BorderThickness="1.5"
                   CornerRadius="{TemplateBinding CornerRadius}"
                   Padding="{TemplateBinding Padding}">
             <ContentPresenter Content="{TemplateBinding Content}"
@@ -144,6 +147,17 @@
       <Setter Property="Background" Value="{StaticResource AccentBrush}" />
       <Setter Property="Foreground" Value="{StaticResource OnAccentBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="RadioButton.hwToggle:focus-visible /template/ Border#PART_Border">
+      <Setter Property="BorderBrush" Value="{StaticResource TextBrush}" />
+    </Style>
+    <Style Selector="Border.badge.diy">
+      <Setter Property="Background" Value="{StaticResource AccentFillBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource NoticeBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.badge.diy > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
     </Style>
   </UserControl.Styles>
   <ScrollViewer>
@@ -170,33 +184,9 @@
         </Button>
       </Grid>
 
-      <!-- Inline override-clear confirmation bar for Ambient all -->
-      <Border Name="AmbientAllConfirmationBar" Classes="banner warning" IsVisible="{Binding IsAmbientAllConfirmationOpen}">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-          <Border Classes="bannerAccent" />
-          <TextBlock Grid.Column="1" Text="{Binding AmbientAllConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="2" Name="ConfirmAmbientAllButton" Classes="accent" Content="Ambient all &amp; clear" VerticalAlignment="Center"
-                  Command="{Binding ConfirmAmbientAllCommand}" IsEnabled="{Binding !Main.IsBusy}" />
-          <Button Grid.Column="3" Name="CancelAmbientAllButton" Content="Cancel" VerticalAlignment="Center"
-                  Command="{Binding CancelAmbientAllCommand}" />
-        </Grid>
-      </Border>
-
-      <!-- Inline undo bar after clearing per-light overrides -->
-      <Border Name="ClearedOverridesUndoBar" Classes="banner info" IsVisible="{Binding IsOverrideUndoVisible}">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-          <Border Classes="bannerAccent" />
-          <TextBlock Grid.Column="1" Text="{Binding OverrideUndoText}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="2" Name="UndoClearedOverridesButton" Classes="accent" Content="Undo" VerticalAlignment="Center"
-                  Command="{Binding UndoClearedOverridesCommand}" IsEnabled="{Binding !Main.IsBusy}" />
-          <Button Grid.Column="3" Name="DismissClearedOverridesButton" Content="Dismiss" VerticalAlignment="Center"
-                  Command="{Binding DismissOverrideUndoCommand}" />
-        </Grid>
-      </Border>
-
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
-        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="10" MaxWidth="860" Margin="0,0,16,8">
+        <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="10" MaxWidth="980" Margin="0,0,16,8">
           <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
             <StackPanel Spacing="2">
@@ -223,6 +213,13 @@
             <StackPanel Spacing="2">
               <TextBlock Text="Hardware" FontWeight="SemiBold" />
               <TextBlock Classes="caption" Text="Live CPU, GPU &amp; RAM" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="4" Name="DeviceScenesModeRadio" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsDeviceSceneMode}" AutomationProperties.Name="Device scenes">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Device scenes" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="Built-in Govee scenes &amp; DIY" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </RadioButton>
         </Grid>
@@ -297,7 +294,10 @@
                              ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
-                <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="85" AutomationProperties.Name="Ambient brightness" />
+                <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                        c:SliderReset.DefaultValue="85"
+                        c:SliderReset.Tip="How bright the ambient lighting is"
+                        AutomationProperties.Name="Ambient brightness" />
               </StackPanel>
 
               <StackPanel Spacing="2">
@@ -400,22 +400,12 @@
                                      ToolTip.Tip="Drag the arrow or click cardinal markers to adjust gradient flow direction" />
 
               <StackPanel Name="GradientControlsPanel" Spacing="10">
-                <Border Classes="sceneControlTile">
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                      <TextBlock Classes="sliderName" Text="Spatial sync" />
-                      <TextBlock Classes="caption" Text="{Binding GradientSpatialModeText}" />
-                    </StackPanel>
-                    <ToggleSwitch Grid.Column="1"
-                                  Name="GradientSpatialToggle"
-                                  Classes="bare"
-                                  VerticalAlignment="Center"
-                                  Margin="0,0,-12,0"
-                                  IsChecked="{Binding GradientSpatial}"
-                                  AutomationProperties.Name="Spatial sync"
-                                  ToolTip.Tip="Project the gradient across your room layout (Room sync) or stretch it along each light (Per device)" />
-                  </Grid>
-                </Border>
+                <c:AmbientToggleTile Title="Spatial sync"
+                                     Subtitle="{Binding GradientSpatialModeText}"
+                                     IsChecked="{Binding GradientSpatial}"
+                                     ToggleName="GradientSpatialToggle"
+                                     ToggleAutomationName="Spatial sync"
+                                     ToggleToolTip="Project the gradient across your room layout (Room sync) or stretch it along each light (Per device)" />
 
                 <Border Classes="sceneControlTile">
                   <StackPanel Spacing="2">
@@ -428,8 +418,8 @@
                             IsEnabled="{Binding GradientSpatial}"
                             Value="{Binding GradientAngleDegrees}"
                             c:SliderReset.DefaultValue="0"
-                            AutomationProperties.Name="Flow direction"
-                            ToolTip.Tip="Gradient projection angle across your room layout (0° left to right, 90° top to bottom)" />
+                            c:SliderReset.Tip="Gradient projection angle across your room layout (0° left to right, 90° top to bottom)"
+                            AutomationProperties.Name="Flow direction" />
                   </StackPanel>
                 </Border>
 
@@ -439,7 +429,10 @@
                       <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                     </Grid>
-                    <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="85" AutomationProperties.Name="Ambient brightness" />
+                    <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                            c:SliderReset.DefaultValue="85"
+                            c:SliderReset.Tip="How bright the ambient lighting is"
+                            AutomationProperties.Name="Ambient brightness" />
                     <TextBlock Name="GradientEffectiveBrightnessText"
                                Classes="caption"
                                IsVisible="{Binding HasEffectiveBrightnessText}"
@@ -590,7 +583,10 @@
                     <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
                   </Grid>
-                  <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="85" AutomationProperties.Name="Ambient brightness" />
+                  <Slider Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                          c:SliderReset.DefaultValue="85"
+                          c:SliderReset.Tip="How bright the ambient lighting is"
+                          AutomationProperties.Name="Ambient brightness" />
                   <TextBlock Name="SceneEffectiveBrightnessText"
                              Classes="caption"
                              IsVisible="{Binding HasEffectiveBrightnessText}"
@@ -605,25 +601,20 @@
                     <TextBlock Classes="sliderName" Text="Effect speed" />
                     <TextBlock Grid.Column="1" Classes="value" Text="{Binding SceneSpeedText}" />
                   </Grid>
-                  <Slider Minimum="25" Maximum="250" Value="{Binding SceneSpeedPercent}" c:SliderReset.DefaultValue="100" AutomationProperties.Name="Effect speed" />
+                  <Slider Minimum="25" Maximum="250" Value="{Binding SceneSpeedPercent}"
+                          c:SliderReset.DefaultValue="100"
+                          c:SliderReset.Tip="How quickly animated scenes move"
+                          AutomationProperties.Name="Effect speed" />
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="1" Grid.Column="0" Classes="sceneControlTile">
-                <StackPanel Spacing="4">
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                    <TextBlock Classes="sliderName" Text="Spatial sync" />
-                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding SpatialModeText}" />
-                  </Grid>
-                  <ToggleSwitch Name="SpatialScenesToggle"
-                                Classes="bare"
-                                HorizontalAlignment="Left"
-                                VerticalAlignment="Center"
-                                IsChecked="{Binding SpatialScenes}"
-                                AutomationProperties.Name="Spatial sync"
-                                ToolTip.Tip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />
-                </StackPanel>
-              </Border>
+              <c:AmbientToggleTile Grid.Row="1" Grid.Column="0"
+                                   Title="Spatial sync"
+                                   Subtitle="{Binding SpatialModeText}"
+                                   IsChecked="{Binding SpatialScenes}"
+                                   ToggleName="SpatialScenesToggle"
+                                   ToggleAutomationName="Spatial sync"
+                                   ToggleToolTip="Project scenes across your lights' screen-region layout (Room sync) or animate each light independently (Per device)" />
 
               <Border Grid.Row="1" Grid.Column="1" Classes="sceneControlTile">
                 <StackPanel Spacing="2">
@@ -636,8 +627,8 @@
                           IsEnabled="{Binding SpatialScenes}"
                           Value="{Binding SceneDirectionDegrees}"
                           c:SliderReset.DefaultValue="0"
-                          AutomationProperties.Name="Flow direction"
-                          ToolTip.Tip="Wave travel angle across your room layout (0° left to right, 90° top to bottom)" />
+                          c:SliderReset.Tip="Wave travel angle across your room layout (0° left to right, 90° top to bottom)"
+                          AutomationProperties.Name="Flow direction" />
                 </StackPanel>
               </Border>
             </Grid>
@@ -692,16 +683,30 @@
                                FontSize="24" FontWeight="SemiBold"
                                Foreground="{StaticResource TextBrush}"
                                VerticalAlignment="Center" />
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="2,4,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="2,4,0,0">
                       <Border Width="6" Height="6" CornerRadius="3"
-                              Background="{StaticResource AccentBrush}"
+                              Background="{StaticResource GoodBrush}"
                               IsVisible="{Binding IsHardwareSensorLive}"
+                              VerticalAlignment="Center" />
+                      <Border Width="6" Height="6" CornerRadius="3"
+                              Background="{StaticResource WarningBrush}"
+                              IsVisible="{Binding IsHardwareSensorStalled}"
+                              VerticalAlignment="Center" />
+                      <Border Width="6" Height="6" CornerRadius="3"
+                              Background="{StaticResource ErrorBrush}"
+                              IsVisible="{Binding IsHardwareSensorUnavailable}"
                               VerticalAlignment="Center" />
                       <TextBlock Name="HardwareLiveStatusText"
                                  Text="{Binding HardwareLiveStatusText}"
                                  FontSize="11" FontWeight="Medium"
                                  Foreground="{StaticResource AccentTextBrush}"
                                  VerticalAlignment="Center" />
+                      <Button Name="HardwareRetrySensorButton"
+                              Content="Try again"
+                              Padding="8,2" MinHeight="22" FontSize="11"
+                              IsVisible="{Binding ShowHardwareRetryButton}"
+                              Command="{Binding RetryHardwareSensorCommand}"
+                              AutomationProperties.Name="Try reading hardware sensor again" />
                     </StackPanel>
                   </StackPanel>
                 </StackPanel>
@@ -764,18 +769,35 @@
                        TextWrapping="Wrap" />
           </StackPanel>
 
-          <!-- Bottom Split: Colour Ramp Editor (left) + 2x2 Control Tiles (right) -->
-          <c:ResponsiveSplitPanel Name="HardwareSplitStage" MinSideBySideWidth="820" PrimaryFraction="0.44" Spacing="14">
-            <Border Classes="sceneControlTile" Padding="14">
+          <StackPanel Name="HardwareControlsPanel" Spacing="12" IsEnabled="{Binding HasAnyAvailableHardwareMetric}">
+            <!-- Full-width colour ramp editor -->
+            <Border Name="HardwareRampEditorBand" Classes="sceneControlTile" Padding="14">
               <StackPanel Spacing="12">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
                   <TextBlock Text="{Binding HardwareRampTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Classes="caption" Text="{Binding HardwareRampStopCountText}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Name="HardwareRampInstructionText"
+                             Classes="caption"
+                             Text="Click bar to add stop, drag handles to blend"
+                             TextTrimming="CharacterEllipsis"
+                             HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" />
+                  <Button Grid.Column="3" Name="AddHardwareRampStopButton"
+                          Content="+ Add"
+                          Padding="8,3" MinHeight="24" FontSize="11"
+                          Command="{Binding AddHardwareRampStopCommand}"
+                          IsEnabled="{Binding CanAddHardwareRampStop}"
+                          ToolTip.Tip="Add a new colour stop to the ramp (up to 8 stops)" />
+                  <Button Grid.Column="4" Name="RemoveHardwareRampStopButton"
+                          Content="Remove"
+                          Padding="8,3" MinHeight="24" FontSize="11"
+                          Command="{Binding RemoveSelectedHardwareRampStopCommand}"
+                          IsEnabled="{Binding CanRemoveHardwareRampStop}"
+                          ToolTip.Tip="Remove the selected colour stop (minimum 2 stops)" />
                 </Grid>
 
                 <StackPanel Spacing="4">
                   <c:GradientStopBar Name="HardwareRampStopBar"
-                                     Height="34"
+                                     Height="40"
                                      Stops="{Binding HardwareRampStops}"
                                      SelectedIndex="{Binding SelectedHardwareRampStopIndex}"
                                      StopSelected="OnHardwareRampStopSelected"
@@ -792,7 +814,7 @@
                   </Grid>
                 </StackPanel>
 
-                <!-- Ramp Presets + Compact Selected Stop Controls -->
+                <!-- Presets + selected stop -->
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                   <ItemsControl Name="HardwareRampPresetsList" ItemsSource="{Binding HardwareRampPresets}">
                     <ItemsControl.ItemsPanel>
@@ -810,32 +832,39 @@
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
 
-                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
-                    <Border Width="22" Height="22" CornerRadius="6"
-                            Background="{Binding HardwareSelectedStopBrush}"
-                            BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1"
-                            VerticalAlignment="Center" />
-                    <TextBox Name="HardwareStopHexInput"
-                             Width="84"
-                             Text="{Binding HardwareStopHexColor}"
-                             Classes.invalid="{Binding IsHardwareStopHexInvalid}"
-                             FontFamily="{StaticResource MonoFont}"
-                             FontSize="12"
-                             Padding="6,4"
-                             HorizontalContentAlignment="Center"
-                             MaxLength="9"
-                             LostFocus="OnHardwareStopHexLostFocus"
-                             KeyDown="OnHardwareStopHexKeyDown"
-                             AutomationProperties.Name="Selected ramp stop hex colour"
-                             ToolTip.Tip="Hex colour for the selected ramp stop" />
+                  <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Top">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <c:ColorSwatchPicker Name="HardwareStopColorPicker"
+                                           SelectedColor="{Binding HardwareSelectedStopColor, Mode=TwoWay}"
+                                           VerticalAlignment="Center" />
+                      <TextBox Name="HardwareStopHexInput"
+                               Width="84"
+                               Text="{Binding HardwareStopHexColor}"
+                               Classes.invalid="{Binding IsHardwareStopHexInvalid}"
+                               FontFamily="{StaticResource MonoFont}"
+                               FontSize="12"
+                               Padding="6,4"
+                               HorizontalContentAlignment="Center"
+                               MaxLength="9"
+                               LostFocus="OnHardwareStopHexLostFocus"
+                               KeyDown="OnHardwareStopHexKeyDown"
+                               AutomationProperties.Name="Selected ramp stop hex colour"
+                               ToolTip.Tip="Hex colour for the selected ramp stop" />
+                    </StackPanel>
+                    <TextBlock Name="HardwareStopHexErrorText"
+                               Classes="caption error"
+                               FontSize="11"
+                               Text="Use #RRGGBB"
+                               IsVisible="{Binding IsHardwareStopHexInvalid}"
+                               HorizontalAlignment="Right" />
                   </StackPanel>
                 </Grid>
               </StackPanel>
             </Border>
 
-            <!-- Right: 2x2 Grid of Compact Control Tiles -->
-            <Grid Name="HardwareControlsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10">
-              <Border Grid.Row="0" Grid.Column="0" Classes="sceneControlTile">
+            <!-- Thresholds, brightness and pulse: two columns, one when narrow -->
+            <c:ResponsiveUniformGrid Name="HardwareControlsGrid" MinColumnWidth="280" MaxColumns="2" ColumnSpacing="10" RowSpacing="10">
+              <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="sliderName" Text="Low threshold" VerticalAlignment="Center" />
@@ -849,7 +878,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="0" Grid.Column="1" Classes="sceneControlTile">
+              <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="sliderName" Text="High threshold" VerticalAlignment="Center" />
@@ -863,7 +892,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="1" Grid.Column="0" Classes="sceneControlTile">
+              <Border Classes="sceneControlTile">
                 <StackPanel Spacing="4">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
@@ -873,33 +902,304 @@
                           Minimum="5" Maximum="100"
                           Value="{Binding BrightnessPercent}"
                           c:SliderReset.DefaultValue="85"
+                          c:SliderReset.Tip="How bright the ambient lighting is"
                           AutomationProperties.Name="Ambient brightness" />
                   <TextBlock Name="HardwareEffectiveBrightnessText"
                              Classes="caption"
-                             IsVisible="{Binding HasIndividualTarget}"
+                             IsVisible="{Binding HasEffectiveBrightnessText}"
                              Text="{Binding EffectiveBrightnessCompactText}"
                              ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
                 </StackPanel>
               </Border>
 
-              <Border Grid.Row="1" Grid.Column="1" Classes="sceneControlTile">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                  <StackPanel Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Classes="sliderName" Text="Critical pulse" />
-                    <TextBlock Name="HardwareCriticalPulseSubtitleText" Classes="caption" Text="{Binding HardwareCriticalPulseSubtitle}" />
+              <c:AmbientToggleTile Title="Critical pulse"
+                                   Subtitle="{Binding HardwareCriticalPulseSubtitle}"
+                                   IsChecked="{Binding HardwareCriticalPulse}"
+                                   ToggleName="HardwareCriticalPulseToggle"
+                                   ToggleAutomationName="Critical pulse"
+                                   ToggleToolTip="Pulse light brightness when the sensor reaches or exceeds the high threshold" />
+            </c:ResponsiveUniformGrid>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- DEVICE SCENES (GOVEE OPENAPI V2 NATIVE SCENES & DIY) -->
+      <Border Name="DeviceScenesCard" Classes="card" IsVisible="{Binding IsDeviceSceneMode}">
+        <StackPanel Spacing="14">
+          <!-- Top Autonomous Playback Status Strip -->
+          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,12">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Background="{StaticResource AccentFillBrush}"
+                        BorderBrush="{StaticResource NoticeBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="999"
+                        Padding="10,4"
+                        Margin="0,0,10,4"
+                        VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="Plays on the light"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource AccentTextBrush}"
+                               VerticalAlignment="Center" />
                   </StackPanel>
-                  <ToggleSwitch Grid.Column="1"
-                                Name="HardwareCriticalPulseToggle"
-                                Classes="bare"
-                                VerticalAlignment="Center"
-                                Margin="0,0,-12,0"
-                                IsChecked="{Binding HardwareCriticalPulse}"
-                                AutomationProperties.Name="Critical pulse"
-                                ToolTip.Tip="Pulse light brightness when the sensor reaches or exceeds the high threshold" />
-                </Grid>
-              </Border>
+                </Border>
+                <TextBlock Classes="muted"
+                           Text="Govee's own scenes. They keep going when Sparkie is closed or the PC sleeps."
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Margin="0,0,0,4" />
+              </WrapPanel>
+              <Button Grid.Column="1"
+                      Name="DeviceScenesApiKeyButton"
+                      VerticalAlignment="Center"
+                      Command="{Binding ToggleDeviceSceneApiKeyEditorCommand}"
+                      AutomationProperties.Name="Manage Govee API key">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Width="13" Height="13"
+                            Foreground="{StaticResource AccentBrush}"
+                            IsVisible="{Binding HasGoveeApiKey}"
+                            Data="{StaticResource IconCheck}" />
+                  <TextBlock Text="{Binding DeviceSceneApiKeyButtonText}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
             </Grid>
-          </c:ResponsiveSplitPanel>
+          </Border>
+
+          <!-- Inline Govee API Key Setup / Management Card -->
+          <Border Name="DeviceSceneApiKeySetupCard"
+                  Classes="sceneControlTile"
+                  Padding="16"
+                  IsVisible="{Binding ShowDeviceSceneApiKeySetup}">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Connect your Govee API key" FontSize="15" FontWeight="SemiBold" />
+              <TextBlock Classes="caption"
+                         Text="In the Govee Home app, open Profile → Settings → Apply for API Key. Sparkie encrypts the key for your Windows account and uses it to list and start your lights' scenes."
+                         TextWrapping="Wrap" />
+              <WrapPanel Orientation="Horizontal">
+                <TextBox Name="DeviceSceneApiKeyBox"
+                         Width="320"
+                         Margin="0,0,8,6"
+                         Text="{Binding DeviceSceneApiKeyInput}"
+                         PasswordChar="•"
+                         PlaceholderText="Paste your Govee API key"
+                         AutomationProperties.Name="Govee API key">
+                  <TextBox.KeyBindings>
+                    <KeyBinding Gesture="Enter" Command="{Binding SaveDeviceSceneApiKeyCommand}" />
+                  </TextBox.KeyBindings>
+                </TextBox>
+                <Button Name="SaveDeviceSceneApiKeyButton"
+                        Classes="accent"
+                        Margin="0,0,8,6"
+                        Content="Save &amp; load scenes"
+                        IsEnabled="{Binding CanSaveDeviceSceneApiKey}"
+                        Command="{Binding SaveDeviceSceneApiKeyCommand}" />
+                <Button Name="TestDeviceSceneApiKeyButton"
+                        Margin="0,0,8,6"
+                        Content="Test key"
+                        IsEnabled="{Binding CanTestDeviceSceneApiKey}"
+                        Command="{Binding TestDeviceSceneApiKeyCommand}" />
+                <Button Name="ClearDeviceSceneApiKeyButton"
+                        Margin="0,0,0,6"
+                        Content="Clear key"
+                        IsVisible="{Binding HasGoveeApiKey}"
+                        IsEnabled="{Binding !IsTestingDeviceSceneApiKey}"
+                        Command="{Binding ClearDeviceSceneApiKeyCommand}" />
+              </WrapPanel>
+              <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsTestingDeviceSceneApiKey}" />
+              <TextBlock Name="DeviceSceneApiKeyStatusText"
+                         Classes="caption"
+                         Classes.error="{Binding IsDeviceSceneApiKeyStatusError}"
+                         Text="{Binding DeviceSceneApiKeyStatus}"
+                         IsVisible="{Binding HasDeviceSceneApiKeyStatus}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- Unsupported / Bluetooth-only Lights Notice -->
+          <Border Name="DeviceSceneUnsupportedBanner"
+                  Classes="banner warning"
+                  IsVisible="{Binding HasUnsupportedDeviceSceneTargets}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+              <Border Classes="bannerAccent" />
+              <TextBlock Grid.Column="1"
+                         Name="DeviceSceneUnsupportedText"
+                         Text="{Binding UnsupportedDeviceSceneTargetsText}"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+
+          <!-- Cloud Error Banner with Recovery Actions -->
+          <Border Name="DeviceSceneErrorBanner"
+                  Classes="banner error"
+                  IsVisible="{Binding HasDeviceSceneError}">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+              <Border Classes="bannerAccent" />
+              <TextBlock Grid.Column="1"
+                         Name="DeviceSceneErrorText"
+                         Text="{Binding DeviceSceneError}"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="2"
+                      Name="DeviceSceneUpdateKeyButton"
+                      Content="Update API key"
+                      IsVisible="{Binding ShowDeviceSceneUpdateKeyAction}"
+                      Command="{Binding OpenDeviceSceneApiKeyEditorCommand}"
+                      VerticalAlignment="Center" />
+              <Button Grid.Column="3"
+                      Name="DeviceSceneRetryButton"
+                      Content="Retry"
+                      IsEnabled="{Binding CanRefreshDeviceScenes}"
+                      Command="{Binding RefreshDeviceScenesCommand}"
+                      VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+
+          <!-- Scene Browser (Search, Built-in/DIY Toggle, Category Chips, Refresh, 4-Col Grid) -->
+          <StackPanel Name="DeviceSceneBrowserPanel" Spacing="12" IsVisible="{Binding ShowDeviceSceneBrowser}">
+            <WrapPanel Orientation="Horizontal">
+              <!-- Search Box -->
+              <Grid Width="260" Margin="0,0,10,6" VerticalAlignment="Center">
+                <TextBox Name="DeviceSceneSearchBox"
+                         Padding="30,6,10,6"
+                         Text="{Binding DeviceSceneSearchQuery}"
+                         PlaceholderText="Search scenes &amp; DIY..."
+                         AutomationProperties.Name="Search firmware scenes and DIY" />
+                <PathIcon Width="13" Height="13"
+                          HorizontalAlignment="Left"
+                          VerticalAlignment="Center"
+                          Margin="10,0,0,0"
+                          IsHitTestVisible="False"
+                          Foreground="{StaticResource MutedBrush}"
+                          Data="{StaticResource IconSearch}" />
+              </Grid>
+
+              <!-- 3-Way Source Toggle (All / Built-in / DIY) -->
+              <Border Background="{StaticResource WindowBrush}"
+                      BorderBrush="{StaticResource ControlBorderBrush}"
+                      BorderThickness="1"
+                      CornerRadius="9"
+                      Padding="2"
+                      Margin="0,0,12,6"
+                      VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <RadioButton Name="DeviceSceneSourceAllRadio"
+                               Classes="hwToggle"
+                               GroupName="DeviceSceneSource"
+                               Content="All"
+                               IsChecked="{Binding IsDeviceSceneSourceAll}" />
+                  <RadioButton Name="DeviceSceneSourceBuiltInRadio"
+                               Classes="hwToggle"
+                               GroupName="DeviceSceneSource"
+                               Content="Built-in"
+                               IsChecked="{Binding IsDeviceSceneSourceBuiltIn}" />
+                  <RadioButton Name="DeviceSceneSourceDiyRadio"
+                               Classes="hwToggle"
+                               GroupName="DeviceSceneSource"
+                               Content="DIY"
+                               IsChecked="{Binding IsDeviceSceneSourceDiy}" />
+                </StackPanel>
+              </Border>
+
+              <!-- Category Chips -->
+              <ItemsControl Name="DeviceSceneCategoryChips"
+                            ItemsSource="{Binding DeviceSceneCategories}"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:DeviceSceneCategoryChipViewModel">
+                    <Button Classes="swatchPill"
+                            Margin="0,0,6,6"
+                            Padding="11,5"
+                            CornerRadius="14"
+                            Classes.selected="{Binding IsSelected}"
+                            Command="{Binding SelectCommand}">
+                      <TextBlock Text="{Binding Name}" FontSize="12" />
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <!-- Manual Refresh -->
+              <Button Name="RefreshDeviceScenesButton"
+                      Margin="0,0,0,6"
+                      VerticalAlignment="Center"
+                      IsEnabled="{Binding CanRefreshDeviceScenes}"
+                      Command="{Binding RefreshDeviceScenesCommand}"
+                      AutomationProperties.Name="Refresh device scenes">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                  <TextBlock Text="Refresh" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </WrapPanel>
+
+            <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsLoadingDeviceScenes}" />
+
+            <!-- Responsive 4-Column Scene Grid -->
+            <ItemsControl Name="DeviceScenesList" ItemsSource="{Binding FilteredDeviceScenes}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <c:ResponsiveUniformGrid MinColumnWidth="210" MaxColumns="4" ColumnSpacing="12" RowSpacing="12" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:DeviceSceneItemViewModel">
+                  <Button Classes="sceneCard"
+                          Padding="0"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch"
+                          Classes.selected="{Binding IsSelected}"
+                          Command="{Binding SelectCommand}"
+                          AutomationProperties.Name="{Binding Name}">
+                    <StackPanel Spacing="0">
+                      <Border Height="6"
+                              CornerRadius="11,11,0,0"
+                              Background="{Binding AccentStripeBrush}" />
+                      <StackPanel Margin="14,12,14,12" Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                          <TextBlock Text="{Binding Name}"
+                                     FontWeight="SemiBold"
+                                     TextTrimming="CharacterEllipsis"
+                                     VerticalAlignment="Center" />
+                          <Border Grid.Column="1"
+                                  Classes="badge"
+                                  Classes.diy="{Binding IsDiy}"
+                                  VerticalAlignment="Center">
+                            <TextBlock Text="{Binding SourceBadgeText}" />
+                          </Border>
+                        </Grid>
+                        <TextBlock Classes="caption"
+                                   Text="{Binding Category}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- Empty State -->
+            <Border Name="DeviceSceneEmptyStateCard"
+                    Classes="sceneControlTile"
+                    Padding="20"
+                    IsVisible="{Binding ShowDeviceSceneEmptyState}">
+              <TextBlock Classes="muted"
+                         Text="{Binding DeviceSceneEmptyStateText}"
+                         TextWrapping="Wrap"
+                         HorizontalAlignment="Center" />
+            </Border>
+          </StackPanel>
         </StackPanel>
       </Border>
 

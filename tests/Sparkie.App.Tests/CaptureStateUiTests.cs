@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
@@ -63,6 +64,15 @@ public class CaptureStateUiTests
 
         try
         {
+            var trayToolTipNotifications = 0;
+            ui.Main.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainViewModel.TrayToolTipText))
+                {
+                    trayToolTipNotifications++;
+                }
+            };
+
             // Pause capture (e.g. target window minimized).
             capture.SetPaused("The selected window is minimised — lights are paused until it is restored.");
 
@@ -73,11 +83,20 @@ public class CaptureStateUiTests
                     && ui.Main.Preview.Frame is null,
                 Timeout), $"State={ui.Main.CaptureState}, Headline='{ui.Main.SyncHeadline}', Notice='{ui.Main.Notice}'");
 
-            // Headlines never claim active screen tracking while paused.
+            // Headlines and tray tooltip never claim active screen tracking while paused.
             Assert.Equal("Capture paused — target window is minimized", ui.Main.SyncHeadline);
             Assert.Equal("Paused · Target window is minimized", ui.Main.TrayHeadline);
+            Assert.Equal("Sparkie · Capture paused", ui.Main.TrayToolTipText);
+            Assert.True(trayToolTipNotifications > 0, "Expected TrayToolTipText PropertyChanged notification when capture pauses.");
             Assert.DoesNotContain("following your screen", ui.Main.SyncHeadline, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("following your screen", ui.Main.TrayHeadline, StringComparison.OrdinalIgnoreCase);
+
+            // SyncActiveDot reflects warning state and paused accessible name.
+            var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
+            Assert.True(syncDot.IsEffectivelyVisible);
+            Assert.Contains("warning", syncDot.Classes);
+            Assert.DoesNotContain("error", syncDot.Classes);
+            Assert.Equal("Screen sync paused", AutomationProperties.GetName(syncDot));
 
             // GlobalBanner shows warning style with Retry capture, Choose target, and Dismiss (no View log).
             var banner = ui.Window.FindControl<Border>("GlobalBanner");
@@ -106,6 +125,11 @@ public class CaptureStateUiTests
             Assert.True(overlay.IsEffectivelyVisible);
             Assert.Contains("Capture paused", ui.VisibleTexts());
             Assert.Contains("Restore the minimized window or pick another capture source.", ui.VisibleTexts());
+            var previewRetryButton = ui.Window.GetVisualDescendants()
+                .OfType<Button>()
+                .FirstOrDefault(b => b.Name == "PreviewRetryCaptureButton");
+            Assert.NotNull(previewRetryButton);
+            Assert.True(previewRetryButton.IsEffectivelyVisible);
 
             // Tray flyout displays updated headline and compact warning alert strip.
             UiHarness.Pump();
@@ -132,8 +156,16 @@ public class CaptureStateUiTests
                 Assert.True(banner.IsEffectivelyVisible, $"Expected GlobalBanner visible on {page}");
             }
 
-            // Clicking Choose target from Live preview navigates to Settings.
+            // Clicking Choose target while on Sync keeps the user on SyncPage and focuses the inline CaptureSourceBar.
             ui.ShowPage(AppPage.Sync);
+            ui.Main.ChooseCaptureTargetCommand.Execute(null);
+            UiHarness.Pump();
+            Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
+            var displayCombo = ui.Window.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "SyncDisplayComboBox");
+            Assert.True(displayCombo.IsFocused);
+
+            // Clicking Choose target from a non-Sync page still navigates to Settings.
+            ui.ShowPage(AppPage.Lights);
             ui.Main.ChooseCaptureTargetCommand.Execute(null);
             UiHarness.Pump();
             Assert.Equal(AppPage.Settings, ui.Main.CurrentPage);
@@ -147,10 +179,14 @@ public class CaptureStateUiTests
                     && !ui.Main.HasBanner
                     && ui.Main.SyncHeadline == "2 lights following your screen"
                     && ui.Main.TrayHeadline == "On · 2 lights following your screen"
+                    && ui.Main.TrayToolTipText == "Sparkie · Screen sync on"
                     && ui.Main.Preview.Frame is not null,
                 Timeout), $"After recovery: State={ui.Main.CaptureState}, Headline='{ui.Main.SyncHeadline}', HasBanner={ui.Main.HasBanner}");
 
             UiHarness.Pump();
+            Assert.DoesNotContain("warning", syncDot.Classes);
+            Assert.DoesNotContain("error", syncDot.Classes);
+            Assert.Equal("Screen sync active", AutomationProperties.GetName(syncDot));
             var recoveredOverlay = ui.Window.GetVisualDescendants()
                 .OfType<Border>()
                 .FirstOrDefault(b => b.Name == "CaptureStatePreviewOverlay");
@@ -197,11 +233,18 @@ public class CaptureStateUiTests
 
             Assert.Equal("Screen capture problem — lights are paused", ui.Main.SyncHeadline);
             Assert.Equal("Error · Screen capture problem", ui.Main.TrayHeadline);
+            Assert.Equal("Sparkie · Screen capture problem", ui.Main.TrayToolTipText);
             Assert.True(ui.Main.CanRetryNotice);
             Assert.Equal("Retry capture", ui.Main.NoticeRetryText);
             Assert.True(ui.Main.ShowNoticeChooseTargetAction);
             Assert.True(ui.Main.ShowNoticeLogAction);
             Assert.Null(ui.Main.Preview.Frame);
+
+            var syncDot = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncActiveDot");
+            Assert.True(syncDot.IsEffectivelyVisible);
+            Assert.DoesNotContain("warning", syncDot.Classes);
+            Assert.Contains("error", syncDot.Classes);
+            Assert.Equal("Screen sync error", AutomationProperties.GetName(syncDot));
 
             var banner = ui.Window.FindControl<Border>("GlobalBanner");
             Assert.NotNull(banner);
@@ -213,6 +256,11 @@ public class CaptureStateUiTests
             Assert.NotNull(overlay);
             Assert.True(overlay.IsEffectivelyVisible);
             Assert.Contains("Screen capture problem", ui.VisibleTexts());
+            var previewRetryButton = ui.Window.GetVisualDescendants()
+                .OfType<Button>()
+                .FirstOrDefault(b => b.Name == "PreviewRetryCaptureButton");
+            Assert.NotNull(previewRetryButton);
+            Assert.True(previewRetryButton.IsEffectivelyVisible);
 
             UiHarness.Pump();
             Assert.True(trayVm.ShowCaptureAlert);
@@ -229,7 +277,8 @@ public class CaptureStateUiTests
             UiHarness.Pump();
             Assert.Equal(AppPage.Log, ui.Main.CurrentPage);
 
-            // Tray Choose target navigates to Settings and opens the main window.
+            // Tray Choose target navigates to Settings and opens the main window even when already on Sync.
+            ui.ShowPage(AppPage.Sync);
             trayVm.ChooseCaptureTargetCommand.Execute(null);
             UiHarness.Pump();
             Assert.Equal(AppPage.Settings, ui.Main.CurrentPage);
@@ -245,8 +294,14 @@ public class CaptureStateUiTests
                 () => provider.CreateCount > createsBeforeRetry
                     && !ui.Main.IsCaptureError
                     && !ui.Main.HasBanner
+                    && ui.Main.TrayToolTipText == "Sparkie · Screen sync on"
                     && ui.Main.Preview.Frame is not null,
                 TimeSpan.FromSeconds(2)), $"Expected immediate recovery after Retry capture; creates={provider.CreateCount}");
+
+            UiHarness.Pump();
+            Assert.DoesNotContain("warning", syncDot.Classes);
+            Assert.DoesNotContain("error", syncDot.Classes);
+            Assert.Equal("Screen sync active", AutomationProperties.GetName(syncDot));
 
             Assert.Empty(ui.BindingErrors);
         }
@@ -301,7 +356,58 @@ public class CaptureStateUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
-    private sealed class ControllableCaptureProvider(Func<int, IScreenCapture> factory) : IScreenCaptureProvider
+    [AvaloniaFact]
+    public async Task Choose_capture_target_on_sync_page_focuses_active_source_and_handles_empty_window_list()
+    {
+        IReadOnlyList<WindowDescriptor> windows = [];
+        var provider = new ControllableCaptureProvider(_ => new ControllableCapture(), () => windows);
+        await using var ui = UiHarness.Create(CreateConfig(), captureProvider: provider);
+
+        ui.ShowPage(AppPage.Sync);
+        var scrollViewer = ui.Window.GetVisualDescendants().OfType<ScrollViewer>().Single(s => s.Name == "SyncScrollViewer");
+        var displayCombo = ui.Window.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "SyncDisplayComboBox");
+        var windowCombo = ui.Window.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "SyncWindowComboBox");
+        var refreshButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SyncCaptureRefreshButton");
+
+        // Display mode: scrolls to top and focuses Display ComboBox.
+        scrollViewer.Offset = new Avalonia.Vector(0, 120);
+        ui.Main.ChooseCaptureTargetCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
+        Assert.Equal(0, scrollViewer.Offset.Y);
+        Assert.True(displayCombo.IsFocused);
+
+        // Window mode with no capturable windows (CanSelectWindow == false): focuses Refresh button instead of disabled ComboBox.
+        ui.Main.SettingsPage.IsWindowTarget = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Main.SettingsPage.IsRefreshingWindows && !ui.Main.SettingsPage.CanSelectWindow, Timeout));
+        UiHarness.Pump();
+        ui.Main.ChooseCaptureTargetCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
+        Assert.False(windowCombo.IsFocused);
+        Assert.True(refreshButton.IsFocused);
+
+        // Window mode with capturable windows: focuses Window ComboBox.
+        windows = [new WindowDescriptor(101, "VLC Media Player", "vlc.exe", 1920, 1080)];
+        ui.Main.SettingsPage.RefreshWindowsCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.CanSelectWindow, Timeout));
+        UiHarness.Pump();
+        ui.Main.ChooseCaptureTargetCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
+        Assert.True(windowCombo.IsFocused);
+
+        // Detaching SyncPage by navigating away unsubscribes FocusCaptureSourceRequested cleanly.
+        ui.ShowPage(AppPage.Lights);
+        ui.Main.SyncPage.RequestFocusCaptureSource();
+        UiHarness.Pump();
+        Assert.Equal(AppPage.Lights, ui.Main.CurrentPage);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private sealed class ControllableCaptureProvider(
+        Func<int, IScreenCapture> factory,
+        Func<IReadOnlyList<WindowDescriptor>>? windowsFactory = null) : IScreenCaptureProvider
     {
         private int _creates;
 
@@ -314,7 +420,9 @@ public class CaptureStateUiTests
             [new MonitorDescriptor("disp-1", "Display 1", 2560, 1440, true)];
 
         public IReadOnlyList<WindowDescriptor> GetWindows() =>
-            [new WindowDescriptor(101, "VLC Media Player", "vlc.exe", 1920, 1080)];
+            windowsFactory is not null
+                ? windowsFactory()
+                : [new WindowDescriptor(101, "VLC Media Player", "vlc.exe", 1920, 1080)];
 
         public IScreenCapture Create(CaptureSettings settings) =>
             factory(Interlocked.Increment(ref _creates));

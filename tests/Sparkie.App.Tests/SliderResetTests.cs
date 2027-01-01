@@ -75,25 +75,25 @@ public sealed class SliderResetTests
         // Unset tooltip gets standalone default hint.
         var bareSlider = new Slider { Minimum = 0, Maximum = 100 };
         SliderReset.SetDefaultValue(bareSlider, 50);
-        Assert.Equal("Double-click to reset", ToolTip.GetTip(bareSlider));
+        Assert.Equal(SliderReset.DefaultResetHint, ToolTip.GetTip(bareSlider));
 
         // Static tooltip without trailing punctuation.
         var phraseSlider = new Slider { Minimum = 0, Maximum = 100 };
         ToolTip.SetTip(phraseSlider, "Per-light brightness");
         SliderReset.SetDefaultValue(phraseSlider, 100);
-        Assert.Equal("Per-light brightness (double-click to reset)", ToolTip.GetTip(phraseSlider));
+        Assert.Equal($"Per-light brightness {SliderReset.ResetHintSuffix}", ToolTip.GetTip(phraseSlider));
 
-        // Static tooltip ending in a period.
+        // Static tooltip ending in a period strips trailing period before suffix.
         var sentenceSlider = new Slider { Minimum = 0, Maximum = 100 };
         ToolTip.SetTip(sentenceSlider, "Applies to all synced lights.");
         SliderReset.SetDefaultValue(sentenceSlider, 10);
-        Assert.Equal("Applies to all synced lights. Double-click to reset.", ToolTip.GetTip(sentenceSlider));
+        Assert.Equal($"Applies to all synced lights {SliderReset.ResetHintSuffix}", ToolTip.GetTip(sentenceSlider));
 
         // Already-hinted tooltip is not duplicated.
         var preHintedSlider = new Slider { Minimum = 0, Maximum = 100 };
-        ToolTip.SetTip(preHintedSlider, "Custom tip (double-click to reset)");
+        ToolTip.SetTip(preHintedSlider, $"Custom tip {SliderReset.ResetHintSuffix}");
         SliderReset.SetDefaultValue(preHintedSlider, 10);
-        Assert.Equal("Custom tip (double-click to reset)", ToolTip.GetTip(preHintedSlider));
+        Assert.Equal($"Custom tip {SliderReset.ResetHintSuffix}", ToolTip.GetTip(preHintedSlider));
 
         // Non-string tooltip control is left untouched.
         var customTip = new TextBlock { Text = "Rich tooltip" };
@@ -112,11 +112,11 @@ public sealed class SliderResetTests
         slider1.Bind(ToolTip.TipProperty, new Binding(nameof(DynamicTipSource.Tip)));
         SliderReset.SetDefaultValue(slider1, 100);
 
-        Assert.Equal("How bright the synced colours are (double-click to reset)", ToolTip.GetTip(slider1));
+        Assert.Equal($"How bright the synced colours are {SliderReset.ResetHintSuffix}", ToolTip.GetTip(slider1));
 
         // Bound property updates -> composed tooltip updates cleanly with one hint.
         source1.Tip = "How bright the ambient lighting is";
-        Assert.Equal("How bright the ambient lighting is (double-click to reset)", ToolTip.GetTip(slider1));
+        Assert.Equal($"How bright the ambient lighting is {SliderReset.ResetHintSuffix}", ToolTip.GetTip(slider1));
 
         // Clearing DefaultValue restores raw bound value AND keeps the binding alive.
         SliderReset.SetDefaultValue(slider1, null);
@@ -129,13 +129,13 @@ public sealed class SliderResetTests
         var source2 = new DynamicTipSource { Tip = "Light cap for enabled lights in Desk" };
         var slider2 = new Slider { Minimum = 0, Maximum = 100, DataContext = source2 };
         SliderReset.SetDefaultValue(slider2, 100);
-        Assert.Equal("Double-click to reset", ToolTip.GetTip(slider2));
+        Assert.Equal(SliderReset.DefaultResetHint, ToolTip.GetTip(slider2));
 
         slider2.Bind(ToolTip.TipProperty, new Binding(nameof(DynamicTipSource.Tip)));
-        Assert.Equal("Light cap for enabled lights in Desk (double-click to reset)", ToolTip.GetTip(slider2));
+        Assert.Equal($"Light cap for enabled lights in Desk {SliderReset.ResetHintSuffix}", ToolTip.GetTip(slider2));
 
         source2.Tip = "Light cap for matching enabled lights in Desk";
-        Assert.Equal("Light cap for matching enabled lights in Desk (double-click to reset)", ToolTip.GetTip(slider2));
+        Assert.Equal($"Light cap for matching enabled lights in Desk {SliderReset.ResetHintSuffix}", ToolTip.GetTip(slider2));
 
         // Non-finite DefaultValue cleans up hint and stops reset behavior.
         SliderReset.SetDefaultValue(slider2, double.NaN);
@@ -148,7 +148,7 @@ public sealed class SliderResetTests
         // Case 3: Unset tooltip clears back to null when DefaultValue is removed.
         var slider3 = new Slider { Minimum = 0, Maximum = 100 };
         SliderReset.SetDefaultValue(slider3, 50);
-        Assert.Equal("Double-click to reset", ToolTip.GetTip(slider3));
+        Assert.Equal(SliderReset.DefaultResetHint, ToolTip.GetTip(slider3));
 
         slider3.ClearValue(SliderReset.DefaultValueProperty);
         Assert.Null(ToolTip.GetTip(slider3));
@@ -422,9 +422,9 @@ public sealed class SliderResetTests
     private static void AssertSingleResetHint(Slider slider)
     {
         var tip = Assert.IsType<string>(ToolTip.GetTip(slider));
-        var firstIdx = tip.IndexOf("double-click to reset", StringComparison.OrdinalIgnoreCase);
-        Assert.True(firstIdx >= 0, $"Expected double-click reset hint in tooltip '{tip}' for slider '{AutomationProperties.GetName(slider)}'.");
-        var secondIdx = tip.IndexOf("double-click to reset", firstIdx + 1, StringComparison.OrdinalIgnoreCase);
+        var firstIdx = tip.IndexOf(SliderReset.DefaultResetHint, StringComparison.OrdinalIgnoreCase);
+        Assert.True(firstIdx >= 0, $"Expected reset hint in tooltip '{tip}' for slider '{AutomationProperties.GetName(slider)}'.");
+        var secondIdx = tip.IndexOf(SliderReset.DefaultResetHint, firstIdx + 1, StringComparison.OrdinalIgnoreCase);
         Assert.True(secondIdx < 0, $"Found duplicated reset hint in tooltip '{tip}' for slider '{AutomationProperties.GetName(slider)}'.");
     }
 

@@ -9,20 +9,32 @@ namespace Sparkie.App.Controls;
 
 /// <summary>
 /// Attached helper that resets a <see cref="Slider"/> to its configured <see cref="DefaultValueProperty"/>
-/// when double-clicked (double-tapped) and automatically appends a concise reset hint to <see cref="ToolTip.TipProperty"/>.
+/// when double-clicked (double-tapped) or when the Delete key is pressed while focused, and automatically
+/// composes a consistent reset hint onto <see cref="ToolTip.TipProperty"/> (whether authored via
+/// <see cref="TipProperty"/> or <see cref="ToolTip.TipProperty"/>).
 /// </summary>
 public static class SliderReset
 {
-    public const string DefaultResetHint = "Double-click to reset";
+    public const string DefaultResetHint = "Double-click or press Delete to reset";
+    public const string ResetHintSuffix = "(Double-click or press Delete to reset)";
 
     public static readonly AttachedProperty<double?> DefaultValueProperty =
         AvaloniaProperty.RegisterAttached<Slider, double?>("DefaultValue", typeof(SliderReset));
+
+    /// <summary>
+    /// Base tooltip text for a resettable slider. When set, <see cref="SliderReset"/> owns
+    /// <see cref="ToolTip.TipProperty"/> and appends a consistent reset hint without clobbering
+    /// dynamic <see cref="TipProperty"/> bindings.
+    /// </summary>
+    public static readonly AttachedProperty<string?> TipProperty =
+        AvaloniaProperty.RegisterAttached<Slider, string?>("Tip", typeof(SliderReset));
 
     private static readonly ConditionalWeakTable<Slider, TooltipState> TooltipStates = new();
 
     static SliderReset()
     {
         DefaultValueProperty.Changed.AddClassHandler<Slider>(OnDefaultValueChanged);
+        TipProperty.Changed.AddClassHandler<Slider>(OnTipChanged);
         ToolTip.TipProperty.Changed.AddClassHandler<Slider>(OnToolTipChanged);
     }
 
@@ -30,8 +42,12 @@ public static class SliderReset
 
     public static void SetDefaultValue(Slider element, double? value) => element.SetValue(DefaultValueProperty, value);
 
+    public static string? GetTip(Slider element) => element.GetValue(TipProperty);
+
+    public static void SetTip(Slider element, string? value) => element.SetValue(TipProperty, value);
+
     /// <summary>
-    /// Composes a tooltip string that includes the double-click reset hint without duplicating it.
+    /// Composes a tooltip string that includes the reset hint without duplicating it.
     /// </summary>
     public static string ComposeToolTip(string? baseTip)
     {
@@ -41,15 +57,15 @@ public static class SliderReset
         }
 
         var trimmed = baseTip.Trim();
-        if (trimmed.Contains("double-click to reset", StringComparison.OrdinalIgnoreCase))
+        if (trimmed.Contains(ResetHintSuffix, StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains(DefaultResetHint, StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("double-click to reset", StringComparison.OrdinalIgnoreCase))
         {
             return trimmed;
         }
 
-        var lastChar = trimmed[^1];
-        return lastChar is '.' or '!' or '?'
-            ? $"{trimmed} {DefaultResetHint}."
-            : $"{trimmed} (double-click to reset)";
+        var normalized = trimmed.EndsWith('.') ? trimmed[..^1] : trimmed;
+        return $"{normalized} {ResetHintSuffix}";
     }
 
     private static bool HasFiniteDefault(object? value) => value is double d && double.IsFinite(d);
@@ -63,19 +79,41 @@ public static class SliderReset
         {
             slider.RemoveHandler(InputElement.DoubleTappedEvent, OnSliderDoubleTapped);
             slider.RemoveHandler(InputElement.PointerPressedEvent, OnSliderPointerPressed);
-            RestoreToolTip(slider);
+            slider.RemoveHandler(InputElement.KeyDownEvent, OnSliderKeyDown);
+            if (!slider.IsSet(TipProperty))
+            {
+                RestoreToolTip(slider);
+            }
         }
         else if (!wasActive && isActive)
         {
             slider.AddHandler(InputElement.DoubleTappedEvent, OnSliderDoubleTapped, RoutingStrategies.Bubble, handledEventsToo: true);
             slider.AddHandler(InputElement.PointerPressedEvent, OnSliderPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
-            ApplyToolTipHint(slider, fromToolTipChange: false, incomingTip: ToolTip.GetTip(slider));
+            slider.AddHandler(InputElement.KeyDownEvent, OnSliderKeyDown, RoutingStrategies.Tunnel, handledEventsToo: false);
+            if (!slider.IsSet(TipProperty))
+            {
+                ApplyToolTipHint(slider, fromToolTipChange: false, incomingTip: ToolTip.GetTip(slider));
+            }
+        }
+
+        if (slider.IsSet(TipProperty))
+        {
+            UpdateComposedToolTipFromTipProperty(slider);
+        }
+    }
+
+    private static void OnTipChanged(Slider slider, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (slider.IsSet(TipProperty))
+        {
+            TooltipStates.Remove(slider);
+            UpdateComposedToolTipFromTipProperty(slider);
         }
     }
 
     private static void OnToolTipChanged(Slider slider, AvaloniaPropertyChangedEventArgs e)
     {
-        if (!HasFiniteDefault(GetDefaultValue(slider)))
+        if (slider.IsSet(TipProperty) || !HasFiniteDefault(GetDefaultValue(slider)))
         {
             return;
         }
@@ -86,6 +124,20 @@ public static class SliderReset
         }
 
         ApplyToolTipHint(slider, fromToolTipChange: true, incomingTip: e.NewValue);
+    }
+
+    private static void UpdateComposedToolTipFromTipProperty(Slider slider)
+    {
+        var tip = GetTip(slider)?.Trim();
+        var hasDefault = HasFiniteDefault(GetDefaultValue(slider));
+
+        if (string.IsNullOrEmpty(tip))
+        {
+            ToolTip.SetTip(slider, hasDefault ? DefaultResetHint : null);
+            return;
+        }
+
+        ToolTip.SetTip(slider, hasDefault ? ComposeToolTip(tip) : tip);
     }
 
     private static void ApplyToolTipHint(Slider slider, bool fromToolTipChange, object? incomingTip)
@@ -188,6 +240,24 @@ public static class SliderReset
     private static void OnSliderDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (sender is not Slider slider || !slider.IsEnabled)
+        {
+            return;
+        }
+
+        if (TryReset(slider))
+        {
+            e.Handled = true;
+        }
+    }
+
+    private static void OnSliderKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is not Slider slider || !slider.IsEnabled)
+        {
+            return;
+        }
+
+        if (e.Key != Key.Delete || e.KeyModifiers != KeyModifiers.None)
         {
             return;
         }

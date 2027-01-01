@@ -30,6 +30,7 @@
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
+                  ToolTip.ShowOnDisabled="True"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
             <PathIcon Width="14" Height="14" Data="{StaticResource IconPower}" />
           </Button>
@@ -65,6 +66,12 @@
                   <MenuItem Header="Scene"
                             Command="{Binding SetLightingModeCommand}"
                             CommandParameter="{x:Static lighting:LightingMode.Scene}" />
+                  <MenuItem Header="Hardware"
+                            Command="{Binding SetLightingModeCommand}"
+                            CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}" />
+                  <MenuItem Header="Device scene"
+                            Command="{Binding SetLightingModeCommand}"
+                            CommandParameter="{x:Static lighting:LightingMode.DeviceScene}" />
                   <Separator IsVisible="{Binding HasLightingOverride}" />
                   <MenuItem Header="Follow shared mode"
                             IsVisible="{Binding HasLightingOverride}"
@@ -73,8 +80,21 @@
               </Button.Flyout>
             </Button>
           </Grid>
+          <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsSessionPoweredOff}">
+            <Border Classes="poweredOffPill">
+              <TextBlock Text="Powered off" />
+            </Border>
+            <Button Classes="wakePill"
+                    Content="Wake"
+                    IsVisible="{Binding ShowWakeButton}"
+                    Command="{Binding WakeCommand}"
+                    AutomationProperties.Name="{Binding Title, StringFormat='Wake {0}'}"
+                    ToolTip.Tip="Turn this light back on for the current session" />
+          </StackPanel>
           <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
-                     Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                     Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
+                     TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
+                     ToolTip.Tip="{Binding ProblemToolTip}" />
           <TextBlock Classes="caption" Text="{Binding DetailsLine}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
                      IsVisible="{Binding #Root.ShowDetails}" />
         </StackPanel>
@@ -85,8 +105,9 @@
         <TextBlock Classes="caption" Text="Light cap" VerticalAlignment="Center"
                    ToolTip.Tip="Scales this light's maximum output across Live sync and Ambient" />
         <Slider Grid.Column="1" Classes="inlineBrightness" Minimum="0" Maximum="100"
-                Value="{Binding BrightnessPercent}" c:SliderReset.DefaultValue="100" VerticalAlignment="Center"
-                ToolTip.Tip="Scales this light's maximum output across Live sync and Ambient"
+                Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
+                c:SliderReset.DefaultValue="100"
+                c:SliderReset.Tip="Scales this light's maximum output across Live sync and Ambient"
                 AutomationProperties.Name="{Binding Title, StringFormat='Light cap for {0}'}" />
         <TextBlock Grid.Column="2" Classes="value" MinWidth="34" VerticalAlignment="Center"
                    Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />

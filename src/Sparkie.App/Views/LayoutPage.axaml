@@ -248,7 +248,8 @@
                 CornerRadius="12"
                 Padding="12,6">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Classes="caption" VerticalAlignment="Center" Text="{Binding FooterSaveStatus}" />
+            <TextBlock Name="FooterSaveStatusText" Classes="caption" Classes.error="{Binding HasFooterSaveError}"
+                       VerticalAlignment="Center" Text="{Binding FooterSaveStatus}" />
             <Button Grid.Column="1" Classes="accent" Padding="14,5" Content="Save layout" Command="{Binding SaveLayoutCommand}" />
           </Grid>
         </Border>
@@ -578,6 +579,7 @@
                   <TextBlock Classes="sliderName" Text="Depth" Margin="0,0,12,0" />
                   <Slider Grid.Column="1" Minimum="5" Maximum="50" Value="{Binding RegionDepthPercent}"
                           c:SliderReset.DefaultValue="{x:Static vm:LayoutPageViewModel.DefaultRegionDepthPercent}"
+                          c:SliderReset.Tip="How far the edge areas reach into the screen"
                           AutomationProperties.Name="Depth" />
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding RegionDepthPercent, Converter={x:Static c:Converters.Percent}}" />
                 </Grid>
@@ -775,13 +777,13 @@
                         <TextBlock Grid.Column="1" Classes="caption" Margin="12,0,0,0" VerticalAlignment="Center" Text="{Binding PlacementProgress}" />
                       </Grid>
                       <TextBlock Classes="caption" TextWrapping="Wrap"
-                                 Text="After two, a dashed square guesses the next one along the line: Enter puts it there. Backspace goes back, Esc stops." />
+                                 Text="After two, a dashed square guesses the next one along the line: Enter puts it there. S skips a segment, Backspace goes back, Esc stops." />
                       <!-- Not focusable, so the keyboard stays with the canvas: Enter never presses a button twice. -->
                       <WrapPanel>
                         <Button Margin="0,0,6,0" Classes="accent" Focusable="False" Content="Put it on the guess" IsEnabled="{Binding HasPlacementGhost}"
                                 Command="{Binding AcceptPlacementGuessCommand}" />
                         <Button Margin="0,0,6,0" Focusable="False" Content="Skip" Command="{Binding SkipPlacementCommand}"
-                                ToolTip.Tip="Leave this segment where it is" />
+                                ToolTip.Tip="Leave this segment where it is (S)" />
                         <Button Margin="0,0,6,0" Focusable="False" Content="Back" IsEnabled="{Binding CanPlacementGoBack}" Command="{Binding PlacementBackCommand}" />
                         <Button Focusable="False" Content="Stop placing" Command="{Binding FinishPlacingCommand}" />
                       </WrapPanel>

@@ -243,7 +243,7 @@ public abstract class LightOutputBase : ILightOutput
         OnFrameSubmitted();
     }
 
-    public void UpdateSettings(DeviceConfig device) => _device = device;
+    public virtual void UpdateSettings(DeviceConfig device) => _device = device;
 
     public Task StopAsync()
     {
@@ -345,6 +345,18 @@ public abstract class LightOutputBase : ILightOutput
     protected bool PowerOffOnStop => _powerOffOnStop;
 
     protected void MarkSessionPoweredOff() => _sessionPoweredOff = true;
+
+    internal TimeProvider RetryTimeProvider { get; init; } = TimeProvider.System;
+
+    protected virtual TimeSpan GetRetryDelay(TimeSpan sessionDuration, TimeSpan defaultDelay, Exception error, out string? customStatus)
+    {
+        customStatus = null;
+        return defaultDelay;
+    }
+
+    protected virtual void OnStopping()
+    {
+    }
 
     protected abstract Task RunSessionAsync(CancellationToken ct);
 
@@ -557,6 +569,7 @@ public abstract class LightOutputBase : ILightOutput
         }
 
         _lifecycleState = LifecycleState.Stopping;
+        OnStopping();
         run = _run;
         cts = _cts;
         generation = _sessionGeneration;
@@ -692,10 +705,11 @@ public abstract class LightOutputBase : ILightOutput
         var ct = cts.Token;
         try
         {
+            var clock = RetryTimeProvider;
             var delay = FirstRetryDelay;
             while (!ct.IsCancellationRequested)
             {
-                var started = Clock.Elapsed;
+                var started = clock.GetTimestamp();
                 try
                 {
                     SetSessionState(generation, OutputState.Connecting, "Connecting...");
@@ -712,19 +726,22 @@ public abstract class LightOutputBase : ILightOutput
                 }
                 catch (Exception ex)
                 {
+                    var sessionDuration = clock.GetElapsedTime(started);
+
                     // A session that ran for a while earns a fast reconnect.
-                    if (Clock.Elapsed - started > TimeSpan.FromSeconds(30))
+                    if (sessionDuration > TimeSpan.FromSeconds(30))
                     {
                         delay = FirstRetryDelay;
                     }
 
+                    var waitDelay = GetRetryDelay(sessionDuration, delay, ex, out var customStatus);
                     WarnThrottled("session:" + ex.GetType().Name + ex.Message, "Connection problem", ex);
-                    SetSessionState(generation, OutputState.Retrying, delay < TimeSpan.FromSeconds(1)
+                    SetSessionState(generation, OutputState.Retrying, customStatus ?? (waitDelay < TimeSpan.FromSeconds(1)
                         ? $"{ex.Message} (retrying)"
-                        : $"{ex.Message} (retrying in {delay.TotalSeconds:0} s)");
+                        : $"{ex.Message} (retrying in {waitDelay.TotalSeconds:0} s)"));
                     try
                     {
-                        await Task.Delay(delay, ct).ConfigureAwait(false);
+                        await Task.Delay(waitDelay, clock, ct).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
