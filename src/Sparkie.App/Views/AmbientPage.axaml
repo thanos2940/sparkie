@@ -348,6 +348,7 @@
                       SmallChange="50"
                       LargeChange="250"
                       Value="{Binding Kelvin}"
+                      c:SliderReset.DefaultValue="6500"
                       Background="{StaticResource KelvinSpectrumBrush}"
                       Foreground="{Binding KelvinThumbBrush}"
                       AutomationProperties.Name="White temperature" />

@@ -234,7 +234,7 @@
                   <TextBlock Grid.Column="1" Classes="value" Margin="6,0,0,0" Text="{Binding Main.SettingsPage.ReactionSpeedText}" />
                 </Grid>
                 <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.ReactionSpeed}"
-                        c:SliderReset.DefaultValue="50"
+                        c:SliderReset.DefaultValue="{x:Static vm:SettingsPageViewModel.DefaultReactionSpeed}"
                         c:SliderReset.Tip="How quickly the lights follow the screen. Smooth softens flicker; Instant follows every change."
                         AutomationProperties.Name="Reaction speed" />
                 <Grid ColumnDefinitions="*,*">
@@ -313,7 +313,7 @@
                     <TextBlock Grid.Column="1" Classes="value" Margin="6,0,0,0" Text="{Binding Main.SettingsPage.IgnoreSmallChangesText}" />
                   </Grid>
                   <Slider Minimum="0" Maximum="100" Value="{Binding Main.SettingsPage.IgnoreSmallChanges}"
-                          c:SliderReset.DefaultValue="37"
+                          c:SliderReset.DefaultValue="{x:Static vm:SettingsPageViewModel.DefaultIgnoreSmallChanges}"
                           c:SliderReset.Tip="Only start a new fade when the colour changes noticeably, so flicker and small motion don't keep the lights moving"
                           AutomationProperties.Name="Ignore small changes" />
                   <Grid ColumnDefinitions="*,*">
