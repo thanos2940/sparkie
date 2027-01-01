@@ -20,7 +20,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private readonly Action<DeviceViewModel, DeviceChangeScope> _changed;
     private readonly Func<LightingSettings>? _getGlobalLighting;
     private readonly Func<DeviceViewModel, Task>? _powerOff;
+    private readonly Func<DeviceViewModel, Task>? _wake;
     private readonly Func<bool>? _isGlobalBusy;
+    private readonly Action<DeviceViewModel>? _pickDeviceScene;
     private bool _wasRunning;
     private string? _powerOffError;
     private DevicePhysicalLayout? _physicalLayout;
@@ -33,8 +35,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Action<DeviceViewModel> changed,
         Func<LightingSettings>? getGlobalLighting = null,
         Func<DeviceViewModel, Task>? powerOff = null,
-        Func<bool>? isGlobalBusy = null)
-        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff, isGlobalBusy)
+        Func<bool>? isGlobalBusy = null,
+        Func<DeviceViewModel, Task>? wake = null)
+        : this(model, (device, _) => changed(device), getGlobalLighting, powerOff, isGlobalBusy, wake)
     {
     }
 
@@ -43,7 +46,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Action<DeviceViewModel, DeviceChangeScope> changed,
         Func<LightingSettings>? getGlobalLighting = null,
         Func<DeviceViewModel, Task>? powerOff = null,
-        Func<bool>? isGlobalBusy = null)
+        Func<bool>? isGlobalBusy = null,
+        Func<DeviceViewModel, Task>? wake = null,
+        Action<DeviceViewModel>? pickDeviceScene = null)
     {
         Model = model;
         Model.NormalizeAddresses();
@@ -51,7 +56,9 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _changed = changed;
         _getGlobalLighting = getGlobalLighting;
         _powerOff = powerOff;
+        _wake = wake;
         _isGlobalBusy = isGlobalBusy;
+        _pickDeviceScene = pickDeviceScene;
         StatusText = "Not syncing";
         Colors = [];
         VisualColors = [];
@@ -66,6 +73,10 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public LightingMode EffectiveLightingMode => EffectiveLighting.Mode;
 
     public bool IsAmbientEffective => EffectiveLightingMode != LightingMode.ScreenSync;
+
+    /// <summary>Whether Govee's cloud can start this light's own scenes: it must be on Wi-Fi, with a known model and device ID.</summary>
+    public bool CanPlayDeviceScenes =>
+        Model.Transport == TransportKind.Lan && !string.IsNullOrWhiteSpace(Model.LanDeviceId) && !string.IsNullOrWhiteSpace(Model.Sku);
 
     public string LightingModeBadge => EffectiveLightingMode switch
     {
@@ -134,7 +145,17 @@ public sealed partial class DeviceViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void SetLightingMode(LightingMode mode) => SetLightingModeOverride(mode);
+    private void SetLightingMode(LightingMode mode)
+    {
+        if (mode == LightingMode.DeviceScene && !(CanPlayDeviceScenes && EffectiveLighting.DeviceScene is { HasSelection: true }))
+        {
+            // There is no scene to go back to, so let the user pick one (or read why this light can't play any).
+            _pickDeviceScene?.Invoke(this);
+            return;
+        }
+
+        SetLightingModeOverride(mode);
+    }
 
     [RelayCommand]
     private void ClearLightingOverride() => ClearLightingOverride(notify: true);
@@ -155,6 +176,13 @@ public sealed partial class DeviceViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanPowerOff), nameof(PowerOffToolTip))]
     public partial bool IsPoweringOff { get; internal set; }
 
+    /// <summary>True when this light was powered off during the current sync session without mutating persisted <see cref="Enabled"/>.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasProblem), nameof(ProblemToolTip), nameof(CanPowerOff), nameof(PowerOffToolTip), nameof(ShowWakeButton))]
+    public partial bool IsSessionPoweredOff { get; internal set; }
+
+    public bool ShowWakeButton => IsSessionPoweredOff && Enabled && HasAddress && !IsPoweringOff;
+
     public bool HasPowerOffError => !string.IsNullOrEmpty(_powerOffError);
 
     public bool HasAddress => !string.IsNullOrWhiteSpace(Model.Address);
@@ -163,18 +191,28 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public string PowerOffToolTip => IsPoweringOff
         ? $"Powering off {Title}…"
+        : !HasAddress
+            ? $"Power off {Title} (enter its address first)"
+        : _isGlobalBusy?.Invoke() ?? false
+            ? $"Power off {Title} (available once Sparkie has finished starting or stopping)"
         : HasPowerOffError
             ? $"Retry power off {Title}"
-            : $"Power off {Title}";
+            : IsSessionPoweredOff
+                ? $"{Title} is powered off for this session (send power off again)"
+                : $"Power off {Title}";
 
     [RelayCommand]
     private Task PowerOffAsync() => CanPowerOff ? (_powerOff?.Invoke(this) ?? Task.CompletedTask) : Task.CompletedTask;
+
+    [RelayCommand]
+    private Task WakeAsync() => ShowWakeButton ? (_wake?.Invoke(this) ?? Task.CompletedTask) : Task.CompletedTask;
 
     internal void NotifyPowerOffStateChanged()
     {
         OnPropertyChanged(nameof(HasAddress));
         OnPropertyChanged(nameof(CanPowerOff));
         OnPropertyChanged(nameof(PowerOffToolTip));
+        OnPropertyChanged(nameof(ShowWakeButton));
     }
 
     internal void SetPowerOffError(string? error)
@@ -191,6 +229,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasProblem));
         OnPropertyChanged(nameof(IsProblemError));
         OnPropertyChanged(nameof(ProblemText));
+        OnPropertyChanged(nameof(ProblemToolTip));
     }
 
     internal void ClearPowerOffError() => SetPowerOffError(null);
@@ -503,6 +542,20 @@ public sealed partial class DeviceViewModel : ViewModelBase
         get => Model.MaxFps;
         set => SetScoped(Model.MaxFps, (int)Math.Clamp(value ?? 30, 1, 60), v => Model.MaxFps = v, DeviceChangeScope.ConfigOnly);
     }
+
+    /// <summary>How long colours are held back before they go to this light, so it changes together with slower ones.</summary>
+    public double SyncDelayMs
+    {
+        get => Model.SyncDelayMs;
+        set => SetScoped(
+            Model.SyncDelayMs,
+            double.IsFinite(value) ? (int)Math.Clamp(Math.Round(value), 0, DeviceConfig.MaxSyncDelayMs) : 0,
+            v => Model.SyncDelayMs = v,
+            DeviceChangeScope.ConfigOnly,
+            [nameof(SyncDelayText)]);
+    }
+
+    public string SyncDelayText => Model.SyncDelayMs == 0 ? "Off" : $"{Model.SyncDelayMs} ms";
 
     public bool TurnOnWhenSyncStarts
     {
@@ -861,11 +914,14 @@ public sealed partial class DeviceViewModel : ViewModelBase
     /// True when a light has a power-off error, or when an enabled light needs attention: it is retrying, unavailable,
     /// or connecting again after it had been running. A first connection is not a problem.
     /// </summary>
-    public bool HasProblem => HasPowerOffError || (Enabled && (State is OutputState.Retrying or OutputState.Unavailable || (State == OutputState.Connecting && _wasRunning)));
+    public bool HasProblem => HasPowerOffError || (Enabled && !IsSessionPoweredOff && (State is OutputState.Retrying or OutputState.Unavailable || (State == OutputState.Connecting && _wasRunning)));
 
     public bool IsProblemError => HasPowerOffError || State == OutputState.Unavailable;
 
     public string ProblemText => HasPowerOffError ? _powerOffError! : State == OutputState.Unavailable ? StatusText : "Reconnecting…";
+
+    /// <summary>Full problem text for hover tooltips, or null when there is no active problem so no empty tooltip appears.</summary>
+    public string? ProblemToolTip => HasProblem && !string.IsNullOrWhiteSpace(ProblemText) ? ProblemText : null;
 
     /// <summary>Model · transport · updates per second (or the status while not running), for the Details view.</summary>
     public string DetailsLine => $"{ModelName} · {TransportBadge} · {(State == OutputState.Running ? UpdatesText : StatusText)}";
@@ -929,6 +985,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasProblem));
         OnPropertyChanged(nameof(IsProblemError));
         OnPropertyChanged(nameof(ProblemText));
+        OnPropertyChanged(nameof(ProblemToolTip));
         OnPropertyChanged(nameof(UpdatesText));
         OnPropertyChanged(nameof(DetailsLine));
         OnPropertyChanged(nameof(ListMeta));

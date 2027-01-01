@@ -31,7 +31,8 @@ public readonly record struct PreviewLightingState(
     float DirectionDegrees,
     ImmutableArray<CoreGradientStop> GradientStops = default,
     bool GradientSpatial = true,
-    float GradientAngleDegrees = 0f)
+    float GradientAngleDegrees = 0f,
+    Rgb HardwarePreviewColor = default)
 {
     public bool Equals(PreviewLightingState other) =>
         Mode == other.Mode
@@ -42,6 +43,7 @@ public readonly record struct PreviewLightingState(
         && DirectionDegrees.Equals(other.DirectionDegrees)
         && GradientSpatial == other.GradientSpatial
         && GradientAngleDegrees.Equals(other.GradientAngleDegrees)
+        && HardwarePreviewColor == other.HardwarePreviewColor
         && GradientStopsEqual(GradientStops, other.GradientStops);
 
     public override int GetHashCode()
@@ -55,6 +57,7 @@ public readonly record struct PreviewLightingState(
         hash.Add(DirectionDegrees);
         hash.Add(GradientSpatial);
         hash.Add(GradientAngleDegrees);
+        hash.Add(HardwarePreviewColor);
 
         if (GradientStops.IsDefaultOrEmpty)
         {

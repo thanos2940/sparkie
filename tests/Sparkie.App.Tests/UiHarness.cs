@@ -13,6 +13,7 @@ using Sparkie.App.Views;
 using Sparkie.Core.Capture;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
+using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Telemetry;
 using Sparkie.Core.Tests.Fakes;
@@ -35,6 +36,8 @@ public sealed class UiHarness : IAsyncDisposable
         IScreenCaptureProvider? captureProvider,
         ConfigDirectorySource configSource,
         IHardwareTelemetryProvider? telemetryProvider,
+        ISystemLifecycleEvents? lifecycle,
+        TimeProvider? lifecycleTimeProvider,
         ISecretStore? secretStore)
     {
         Logger.Sink = _sink;
@@ -85,7 +88,9 @@ public sealed class UiHarness : IAsyncDisposable
                 captureProvider ?? new PortableCaptureProvider(),
                 Bluetooth,
                 startup,
-                Telemetry: telemetryProvider),
+                Telemetry: telemetryProvider,
+                Lifecycle: lifecycle),
+            LifecycleTimeProvider = lifecycleTimeProvider,
         });
         Host.Platform.Startup?.Reconcile();
         Main = new MainViewModel(Host);
@@ -129,8 +134,10 @@ public sealed class UiHarness : IAsyncDisposable
         IScreenCaptureProvider? captureProvider = null,
         ConfigDirectorySource configSource = ConfigDirectorySource.Default,
         IHardwareTelemetryProvider? telemetryProvider = null,
+        ISystemLifecycleEvents? lifecycle = null,
+        TimeProvider? lifecycleTimeProvider = null,
         ISecretStore? secretStore = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, secretStore);
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, lifecycle, lifecycleTimeProvider, secretStore);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

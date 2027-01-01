@@ -26,13 +26,14 @@ public interface IStartupRegistration
     void Reconcile();
 }
 
-/// <summary>The OS-specific pieces: screen capture, Bluetooth, autostart, precise timers, and hardware telemetry.</summary>
+/// <summary>The OS-specific pieces: screen capture, Bluetooth, autostart, precise timers, hardware telemetry, and system events.</summary>
 public sealed record PlatformServices(
     IScreenCaptureProvider Capture,
     IBluetoothPlatform? Bluetooth,
     IStartupRegistration? Startup,
     IPrecisionTiming? Timing = null,
-    IHardwareTelemetryProvider? Telemetry = null)
+    IHardwareTelemetryProvider? Telemetry = null,
+    ISystemLifecycleEvents? Lifecycle = null)
 {
     public static ISecretStore CreateSecretStore(string directory)
     {
@@ -42,10 +43,11 @@ public sealed record PlatformServices(
         return new UserFileSecretStore(directory);
 #endif
     }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
-        Justification = "Ownership of Telemetry is transferred to PlatformServices and disposed by AppHost.")]
+        Justification = "Ownership of Telemetry and Lifecycle is transferred to PlatformServices and disposed by AppHost.")]
     public static PlatformServices CreateDefault(ILog log)
     {
 #if WINDOWS
@@ -54,7 +56,8 @@ public sealed record PlatformServices(
             new WindowsBluetoothPlatform(log),
             new WindowsStartupRegistration(log),
             new WindowsPrecisionTiming(log),
-            new WindowsHardwareTelemetryProvider(log));
+            new WindowsHardwareTelemetryProvider(log),
+            new WindowsSystemEventListener(log));
 #else
         return new PlatformServices(new PortableCaptureProvider(), null, null, null, NullHardwareTelemetryProvider.Instance);
 #endif

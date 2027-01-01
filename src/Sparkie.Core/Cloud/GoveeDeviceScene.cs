@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace Sparkie.Core.Cloud;
 
@@ -51,6 +52,7 @@ public sealed class GoveeDeviceScene
     public string Instance { get; set; } = BuiltInInstance;
 
     /// <summary>Stable key identifying this scene variant.</summary>
+    [JsonIgnore]
     public string Key => Kind == GoveeDeviceSceneKind.Diy
         ? $"diy:{Id.ToString(CultureInfo.InvariantCulture)}"
         : ParamId is int paramId
@@ -58,6 +60,7 @@ public sealed class GoveeDeviceScene
             : $"builtin:{Id.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>Key used to intersect equivalent scenes across different Govee models in a room.</summary>
+    [JsonIgnore]
     public string MatchKey => $"{Kind}:{(Name ?? string.Empty).Trim().ToUpperInvariant()}";
 
     public GoveeDeviceScene Clone() => (GoveeDeviceScene)MemberwiseClone();

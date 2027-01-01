@@ -24,6 +24,9 @@ public sealed class AppHostOptions
     /// <summary>Overrides the platform services (tests use the portable capture provider and fake Bluetooth).</summary>
     public Func<ILog, PlatformServices>? Platform { get; init; }
 
+    /// <summary>Times the pause before recovering from system events (tests).</summary>
+    public TimeProvider? LifecycleTimeProvider { get; init; }
+
     /// <summary>Answers requests to Govee's cloud in place of the internet (tests).</summary>
     public HttpMessageHandler? CloudHandler { get; init; }
 
@@ -36,7 +39,7 @@ public sealed class AppHostOptions
     /// <summary>Optional secret store override (tests use <see cref="InMemorySecretStore"/>).</summary>
     public ISecretStore? SecretStore { get; init; }
 
-    /// <summary>Optional disk path override for the Govee scene catalog cache (null disables disk persistence in tests).</summary>
+    /// <summary>Optional disk path override for the Govee scene catalog cache (null: next to the settings).</summary>
     public string? SceneCachePath { get; init; }
 
     public static AppHostOptions FromResolution(ConfigDirectoryResolution resolution)
@@ -57,6 +60,7 @@ public sealed class AppHost : IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly HttpClient _updateHttp;
+    private readonly CaptureRecoveryCoordinator? _captureRecovery;
     private readonly Lock _saveGate = new();
 
     internal Lock SaveGate => _saveGate;
@@ -123,6 +127,11 @@ public sealed class AppHost : IAsyncDisposable
         Telemetry = Platform.Telemetry ?? NullHardwareTelemetryProvider.Instance;
         Factory = new LightOutputFactory(Lan, Platform.Bluetooth, Log);
         Engine = new SyncEngine(Platform.Capture, Factory, Log, Platform.Timing, Telemetry);
+        if (Platform.Lifecycle is { } lifecycle)
+        {
+            _captureRecovery = new CaptureRecoveryCoordinator(lifecycle, OnSystemSettled, Log, options.LifecycleTimeProvider);
+        }
+
         Tests = new DeviceTestRunner(Factory);
         Log.Info("App", $"Sparkie {typeof(AppHost).Assembly.GetName().Version?.ToString(3)} started. Settings: {ConfigPath}");
     }
@@ -161,6 +170,49 @@ public sealed class AppHost : IAsyncDisposable
     /// <summary>OS-protected storage for the optional Govee API key (never written to config.json).</summary>
     public ISecretStore Secrets { get; }
 
+    private string? _goveeApiKey;
+    private bool _goveeApiKeyLoaded;
+
+    /// <summary>The saved Govee API key, or null. Read from <see cref="Secrets"/> once: views ask for it often.</summary>
+    public string? GoveeApiKey
+    {
+        get
+        {
+            if (!_goveeApiKeyLoaded)
+            {
+                var saved = Secrets.Load(ISecretStore.GoveeApiKeyName);
+                _goveeApiKey = string.IsNullOrWhiteSpace(saved) ? null : saved;
+                _goveeApiKeyLoaded = true;
+            }
+
+            return _goveeApiKey;
+        }
+    }
+
+    /// <exception cref="GoveeCloudException">Windows or the disk refused to store the key.</exception>
+    public void SaveGoveeApiKey(string key)
+    {
+        try
+        {
+            Secrets.Save(ISecretStore.GoveeApiKeyName, key);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
+        {
+            Log.Warn("Govee", "Couldn't save the API key", ex);
+            throw new GoveeCloudException($"Govee accepted the key, but it couldn't be saved on this PC: {ex.Message}", ex);
+        }
+
+        _goveeApiKeyLoaded = false;
+    }
+
+    /// <summary>Forgets the saved key and the scene lists read with it.</summary>
+    public void ClearGoveeApiKey()
+    {
+        Secrets.Delete(ISecretStore.GoveeApiKeyName);
+        SceneCache.Clear();
+        _goveeApiKeyLoaded = false;
+    }
+
     /// <summary>Memory and disk cache for per-device Govee firmware scenes and saved DIY modes.</summary>
     public GoveeSceneCache SceneCache { get; }
 
@@ -168,6 +220,19 @@ public sealed class AppHost : IAsyncDisposable
 
     /// <summary>Keeps downloaded updates and starts the installer that puts one in place of this Sparkie.exe.</summary>
     public AppUpdater Updater { get; }
+
+    /// <summary>Raised on a background thread once the displays have settled after one was connected, removed or changed.</summary>
+    public event Action? DisplaysChanged;
+
+    private void OnSystemSettled(bool displaysChanged)
+    {
+        Log.Debug("System", displaysChanged ? "Displays changed; refreshing screen capture." : "PC woke up or was unlocked; checking screen capture.");
+        Engine.RecoverCapture(displaysChanged);
+        if (displaysChanged)
+        {
+            DisplaysChanged?.Invoke();
+        }
+    }
 
     public static AppHost Create(AppHostOptions? options = null) => new(options ?? new AppHostOptions());
 
@@ -240,7 +305,7 @@ public sealed class AppHost : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 Log.Error("Config", $"Couldn't export settings to {destinationPath}", ex);
-                error = $"Couldn't export settings to {destinationPath}: {ex.Message}";
+                error = $"Couldn't export settings to {Path.GetFileName(destinationPath)}: {FileErrorText.Describe(ex)}";
                 return false;
             }
         }
@@ -285,7 +350,7 @@ public sealed class AppHost : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 Log.Error("Config", $"Couldn't import settings from {sourcePath}", ex);
-                error = $"Couldn't import settings: {ex.Message}";
+                error = $"Couldn't import settings: {FileErrorText.Describe(ex)}";
                 return false;
             }
         }
@@ -298,8 +363,10 @@ public sealed class AppHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Validates <see cref="BackupConfigPath"/> (<c>config.json.bak</c>), restores it atomically into
-    /// <see cref="ConfigPath"/>, replaces <see cref="Config"/>, and updates LAN scan targets.
+    /// Validates <see cref="BackupConfigPath"/> (<c>config.json.bak</c>), preserves the current active config in a
+    /// temporary snapshot, restores the backup atomically into <see cref="ConfigPath"/>, replaces
+    /// <see cref="BackupConfigPath"/> with the pre-restore snapshot so the restore can be reversed, replaces
+    /// <see cref="Config"/>, and updates LAN scan targets.
     /// </summary>
     public bool RestoreBackupConfig(out string? error)
     {
@@ -318,9 +385,30 @@ public sealed class AppHost : IAsyncDisposable
 
         lock (_saveGate)
         {
+            string? rollbackTempPath = null;
             try
             {
+                if (File.Exists(ConfigPath))
+                {
+                    rollbackTempPath = backupPath + ".rollback.tmp";
+                    File.Copy(ConfigPath, rollbackTempPath, overwrite: true);
+                }
+
                 ConfigStore.Save(restored, ConfigPath);
+
+                if (rollbackTempPath is not null)
+                {
+                    try
+                    {
+                        File.Move(rollbackTempPath, backupPath, overwrite: true);
+                        rollbackTempPath = null;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Log.Warn("Config", $"Restored settings from {backupPath}, but couldn't save rollback backup", ex);
+                    }
+                }
+
                 Config = restored;
                 ApplyLanScanTargets();
                 LastConfigSaveError = null;
@@ -329,8 +417,15 @@ public sealed class AppHost : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 Log.Error("Config", $"Couldn't restore settings from {backupPath}", ex);
-                error = $"Couldn't restore previous settings: {ex.Message}";
+                error = $"Couldn't restore previous settings: {FileErrorText.Describe(ex)}";
                 return false;
+            }
+            finally
+            {
+                if (rollbackTempPath is not null)
+                {
+                    TryDeleteFile(rollbackTempPath);
+                }
             }
         }
 
@@ -339,8 +434,25 @@ public sealed class AppHost : IAsyncDisposable
         return true;
     }
 
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort cleanup of temporary rollback file.
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        _captureRecovery?.Dispose();
+        Platform.Lifecycle?.Dispose();
         await Tests.DisposeAsync().ConfigureAwait(false);
         await Engine.DisposeAsync().ConfigureAwait(false);
         Telemetry.Dispose();

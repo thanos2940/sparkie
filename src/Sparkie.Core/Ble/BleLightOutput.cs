@@ -69,6 +69,9 @@ public sealed class BleLightOutput : LightOutputBase
     private double? _rememberedRate;
     private double? _rememberedIntervalMs;
 
+    /// <summary>True once the latest session passed passive discovery and entered GATT connect (eligible for flapping tracking).</summary>
+    private bool _sessionAttemptedConnect;
+
     /// <param name="connectGate">Shared by every Bluetooth output so lights connect one at a time; null to connect freely.</param>
     public BleLightOutput(DeviceConfig device, IBleLinkFactory links, ILog log, SemaphoreSlim? connectGate = null)
         : base(device, log)
@@ -100,8 +103,51 @@ public sealed class BleLightOutput : LightOutputBase
     /// <summary>Shared by every Bluetooth output, like the connect gate.</summary>
     internal BleConnectHistory ConnectHistory { get; init; } = new();
 
+    /// <summary>Shared per-address memory of proven safe rates across output recreates.</summary>
+    internal BleRateMemory? RateMemory { get; init; }
+
+    /// <summary>Shared per-address flapping backoff and quarantine coordinator.</summary>
+    internal BleReconnectCoordinator? ReconnectCoordinator { get; init; }
+
     /// <summary>How long to wait for each readback page before giving up.</summary>
     internal TimeSpan ReadbackReplyTimeout { get; init; } = TimeSpan.FromMilliseconds(800);
+
+    public override void UpdateSettings(DeviceConfig device)
+    {
+        var previous = Device;
+        base.UpdateSettings(device);
+        if (device.BlePacketsPerSecond != previous.BlePacketsPerSecond ||
+            device.MaxFps != previous.MaxFps ||
+            device.BleMode != previous.BleMode)
+        {
+            ReconnectCoordinator?.Reset(device.Address);
+        }
+
+        if (device.BleMode != previous.BleMode)
+        {
+            RateMemory?.Clear(device.Address);
+        }
+    }
+
+    protected override void OnStopping() => ReconnectCoordinator?.Reset(Device.Address);
+
+    protected override TimeSpan GetRetryDelay(TimeSpan sessionDuration, TimeSpan defaultDelay, Exception error, out string? customStatus)
+    {
+        if (ReconnectCoordinator is not { } coordinator ||
+            !_sessionAttemptedConnect ||
+            string.Equals(error.Message, NoReplyMessage, StringComparison.Ordinal))
+        {
+            customStatus = null;
+            return defaultDelay;
+        }
+
+        var now = RetryTimeProvider.GetElapsedTime(0);
+        var waitDelay = coordinator.RecordSessionEnded(Device.Address, now, sessionDuration, defaultDelay, out var quarantined);
+        customStatus = quarantined
+            ? $"Unstable Bluetooth connection — cooling down ({waitDelay.TotalSeconds:0} s)"
+            : null;
+        return waitDelay;
+    }
 
     /// <summary>
     /// Asks the connected light how many segments it has, from its segment readback (AA A5 pages; see
@@ -175,11 +221,14 @@ public sealed class BleLightOutput : LightOutputBase
         link.Disconnected += OnDisconnected;
         try
         {
+            _sessionAttemptedConnect = false;
+
             // 1. Pre-connect discovery (e.g. passive advertisement wait) runs OUTSIDE the connect gate so
             //    offline or phone-held lights never block healthy lights.
             await PrepareLinkAsync(link, ct).ConfigureAwait(false);
 
             // 2. Low-level GATT connect & characteristic discovery runs INSIDE the connect gate.
+            _sessionAttemptedConnect = true;
             await ConnectGattAsync(link, ct).ConfigureAwait(false);
 
             // 3. Version lookup and encryption handshake run OUTSIDE the connect gate on the established link.
@@ -194,6 +243,14 @@ public sealed class BleLightOutput : LightOutputBase
 
             // Decides how fast this light gets messages, from how long it takes to answer AA 01.
             var initialSetting = _topSpeed.At(TimeProvider.GetElapsedTime(0), EffectiveSetting(Device));
+            var initialRate = _rememberedRate;
+            var initialIntervalMs = _rememberedIntervalMs;
+            if (initialRate is null && RateMemory is { } rateMemory && rateMemory.TryGet(Device.Address, out var sharedRate, out var sharedIntervalMs))
+            {
+                initialRate = sharedRate;
+                initialIntervalMs = sharedIntervalMs;
+            }
+
             var flow = new BleFlowController(
                 nextSlot,
                 initialSetting,
@@ -208,8 +265,8 @@ public sealed class BleLightOutput : LightOutputBase
                 },
                 _neverAnswers,
                 message => Log.Debug(Source, message),
-                _rememberedRate,
-                _rememberedIntervalMs);
+                initialRate,
+                initialIntervalMs);
             var replies = new ReplyTracker();
             var stats = new BleSessionStats(nextSlot);
 
@@ -483,11 +540,12 @@ public sealed class BleLightOutput : LightOutputBase
                                 case BleStreamMode.SingleColorAlt:
                                     scheduler ??= new SegmentScheduler(1)
                                     {
-                                        ChangeThreshold = 1,
+                                        ChangeThreshold = 2,
                                         RefreshSeconds = SingleColorRefresh.TotalSeconds,
                                         UsePerceptualDistance = true,
                                         UseLinearMean = true,
                                     };
+                                    ApplySingleColorCongestion(scheduler, flow.FullRate);
                                     single[0] = Average(frame);
                                     if (scheduler.Plan(single, 1, now.TotalSeconds, updates) == 1)
                                     {
@@ -601,6 +659,7 @@ public sealed class BleLightOutput : LightOutputBase
                     {
                         _rememberedRate = flow.FullRate;
                         _rememberedIntervalMs = link.ConnectionIntervalMs;
+                        RateMemory?.Remember(Device.Address, flow.FullRate, link.ConnectionIntervalMs);
                     }
                     if (mode == BleStreamMode.RazerExperimental && !lost.Task.IsCompleted)
                     {
@@ -713,6 +772,14 @@ public sealed class BleLightOutput : LightOutputBase
         var t = Math.Clamp((0.85 - rateShare) / 0.5, 0.0, 1.0);
         scheduler.ChangeThreshold = 3 + (int)Math.Round(t * 2.0);
         scheduler.GroupTolerance = 6 + (int)Math.Round(t * 6.0);
+    }
+
+    private static void ApplySingleColorCongestion(SegmentScheduler scheduler, double fullRate)
+    {
+        // Keep ChangeThreshold at 2 so perceptual dark fades (e.g. 10 -> 9, distance 3) stay crisp even
+        // at 3-4 msg/s while skipping 1-2 LSB midtone/bright jitter; halve static refreshes on rate-limited bulbs.
+        scheduler.ChangeThreshold = 2;
+        scheduler.RefreshSeconds = fullRate <= 6.0 ? 4.0 : SingleColorRefresh.TotalSeconds;
     }
 
     /// <summary>
@@ -903,7 +970,8 @@ public sealed class BleLightOutput : LightOutputBase
         }
 
         var clock = timeProvider ?? TimeProvider.System;
-        await using var link = links.Create(address, device.EffectiveSegmentCount > 1);
+        var needsNotifications = device.BleEncryption != BleEncryptionMode.Off;
+        await using var link = links.CreateOneShot(address, needsNotifications);
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnDisconnected() => lost.TrySetResult();
         link.Disconnected += OnDisconnected;

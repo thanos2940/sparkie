@@ -407,7 +407,7 @@ public sealed class GoveeCloudClient(HttpClient http)
                 429 => new GoveeCloudException(RateLimited, canFallback: false, GoveeCloudErrorKind.RateLimited),
                 _ => new GoveeCloudException(
                     $"Govee said: {Text(root, "message") ?? Text(root, "msg") ?? code.ToString(CultureInfo.InvariantCulture)}.",
-                    canFallback: true,
+                    canFallback: false,
                     code >= 500 ? GoveeCloudErrorKind.Server : GoveeCloudErrorKind.InvalidResponse),
             };
         }

@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Logging;
 
 namespace Sparkie.App.ViewModels;
 
@@ -157,6 +158,10 @@ public sealed partial class AmbientPageViewModel
     private string _unsupportedDeviceSceneTargetsText = string.Empty;
     private bool _hasCompatibleDeviceSceneTargets;
     private int _deviceSceneLoadVersion;
+    private int _activeDeviceSceneLaunches;
+
+    /// <summary>The scene each light was last told to play while lighting is on, by light ID.</summary>
+    private readonly Dictionary<string, string> _startedDeviceScenes = new(StringComparer.Ordinal);
 
     public ObservableCollection<DeviceSceneItemViewModel> FilteredDeviceScenes { get; } = [];
 
@@ -174,7 +179,7 @@ public sealed partial class AmbientPageViewModel
         }
     }
 
-    public bool HasGoveeApiKey => !string.IsNullOrWhiteSpace(_main.Host.Secrets.Load(ISecretStore.GoveeApiKeyName));
+    public bool HasGoveeApiKey => _main.Host.GoveeApiKey is not null;
 
     public bool ShowDeviceSceneApiKeySetup => !HasGoveeApiKey || _isDeviceSceneApiKeyEditorOpen;
 
@@ -274,7 +279,7 @@ public sealed partial class AmbientPageViewModel
     public bool HasDeviceSceneError => !string.IsNullOrEmpty(_deviceSceneError);
 
     public bool ShowDeviceSceneUpdateKeyAction =>
-        HasDeviceSceneError && _deviceSceneErrorKind is GoveeCloudErrorKind.Unauthorized or GoveeCloudErrorKind.InvalidKey;
+        HasDeviceSceneError && _deviceSceneErrorKind is (GoveeCloudErrorKind.Unauthorized or GoveeCloudErrorKind.InvalidKey);
 
     public bool HasUnsupportedDeviceSceneTargets => !string.IsNullOrEmpty(_unsupportedDeviceSceneTargetsText);
 
@@ -313,17 +318,17 @@ public sealed partial class AmbientPageViewModel
         {
             if (!_hasCompatibleDeviceSceneTargets)
             {
-                return "No compatible Wi-Fi Govee lights in this selection. Bluetooth-only lights do not support Govee OpenAPI v2 cloud scenes.";
+                return "No light here can play device scenes. They need a Govee light that is connected over Wi-Fi.";
             }
 
             if (_allDeviceScenes.Count == 0)
             {
-                return "No native firmware scenes or DIY modes were returned for this selection. Click Refresh to check again.";
+                return "Govee lists no scenes that all of these lights have. Pick one light, or select Refresh to check again.";
             }
 
             if (_deviceSceneSourceFilter == DeviceSceneSourceFilter.Diy)
             {
-                return "No saved DIY modes match your current filter. Create DIY effects in the Govee Home app and click Refresh.";
+                return "No saved DIY modes match your current filter. Create DIY effects in the Govee Home app, then select Refresh.";
             }
 
             return "No scenes match your search or category filter.";
@@ -378,6 +383,14 @@ public sealed partial class AmbientPageViewModel
         }
     }
 
+    /// <summary>Opens the Device scenes tab for one light.</summary>
+    internal void ShowDeviceScenesFor(DeviceViewModel device)
+    {
+        // The target first: selecting one opens the tab of the mode it shows now.
+        SelectedTarget = Targets.FirstOrDefault(t => ReferenceEquals(t.Device, device)) ?? SelectedTarget;
+        IsDeviceSceneMode = true;
+    }
+
     private void InitializeDeviceScenesMode()
     {
         RebuildDeviceSceneCategories();
@@ -392,8 +405,9 @@ public sealed partial class AmbientPageViewModel
             _allDeviceScenes.Clear();
             _deviceSceneLookup.Clear();
             FilteredDeviceScenes.Clear();
-            DeviceSceneError = string.Empty;
-            _deviceSceneErrorKind = GoveeCloudErrorKind.None;
+            _deviceSceneLoadVersion++;
+            IsLoadingDeviceScenes = false;
+            SetDeviceSceneError(string.Empty);
         }
 
         OnPropertyChanged(nameof(HasGoveeApiKey));
@@ -416,6 +430,12 @@ public sealed partial class AmbientPageViewModel
 
     private void NotifyDeviceScenePropertiesChanged()
     {
+        if (!IsDeviceSceneMode)
+        {
+            // The status refreshes several times a second while syncing; opening the tab brings this up to date.
+            return;
+        }
+
         EvaluateDeviceSceneTargets();
         RefreshDeviceSceneSelections();
         OnPropertyChanged(nameof(HasGoveeApiKey));
@@ -488,15 +508,13 @@ public sealed partial class AmbientPageViewModel
         try
         {
             var names = await _main.Host.Cloud.GetNamesAsync(key);
-            _main.Host.Secrets.Save(ISecretStore.GoveeApiKeyName, key);
+            _main.Host.SaveGoveeApiKey(key);
             _main.ApplyGoveeNames(names);
             DeviceSceneApiKeyInput = string.Empty;
             _isDeviceSceneApiKeyEditorOpen = false;
             DeviceSceneApiKeyStatus = string.Empty;
             IsDeviceSceneApiKeyStatusError = false;
-            DeviceSceneError = string.Empty;
-            _deviceSceneErrorKind = GoveeCloudErrorKind.None;
-            OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
+            SetDeviceSceneError(string.Empty);
             _main.NotifyGoveeApiKeyChanged();
             await EnsureDeviceScenesLoadedAsync(forceRefresh: true);
         }
@@ -516,7 +534,7 @@ public sealed partial class AmbientPageViewModel
     {
         var key = !string.IsNullOrWhiteSpace(DeviceSceneApiKeyInput)
             ? DeviceSceneApiKeyInput.Trim()
-            : _main.Host.Secrets.Load(ISecretStore.GoveeApiKeyName) ?? string.Empty;
+            : _main.Host.GoveeApiKey ?? string.Empty;
         if (key.Length == 0)
         {
             return;
@@ -550,8 +568,7 @@ public sealed partial class AmbientPageViewModel
     [RelayCommand]
     private void ClearDeviceSceneApiKey()
     {
-        _main.Host.Secrets.Delete(ISecretStore.GoveeApiKeyName);
-        _main.Host.SceneCache.Clear();
+        _main.Host.ClearGoveeApiKey();
         DeviceSceneApiKeyInput = string.Empty;
         DeviceSceneApiKeyStatus = string.Empty;
         IsDeviceSceneApiKeyStatusError = false;
@@ -564,7 +581,7 @@ public sealed partial class AmbientPageViewModel
 
     private (List<DeviceViewModel> Compatible, List<string> UnsupportedReasons) ResolveDeviceSceneTargets()
     {
-        IEnumerable<DeviceViewModel> candidates;
+        List<DeviceViewModel> candidates;
         if (_selectedTarget.Device is { } single)
         {
             candidates = [single];
@@ -576,8 +593,7 @@ public sealed partial class AmbientPageViewModel
         }
         else
         {
-            var enabled = _main.Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
-            candidates = enabled.Count > 0 ? enabled : _main.Devices;
+            candidates = GetActiveAllLightsDevices();
         }
 
         var compatible = new List<DeviceViewModel>();
@@ -586,17 +602,21 @@ public sealed partial class AmbientPageViewModel
         {
             if (device.Model.Transport == TransportKind.Ble)
             {
-                unsupported.Add($"{device.Title} (Bluetooth-only)");
-                continue;
+                unsupported.Add($"{device.Title} (Bluetooth)");
             }
-
-            if (string.IsNullOrWhiteSpace(device.Model.LanDeviceId) || string.IsNullOrWhiteSpace(device.Model.Sku))
+            else if (!device.CanPlayDeviceScenes)
             {
-                unsupported.Add($"{device.Title} (missing Govee model or device ID)");
-                continue;
+                unsupported.Add($"{device.Title} (model or device ID unknown)");
             }
-
-            compatible.Add(device);
+            else if (_selectedTarget.IsAllLights && device.HasLightingOverride)
+            {
+                // As with every other ambient mode, All lights leaves a light's own setting alone.
+                unsupported.Add($"{device.Title} (has its own setting)");
+            }
+            else
+            {
+                compatible.Add(device);
+            }
         }
 
         return (compatible, unsupported);
@@ -612,11 +632,11 @@ public sealed partial class AmbientPageViewModel
         }
         else if (compatible.Count == 0)
         {
-            UnsupportedDeviceSceneTargetsText = $"Cloud device scenes require Wi-Fi Govee lights with a model and device ID. Unsupported in selection: {string.Join(", ", unsupported)}.";
+            UnsupportedDeviceSceneTargetsText = $"Device scenes can't be used here: {string.Join(", ", unsupported)}.";
         }
         else
         {
-            UnsupportedDeviceSceneTargetsText = $"Showing scenes common to {compatible.Count} compatible Wi-Fi {(compatible.Count == 1 ? "light" : "lights")}. Skipped: {string.Join(", ", unsupported)}.";
+            UnsupportedDeviceSceneTargetsText = $"Showing scenes for {compatible.Count} {(compatible.Count == 1 ? "light" : "lights")}. These stay as they are: {string.Join(", ", unsupported)}.";
         }
 
         OnPropertyChanged(nameof(DeviceSceneEmptyStateText));
@@ -624,37 +644,26 @@ public sealed partial class AmbientPageViewModel
 
     internal async Task EnsureDeviceScenesLoadedAsync(bool forceRefresh)
     {
+        // Whatever an earlier load is still fetching was for another selection or key.
+        var loadVersion = ++_deviceSceneLoadVersion;
         EvaluateDeviceSceneTargets();
-        var apiKey = _main.Host.Secrets.Load(ISecretStore.GoveeApiKeyName);
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            _allDeviceScenes.Clear();
-            _deviceSceneLookup.Clear();
-            FilteredDeviceScenes.Clear();
-            OnPropertyChanged(nameof(ShowDeviceSceneEmptyState));
-            return;
-        }
-
+        SetDeviceSceneError(string.Empty);
+        var apiKey = _main.Host.GoveeApiKey;
         var (compatible, _) = ResolveDeviceSceneTargets();
-        if (compatible.Count == 0)
+        if (!forceRefresh || apiKey is null || compatible.Count == 0)
         {
             _allDeviceScenes.Clear();
             _deviceSceneLookup.Clear();
-            FilteredDeviceScenes.Clear();
-            DeviceSceneError = string.Empty;
-            _deviceSceneErrorKind = GoveeCloudErrorKind.None;
-            OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
-            OnPropertyChanged(nameof(ShowDeviceSceneEmptyState));
-            OnPropertyChanged(nameof(DeviceSceneEmptyStateText));
+            ApplyDeviceSceneFilters();
+        }
+
+        if (apiKey is null || compatible.Count == 0)
+        {
+            IsLoadingDeviceScenes = false;
             return;
         }
 
-        var loadVersion = Interlocked.Increment(ref _deviceSceneLoadVersion);
         IsLoadingDeviceScenes = true;
-        DeviceSceneError = string.Empty;
-        _deviceSceneErrorKind = GoveeCloudErrorKind.None;
-        OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
-
         try
         {
             var perDeviceScenes = new List<(DeviceViewModel Device, IReadOnlyList<GoveeDeviceScene> Scenes)>(compatible.Count);
@@ -693,9 +702,16 @@ public sealed partial class AmbientPageViewModel
                 return;
             }
 
-            _deviceSceneErrorKind = ex.ErrorKind;
-            DeviceSceneError = ex.Message;
-            OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
+            SetDeviceSceneError(ex.Message, ex.ErrorKind);
+        }
+        catch (Exception ex)
+        {
+            // Nobody awaits a load started by opening the tab.
+            _main.Host.Log.Warn("Govee", "Couldn't load device scenes", ex);
+            if (loadVersion == _deviceSceneLoadVersion)
+            {
+                SetDeviceSceneError($"Couldn't load device scenes: {ex.Message}");
+            }
         }
         finally
         {
@@ -836,20 +852,186 @@ public sealed partial class AmbientPageViewModel
         foreach (var item in _allDeviceScenes)
         {
             item.IsSelected = activeSelection is { HasSelection: true } &&
-                item.Kind == activeSelection.Kind &&
-                (item.Model.Id == activeSelection.SceneId ||
-                 string.Equals(item.Name, activeSelection.Name, StringComparison.OrdinalIgnoreCase));
+                string.Equals(item.MatchKey, activeSelection.ToScene().MatchKey, StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    private void SetDeviceSceneError(string message, GoveeCloudErrorKind kind = GoveeCloudErrorKind.None)
+    {
+        _deviceSceneErrorKind = kind;
+        DeviceSceneError = message;
+        OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
+    }
+
+    /// <summary>
+    /// The scene that turning the Device scenes tab on means: the last one picked for the target. False (with a hint)
+    /// when none was picked yet; true with null on every other tab.
+    /// </summary>
+    private bool TryGetActivationScene(out DeviceSceneSelection? scene)
+    {
+        scene = null;
+        if (_activeAmbientTab != LightingMode.DeviceScene)
+        {
+            return true;
+        }
+
+        scene = TargetLighting.DeviceScene;
+        if (scene is { HasSelection: true })
+        {
+            return true;
+        }
+
+        scene = null;
+        SetDeviceSceneError("Pick a scene below to start it.");
+        return false;
+    }
+
+    /// <summary>Lets Sparkie start the light's scene again, e.g. after the light was powered off.</summary>
+    internal void ForgetDeviceScene(DeviceViewModel device) => _startedDeviceScenes.Remove(device.Id);
+
+    /// <summary>
+    /// Starts the scenes of lights that should play one but weren't told to yet: after Undo or Reset, when a light is
+    /// turned back on, and (<paramref name="restart"/>) for every such light when lighting starts. Sparkie sends these
+    /// lights no colours, so nothing else would change them.
+    /// </summary>
+    internal void ReconcileDeviceScenes(bool restart = false)
+    {
+        if (!_main.IsSyncing)
+        {
+            return;
+        }
+
+        if (restart)
+        {
+            _startedDeviceScenes.Clear();
+        }
+
+        List<DeviceSceneLaunch>? launches = null;
+        foreach (var device in _main.Devices)
+        {
+            var lighting = device.EffectiveLighting;
+            if (lighting.Mode != LightingMode.DeviceScene || !device.Enabled || device.IsSessionPoweredOff || !device.HasAddress)
+            {
+                _startedDeviceScenes.Remove(device.Id);
+                continue;
+            }
+
+            if (!device.CanPlayDeviceScenes || lighting.DeviceScene is not { HasSelection: true } selection)
+            {
+                continue;
+            }
+
+            var scene = SceneForDevice(device, selection.ToScene());
+            if (!_startedDeviceScenes.TryGetValue(device.Id, out var started) || started != scene.Key)
+            {
+                (launches ??= []).Add(new DeviceSceneLaunch(device, scene));
+            }
+        }
+
+        if (launches is not null)
+        {
+            _ = LaunchDeviceScenesAsync(launches);
+        }
+    }
+
+    /// <summary>The light's own version of a scene: models number the same scene differently.</summary>
+    private GoveeDeviceScene SceneForDevice(DeviceViewModel device, GoveeDeviceScene scene) =>
+        _main.Host.SceneCache.TryGet(device.Model.Sku, device.Model.LanDeviceId, out var catalog)
+            ? catalog.Scenes.Find(s => s.Key == scene.Key && s.MatchKey == scene.MatchKey)
+                ?? catalog.Scenes.Find(s => s.MatchKey == scene.MatchKey)
+                ?? scene
+            : scene;
+
+    /// <summary>
+    /// Takes the lights out of Sparkie's stream, waits until they left streaming mode, then asks Govee to start their
+    /// scenes. Returns how many started; problems are shown in <see cref="DeviceSceneError"/>.
+    /// </summary>
+    private async Task<int> LaunchDeviceScenesAsync(IReadOnlyList<DeviceSceneLaunch> launches)
+    {
+        foreach (var launch in launches)
+        {
+            // Noted first, so a failed start isn't tried again and again by itself.
+            _startedDeviceScenes[launch.Device.Id] = launch.Scene.Key;
+        }
+
+        _activeDeviceSceneLaunches++;
+        IsLaunchingDeviceScene = true;
+        SetDeviceSceneError(string.Empty);
+        var started = 0;
+        var failed = new List<string>();
+        GoveeCloudException? problem = null;
+        try
+        {
+            if (_main.Host.GoveeApiKey is not { } apiKey)
+            {
+                SetDeviceSceneError("Connect your Govee API key to start this scene.", GoveeCloudErrorKind.InvalidKey);
+                return 0;
+            }
+
+            if (_main.IsSyncing)
+            {
+                await _main.Host.Engine.UpdateConfigAndReleaseAsync(
+                    _main.BuildEngineConfigSnapshot(),
+                    [.. launches.Select(l => l.Device.Id)]);
+            }
+
+            foreach (var (device, scene) in launches)
+            {
+                // Another mode may have been picked meanwhile.
+                var lighting = device.EffectiveLighting;
+                if (lighting.Mode != LightingMode.DeviceScene || lighting.DeviceScene?.ToScene().MatchKey != scene.MatchKey)
+                {
+                    continue;
+                }
+
+                if (problem?.ErrorKind is GoveeCloudErrorKind.Unauthorized or GoveeCloudErrorKind.InvalidKey or GoveeCloudErrorKind.RateLimited)
+                {
+                    failed.Add(device.Title);
+                    continue;
+                }
+
+                try
+                {
+                    await _main.Host.Cloud.SetDeviceSceneAsync(apiKey, device.Model.Sku, device.Model.LanDeviceId, scene);
+                    started++;
+                }
+                catch (GoveeCloudException ex)
+                {
+                    problem ??= ex;
+                    failed.Add(device.Title);
+                    _main.Host.Log.Warn("Govee", $"Couldn't start {scene.Name} on {device.Title}: {ex.Message}");
+                }
+            }
+
+            if (problem is not null)
+            {
+                SetDeviceSceneError($"Couldn't start the scene on {string.Join(", ", failed)}. {problem.Message}", problem.ErrorKind);
+            }
+        }
+        catch (Exception ex)
+        {
+            _main.Host.Log.Warn("Govee", "Couldn't start device scenes", ex);
+            SetDeviceSceneError($"Couldn't start the scene: {ex.Message}");
+        }
+        finally
+        {
+            IsLaunchingDeviceScene = --_activeDeviceSceneLaunches > 0;
+        }
+
+        return started;
     }
 
     public async Task SelectDeviceSceneAsync(DeviceSceneItemViewModel item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        var apiKey = _main.Host.Secrets.Load(ISecretStore.GoveeApiKeyName);
-        if (string.IsNullOrWhiteSpace(apiKey))
+        if (IsLaunchingDeviceScene)
         {
-            _isDeviceSceneApiKeyEditorOpen = true;
-            OnPropertyChanged(nameof(ShowDeviceSceneApiKeySetup));
+            return;
+        }
+
+        if (!HasGoveeApiKey)
+        {
+            OpenDeviceSceneApiKeyEditor();
             return;
         }
 
@@ -859,75 +1041,83 @@ public sealed partial class AmbientPageViewModel
             return;
         }
 
-        IsLaunchingDeviceScene = true;
-        DeviceSceneError = string.Empty;
-        _deviceSceneErrorKind = GoveeCloudErrorKind.None;
-        OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
-
-        try
+        var previousShared = _main.Host.Config.Lighting.Clone();
+        var previousOverrides = _main.Devices.ToDictionary(d => d, d => d.Model.LightingOverride?.Clone());
+        var selection = DeviceSceneSelection.FromScene(item.Model);
+        ApplyDeviceSceneSelection(compatible, selection);
+        foreach (var device in compatible.Where(d => d.IsSessionPoweredOff).ToList())
         {
-            _activeAmbientTab = LightingMode.DeviceScene;
-            var selection = DeviceSceneSelection.FromScene(item.Model);
+            await _main.WakeLightAsync(device);
+        }
 
-            var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-            var modeChanged = lightings.Any(l => l.Mode != LightingMode.DeviceScene);
-            foreach (var editable in lightings)
+        // Config first: the release below and every later engine update must agree that these lights aren't streamed to.
+        var launches = compatible
+            .Select(d => new DeviceSceneLaunch(
+                d,
+                _deviceSceneLookup.TryGetValue(item.MatchKey, out var scenes) && scenes.TryGetValue(d.Id, out var own)
+                    ? own
+                    : SceneForDevice(d, item.Model)))
+            .ToList();
+        var started = await LaunchDeviceScenesAsync(launches);
+
+        if (started == 0 && compatible.TrueForAll(d => d.EffectiveLighting.Mode == LightingMode.DeviceScene && selection.Matches(d.EffectiveLighting.DeviceScene)))
+        {
+            // Nothing started: go back to what the lights were showing instead of leaving them without colours.
+            _main.Host.Config.Lighting = previousShared;
+            foreach (var (device, lightingOverride) in previousOverrides)
             {
-                editable.Mode = LightingMode.DeviceScene;
-                editable.DeviceScene = selection.Clone();
+                device.Model.LightingOverride = lightingOverride;
+                device.NotifyLightingModeChanged();
             }
+        }
 
-            OnPropertyChanged(nameof(IsSolidMode));
-            OnPropertyChanged(nameof(IsGradientMode));
-            OnPropertyChanged(nameof(IsSceneMode));
-            OnPropertyChanged(nameof(IsHardwareMode));
-            OnPropertyChanged(nameof(IsDeviceSceneMode));
-            NotifyRoomStateChanged();
-            NotifyOverridePropertiesChanged();
-            NotifyAffectedDevices(affectedDevices);
-            RefreshDeviceSceneSelections();
-            OnPropertyChanged(nameof(AmbientHeadline));
+        NotifyDeviceSceneApplied();
+    }
 
-            _main.ConfigChanged();
-
-            // Cleanly release any active host-streaming output (sending GoveeRazer.Disable) before calling OpenAPI control.
-            if (_main.IsSyncing)
+    private void ApplyDeviceSceneSelection(List<DeviceViewModel> compatible, DeviceSceneSelection selection)
+    {
+        SetActiveAmbientTab(LightingMode.DeviceScene);
+        var shared = _main.Host.Config.Lighting;
+        if (_selectedTarget.IsAllLights)
+        {
+            // Lights that can't play the scene keep showing what they showed.
+            foreach (var device in GetActiveAllLightsDevices())
             {
-                var compatibleIds = compatible.Select(d => d.Id).ToArray();
-                await _main.Host.Engine.UpdateConfigAndReleaseAsync(_main.Host.Config.Clone(), compatibleIds);
-                _main.RefreshLightingStatus();
-                if (modeChanged)
+                if (!device.CanPlayDeviceScenes && !device.HasLightingOverride && shared.Mode != LightingMode.DeviceScene)
                 {
-                    _main.NotifySyncStateChanged();
+                    device.Model.LightingOverride = shared.Clone();
                 }
             }
-            else
-            {
-                _main.RefreshLightingStatus();
-            }
 
-            _deviceSceneLookup.TryGetValue(item.MatchKey, out var perDeviceScenes);
+            shared.Mode = LightingMode.DeviceScene;
+            shared.DeviceScene = selection.Clone();
+        }
+        else
+        {
+            ClearOverrideUndoSnapshot();
             foreach (var device in compatible)
             {
-                var sceneForDevice = perDeviceScenes is not null && perDeviceScenes.TryGetValue(device.Id, out var matched)
-                    ? matched
-                    : item.Model;
-                await _main.Host.Cloud.SetDeviceSceneAsync(apiKey, device.Model.Sku, device.Model.LanDeviceId, sceneForDevice);
+                var lighting = device.Model.LightingOverride ??= shared.Clone();
+                lighting.Mode = LightingMode.DeviceScene;
+                lighting.DeviceScene = selection.Clone();
             }
+        }
 
-            OnPropertyChanged(nameof(AmbientHeadline));
-            OnPropertyChanged(nameof(IsAmbientActive));
-            OnPropertyChanged(nameof(AmbientPowerText));
-        }
-        catch (GoveeCloudException ex)
-        {
-            _deviceSceneErrorKind = ex.ErrorKind;
-            DeviceSceneError = ex.Message;
-            OnPropertyChanged(nameof(ShowDeviceSceneUpdateKeyAction));
-        }
-        finally
-        {
-            IsLaunchingDeviceScene = false;
-        }
+        NotifyDeviceSceneApplied();
     }
+
+    private void NotifyDeviceSceneApplied()
+    {
+        // Saves, and brings the running engine in line shortly (see MainViewModel.OnApplyTick).
+        _main.ConfigChanged();
+        _main.RefreshLightingStatus();
+        if (_main.IsSyncing)
+        {
+            _main.NotifySyncStateChanged();
+        }
+
+        NotifyState();
+    }
+
+    private readonly record struct DeviceSceneLaunch(DeviceViewModel Device, GoveeDeviceScene Scene);
 }

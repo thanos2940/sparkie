@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 
@@ -41,8 +42,10 @@ public sealed class DeviceSceneSelection
 
     public string CapabilityType { get; set; } = GoveeDeviceScene.DynamicSceneCapabilityType;
 
+    [JsonIgnore]
     public bool HasSelection => SceneId > 0 && !string.IsNullOrWhiteSpace(Name);
 
+    [JsonIgnore]
     public string DisplayName => string.IsNullOrWhiteSpace(Name)
         ? (Kind == GoveeDeviceSceneKind.Diy ? "DIY mode" : "Device scene")
         : Name;
@@ -61,6 +64,18 @@ public sealed class DeviceSceneSelection
             CapabilityType = scene.CapabilityType,
         };
     }
+
+    /// <summary>The scene to start on a light, as it was picked.</summary>
+    public GoveeDeviceScene ToScene() => new()
+    {
+        Id = SceneId,
+        ParamId = ParamId,
+        Name = Name,
+        Kind = Kind,
+        Category = Category,
+        Instance = Instance,
+        CapabilityType = CapabilityType,
+    };
 
     public void Normalize()
     {

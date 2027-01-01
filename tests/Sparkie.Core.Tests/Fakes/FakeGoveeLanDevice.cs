@@ -52,6 +52,12 @@ public sealed class FakeGoveeLanDevice : IDisposable
     /// <summary>Answer devStatus queries.</summary>
     public bool AnswerDevStatus { get; set; } = true;
 
+    /// <summary>Mutable on/off state reported by devStatus (updated by incoming turn commands).</summary>
+    public bool DevStatusOn { get; set; } = true;
+
+    /// <summary>Mutable hardware brightness reported by devStatus (updated by incoming brightness commands).</summary>
+    public int DevStatusBrightness { get; set; } = 80;
+
     public ConcurrentQueue<string> Commands { get; } = new();
 
     public ConcurrentQueue<Rgb[]> RazerFrames { get; } = new();
@@ -186,7 +192,10 @@ public sealed class FakeGoveeLanDevice : IDisposable
                 socket.SendTo(Encoding.UTF8.GetBytes(scan), replyTarget);
                 break;
             case "devStatus" when AnswerDevStatus:
-                var status = """{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":80,"color":{"r":1,"g":2,"b":3},"colorTemInKelvin":0}}}""";
+                var onOff = DevStatusOn ? 1 : 0;
+                var status = string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"{{\"msg\":{{\"cmd\":\"devStatus\",\"data\":{{\"onOff\":{onOff},\"brightness\":{DevStatusBrightness},\"color\":{{\"r\":1,\"g\":2,\"b\":3}},\"colorTemInKelvin\":0}}}}}}");
                 socket.SendTo(Encoding.UTF8.GetBytes(status), from);
                 break;
             case "status" when AnswerStatus:
@@ -219,6 +228,7 @@ public sealed class FakeGoveeLanDevice : IDisposable
                 if (data.TryGetProperty("value", out var turnVal) && turnVal.TryGetInt32(out var turnInt))
                 {
                     var on = turnInt != 0;
+                    DevStatusOn = on;
                     TurnValues.Enqueue(on);
                     CommandEvents.Enqueue(on ? "turn:1" : "turn:0");
                 }
@@ -227,6 +237,7 @@ public sealed class FakeGoveeLanDevice : IDisposable
             case "brightness":
                 if (data.TryGetProperty("value", out var bVal) && bVal.TryGetInt32(out var bInt))
                 {
+                    DevStatusBrightness = bInt;
                     BrightnessValues.Enqueue(bInt);
                 }
 
