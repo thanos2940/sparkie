@@ -407,6 +407,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         NotifyModeStateChanged();
         UpdateSyncSummary();
+        RefreshPowerOffStates();
     }
 
     private EffectiveLightingSummary CountEffectiveModes()
@@ -1440,7 +1441,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (IsSyncing)
         {
+            _applyTimer.Stop();
             Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            foreach (var device in targets)
+            {
+                device.ClearRuntime("Starting...");
+            }
+
+            _lastStatusUpdate = -StatusIntervalMs;
             RefreshLightingStatus();
             UpdateSyncSummary();
             return;
@@ -1708,7 +1716,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 else if (!HasEnabledAddressedLight())
                 {
                     _noLightsNotice = null;
-                    _allLightsDisabledNotice = "All your lights are turned off in Sparkie.";
+                    _allLightsDisabledNotice = "All configured lights are turned off in Sparkie. Re-enable lights to send sync output; the preview shows what would be sent.";
                 }
                 else
                 {
@@ -3036,6 +3044,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage.RefreshRoomGroupStates();
         RefreshLightingStatus();
+        RefreshPowerOffStates();
         ConfigChanged();
     }
 

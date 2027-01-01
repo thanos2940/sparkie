@@ -799,4 +799,91 @@ public class WarningBannerTests
         UiHarness.Pump();
         Assert.Empty(ui.BindingErrors);
     }
+
+    [AvaloniaFact]
+    public async Task All_lights_disabled_banner_shows_warning_and_reenable_all_resumes_output_in_place()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-strip",
+                    Name = "Desk Strip",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    LanMode = LanStreamMode.Razer,
+                    RazerStartDelayMs = 0,
+                    Enabled = false,
+                },
+                new DeviceConfig
+                {
+                    Id = "corner-lamp",
+                    Name = "Corner Lamp",
+                    Sku = "H6076",
+                    Transport = TransportKind.Ble,
+                    Address = "A4:C1:38:00:00:99",
+                    Brightness = 0.85,
+                    Enabled = false,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Sync);
+
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.HasBanner);
+        Assert.True(ui.Main.HasNotice);
+        Assert.Equal(BannerSeverity.Warning, ui.Main.BannerSeverity);
+        Assert.True(ui.Main.IsBannerWarning);
+        Assert.Equal(
+            "All configured lights are turned off in Sparkie. Re-enable lights to send sync output; the preview shows what would be sent.",
+            ui.Main.Notice);
+        Assert.True(ui.Main.ShowNoticeReenableLightsAction);
+        Assert.True(ui.Main.ShowNoticeOpenLightsAction);
+        Assert.False(ui.Main.CanRetryNotice);
+        Assert.False(ui.Main.ShowNoticeLogAction);
+
+        var reenableButton = ui.Window.FindControl<Button>("NoticeReenableLightsButton");
+        Assert.NotNull(reenableButton);
+        Assert.True(reenableButton.IsEffectivelyVisible);
+        Assert.Equal("Turn all on & start", reenableButton.Content);
+
+        var openLightsButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Open Lights"));
+        var dismissButton = ui.Window.GetVisualDescendants()
+            .OfType<Button>()
+            .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Dismiss"));
+        Assert.NotNull(openLightsButton);
+        Assert.NotNull(dismissButton);
+
+        if (Environment.GetEnvironmentVariable("SPARKIE_SCREENSHOTS") is { Length: > 0 })
+        {
+            ui.Screenshot("banner-all-lights-disabled-warning");
+        }
+
+        // Clicking Turn all on & start enables all addressed lights, dismisses the banner,
+        // keeps the user on Sync, and immediately begins delivering live output.
+        await ui.Main.ReenableAllLightsAndStartCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.All(ui.Main.Devices, d => Assert.True(d.Enabled));
+        Assert.False(ui.Main.HasNotice);
+        Assert.False(ui.Main.HasBanner);
+        Assert.False(ui.Main.ShowNoticeReenableLightsAction);
+        Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, TimeSpan.FromSeconds(8)));
+
+        await ui.Main.StopSyncAsync();
+        UiHarness.Pump();
+        Assert.Empty(ui.BindingErrors);
+    }
 }
