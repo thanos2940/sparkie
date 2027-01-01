@@ -249,6 +249,67 @@ public sealed class WindowCaptureSettingsUiTests
     }
 
     [AvaloniaFact]
+    public async Task TestPattern_ShowsBannerAndDisablesSourceControls_OnBothLiveSyncAndSettings()
+    {
+        var provider = new FakeWgcCaptureProvider();
+        var config = UiTests.DemoConfig();
+        config.Capture.Backend = CaptureBackendKind.TestEdges;
+        config.Capture.TargetKind = CaptureTargetKind.Display;
+
+        await using var ui = UiHarness.Create(config, captureProvider: provider);
+        var settings = ui.Main.SettingsPage;
+        Assert.True(settings.IsTestPattern);
+
+        // Live sync: test-pattern banner with Use live screen is visible and source controls are disabled.
+        ui.ShowPage(AppPage.Sync);
+        var syncUseLive = FindButtonByAutomationName(ui.Window, "Use live screen");
+        Assert.NotNull(syncUseLive);
+        Assert.True(syncUseLive.IsEffectivelyVisible);
+        Assert.False(FindRadioByAutomationName(ui.Window, "Display capture source")!.IsEffectivelyEnabled);
+        Assert.False(FindRadioByAutomationName(ui.Window, "Window capture source")!.IsEffectivelyEnabled);
+        Assert.False(FindComboByAutomationName(ui.Window, "Capture display")!.IsEffectivelyEnabled);
+        Assert.False(FindComboByAutomationName(ui.Window, "Capture window")!.IsEffectivelyEnabled);
+        Assert.False(FindButtonByAutomationName(ui.Window, "Refresh capture source")!.IsEffectivelyEnabled);
+        ui.Screenshot("sync-test-pattern-override");
+
+        // Settings: test-pattern banner is visible and source controls + letterbox toggle are disabled.
+        ui.ShowPage(AppPage.Settings);
+        var settingsUseLive = FindButtonByAutomationName(ui.Window, "Use live screen");
+        Assert.NotNull(settingsUseLive);
+        Assert.True(settingsUseLive.IsEffectivelyVisible);
+        Assert.False(FindRadioByAutomationName(ui.Window, "Display capture source")!.IsEffectivelyEnabled);
+        Assert.False(FindRadioByAutomationName(ui.Window, "Window capture source")!.IsEffectivelyEnabled);
+        Assert.False(FindComboByAutomationName(ui.Window, "Display")!.IsEffectivelyEnabled);
+        Assert.False(FindButtonByAutomationName(ui.Window, "Refresh displays")!.IsEffectivelyEnabled);
+        Assert.False(FindComboByAutomationName(ui.Window, "Window")!.IsEffectivelyEnabled);
+        Assert.False(FindButtonByAutomationName(ui.Window, "Refresh windows")!.IsEffectivelyEnabled);
+        var letterboxToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => Equals(t.OnContent, "Ignore black bars (letterbox)"));
+        Assert.False(letterboxToggle.IsEffectivelyEnabled);
+
+        // Clicking Use live screen from Live sync resumes live capture and re-enables controls on both pages.
+        ui.ShowPage(AppPage.Sync);
+        syncUseLive = FindButtonByAutomationName(ui.Window, "Use live screen");
+        Assert.NotNull(syncUseLive);
+        syncUseLive.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(settings.IsTestPattern);
+        Assert.False(syncUseLive.IsEffectivelyVisible);
+        Assert.True(FindRadioByAutomationName(ui.Window, "Display capture source")!.IsEffectivelyEnabled);
+        Assert.True(FindRadioByAutomationName(ui.Window, "Window capture source")!.IsEffectivelyEnabled);
+        Assert.True(FindComboByAutomationName(ui.Window, "Capture display")!.IsEffectivelyEnabled);
+        Assert.True(FindButtonByAutomationName(ui.Window, "Refresh capture source")!.IsEffectivelyEnabled);
+
+        ui.ShowPage(AppPage.Settings);
+        letterboxToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => Equals(t.OnContent, "Ignore black bars (letterbox)"));
+        Assert.True(letterboxToggle.IsEffectivelyEnabled);
+        Assert.True(FindRadioByAutomationName(ui.Window, "Display capture source")!.IsEffectivelyEnabled);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task SettingsPage_PersistsDisplayBackendAcrossWindowModeRestart()
     {
         foreach (var expectedDisplayBackend in new[]
@@ -507,6 +568,15 @@ public sealed class WindowCaptureSettingsUiTests
         Assert.True(settings.IsDisplayTarget);
         Assert.False(settings.ShowWindowEmptyState);
         Assert.Equal(CaptureTargetKind.Display, ui.Host.Config.Capture.TargetKind);
+
+        // Switching back to Window mode and clicking Refresh after a window opens auto-selects it.
+        settings.IsWindowTarget = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => settings.ShowWindowEmptyState, AsyncTimeout));
+        provider.AddWindow(new WindowDescriptor(201, "Hades II", "Hades2.exe", 1920, 1080));
+        settings.RefreshWindowsCommand.Execute(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => settings.HasWindows && ui.Host.Config.Capture.WindowHandle == 201, AsyncTimeout));
+        Assert.False(settings.ShowWindowEmptyState);
+        Assert.Equal("Hades II", ui.Host.Config.Capture.WindowTitle);
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -994,11 +1064,20 @@ public sealed class WindowCaptureSettingsUiTests
 
     private static Avalonia.Rect WindowRect(Window window, Avalonia.Visual visual) =>
         new(visual.TranslatePoint(default, window) ?? throw new InvalidOperationException("Not in the window."), visual.Bounds.Size);
-
     private static ComboBox? FindComboByAutomationName(Control root, string name) =>
         root.GetVisualDescendants()
             .OfType<ComboBox>()
             .FirstOrDefault(c => string.Equals(AutomationProperties.GetName(c), name, StringComparison.Ordinal));
+
+    private static RadioButton? FindRadioByAutomationName(Control root, string name) =>
+        root.GetVisualDescendants()
+            .OfType<RadioButton>()
+            .FirstOrDefault(r => string.Equals(AutomationProperties.GetName(r), name, StringComparison.Ordinal));
+
+    private static Button? FindButtonByAutomationName(Control root, string name) =>
+        root.GetVisualDescendants()
+            .OfType<Button>()
+            .FirstOrDefault(b => string.Equals(AutomationProperties.GetName(b), name, StringComparison.Ordinal));
 
     private sealed class FakeWgcCaptureProvider : IScreenCaptureProvider
     {
