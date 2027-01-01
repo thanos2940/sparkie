@@ -22,6 +22,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     private readonly Func<DeviceViewModel, Task>? _powerOff;
     private readonly Func<DeviceViewModel, Task>? _wake;
     private readonly Func<bool>? _isGlobalBusy;
+    private readonly Action<DeviceViewModel>? _pickDeviceScene;
     private bool _wasRunning;
     private string? _powerOffError;
     private DevicePhysicalLayout? _physicalLayout;
@@ -46,7 +47,8 @@ public sealed partial class DeviceViewModel : ViewModelBase
         Func<LightingSettings>? getGlobalLighting = null,
         Func<DeviceViewModel, Task>? powerOff = null,
         Func<bool>? isGlobalBusy = null,
-        Func<DeviceViewModel, Task>? wake = null)
+        Func<DeviceViewModel, Task>? wake = null,
+        Action<DeviceViewModel>? pickDeviceScene = null)
     {
         Model = model;
         Model.NormalizeAddresses();
@@ -56,6 +58,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         _powerOff = powerOff;
         _wake = wake;
         _isGlobalBusy = isGlobalBusy;
+        _pickDeviceScene = pickDeviceScene;
         StatusText = "Not syncing";
         Colors = [];
         VisualColors = [];
@@ -71,6 +74,10 @@ public sealed partial class DeviceViewModel : ViewModelBase
 
     public bool IsAmbientEffective => EffectiveLightingMode != LightingMode.ScreenSync;
 
+    /// <summary>Whether Govee's cloud can start this light's own scenes: it must be on Wi-Fi, with a known model and device ID.</summary>
+    public bool CanPlayDeviceScenes =>
+        Model.Transport == TransportKind.Lan && !string.IsNullOrWhiteSpace(Model.LanDeviceId) && !string.IsNullOrWhiteSpace(Model.Sku);
+
     public string LightingModeBadge => EffectiveLightingMode switch
     {
         LightingMode.ScreenSync => "Screen sync",
@@ -78,6 +85,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         LightingMode.Gradient => "Gradient",
         LightingMode.Scene => LightingScenes.Find(EffectiveLighting.SceneId).Name,
         LightingMode.HardwareMetric => HardwareMetricSettings.GetShortName((EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric),
+        LightingMode.DeviceScene => EffectiveLighting.DeviceScene?.DisplayName ?? "Device scene",
         _ => "Screen sync",
     };
 
@@ -137,7 +145,17 @@ public sealed partial class DeviceViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void SetLightingMode(LightingMode mode) => SetLightingModeOverride(mode);
+    private void SetLightingMode(LightingMode mode)
+    {
+        if (mode == LightingMode.DeviceScene && !(CanPlayDeviceScenes && EffectiveLighting.DeviceScene is { HasSelection: true }))
+        {
+            // There is no scene to go back to, so let the user pick one (or read why this light can't play any).
+            _pickDeviceScene?.Invoke(this);
+            return;
+        }
+
+        SetLightingModeOverride(mode);
+    }
 
     [RelayCommand]
     private void ClearLightingOverride() => ClearLightingOverride(notify: true);
@@ -520,6 +538,20 @@ public sealed partial class DeviceViewModel : ViewModelBase
         get => Model.MaxFps;
         set => SetScoped(Model.MaxFps, (int)Math.Clamp(value ?? 30, 1, 60), v => Model.MaxFps = v, DeviceChangeScope.ConfigOnly);
     }
+
+    /// <summary>How long colours are held back before they go to this light, so it changes together with slower ones.</summary>
+    public double SyncDelayMs
+    {
+        get => Model.SyncDelayMs;
+        set => SetScoped(
+            Model.SyncDelayMs,
+            double.IsFinite(value) ? (int)Math.Clamp(Math.Round(value), 0, DeviceConfig.MaxSyncDelayMs) : 0,
+            v => Model.SyncDelayMs = v,
+            DeviceChangeScope.ConfigOnly,
+            [nameof(SyncDelayText)]);
+    }
+
+    public string SyncDelayText => Model.SyncDelayMs == 0 ? "Off" : $"{Model.SyncDelayMs} ms";
 
     public bool TurnOnWhenSyncStarts
     {

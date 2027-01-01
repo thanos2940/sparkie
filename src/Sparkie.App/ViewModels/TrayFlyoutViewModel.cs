@@ -33,6 +33,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         RefreshSelections();
 
         Main.PropertyChanged += OnMainPropertyChanged;
+        Main.DeviceScenePickerOpened += OnDeviceScenePickerOpened;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged += OnAmbientPropertyChanged;
         Main.AmbientPage.HardwareTelemetryApplied += OnHardwareTelemetryApplied;
@@ -122,7 +123,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 return state.IsMixed ? state.MixedLabel : string.Empty;
             }
 
-            var parts = new List<string>(5);
+            var parts = new List<string>(6);
             if (summary.ScreenSyncCount > 0)
             {
                 parts.Add($"{summary.ScreenSyncCount} on Live sync");
@@ -146,6 +147,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             if (summary.HardwareMetricCount > 0)
             {
                 parts.Add($"{summary.HardwareMetricCount} on Hardware");
+            }
+
+            if (summary.DeviceSceneCount > 0)
+            {
+                parts.Add($"{summary.DeviceSceneCount} on Device scenes");
             }
 
             return string.Join(" · ", parts);
@@ -211,6 +217,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             }
         }
     }
+
+    /// <summary>Every light plays its own firmware scene. Scenes are picked on the Ambient page, so this has no mode tile.</summary>
+    public bool IsDeviceSceneMode => Main.EffectiveLightingSummary.IsUniformDeviceScene;
+
+    public string DeviceSceneSummaryText
+    {
+        get
+        {
+            var state = LightingProjection.Summarize(Main.Devices, Main.Host.Config.Lighting, filterActive: true);
+            return state.IsMixed
+                ? "Different scenes, playing on the lights"
+                : $"{state.Representative.DeviceScene?.DisplayName ?? "Device scene"} · playing on the lights";
+        }
+    }
+
+    /// <summary>Sparkie doesn't send colours to lights that play their own scene, so it can't dim them.</summary>
+    public bool ShowBrightness => !IsDeviceSceneMode;
 
     public Avalonia.Media.IBrush HardwareSummaryBrush => Main.AmbientPage.HardwareLiveSwatchBrush;
 
@@ -434,12 +457,22 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             Main.AmbientPage.IsHardwareMode = true;
         }
+        else if (mode == LightingMode.DeviceScene)
+        {
+            Main.AmbientPage.IsDeviceSceneMode = true;
+        }
         else
         {
             Main.AmbientPage.IsSceneMode = true;
         }
 
         Main.CurrentPage = AppPage.Ambient;
+        CloseRequested?.Invoke();
+        _openWindow();
+    }
+
+    private void OnDeviceScenePickerOpened()
+    {
         CloseRequested?.Invoke();
         _openWindow();
     }
@@ -688,6 +721,9 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
+        OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(DeviceSceneSummaryText));
+        OnPropertyChanged(nameof(ShowBrightness));
         OnPropertyChanged(nameof(HardwareSummaryBrush));
         OnPropertyChanged(nameof(HardwareSummaryText));
         OnPropertyChanged(nameof(PowerButtonText));
@@ -806,6 +842,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         Main.PropertyChanged -= OnMainPropertyChanged;
+        Main.DeviceScenePickerOpened -= OnDeviceScenePickerOpened;
         Main.SettingsPage.PropertyChanged -= OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
         Main.AmbientPage.HardwareTelemetryApplied -= OnHardwareTelemetryApplied;

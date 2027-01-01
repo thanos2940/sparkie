@@ -519,7 +519,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasLanProblem => !string.IsNullOrEmpty(LanProblem);
 
-    /// <summary>A Govee API key, pasted to read the names from the Govee Home app. Never saved.</summary>
+    /// <summary>A Govee API key entered by the user. Saved in OS-protected storage when requested, never in config.json.</summary>
     public string ApiKey
     {
         get => _apiKey;
@@ -528,9 +528,28 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _apiKey, value ?? string.Empty))
             {
                 OnPropertyChanged(nameof(CanFetchNames));
+                OnPropertyChanged(nameof(CanSaveApiKey));
                 GetNamesCommand.NotifyCanExecuteChanged();
+                SaveApiKeyCommand.NotifyCanExecuteChanged();
             }
         }
+    }
+
+    public bool HasSavedApiKey => _main.Host.GoveeApiKey is not null;
+
+    public bool CanSaveApiKey => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
+
+    public string SavedApiKeyCaption => HasSavedApiKey
+        ? "Your API key is saved and encrypted for your Windows account. Paste a new one to replace it, or clear it."
+        : "In Govee Home, open Profile, Settings, Apply for API Key. Read names uses it once; save it to play Device scenes too.";
+
+    internal void OnGoveeApiKeyChanged()
+    {
+        OnPropertyChanged(nameof(HasSavedApiKey));
+        OnPropertyChanged(nameof(SavedApiKeyCaption));
+        OnPropertyChanged(nameof(CanFetchNames));
+        GetNamesCommand.NotifyCanExecuteChanged();
+        ClearSavedApiKeyCommand.NotifyCanExecuteChanged();
     }
 
     [ObservableProperty]
@@ -549,11 +568,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanFetchNames))]
-    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand))]
+    [NotifyPropertyChangedFor(nameof(CanFetchNames), nameof(CanSaveApiKey))]
+    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand), nameof(SaveApiKeyCommand))]
     public partial bool IsFetchingNames { get; private set; }
 
-    public bool CanFetchNames => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
+    public bool CanFetchNames => !IsFetchingNames && (!string.IsNullOrWhiteSpace(ApiKey) || HasSavedApiKey);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNamesStatus), nameof(HasNamesError), nameof(HasNamesBanner))]
@@ -670,7 +689,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         NamesStatus = string.Empty;
     }
 
-    /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is cleared on success or when closed.</summary>
+    /// <summary>Reads the lights' names from the Govee Home app using the pasted or saved API key.</summary>
     [RelayCommand(CanExecute = nameof(CanFetchNames))]
     private async Task GetNamesAsync()
     {
@@ -679,7 +698,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var apiKey = ApiKey;
+        var apiKey = !string.IsNullOrWhiteSpace(ApiKey)
+            ? ApiKey.Trim()
+            : _main.Host.GoveeApiKey ?? string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
@@ -703,6 +724,53 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             IsFetchingNames = false;
         }
+    }
+
+    /// <summary>Validates the pasted API key with Govee and saves it in OS-protected storage.</summary>
+    [RelayCommand(CanExecute = nameof(CanSaveApiKey))]
+    private async Task SaveApiKeyAsync()
+    {
+        if (!CanSaveApiKey)
+        {
+            return;
+        }
+
+        var apiKey = ApiKey.Trim();
+        IsFetchingNames = true;
+        IsNamesError = false;
+        NamesStatus = "Testing Govee API key...";
+        try
+        {
+            var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
+            _main.Host.SaveGoveeApiKey(apiKey);
+            _main.ApplyGoveeNames(names);
+            RebuildDiscovered(preferReset: true);
+            ApiKey = string.Empty;
+            IsNamesError = false;
+            NamesStatus = "API key checked and saved.";
+            OnPropertyChanged(nameof(NamesSummary));
+            _main.NotifyGoveeApiKeyChanged();
+        }
+        catch (GoveeCloudException ex)
+        {
+            IsNamesError = true;
+            NamesStatus = ex.Message;
+        }
+        finally
+        {
+            IsFetchingNames = false;
+        }
+    }
+
+    /// <summary>Removes the saved Govee API key from OS-protected storage.</summary>
+    [RelayCommand]
+    private void ClearSavedApiKey()
+    {
+        _main.Host.ClearGoveeApiKey();
+        ApiKey = string.Empty;
+        IsNamesError = false;
+        NamesStatus = "Saved Govee API key cleared.";
+        _main.NotifyGoveeApiKeyChanged();
     }
 
     [RelayCommand]

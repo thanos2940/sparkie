@@ -297,6 +297,61 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Applies <paramref name="config"/> to the running engine and waits for any released outputs matching
+    /// <paramref name="deviceIds"/> to finish stopping (including sending <c>GoveeRazer.Disable</c>) before returning.
+    /// Used when handing Wi-Fi lights over to native Govee firmware scenes via OpenAPI v2.
+    /// </summary>
+    public async Task UpdateConfigAndReleaseAsync(
+        AppConfig config,
+        IReadOnlyCollection<string> deviceIds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(deviceIds);
+
+        Task[] stopsToAwait;
+        lock (_gate)
+        {
+            if (_thread is null || _stopRequested)
+            {
+                return;
+            }
+
+            var targetEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in deviceIds)
+            {
+                if (_slots.TryGetValue(id, out var existingSlot))
+                {
+                    targetEndpoints.UnionWith(existingSlot.SnapshotEndpointKeys());
+                }
+            }
+
+            foreach (var device in config.Devices)
+            {
+                if (deviceIds.Contains(device.Id))
+                {
+                    targetEndpoints.UnionWith(LightOutputFactory.EndpointKeys(device));
+                }
+            }
+
+            Interlocked.Increment(ref _configUpdateCount);
+            ApplyLocked(config);
+            _wakeSignal.Set();
+
+            var targetEndpointArray = targetEndpoints.ToArray();
+            stopsToAwait = _pendingStops
+                .Where(s => !s.Task.IsCompleted && (targetEndpointArray.Length == 0 || s.Overlaps(targetEndpointArray)))
+                .Select(s => s.Task)
+                .ToArray();
+        }
+
+        if (stopsToAwait.Length > 0)
+        {
+            await Task.WhenAll(stopsToAwait).WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
     public Task StopAsync() => StopCoreEntryAsync(powerOffOutputs: false, CancellationToken.None);
 
     /// <summary>Stops sync and sends hardware power-off to all active outputs before disposing them.</summary>
@@ -602,7 +657,8 @@ public sealed class SyncEngine : IAsyncDisposable
         var wanted = new Dictionary<string, DeviceConfig>(config.Devices.Count, StringComparer.Ordinal);
         foreach (var device in config.Devices)
         {
-            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address))
+            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
+            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address) && effectiveMode != LightingMode.DeviceScene)
             {
                 wanted.TryAdd(device.Id, device);
             }
@@ -741,7 +797,8 @@ public sealed class SyncEngine : IAsyncDisposable
         for (var i = 0; i < config.Devices.Count; i++)
         {
             var device = config.Devices[i];
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || effectiveMode == LightingMode.DeviceScene)
             {
                 continue;
             }
@@ -781,7 +838,8 @@ public sealed class SyncEngine : IAsyncDisposable
         for (var i = 0; i < config.Devices.Count; i++)
         {
             var device = config.Devices[i];
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || effectiveMode == LightingMode.DeviceScene)
             {
                 continue;
             }
@@ -864,6 +922,7 @@ public sealed class SyncEngine : IAsyncDisposable
             a.BleEncryption == b.BleEncryption &&
             a.BlePacketsPerSecond == b.BlePacketsPerSecond &&
             a.MaxFps == b.MaxFps &&
+            a.SyncDelayMs == b.SyncDelayMs &&
             a.TurnOnWhenSyncStarts == b.TurnOnWhenSyncStarts &&
             a.Brightness.Equals(b.Brightness) &&
             a.RedGain.Equals(b.RedGain) &&
@@ -1139,6 +1198,9 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingMode.SolidColor => "Solid colour",
             LightingMode.Gradient => "Gradient",
             LightingMode.HardwareMetric => $"Hardware · {HardwareMetricSettings.GetDisplayName((lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric)}",
+            LightingMode.DeviceScene => lighting.DeviceScene is { HasSelection: true } ds
+                ? (ds.Kind == Cloud.GoveeDeviceSceneKind.Diy ? $"DIY · {ds.DisplayName}" : $"Device scene · {ds.DisplayName}")
+                : "Device scene",
             _ => $"Scene · {LightingScenes.Find(lighting.SceneId).Name}",
         };
 
@@ -1368,6 +1430,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     var staticFrame = _staticFrames.TryGetValue(device.Id, out var sf) ? sf : null;
                     try
                     {
+                        entry.Slot.AdvanceDelay(nowLighting, device.SyncDelayMs);
                         if (!entry.Slot.ProcessLighting(entry.Config, dtLighting, nowLighting.TotalSeconds, globalSceneTime, test, staticFrame, _telemetry, telemetryVersion, TimeProvider, _log, _throttle, ref _lightingProcessLinearCount))
                         {
                             allSlotsIdle = false;
@@ -1402,12 +1465,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     continue;
                 }
 
-                var lightingRemaining = deadline - Elapsed();
-                if (lightingRemaining > TimeSpan.FromMilliseconds(1))
-                {
-                    Sleep(lightingRemaining);
-                }
-
+                PaceUntil(deadline, pipeline.Slots, loopStart);
                 continue;
             }
 
@@ -1553,7 +1611,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 }
             }
 
-            if (captureRetryAt is TimeSpan retryAt && !pipeline.HasAmbient && _tests.IsEmpty && _staticFrames.IsEmpty)
+            if (captureRetryAt is TimeSpan retryAt && !pipeline.HasAmbient && _tests.IsEmpty && _staticFrames.IsEmpty && NextDelayedFrameDue(pipeline.Slots) is null)
             {
                 var remainingRetry = retryAt - Elapsed();
                 if (remainingRetry > TimeSpan.Zero)
@@ -1703,6 +1761,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var staticFrame = _staticFrames.TryGetValue(device.Id, out var sf) ? sf : null;
                 try
                 {
+                    entry.Slot.AdvanceDelay(now, device.SyncDelayMs);
                     if (config.Lighting.Mode == LightingMode.ScreenSync)
                     {
                         entry.Slot.Process(config, last is null ? null : sampler, content, pipeline.Color, allModeLinear, dt, now.TotalSeconds, in frameScene, in zoneClock, test, staticFrame);
@@ -1739,15 +1798,57 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             // Backends that return immediately (test patterns, GDI, ambient) need pacing; Desktop Duplication already waited.
-            var remaining = deadline - Elapsed();
-            if (remaining > TimeSpan.FromMilliseconds(1))
-            {
-                Sleep(remaining);
-            }
+            PaceUntil(deadline, pipeline.Slots, loopStart);
         }
 
         capture?.Dispose();
         _lastPublishedDevices = null;
+    }
+
+    /// <summary>
+    /// Sleeps until the next frame is due, waking in between for lights whose held-back colours are due sooner
+    /// (see <see cref="DeviceConfig.SyncDelayMs"/>).
+    /// </summary>
+    private void PaceUntil(TimeSpan deadline, SlotEntry[] slots, long loopStart)
+    {
+        var shortest = TimeSpan.FromMilliseconds(1);
+        while (!_stopRequested)
+        {
+            var now = TimeProvider.GetElapsedTime(loopStart);
+            var remaining = deadline - now;
+            if (remaining <= shortest)
+            {
+                return;
+            }
+
+            if (NextDelayedFrameDue(slots) is not TimeSpan due || due >= deadline)
+            {
+                Sleep(remaining);
+                return;
+            }
+
+            var wait = due - now;
+            Sleep(wait > shortest ? wait : shortest);
+            now = TimeProvider.GetElapsedTime(loopStart);
+            foreach (var entry in slots)
+            {
+                entry.Slot.AdvanceDelay(now, entry.Config.Device.SyncDelayMs);
+            }
+        }
+    }
+
+    private static TimeSpan? NextDelayedFrameDue(SlotEntry[] slots)
+    {
+        TimeSpan? earliest = null;
+        foreach (var entry in slots)
+        {
+            if (entry.Slot.NextDelayedFrameDue is TimeSpan due && (earliest is null || due < earliest))
+            {
+                earliest = due;
+            }
+        }
+
+        return earliest;
     }
 
     private bool AreAllSlotsSettledForIdleCapture(Pipeline pipeline, ScreenFrame last, RectN content, long telemetryVersion)
@@ -2352,6 +2453,7 @@ public sealed class SyncEngine : IAsyncDisposable
         private DeviceSnapshot? _cachedSnapshot;
         private SlotConfig? _cachedSnapshotConfig;
         private int _repeats;
+        private FrameDelayLine? _delayLine;
         private ScreenFrame? _lastFrame;
         private long _lastFrameSequence = -1;
         private RectN _lastContent;
@@ -2439,6 +2541,27 @@ public sealed class SyncEngine : IAsyncDisposable
             return _endpointDevice.Name;
         }
 
+        /// <summary>When this light's next held-back colours are due; null when none are waiting.</summary>
+        public TimeSpan? NextDelayedFrameDue => _delayLine?.NextDue;
+
+        /// <summary>
+        /// Sends the held-back colours that are due at <paramref name="now"/> and sets how long new ones are held back.
+        /// Lights without a delay have no delay line, and their colours go straight to the output.
+        /// </summary>
+        public void AdvanceDelay(TimeSpan now, int delayMs)
+        {
+            if (delayMs <= 0)
+            {
+                // Turned off: what is still waiting is due now.
+                _delayLine?.Advance(now, TimeSpan.Zero, Output);
+                _delayLine = null;
+                return;
+            }
+
+            _delayLine ??= new FrameDelayLine();
+            _delayLine.Advance(now, TimeSpan.FromMilliseconds(Math.Min(delayMs, DeviceConfig.MaxSyncDelayMs)), Output);
+        }
+
         private static int MaxUnchangedRepeats(DeviceConfig device) =>
             device.Transport == TransportKind.Lan && device.LanMode == LanStreamMode.Razer ? UnchangedRepeats : 0;
 
@@ -2481,7 +2604,8 @@ public sealed class SyncEngine : IAsyncDisposable
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
             return MatchesStaticAmbientCache(config, lighting, brightness, telemetry, telemetryVersion) &&
                 _processor.IsSettled &&
-                _repeats >= MaxUnchangedRepeats(config.Device);
+                _repeats >= MaxUnchangedRepeats(config.Device) &&
+                NextDelayedFrameDue is null;
         }
 
         public bool IsScreenSyncSettled(SlotConfig config, ScreenFrame? frame, RectN content, ColorSettings color, TestPattern? test, Rgb[]? staticFrame)
@@ -2498,7 +2622,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 && ReferenceEquals(config, _lastSlotConfig)
                 && !HasActiveAccentChallenge(color.ExtractionMode)
                 && _processor.IsSettled
-                && _repeats >= MaxUnchangedRepeats(config.Device);
+                && _repeats >= MaxUnchangedRepeats(config.Device)
+                && NextDelayedFrameDue is null;
         }
 
         public bool ProcessLighting(SlotConfig config, double dt, double seconds, double globalSceneTime, TestPattern? test, Rgb[]? staticFrame, ref long processLinearCount) =>
@@ -2533,9 +2658,10 @@ public sealed class SyncEngine : IAsyncDisposable
             ref long processLinearCount)
         {
             var lighting = config.Lighting;
-            if (lighting.Mode == LightingMode.ScreenSync)
+            if (lighting.Mode is LightingMode.ScreenSync or LightingMode.DeviceScene)
             {
-                return false;
+                // A light playing its own firmware scene has no slot; never send it colours if one turns up here.
+                return lighting.Mode == LightingMode.DeviceScene;
             }
 
             var device = config.Device;
@@ -2568,7 +2694,7 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 var cachedHardware = config.IsIdentityMapping || config.VisualToHardware.Length != channels ? _visualOutput : _hardwareOutput;
                 Submit(device, _visualOutput, cachedHardware, config.IsIdentityMapping, solidKelvin, solidBrightnessPercent);
-                return _repeats >= MaxUnchangedRepeats(device);
+                return _repeats >= MaxUnchangedRepeats(device) && NextDelayedFrameDue is null;
             }
 
             _wasTest = false;
@@ -2686,7 +2812,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             ApplyExcludedMask(config.ExcludedMask, _visualOutput, channels);
             MapAndSubmit(config, channels, solidKelvin, solidBrightnessPercent);
-            return canParkAfterSubmit && _processor.IsSettled && _repeats >= MaxUnchangedRepeats(device);
+            return canParkAfterSubmit && _processor.IsSettled && _repeats >= MaxUnchangedRepeats(device) && NextDelayedFrameDue is null;
         }
 
         private static bool IsCriticalPulseActive(HardwareMetricSettings settings, double reading) =>
@@ -3145,7 +3271,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     _visualOutput[v] = (uint)h < (uint)channels ? _hardwareOutput[h] : Rgb.Black;
                 }
 
-                Submit(config.Device, _visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping);
+                Submit(config.Device, _visualOutput, config.IsIdentityMapping ? _visualOutput : _hardwareOutput, config.IsIdentityMapping, holdBack: false);
                 return true;
             }
 
@@ -3156,7 +3282,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _lastFrameSequence = -1;
                 ClearLightingCache();
                 TestPatterns.Fill(pattern, _visualOutput, seconds);
-                MapAndSubmit(config, channels);
+                MapAndSubmit(config, channels, holdBack: false);
                 return true;
             }
 
@@ -3202,10 +3328,10 @@ public sealed class SyncEngine : IAsyncDisposable
             }
         }
 
-        private void MapAndSubmit(SlotConfig config, int channels, int kelvin = 0, int brightnessPercent = 0)
+        private void MapAndSubmit(SlotConfig config, int channels, int kelvin = 0, int brightnessPercent = 0, bool holdBack = true)
         {
             var hardware = MapToHardware(config, _visualOutput, _hardwareOutput, channels);
-            Submit(config.Device, _visualOutput, hardware, config.IsIdentityMapping, kelvin, brightnessPercent);
+            Submit(config.Device, _visualOutput, hardware, config.IsIdentityMapping, kelvin, brightnessPercent, holdBack);
         }
 
         private static Rgb[] MapToHardware(SlotConfig config, Rgb[] visual, Rgb[] hardware, int channels)
@@ -3224,7 +3350,8 @@ public sealed class SyncEngine : IAsyncDisposable
             return hardware;
         }
 
-        private void Submit(DeviceConfig device, Rgb[] visual, Rgb[] hardware, bool isIdentity, int kelvin = 0, int brightnessPercent = 0)
+        /// <param name="holdBack">False for test patterns and picked segments, which answer a click and skip the light's sync delay.</param>
+        private void Submit(DeviceConfig device, Rgb[] visual, Rgb[] hardware, bool isIdentity, int kelvin = 0, int brightnessPercent = 0, bool holdBack = true)
         {
             var hardwareSame = hardware.AsSpan().SequenceEqual(_submittedHardware) &&
                 kelvin == _submittedKelvin &&
@@ -3273,6 +3400,18 @@ public sealed class SyncEngine : IAsyncDisposable
             else
             {
                 _repeats = 0;
+            }
+
+            if (_delayLine is { } delayLine)
+            {
+                if (holdBack)
+                {
+                    delayLine.Enqueue(hardware, kelvin, brightnessPercent, Output);
+                    return;
+                }
+
+                // Older colours still waiting must not replace these later.
+                delayLine.Clear();
             }
 
             Output.Submit(hardware, kelvin, brightnessPercent);

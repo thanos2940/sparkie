@@ -481,7 +481,7 @@ public sealed class AmbientPageTests
             .Where(r => r.Classes.Contains("segment"))
             .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
             .ToList();
-        Assert.Equal(4, modeCaptions.Count);
+        Assert.Equal(5, modeCaptions.Count);
 
         var sceneButtons = ui.Window.GetVisualDescendants()
             .OfType<Button>()

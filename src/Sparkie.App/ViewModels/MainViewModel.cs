@@ -40,29 +40,33 @@ public readonly record struct EffectiveLightingSummary(
     int SolidColorCount,
     int SceneCount,
     int GradientCount = 0,
-    int HardwareMetricCount = 0)
+    int HardwareMetricCount = 0,
+    int DeviceSceneCount = 0)
 {
-    public int AmbientCount => SolidColorCount + GradientCount + SceneCount + HardwareMetricCount;
+    public int AmbientCount => SolidColorCount + GradientCount + SceneCount + HardwareMetricCount + DeviceSceneCount;
 
-    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount + HardwareMetricCount;
+    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount + HardwareMetricCount + DeviceSceneCount;
 
-    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformHardwareMetric => HardwareMetricCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0;
+    public bool IsUniformHardwareMetric => HardwareMetricCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene && !IsUniformHardwareMetric;
+    public bool IsUniformDeviceScene => DeviceSceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+
+    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene && !IsUniformHardwareMetric && !IsUniformDeviceScene;
 
     public LightingMode? UniformMode => IsUniformScreenSync ? LightingMode.ScreenSync
         : IsUniformSolidColor ? LightingMode.SolidColor
         : IsUniformGradient ? LightingMode.Gradient
         : IsUniformScene ? LightingMode.Scene
         : IsUniformHardwareMetric ? LightingMode.HardwareMetric
+        : IsUniformDeviceScene ? LightingMode.DeviceScene
         : null;
 }
 
@@ -407,7 +411,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private EffectiveLightingSummary CountEffectiveModes()
     {
-        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0;
+        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0, deviceScene = 0;
         for (var i = 0; i < Devices.Count; i++)
         {
             var device = Devices[i];
@@ -430,13 +434,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 case LightingMode.HardwareMetric:
                     hardware++;
                     break;
+                case LightingMode.DeviceScene:
+                    deviceScene++;
+                    break;
                 default:
                     sync++;
                     break;
             }
         }
 
-        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0 && hardware == 0)
+        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0 && hardware == 0 && deviceScene == 0)
         {
             return Host.Config.Lighting.Mode switch
             {
@@ -444,11 +451,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 LightingMode.Gradient => new EffectiveLightingSummary(0, 0, 0, 1),
                 LightingMode.Scene => new EffectiveLightingSummary(0, 0, 1),
                 LightingMode.HardwareMetric => new EffectiveLightingSummary(0, 0, 0, 0, 1),
+                LightingMode.DeviceScene => new EffectiveLightingSummary(0, 0, 0, 0, 0, 1),
                 _ => new EffectiveLightingSummary(1, 0, 0),
             };
         }
 
-        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware);
+        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware, deviceScene);
+    }
+
+    internal void NotifyGoveeApiKeyChanged()
+    {
+        AmbientPage.OnGoveeApiKeyChanged();
+        LightsPage.OnGoveeApiKeyChanged();
     }
 
     public EffectiveLightingSummary EffectiveLightingSummary => CountEffectiveModes();
@@ -594,6 +608,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         LightingMode.Scene => "Your lights are playing an ambient scene. Switch to live sync to follow your screen.",
         LightingMode.Gradient => "Your lights are showing a static gradient. Switch to live sync to follow your screen.",
+        LightingMode.DeviceScene => "Your lights are playing their own scene. Switch to live sync to follow your screen.",
         LightingMode.HardwareMetric => $"Your lights are showing {HardwareMetricSettings.GetDisplayName((Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric)}. Switch to live sync to follow your screen.",
         _ => "Your lights are showing a solid colour. Switch to live sync to follow your screen.",
     };
@@ -1174,6 +1189,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public event Action? SyncStateChanged;
 
+    /// <summary>A light's mode menu went to the Ambient page to pick a device scene; the tray then shows the window.</summary>
+    public event Action? DeviceScenePickerOpened;
+
     public event Action? VisualColorsChanged;
 
     internal event Action? NoticeNavigationRequested;
@@ -1647,6 +1665,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             ReleaseGate(_syncGate);
         }
 
+        AmbientPage.ReconcileDeviceScenes(restart: true);
         SyncStateChanged?.Invoke();
     }
 
@@ -1766,6 +1785,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 {
                     device.IsSessionPoweredOff = true;
                     device.ClearRuntime("Powered off for this session");
+                    AmbientPage.ForgetDeviceScene(device);
                     changed = true;
                 }
             }
@@ -1813,6 +1833,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             device.ClearRuntime("Starting...");
             Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            AmbientPage.ReconcileDeviceScenes();
         }
 
         RefreshLightingStatus();
@@ -2829,7 +2850,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     private DeviceViewModel CreateDeviceViewModel(DeviceConfig device) =>
-        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d), () => IsBusy, d => WakeLightAsync(d));
+        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d), () => IsBusy, d => WakeLightAsync(d), PickDeviceScene);
+
+    private void PickDeviceScene(DeviceViewModel device)
+    {
+        AmbientPage.ShowDeviceScenesFor(device);
+        CurrentPage = AppPage.Ambient;
+        DeviceScenePickerOpened?.Invoke();
+    }
 
     public DeviceViewModel AddDevice(DeviceConfig device)
     {
@@ -3543,6 +3571,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         if (IsSyncing && !_stopPending)
         {
             Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            AmbientPage.ReconcileDeviceScenes();
         }
         else if (!IsSyncing)
         {
@@ -4185,6 +4214,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 // showing it as connected with its last colours.
                 var reason = !device.Enabled ? "Turned off in Sparkie"
                     : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address"
+                    : device.IsSessionPoweredOff ? null
+                    : device.EffectiveLightingMode == LightingMode.DeviceScene ? DescribeDeviceSceneStatus(device)
                     : null;
                 if (reason is not null && (device.StatusText != reason || device.State is not null || device.VisualColors.Count > 0))
                 {
@@ -4253,6 +4284,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             Host.Engine.ReturnPreviewFrame(snapshot.Frame);
         }
     }
+
+    private static string DescribeDeviceSceneStatus(DeviceViewModel device) => device.CanPlayDeviceScenes
+        ? $"Playing {device.LightingModeBadge} on the light itself"
+        : "Can't play device scenes — pick another mode for this light";
 
     private void UpdateScreenStrip(EngineSnapshot snapshot, Dictionary<string, DeviceSnapshot> byId)
     {
@@ -4482,7 +4517,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var active = Devices.Where(d => d.Enabled && !d.IsSessionPoweredOff && !string.IsNullOrWhiteSpace(d.Address)).ToList();
-        var running = active.Count(d => d.State == OutputState.Running);
+
+        // A light playing its own firmware scene has no connection to Sparkie to wait for.
+        var running = active.Count(d => d.State == OutputState.Running || d.EffectiveLightingMode == LightingMode.DeviceScene);
         var summary = CountEffectiveModes();
         var syncCount = summary.ScreenSyncCount;
         var ambientCount = summary.AmbientCount;
@@ -4556,6 +4593,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                      active.All(d => string.Equals(d.EffectiveLighting.SceneId, firstEffective.SceneId, StringComparison.OrdinalIgnoreCase)))
             {
                 SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing {LightingScenes.Find(firstEffective.SceneId).Name}";
+            }
+            else if (allSameMode && firstEffective.Mode == LightingMode.DeviceScene)
+            {
+                SyncHeadline = active.All(d => d.EffectiveLighting.MatchesForActiveMode(firstEffective))
+                    ? $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing {active[0].LightingModeBadge}"
+                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing their own scenes";
             }
             else if (allSameMode && firstEffective.Mode == LightingMode.HardwareMetric)
             {

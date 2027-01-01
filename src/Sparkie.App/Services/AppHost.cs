@@ -36,6 +36,12 @@ public sealed class AppHostOptions
     /// <summary>Where downloaded updates are kept and which exe they replace (tests use a temporary folder).</summary>
     public AppUpdater? Updater { get; init; }
 
+    /// <summary>Optional secret store override (tests use <see cref="InMemorySecretStore"/>).</summary>
+    public ISecretStore? SecretStore { get; init; }
+
+    /// <summary>Optional disk path override for the Govee scene catalog cache (null: next to the settings).</summary>
+    public string? SceneCachePath { get; init; }
+
     public static AppHostOptions FromResolution(ConfigDirectoryResolution resolution)
     {
         ArgumentNullException.ThrowIfNull(resolution);
@@ -101,6 +107,16 @@ public sealed class AppHost : IAsyncDisposable
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         Cloud = new GoveeCloudClient(_http);
 
+        var configDir = Path.GetDirectoryName(ConfigPath);
+        if (string.IsNullOrWhiteSpace(configDir))
+        {
+            configDir = ConfigStore.DefaultDirectory;
+        }
+
+        Secrets = options.SecretStore ?? PlatformServices.CreateSecretStore(configDir);
+        var cachePath = options.SceneCachePath ?? Path.Combine(configDir, GoveeSceneCache.CacheFileName);
+        SceneCache = new GoveeSceneCache(cachePath);
+
         _updateHttp = options.UpdateHandler is { } updateHandler
             ? new HttpClient(updateHandler, disposeHandler: false)
             : new HttpClient();
@@ -148,8 +164,57 @@ public sealed class AppHost : IAsyncDisposable
 
     public DeviceTestRunner Tests { get; }
 
-    /// <summary>Reads light names from the Govee Home app (only when asked, with a key the person pastes).</summary>
+    /// <summary>Reads light names and native device scenes from Govee OpenAPI v2.</summary>
     public GoveeCloudClient Cloud { get; }
+
+    /// <summary>OS-protected storage for the optional Govee API key (never written to config.json).</summary>
+    public ISecretStore Secrets { get; }
+
+    private string? _goveeApiKey;
+    private bool _goveeApiKeyLoaded;
+
+    /// <summary>The saved Govee API key, or null. Read from <see cref="Secrets"/> once: views ask for it often.</summary>
+    public string? GoveeApiKey
+    {
+        get
+        {
+            if (!_goveeApiKeyLoaded)
+            {
+                var saved = Secrets.Load(ISecretStore.GoveeApiKeyName);
+                _goveeApiKey = string.IsNullOrWhiteSpace(saved) ? null : saved;
+                _goveeApiKeyLoaded = true;
+            }
+
+            return _goveeApiKey;
+        }
+    }
+
+    /// <exception cref="GoveeCloudException">Windows or the disk refused to store the key.</exception>
+    public void SaveGoveeApiKey(string key)
+    {
+        try
+        {
+            Secrets.Save(ISecretStore.GoveeApiKeyName, key);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
+        {
+            Log.Warn("Govee", "Couldn't save the API key", ex);
+            throw new GoveeCloudException($"Govee accepted the key, but it couldn't be saved on this PC: {ex.Message}", ex);
+        }
+
+        _goveeApiKeyLoaded = false;
+    }
+
+    /// <summary>Forgets the saved key and the scene lists read with it.</summary>
+    public void ClearGoveeApiKey()
+    {
+        Secrets.Delete(ISecretStore.GoveeApiKeyName);
+        SceneCache.Clear();
+        _goveeApiKeyLoaded = false;
+    }
+
+    /// <summary>Memory and disk cache for per-device Govee firmware scenes and saved DIY modes.</summary>
+    public GoveeSceneCache SceneCache { get; }
 
     public GitHubReleaseClient Updates { get; }
 

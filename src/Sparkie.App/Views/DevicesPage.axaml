@@ -85,9 +85,10 @@
                     VerticalOffset="6"
                     FlyoutPresenterClasses="goveeNames">
               <StackPanel Width="326" Spacing="10">
-                <TextBlock Text="Names from Govee Home" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="Names &amp; Govee API key" FontSize="14" FontWeight="SemiBold" />
                 <TextBlock Classes="caption"
-                           Text="In Govee Home, open Profile, Settings, Apply for API Key. Sparkie uses it once and never saves it." />
+                           Text="{Binding SavedApiKeyCaption}"
+                           TextWrapping="Wrap" />
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBox x:Name="GoveeApiKeyBox"
                            Text="{Binding ApiKey}"
@@ -105,6 +106,17 @@
                           IsEnabled="{Binding CanFetchNames}"
                           Command="{Binding GetNamesCommand}" />
                 </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button Name="SaveLightsApiKeyButton"
+                          Content="Save &amp; test key"
+                          IsEnabled="{Binding CanSaveApiKey}"
+                          Command="{Binding SaveApiKeyCommand}" />
+                  <Button Name="ClearLightsApiKeyButton"
+                          Content="Clear saved key"
+                          IsVisible="{Binding HasSavedApiKey}"
+                          IsEnabled="{Binding !IsFetchingNames}"
+                          Command="{Binding ClearSavedApiKeyCommand}" />
+                </StackPanel>
                 <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFetchingNames}" />
                 <TextBlock Classes="caption error" Text="{Binding NamesStatus}" IsVisible="{Binding HasNamesError}" />
               </StackPanel>
@@ -664,6 +676,20 @@
                         </StackPanel>
                         <CheckBox Grid.Column="2" VerticalAlignment="Top" Margin="0,24,0,0" IsChecked="{Binding Device.TurnOnWhenSyncStarts}" Content="Turn the light on when sync starts" />
                       </Grid>
+
+                      <StackPanel Spacing="2">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Classes="label" Text="Sync delay" />
+                          <TextBlock Grid.Column="1" Classes="value" Text="{Binding Device.SyncDelayText}" />
+                        </Grid>
+                        <Slider x:Name="SyncDelaySlider" Minimum="0" Maximum="500" SmallChange="5" LargeChange="50"
+                                TickFrequency="5" IsSnapToTickEnabled="True"
+                                Value="{Binding Device.SyncDelayMs}"
+                                c:SliderReset.DefaultValue="0"
+                                c:SliderReset.Tip="How long Sparkie waits before sending each colour to this light"
+                                AutomationProperties.Name="Sync delay" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="Makes a fast light wait for slower ones. If your Wi-Fi lights change before your Bluetooth lights, raise this on the Wi-Fi lights until they change together." />
+                      </StackPanel>
 
                       <Border Height="1" Background="{StaticResource LineBrush}" />
                       <Button Classes="danger" HorizontalAlignment="Left" Content="Remove this light"

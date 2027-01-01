@@ -25,7 +25,10 @@ public readonly record struct LightingAggregateState(
 /// <summary>Shared lighting mode catalog and mixed-state aggregation helpers for Ambient and Tray surfaces.</summary>
 public static class LightingProjection
 {
-    /// <summary>All five lighting modes in canonical display order for per-light menus.</summary>
+    /// <summary>
+    /// All lighting modes in canonical display order for per-light menus. <see cref="LightingMode.DeviceScene"/> opens
+    /// the Ambient page when the light has no scene to play yet.
+    /// </summary>
     public static IReadOnlyList<LightingModeMenuOption> ModeMenuOptions { get; } =
     [
         new(LightingMode.ScreenSync, "Screen sync"),
@@ -33,6 +36,7 @@ public static class LightingProjection
         new(LightingMode.Gradient, "Gradient"),
         new(LightingMode.Scene, "Scene"),
         new(LightingMode.HardwareMetric, "Hardware"),
+        new(LightingMode.DeviceScene, "Device scene"),
     ];
 
     /// <summary>
@@ -231,6 +235,7 @@ public static class LightingProjection
                 ? $"{device.Title}: White {kelvin}K ({pct:0}%)"
                 : $"{device.Title}: Solid {l.SolidColor.ToHex()} ({pct:0}%)",
             LightingMode.HardwareMetric => $"{device.Title}: {HardwareMetricSettings.GetDisplayName((l.HardwareMetric ?? new HardwareMetricSettings()).Metric)} ({pct:0}%)",
+            LightingMode.DeviceScene => $"{device.Title}: {l.DeviceScene?.DisplayName ?? "Device scene"} (on the light)",
             _ => $"{device.Title}: Screen sync",
         };
     }

@@ -544,6 +544,7 @@ public static class ConfigStore
             device.MaxFps = Math.Clamp(device.MaxFps, 1, 120);
             device.BlePacketsPerSecond = Math.Clamp(device.BlePacketsPerSecond, 1, 200);
             device.RazerStartDelayMs = Math.Clamp(device.RazerStartDelayMs, 0, 5000);
+            device.SyncDelayMs = Math.Clamp(device.SyncDelayMs, 0, DeviceConfig.MaxSyncDelayMs);
             device.Brightness = FiniteOr(device.Brightness, 1.0, 0, 1);
             device.RedGain = FiniteOr(device.RedGain, 1.0, 0, 2);
             device.GreenGain = FiniteOr(device.GreenGain, 1.0, 0, 2);
@@ -600,6 +601,12 @@ public static class ConfigStore
         lighting.GradientAngleDegrees = NormalizeDegrees(lighting.GradientAngleDegrees);
         lighting.HardwareMetric ??= new HardwareMetricSettings();
         lighting.HardwareMetric.Normalize();
+        lighting.DeviceScene?.Normalize();
+        if (lighting.Mode == LightingMode.DeviceScene && lighting.DeviceScene is not { HasSelection: true })
+        {
+            // There is no scene to play, so the light would get nothing at all.
+            lighting.Mode = LightingMode.ScreenSync;
+        }
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>
