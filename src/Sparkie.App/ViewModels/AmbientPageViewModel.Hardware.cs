@@ -156,7 +156,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
     {
         get
         {
-            var count = HardwareRampStops.Count;
+            var count = GetCachedHardwareRampStops().Count;
             return count == 0 ? 0 : Math.Clamp(_selectedHardwareRampStopIndex, 0, count - 1);
         }
         set
@@ -172,9 +172,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
     }
 
-    public bool CanAddHardwareRampStop => HardwareRampStops.Count < LightingSettings.MaxGradientStops;
+    public bool CanAddHardwareRampStop => GetCachedHardwareRampStops().Count < LightingSettings.MaxGradientStops;
 
-    public bool CanRemoveHardwareRampStop => HardwareRampStops.Count > LightingSettings.MinGradientStops;
+    public bool CanRemoveHardwareRampStop => GetCachedHardwareRampStops().Count > LightingSettings.MinGradientStops;
 
     public string HardwareStopHexColor
     {
@@ -408,18 +408,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
             apply: editable =>
             {
                 var hw = editable.HardwareMetric ??= new HardwareMetricSettings();
-                hw.Normalize();
 
-                // Lights in a room can use different thresholds (or sensors), so each keeps its own gap.
-                if (isLow)
-                {
-                    hw.LowThreshold = ClampHardwareThreshold(hw, clamped, isLow: true);
-                }
-                else
-                {
-                    hw.HighThreshold = ClampHardwareThreshold(hw, clamped, isLow: false);
-                }
-
+                // Lights in a room can use different thresholds (or sensors), so each keeps its own gap without re-sorting ColorRamp.
+                ApplyHardwareThresholdBounds(hw, clamped, isLow);
                 if (shouldActivate)
                 {
                     editable.Mode = LightingMode.HardwareMetric;
@@ -443,6 +434,30 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             _ = EnsureAmbientRunningAsync(modeChanged);
         }
+    }
+
+    private static void ApplyHardwareThresholdBounds(HardwareMetricSettings hw, double value, bool isLow)
+    {
+        const double gap = HardwareMetricSettings.MinThresholdGap;
+        var (minBound, maxBound, defaultLow, defaultHigh, _) = HardwareMetricSettings.GetMetricRange(hw.Metric);
+        var low = double.IsFinite(hw.LowThreshold)
+            ? Math.Clamp(hw.LowThreshold, minBound, maxBound - gap)
+            : defaultLow;
+        var high = double.IsFinite(hw.HighThreshold)
+            ? Math.Clamp(hw.HighThreshold, minBound + gap, maxBound)
+            : defaultHigh;
+
+        if (isLow)
+        {
+            low = Math.Clamp(Math.Round(value), minBound, Math.Min(maxBound - gap, high - gap));
+        }
+        else
+        {
+            high = Math.Clamp(Math.Round(value), Math.Max(minBound + gap, low + gap), maxBound);
+        }
+
+        hw.LowThreshold = low;
+        hw.HighThreshold = high;
     }
 
     private static double ClampHardwareThreshold(HardwareMetricSettings hw, double value, bool isLow)
@@ -719,6 +734,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         shared.LowThreshold = defaultLow;
         shared.HighThreshold = defaultHigh;
         shared.Normalize();
+        InvalidateHardwareRampStopsCache();
         return true;
     }
 
@@ -824,12 +840,13 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public void InsertHardwareRampStopAt(double position)
     {
-        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
-        if (stops.Count >= LightingSettings.MaxGradientStops)
+        var cached = GetCachedHardwareRampStops();
+        if (cached.Count >= LightingSettings.MaxGradientStops)
         {
             return;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : 0.5;
         var sampledColor = LightingGradients.SampleSrgb(CollectionsMarshal.AsSpan(stops), clampedPos);
         var inserted = new CoreGradientStop(clampedPos, sampledColor);
@@ -847,12 +864,13 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public int MoveHardwareRampStop(int index, double position)
     {
-        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
-        if (stops.Count == 0)
+        var cached = GetCachedHardwareRampStops();
+        if (cached.Count == 0)
         {
             return 0;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         var clampedIdx = Math.Clamp(index, 0, stops.Count - 1);
         var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : stops[clampedIdx].Position;
         var moved = stops[clampedIdx] with { Position = clampedPos };
@@ -866,19 +884,20 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         stops.Insert(newIndex, moved);
         _selectedHardwareRampStopIndex = newIndex;
-        ApplyHardwareRampStops(stops, isDrag: true);
+        ApplyHardwareRampStops(stops, isDrag: true, alreadyNormalized: true);
         return newIndex;
     }
 
     [RelayCommand(CanExecute = nameof(CanRemoveHardwareRampStop))]
     private void RemoveSelectedHardwareRampStop()
     {
-        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
-        if (stops.Count <= LightingSettings.MinGradientStops)
+        var cached = GetCachedHardwareRampStops();
+        if (cached.Count <= LightingSettings.MinGradientStops)
         {
             return;
         }
 
+        List<CoreGradientStop> stops = [.. cached];
         var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
         stops.RemoveAt(idx);
         _selectedHardwareRampStopIndex = Math.Clamp(idx, 0, stops.Count - 1);
@@ -913,26 +932,28 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void SetSelectedHardwareRampStopColor(Rgb color)
     {
-        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
-        var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
-        if (stops[idx].Color == color)
+        var cached = GetCachedHardwareRampStops();
+        var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, cached.Count - 1);
+        if (cached[idx].Color == color)
         {
             return;
         }
 
         // The colour picker sends a stream of colours while dragging.
+        List<CoreGradientStop> stops = [.. cached];
         stops[idx] = stops[idx] with { Color = color };
-        ApplyHardwareRampStops(stops, isDrag: true);
+        ApplyHardwareRampStops(stops, isDrag: true, alreadyNormalized: true);
     }
 
     /// <param name="isDrag">
     /// One of many quick edits with the same number of stops: the lights follow at the config debounce (80 ms) instead
     /// of on every pointer move, and the previews aren't rebuilt.
     /// </param>
-    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool isDrag = false)
+    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool isDrag = false, bool alreadyNormalized = false)
     {
-        var normalized = LightingSettings.NormalizeGradientStops(stops);
+        var normalized = alreadyNormalized ? stops : LightingSettings.NormalizeGradientStops(stops);
         var shouldActivate = ShouldActivateHardware(out var modeChanged);
+        var useLightweightDrag = isDrag && !shouldActivate;
         MutateTargetLighting(
             differs: null,
             apply: editable =>
@@ -952,13 +973,24 @@ public sealed partial class AmbientPageViewModel : IDisposable
                     NotifyModeTabProperties();
                 }
 
+                var targetHw = TargetHardwareMetric;
+                if (RawStopsMatchCached(targetHw.ColorRamp, normalized))
+                {
+                    _cachedHardwareRampTarget = targetHw;
+                    _cachedHardwareRampStops = normalized;
+                }
+                else
+                {
+                    InvalidateHardwareRampStopsCache();
+                }
+
                 _selectedHardwareRampStopIndex = Math.Clamp(_selectedHardwareRampStopIndex, 0, normalized.Count - 1);
                 SyncHardwareStopHexFromSelected();
-                NotifyHardwareRampProperties(countChanged: !isDrag);
+                NotifyHardwareRampProperties(countChanged: !useLightweightDrag);
                 RefreshHardwareRampPresetSelections();
                 UpdateHardwareLiveSwatch();
             },
-            lightweightDrag: isDrag && !shouldActivate,
+            lightweightDrag: useLightweightDrag,
             updateEngineImmediately: true,
             commitConfig: !shouldActivate);
 
@@ -982,7 +1014,6 @@ public sealed partial class AmbientPageViewModel : IDisposable
         _cachedHardwareRampStops = LightingSettings.NormalizeGradientStops(target.ColorRamp);
         return _cachedHardwareRampStops;
     }
-
     private void InvalidateHardwareRampStopsCache()
     {
         _cachedHardwareRampTarget = null;
@@ -1103,7 +1134,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void SyncHardwareStopHexFromSelected()
     {
-        var stops = HardwareRampStops;
+        var stops = GetCachedHardwareRampStops();
         if (stops.Count == 0)
         {
             return;
@@ -1161,7 +1192,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void RefreshHardwareRampPresetSelections()
     {
-        var stops = HardwareRampStops;
+        var stops = GetCachedHardwareRampStops();
         foreach (var preset in HardwareRampPresets)
         {
             var presetStops = preset.Model.Stops;
