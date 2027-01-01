@@ -280,7 +280,7 @@ public static class ConfigStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            error = $"Couldn't read settings file: {ex.Message}";
+            error = $"Couldn't read settings file: {FileErrorText.Describe(ex)}";
             return false;
         }
 
@@ -443,6 +443,14 @@ public static class ConfigStore
         config.Color.ChromaWeight = float.IsFinite(config.Color.ChromaWeight) ? Math.Clamp(config.Color.ChromaWeight, 0f, 1f) : 0.35f;
         config.Color.SpatialBlend = float.IsFinite(config.Color.SpatialBlend) ? Math.Clamp(config.Color.SpatialBlend, 0f, 1f) : 0.25f;
         config.Color.EdgeInset = float.IsFinite(config.Color.EdgeInset) ? Math.Clamp(config.Color.EdgeInset, 0f, 0.10f) : 0.02f;
+        if (!Enum.IsDefined(config.Color.ExtractionMode))
+        {
+            config.Color.ExtractionMode = ColorExtractionMode.Faithful;
+        }
+
+        config.Color.SceneAdaptation = float.IsFinite(config.Color.SceneAdaptation) ? Math.Clamp(config.Color.SceneAdaptation, 0f, 1f) : 0f;
+        config.Color.Vibrance = float.IsFinite(config.Color.Vibrance) ? Math.Clamp(config.Color.Vibrance, 0f, 1f) : 0f;
+        config.Color.SceneCutBoost = float.IsFinite(config.Color.SceneCutBoost) ? Math.Clamp(config.Color.SceneCutBoost, 0f, 1f) : 0f;
         if (!Enum.IsDefined(config.Color.SyncMode))
         {
             config.Color.SyncMode = SyncMode.Part;
@@ -456,6 +464,8 @@ public static class ConfigStore
         config.Color.BlendDeadband = float.IsFinite(config.Color.BlendDeadband)
             ? Math.Clamp(config.Color.BlendDeadband, 0f, ColorSettings.MaxBlendDeadband)
             : ColorSettings.DefaultBlendDeadband;
+
+        SyncPresets.TryMigrateLegacyPreset(config.Color);
 
         config.Lighting ??= new LightingSettings();
         NormalizeLighting(config.Lighting);
@@ -534,6 +544,7 @@ public static class ConfigStore
             device.MaxFps = Math.Clamp(device.MaxFps, 1, 120);
             device.BlePacketsPerSecond = Math.Clamp(device.BlePacketsPerSecond, 1, 200);
             device.RazerStartDelayMs = Math.Clamp(device.RazerStartDelayMs, 0, 5000);
+            device.SyncDelayMs = Math.Clamp(device.SyncDelayMs, 0, DeviceConfig.MaxSyncDelayMs);
             device.Brightness = FiniteOr(device.Brightness, 1.0, 0, 1);
             device.RedGain = FiniteOr(device.RedGain, 1.0, 0, 2);
             device.GreenGain = FiniteOr(device.GreenGain, 1.0, 0, 2);
@@ -590,6 +601,12 @@ public static class ConfigStore
         lighting.GradientAngleDegrees = NormalizeDegrees(lighting.GradientAngleDegrees);
         lighting.HardwareMetric ??= new HardwareMetricSettings();
         lighting.HardwareMetric.Normalize();
+        lighting.DeviceScene?.Normalize();
+        if (lighting.Mode == LightingMode.DeviceScene && lighting.DeviceScene is not { HasSelection: true })
+        {
+            // There is no scene to play, so the light would get nothing at all.
+            lighting.Mode = LightingMode.ScreenSync;
+        }
     }
 
     private static double FiniteOr(double value, double fallback, double min, double max) =>

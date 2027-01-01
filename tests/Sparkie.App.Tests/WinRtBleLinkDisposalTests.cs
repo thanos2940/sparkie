@@ -413,6 +413,17 @@ public sealed class WinRtBleLinkDisposalTests
         Assert.Equal(20, link.MaxWriteLength);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WinRtBleLink_one_shot_factory_preserves_flags_and_disposes_cleanly(bool needsNotifications)
+    {
+        var platform = new WindowsBluetoothPlatform(NullLog.Instance);
+        await using var link = Assert.IsType<WinRtBleLink>(platform.CreateOneShot("AA:BB:CC:DD:EE:FF", needsNotifications));
+        Assert.True(link.IsOneShot);
+        Assert.Equal(needsNotifications, link.NeedsNotifications);
+    }
+
     [Fact]
     public async Task ResolvePreparedDeviceAsync_disposes_unconnected_stale_device_before_recreating_with_advertised_type()
     {

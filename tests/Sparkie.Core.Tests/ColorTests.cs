@@ -1305,14 +1305,17 @@ public class ColorScienceUpgradeTests
 
     /// <summary>
     /// Unoptimized reference implementation of ColorProcessor.ProcessLinear using double-precision Srgb
-    /// round-trips and per-axis CriticallyDampedBlend calls, used for 0-1 LSB regression parity verification.
+    /// round-trips and direct decoupled-ratio Blend / OKLab One-Euro math, used for 0-1 LSB regression parity verification.
     /// </summary>
     private sealed class ReferenceColorProcessor
     {
         private Vector3[] _state = [];
         private Vector3[] _dxState = [];
+        private Vector3[] _respLab = [];
         private bool[] _hasState = [];
-        private Vector3[] _lab = [];
+        private bool[] _hasRespLab = [];
+        private float[] _bL = [], _bLc = [], _bA = [], _bB = [], _bC = [];
+        private float[] _vL = [], _vLc = [], _vA = [], _vB = [], _vC = [];
         private Vector3[] _committed = [];
         private Vector3[] _committedLab = [];
         private bool[] _hasLab = [];
@@ -1327,8 +1330,19 @@ public class ColorScienceUpgradeTests
             {
                 _state = new Vector3[linearInput.Length];
                 _dxState = new Vector3[linearInput.Length];
+                _respLab = new Vector3[linearInput.Length];
                 _hasState = new bool[linearInput.Length];
-                _lab = new Vector3[linearInput.Length];
+                _hasRespLab = new bool[linearInput.Length];
+                _bL = new float[linearInput.Length];
+                _bLc = new float[linearInput.Length];
+                _bA = new float[linearInput.Length];
+                _bB = new float[linearInput.Length];
+                _bC = new float[linearInput.Length];
+                _vL = new float[linearInput.Length];
+                _vLc = new float[linearInput.Length];
+                _vA = new float[linearInput.Length];
+                _vB = new float[linearInput.Length];
+                _vC = new float[linearInput.Length];
                 _committed = new Vector3[linearInput.Length];
                 _committedLab = new Vector3[linearInput.Length];
                 _hasLab = new bool[linearInput.Length];
@@ -1340,6 +1354,7 @@ public class ColorScienceUpgradeTests
             var deviceGamma = float.IsFinite(adjust.Gamma) && adjust.Gamma > 0f ? Math.Clamp(adjust.Gamma, 0.5f, 3.0f) : 1.0f;
             var effectiveGamma = (float)Math.Clamp(globalGamma * deviceGamma, 0.2, 6.0);
             var saturation = (float)(double.IsFinite(settings.Saturation) ? Math.Clamp(settings.Saturation, 0.0, 4.0) : 1.0);
+            var vibrance = float.IsFinite(settings.Vibrance) ? Math.Clamp(settings.Vibrance, 0f, 1f) : 0f;
             var rawBrightness = settings.Brightness * adjust.Brightness;
             var brightness = (float)(double.IsFinite(rawBrightness) ? Math.Clamp(rawBrightness, 0.0, 1.0) : 1.0);
             var minBrightness = float.IsFinite(settings.MinBrightness) ? Math.Clamp(settings.MinBrightness, 0f, 0.25f) : 0f;
@@ -1370,6 +1385,7 @@ public class ColorScienceUpgradeTests
             var emaAlpha = smoothingEnabled ? (float)(1.0 - Math.Exp(-dtSeconds / tau)) : 1f;
             var minCutoffHz = smoothingEnabled ? OneEuroFilter.MinCutoffFromTau((float)tau) : float.PositiveInfinity;
             var velocityScale = brightness > 1e-4f ? 1f / brightness : 1f;
+            var okLabVelScale = velocityScale;
             var fastThreshold = Math.Clamp(settings.FastChangeThreshold, 1, 256) / 255f;
             var blend = settings.Transition == TransitionStyle.Blend;
             var blendOmega = smoothingEnabled ? CriticallyDampedBlend.OmegaFromTau((float)tau) : float.PositiveInfinity;
@@ -1377,6 +1393,7 @@ public class ColorScienceUpgradeTests
             if (blend != _wasBlend)
             {
                 Array.Clear(_dxState);
+                Array.Clear(_hasRespLab);
                 Array.Clear(_hasLab);
                 Array.Clear(_blendMoving);
                 _wasBlend = blend;
@@ -1390,7 +1407,7 @@ public class ColorScienceUpgradeTests
                 var maxSrgb255 = Srgb.FromLinearUnit((double)maxLin) * 255.0;
                 var blackScale = ColorProcessor.SoftKneeBlackScale(maxSrgb255, settings.BlackThreshold);
                 var corrected = blackScale > 0.0
-                    ? ReferenceCorrectLinear(lin, blackScale, saturation, effectiveGamma, wbLinear, effectiveRelativeBrightness)
+                    ? ReferenceCorrectLinear(lin, blackScale, saturation, vibrance, effectiveGamma, wbLinear, effectiveRelativeBrightness)
                     : Vector3.Zero;
                 var target = corrected * brightness;
 
@@ -1412,6 +1429,7 @@ public class ColorScienceUpgradeTests
                     _state[i] = target;
                     _dxState[i] = Vector3.Zero;
                     _hasState[i] = true;
+                    _hasRespLab[i] = false;
                     _hasLab[i] = false;
                     _blendMoving[i] = false;
                     snapped = true;
@@ -1431,11 +1449,30 @@ public class ColorScienceUpgradeTests
                     {
                         _state[i] = target;
                         _dxState[i] = Vector3.Zero;
+                        _hasRespLab[i] = false;
                         snapped = true;
                     }
                     else if (settings.AdaptiveSmoothing)
                     {
-                        OneEuroFilter.Step(ref _state[i], ref _dxState[i], target, (float)dtSeconds, minCutoffHz, velocityScale: velocityScale);
+                        if (!_hasRespLab[i])
+                        {
+                            _respLab[i] = OkLab.FromSrgb(_state[i]);
+                            _dxState[i] = Vector3.Zero;
+                            _hasRespLab[i] = true;
+                        }
+
+                        var targetLab = OkLab.FromSrgb(target);
+                        OneEuroFilter.StepOkLab(ref _respLab[i], ref _dxState[i], targetLab, (float)dtSeconds, minCutoffHz, OneEuroFilter.DefaultOkLabBeta * okLabVelScale);
+                        if (OkLab.Distance(_respLab[i], targetLab) < 2e-4f && _dxState[i].LengthSquared() < 1e-6f)
+                        {
+                            _respLab[i] = targetLab;
+                            _dxState[i] = Vector3.Zero;
+                            _state[i] = target;
+                        }
+                        else
+                        {
+                            _state[i] = OkLab.ToSrgb(_respLab[i]);
+                        }
                     }
                     else
                     {
@@ -1451,13 +1488,25 @@ public class ColorScienceUpgradeTests
                 if (!snapped && allSettled)
                 {
                     var rem = settleTarget - s;
-                    var dx = _dxState[i];
-                    var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
-                                    (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
-                                    (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
-                    if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
+                    if (blend)
                     {
-                        allSettled = false;
+                        var velSq = (_vL[i] * _vL[i]) + (_vLc[i] * _vLc[i]) + (_vA[i] * _vA[i]) + (_vB[i] * _vB[i]) + (_vC[i] * _vC[i]);
+                        var converged = velSq < 1e-8f && (rem.X * rem.X) < 1e-8f && (rem.Y * rem.Y) < 1e-8f && (rem.Z * rem.Z) < 1e-8f;
+                        if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
+                        {
+                            allSettled = false;
+                        }
+                    }
+                    else
+                    {
+                        var dx = _dxState[i];
+                        var converged = (rem.X * rem.X) + (dx.X * dx.X) < 1e-8f &&
+                                        (rem.Y * rem.Y) + (dx.Y * dx.Y) < 1e-8f &&
+                                        (rem.Z * rem.Z) + (dx.Z * dx.Z) < 1e-8f;
+                        if (!converged || quantized != Rgb.FromUnit(settleTarget.X, settleTarget.Y, settleTarget.Z))
+                        {
+                            allSettled = false;
+                        }
                     }
                 }
             }
@@ -1465,7 +1514,7 @@ public class ColorScienceUpgradeTests
             IsSettled = allSettled;
         }
 
-        private static Vector3 ReferenceCorrectLinear(Vector3 linearRgb, double blackScale, float saturation, float gamma, Vector3 whiteBalanceLinear, float relativeBrightness)
+        private static Vector3 ReferenceCorrectLinear(Vector3 linearRgb, double blackScale, float saturation, float vibrance, float gamma, Vector3 whiteBalanceLinear, float relativeBrightness)
         {
             var rgb = Vector3.Clamp(linearRgb, Vector3.Zero, Vector3.One) * (float)blackScale;
             if (saturation < 1f - 1e-5f)
@@ -1473,10 +1522,34 @@ public class ColorScienceUpgradeTests
                 var luma = (0.2126f * rgb.X) + (0.7152f * rgb.Y) + (0.0722f * rgb.Z);
                 rgb = Vector3.Clamp(new Vector3(luma + ((rgb.X - luma) * saturation), luma + ((rgb.Y - luma) * saturation), luma + ((rgb.Z - luma) * saturation)), Vector3.Zero, Vector3.One);
             }
-            else if (saturation > 1f + 1e-5f)
+
+            var chromaBoost = 0.60f * vibrance;
+            if (saturation > 1f + 1e-5f || (chromaBoost > 1e-5f && saturation > 1e-5f))
             {
-                var lab = OkLab.FromLinear(rgb);
-                rgb = OkLab.ToLinearGamut(new Vector3(lab.X, lab.Y * saturation, lab.Z * saturation));
+                var maxCh = MathF.Max(rgb.X, MathF.Max(rgb.Y, rgb.Z));
+                var minCh = MathF.Min(rgb.X, MathF.Min(rgb.Y, rgb.Z));
+                if (maxCh - minCh > 1e-6f)
+                {
+                    var lab = OkLab.FromLinear(rgb);
+                    var ch = MathF.Sqrt((lab.Y * lab.Y) + (lab.Z * lab.Z));
+                    if (ch > 1e-4f)
+                    {
+                        var t = Math.Clamp((ch - 0.015f) / 0.035f, 0f, 1f);
+                        var ss = t * t * (3f - (2f * t));
+                        var q = MathF.Max(1f, saturation) * (1f + (ss * chromaBoost));
+                        if (q > 1f + 1e-5f)
+                        {
+                            var cMax = OkLab.FindMaxChroma(lab.X, lab.Y / ch, lab.Z / ch);
+                            if (cMax > 1e-5f)
+                            {
+                                var r = MathF.Min(1f, ch / cMax);
+                                var rOut = (q * r) / (1f + ((q - 1f) * r));
+                                var scale = (rOut * cMax) / ch;
+                                rgb = OkLab.ToLinearGamut(new Vector3(lab.X, lab.Y * scale, lab.Z * scale));
+                            }
+                        }
+                    }
+                }
             }
 
             var c = new Vector3((float)Srgb.FromLinearUnit((double)rgb.X), (float)Srgb.FromLinearUnit((double)rgb.Y), (float)Srgb.FromLinearUnit((double)rgb.Z));
@@ -1525,13 +1598,17 @@ public class ColorScienceUpgradeTests
                 (float)Srgb.ToLinearUnit((double)Math.Clamp(target.Z, 0f, 1f))));
             if (!_hasLab[i])
             {
-                _lab[i] = OkLab.FromLinear(new Vector3(
+                var curLab = OkLab.FromLinear(new Vector3(
                     (float)Srgb.ToLinearUnit((double)Math.Clamp(_state[i].X, 0f, 1f)),
                     (float)Srgb.ToLinearUnit((double)Math.Clamp(_state[i].Y, 0f, 1f)),
                     (float)Srgb.ToLinearUnit((double)Math.Clamp(_state[i].Z, 0f, 1f))));
+                _bL[i] = _bLc[i] = curLab.X;
+                _bA[i] = curLab.Y;
+                _bB[i] = curLab.Z;
+                _bC[i] = MathF.Sqrt((curLab.Y * curLab.Y) + (curLab.Z * curLab.Z));
+                _vL[i] = _vLc[i] = _vA[i] = _vB[i] = _vC[i] = 0f;
                 _committed[i] = _state[i];
-                _committedLab[i] = _lab[i];
-                _dxState[i] = Vector3.Zero;
+                _committedLab[i] = curLab;
                 _hasLab[i] = true;
                 _blendMoving[i] = false;
             }
@@ -1562,51 +1639,57 @@ public class ColorScienceUpgradeTests
                 }
             }
 
+            var committedLab = _committedLab[i];
+            var targetC = MathF.Sqrt((committedLab.Y * committedLab.Y) + (committedLab.Z * committedLab.Z));
+            var omegaL = omega;
+            var omegaAb = omega;
             if (eyeComfortDamping && float.IsFinite(omega))
             {
-                var curLab = _lab[i];
-                var committedLab = _committedLab[i];
-                var deltaL = committedLab.X - curLab.X;
-                var omegaL = deltaL >= 0f ? 0.72f * omega : 0.80f * omega;
+                var deltaL = committedLab.X - _bL[i];
+                omegaL = deltaL >= 0f ? 0.72f * omega : 0.80f * omega;
                 if (deltaL > 0.35f)
                 {
                     omegaL *= Math.Clamp(1f - ((deltaL - 0.35f) * 0.35f), 0.85f, 1f);
                 }
 
-                var omegaAb = 1.25f * omega;
-                if (deltaL < 0f && curLab.X > 1e-6f)
-                {
-                    var curChroma = MathF.Sqrt((curLab.Y * curLab.Y) + (curLab.Z * curLab.Z));
-                    if (curChroma > 1e-6f)
-                    {
-                        var targetChroma = MathF.Sqrt((committedLab.Y * committedLab.Y) + (committedLab.Z * committedLab.Z));
-                        if (targetChroma < curChroma)
-                        {
-                            var coupling = Math.Clamp(-deltaL / curLab.X, 0f, 1f) * Math.Clamp((curChroma - targetChroma) / curChroma, 0f, 1f);
-                            omegaAb = ((1f - coupling) * omegaAb) + (coupling * omegaL);
-                        }
-                    }
-                }
+                omegaAb = 1.25f * omega;
+            }
 
-                StepAxis(ref _lab[i].X, ref _dxState[i].X, committedLab.X, dt, omegaL);
-                StepAxis(ref _lab[i].Y, ref _dxState[i].Y, committedLab.Y, dt, omegaAb);
-                StepAxis(ref _lab[i].Z, ref _dxState[i].Z, committedLab.Z, dt, omegaAb);
+            StepAxis(ref _bL[i], ref _vL[i], committedLab.X, dt, omegaL);
+            StepAxis(ref _bLc[i], ref _vLc[i], committedLab.X, dt, omegaAb);
+            StepAxis(ref _bA[i], ref _vA[i], committedLab.Y, dt, omegaAb);
+            StepAxis(ref _bB[i], ref _vB[i], committedLab.Z, dt, omegaAb);
+            StepAxis(ref _bC[i], ref _vC[i], targetC, dt, omegaAb);
+
+            Vector3 outLab;
+            var c = MathF.Sqrt((_bA[i] * _bA[i]) + (_bB[i] * _bB[i]));
+            if (_bLc[i] < 1e-4f || c < 1e-6f)
+            {
+                outLab = new Vector3(_bL[i], 0f, 0f);
             }
             else
             {
-                CriticallyDampedBlend.Step(ref _lab[i], ref _dxState[i], _committedLab[i], dt, omega, clampToUnit: false);
+                var rho = MathF.Min(1f, c / MathF.Max(_bC[i], c));
+                var t = Math.Clamp((rho - 0.08f) / 0.22f, 0f, 1f);
+                var keep = t * t * (3f - (2f * t));
+                var gain = (1f + (keep * ((1f / rho) - 1f))) * (_bL[i] / _bLc[i]);
+                outLab = new Vector3(_bL[i], _bA[i] * gain, _bB[i] * gain);
             }
 
-            if (OkLab.Distance(_lab[i], _committedLab[i]) < 2e-4f && _dxState[i].LengthSquared() < 1e-6f)
+            var velSq = (_vL[i] * _vL[i]) + (_vLc[i] * _vLc[i]) + (_vA[i] * _vA[i]) + (_vB[i] * _vB[i]) + (_vC[i] * _vC[i]);
+            if (OkLab.Distance(outLab, committedLab) < 2e-4f && MathF.Abs(_bLc[i] - committedLab.X) < 2e-4f && velSq < 1e-6f)
             {
-                _lab[i] = _committedLab[i];
-                _dxState[i] = Vector3.Zero;
+                _bL[i] = _bLc[i] = committedLab.X;
+                _bA[i] = committedLab.Y;
+                _bB[i] = committedLab.Z;
+                _bC[i] = targetC;
+                _vL[i] = _vLc[i] = _vA[i] = _vB[i] = _vC[i] = 0f;
                 _state[i] = _committed[i];
                 _blendMoving[i] = false;
             }
             else
             {
-                var linear = OkLab.ToLinearGamut(_lab[i]);
+                var linear = OkLab.ToLinearGamut(outLab);
                 _state[i] = new Vector3(
                     (float)Srgb.FromLinearUnit((double)linear.X),
                     (float)Srgb.FromLinearUnit((double)linear.Y),
@@ -1626,6 +1709,11 @@ public class ColorScienceUpgradeTests
             }
 
             var offset = state - target;
+            if (MathF.Abs(offset) > 1e-7f && (-velocity / offset) > omega)
+            {
+                velocity = -omega * offset;
+            }
+
             var drive = (velocity + (offset * omega)) * dtSeconds;
             var decay = MathF.Exp(-omega * dtSeconds);
             state = target + ((offset + drive) * decay);

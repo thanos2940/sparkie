@@ -2,13 +2,14 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Sparkie.App.ViewModels"
              xmlns:c="using:Sparkie.App.Controls"
+             xmlns:color="using:Sparkie.Core.Color"
              xmlns:lighting="using:Sparkie.Core.Lighting"
              x:Class="Sparkie.App.Views.TrayFlyoutView"
              x:DataType="vm:TrayFlyoutViewModel"
              Width="380">
   <UserControl.Resources>
     <DataTemplate x:Key="TrayDeviceRowTemplate" x:DataType="vm:DeviceViewModel">
-      <Grid RowDefinitions="Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
+      <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="0" Margin="0,0,0,4">
         <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8" MinHeight="24">
           <Ellipse Width="8" Height="8" VerticalAlignment="Center"
                    Fill="{Binding State, Converter={x:Static c:Converters.StateBrush}}" />
@@ -17,7 +18,7 @@
             <TextBlock Classes="caption" Classes.warning="{Binding !IsProblemError}" Classes.error="{Binding IsProblemError}"
                        Text="{Binding ProblemText}" IsVisible="{Binding HasProblem}"
                        TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
-                       ToolTip.Tip="{Binding ProblemText}" />
+                       ToolTip.Tip="{Binding ProblemToolTip}" />
           </StackPanel>
           <Button Grid.Column="2" Classes="overrideBadge" IsVisible="{Binding HasLightingOverride}"
                   ToolTip.Tip="{Binding LightingModeToolTip}"
@@ -42,6 +43,12 @@
                 <MenuItem Header="Scene"
                           Command="{Binding SetLightingModeCommand}"
                           CommandParameter="{x:Static lighting:LightingMode.Scene}" />
+                <MenuItem Header="Hardware"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}" />
+                <MenuItem Header="Device scene"
+                          Command="{Binding SetLightingModeCommand}"
+                          CommandParameter="{x:Static lighting:LightingMode.DeviceScene}" />
                 <Separator IsVisible="{Binding HasLightingOverride}" />
                 <MenuItem Header="Follow shared mode"
                           IsVisible="{Binding HasLightingOverride}"
@@ -54,6 +61,7 @@
                   Command="{Binding PowerOffCommand}"
                   IsEnabled="{Binding CanPowerOff}"
                   ToolTip.Tip="{Binding PowerOffToolTip}"
+                  ToolTip.ShowOnDisabled="True"
                   AutomationProperties.Name="{Binding PowerOffToolTip}">
             <PathIcon Width="12" Height="12" Data="{StaticResource IconPower}" />
           </Button>
@@ -61,11 +69,23 @@
                         ToolTip.Tip="Use or skip this light"
                         AutomationProperties.Name="{Binding Title, StringFormat='Use {0}'}" />
         </Grid>
-        <Grid Grid.Row="1" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Margin="16,2,0,2" IsVisible="{Binding IsSessionPoweredOff}">
+          <Border Classes="poweredOffPill">
+            <TextBlock Text="Powered off" />
+          </Border>
+          <Button Classes="wakePill"
+                  Content="Wake"
+                  IsVisible="{Binding ShowWakeButton}"
+                  Command="{Binding WakeCommand}"
+                  AutomationProperties.Name="{Binding Title, StringFormat='Wake {0}'}"
+                  ToolTip.Tip="Turn this light back on for the current session" />
+        </StackPanel>
+        <Grid Grid.Row="2" Classes="inlineBrightnessRow" ColumnDefinitions="*,Auto" ColumnSpacing="8"
               Margin="0,-2,0,0" IsEnabled="{Binding Enabled}">
           <Slider Classes="inlineBrightness" Minimum="0" Maximum="100"
                   Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
-                  ToolTip.Tip="Brightness for this light"
+                  c:SliderReset.DefaultValue="100"
+                  c:SliderReset.Tip="Brightness for this light"
                   AutomationProperties.Name="{Binding Title, StringFormat='Brightness for {0}'}" />
           <TextBlock Grid.Column="1" Classes="value" MinWidth="34" VerticalAlignment="Center"
                      Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
@@ -140,7 +160,8 @@
             <Button x:Name="PowerOffAllLightsButton" Classes="powerOffSecondary" HorizontalAlignment="Stretch"
                     Command="{Binding PowerOffAllLightsCommand}" IsEnabled="{Binding Main.CanPowerOffAllLights}"
                     AutomationProperties.Name="Power off all lights"
-                    ToolTip.Tip="{Binding Main.PowerOffAllToolTip}">
+                    ToolTip.Tip="{Binding Main.PowerOffAllToolTip}"
+                    ToolTip.ShowOnDisabled="True">
               <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                 <PathIcon Width="15" Height="15" Data="{StaticResource IconPower}" />
                 <TextBlock Text="Power off all lights" VerticalAlignment="Center" />
@@ -161,60 +182,63 @@
                     Margin="0,0,-12,0">
         <StackPanel Spacing="10" Margin="0,4,12,4">
 
-      <!-- Lighting mode switcher + inline override undo banner + mode-specific quick controls. -->
+      <!-- 1-row 5-mode icon-over-label switcher + mode-specific quick controls. -->
       <StackPanel Spacing="8">
-        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6">
-          <RadioButton Grid.Row="0" Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+        <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="4">
+          <RadioButton Grid.Column="0" Classes="trayModeTile" GroupName="TrayLightingMode"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsScreenSyncMode}"
                        AutomationProperties.Name="Live sync"
                        ToolTip.Tip="Follow colours from your screen in real time">
-            <TextBlock Text="Live sync" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <StackPanel Spacing="3" HorizontalAlignment="Center">
+              <PathIcon Width="14" Height="14" HorizontalAlignment="Center" Data="{StaticResource IconScreen}" />
+              <TextBlock Text="Live sync" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            </StackPanel>
           </RadioButton>
-          <RadioButton Grid.Row="0" Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+          <RadioButton Grid.Column="1" Classes="trayModeTile" GroupName="TrayLightingMode"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidColorMode}"
                        AutomationProperties.Name="Solid"
                        ToolTip.Tip="Set every light to one steady colour or white warmth">
-            <TextBlock Text="Solid" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <StackPanel Spacing="3" HorizontalAlignment="Center">
+              <PathIcon Width="14" Height="14" HorizontalAlignment="Center" Data="{StaticResource IconPalette}" />
+              <TextBlock Text="Solid" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            </StackPanel>
           </RadioButton>
-          <RadioButton Grid.Row="1" Grid.Column="0" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+          <RadioButton Grid.Column="2" Classes="trayModeTile" GroupName="TrayLightingMode"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsGradientMode}"
                        AutomationProperties.Name="Gradient"
                        ToolTip.Tip="Blend a static multi-stop colour gradient across your lights">
-            <TextBlock Text="Gradient" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <StackPanel Spacing="3" HorizontalAlignment="Center">
+              <PathIcon Width="14" Height="14" HorizontalAlignment="Center" Data="{StaticResource IconGradient}" />
+              <TextBlock Text="Gradient" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            </StackPanel>
           </RadioButton>
-          <RadioButton Grid.Row="1" Grid.Column="1" Classes="segment" GroupName="TrayLightingMode" Padding="8,5" CornerRadius="8"
+          <RadioButton Grid.Column="3" Classes="trayModeTile" GroupName="TrayLightingMode"
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSceneMode}"
                        AutomationProperties.Name="Scenes"
                        ToolTip.Tip="Play an animated ambient scene across your lights">
-            <TextBlock Text="Scenes" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <StackPanel Spacing="3" HorizontalAlignment="Center">
+              <PathIcon Width="14" Height="14" HorizontalAlignment="Center" Data="{StaticResource IconSparkles}" />
+              <TextBlock Text="Scenes" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="4" x:Name="TrayHardwareModeRadio" Classes="trayModeTile" GroupName="TrayLightingMode"
+                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsHardwareMode}"
+                       AutomationProperties.Name="Hardware"
+                       ToolTip.Tip="Show live CPU, GPU, or memory status on your lights">
+            <StackPanel Spacing="3" HorizontalAlignment="Center">
+              <PathIcon Width="14" Height="14" HorizontalAlignment="Center" Data="{StaticResource IconHardware}" />
+              <TextBlock Text="Hardware" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            </StackPanel>
           </RadioButton>
         </Grid>
 
-        <!-- Non-blocking inline undo banner after clearing per-light overrides. -->
-        <Border Name="TrayClearedOverridesUndoBar" Classes="banner info" Padding="10,8"
-                IsVisible="{Binding IsOverrideUndoVisible}">
-          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-            <Border Classes="bannerAccent" />
-            <TextBlock Grid.Column="1" Text="{Binding OverrideUndoText}" FontSize="12"
-                       TextWrapping="Wrap" VerticalAlignment="Center" />
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <Button Name="TrayUndoClearedOverridesButton" Classes="accent"
-                      Padding="8,4" MinHeight="26" FontSize="11" Content="Undo"
-                      Command="{Binding UndoClearedOverridesCommand}"
-                      IsEnabled="{Binding !Main.IsBusy}" />
-              <Button Name="TrayDismissClearedOverridesButton"
-                      Padding="8,4" MinHeight="26" FontSize="11" Content="Dismiss"
-                      Command="{Binding DismissOverrideUndoCommand}" />
-            </StackPanel>
-          </Grid>
-        </Border>
-
-        <!-- Contextual controls: mixed summary strip, Part/All in ScreenSync, quick swatches in Solid, gradient presets in Gradient, scene pills in Scenes. -->
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding IsMixedMode}">
+        <!-- Contextual controls: mixed summary strip, Sync profiles + Part/All, Solid swatches, Gradient presets, Scenes, Hardware summary. -->
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding HasMixedEffectiveLighting}">
           <TextBlock Classes="caption" Text="{Binding MixedModeSummaryText}" VerticalAlignment="Center"
                      TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
           <Button Grid.Column="1" Classes="link" VerticalAlignment="Center"
@@ -225,9 +249,31 @@
           </Button>
         </Grid>
 
-        <Border IsVisible="{Binding IsScreenSyncMode}">
+        <StackPanel Spacing="6" IsVisible="{Binding IsScreenSyncMode}">
+          <UniformGrid x:Name="TraySyncProfilesGrid" Columns="4" ColumnSpacing="6">
+            <Button Classes="trayProfilePill" Classes.selected="{Binding Main.SettingsPage.IsMoviePreset}"
+                    Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
+                    CommandParameter="{x:Static color:SyncPresetKind.Movie}"
+                    Content="Movie"
+                    ToolTip.Tip="Balanced smoothing and rich dark scenes for films and TV" />
+            <Button Classes="trayProfilePill" Classes.selected="{Binding Main.SettingsPage.IsGamePreset}"
+                    Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
+                    CommandParameter="{x:Static color:SyncPresetKind.Game}"
+                    Content="Game"
+                    ToolTip.Tip="Instant reaction, vivid colours, and crisp zone separation" />
+            <Button Classes="trayProfilePill" Classes.selected="{Binding Main.SettingsPage.IsRelaxPreset}"
+                    Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
+                    CommandParameter="{x:Static color:SyncPresetKind.Relax}"
+                    Content="Relax"
+                    ToolTip.Tip="Gentle, slow-blending ambient glow" />
+            <Button Classes="trayProfilePill" Classes.selected="{Binding Main.SettingsPage.IsAccuratePreset}"
+                    Command="{Binding Main.SettingsPage.ApplyPresetCommand}"
+                    CommandParameter="{x:Static color:SyncPresetKind.Accurate}"
+                    Content="Accurate"
+                    ToolTip.Tip="True-to-screen colours with minimal processing" />
+          </UniformGrid>
           <c:SyncModeToggle DataContext="{Binding Main.SettingsPage}" GroupName="TraySyncArea" ShowDescriptions="False" />
-        </Border>
+        </StackPanel>
 
         <StackPanel Spacing="8" IsVisible="{Binding IsSolidColorMode}">
           <ItemsControl ItemsSource="{Binding QuickSwatches}">
@@ -324,10 +370,67 @@
             </StackPanel>
           </Button>
         </StackPanel>
+
+        <Border x:Name="TrayHardwareSummaryPanel"
+                Background="{StaticResource SubtleFill2Brush}"
+                BorderBrush="{StaticResource CardBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="10,8"
+                IsVisible="{Binding IsHardwareMode}">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+            <Border Width="22" Height="22" CornerRadius="6"
+                    Background="{Binding HardwareSummaryBrush}"
+                    BorderBrush="{StaticResource ControlBorderBrush}"
+                    BorderThickness="1"
+                    VerticalAlignment="Center" />
+            <TextBlock x:Name="TrayHardwareSummaryText"
+                       Grid.Column="1"
+                       Text="{Binding HardwareSummaryText}"
+                       FontSize="12"
+                       FontWeight="Medium"
+                       TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" />
+            <Button Grid.Column="2" Classes="link" VerticalAlignment="Center"
+                    Command="{Binding OpenAmbientCommand}"
+                    CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}"
+                    ToolTip.Tip="Open Hardware telemetry settings in Sparkie">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="Edit in Sparkie" FontSize="12" VerticalAlignment="Center" />
+                <PathIcon Width="11" Height="11" Data="{StaticResource IconArrowRight}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+        </Border>
+
+        <Border x:Name="TrayDeviceSceneSummaryPanel"
+                Background="{StaticResource SubtleFill2Brush}"
+                BorderBrush="{StaticResource CardBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="10,8"
+                IsVisible="{Binding IsDeviceSceneMode}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <TextBlock Text="{Binding DeviceSceneSummaryText}"
+                       FontSize="12"
+                       FontWeight="Medium"
+                       TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="link" VerticalAlignment="Center"
+                    Command="{Binding OpenAmbientCommand}"
+                    CommandParameter="{x:Static lighting:LightingMode.DeviceScene}"
+                    ToolTip.Tip="Pick another of your lights' own scenes in Sparkie">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="Change scene" FontSize="12" VerticalAlignment="Center" />
+                <PathIcon Width="11" Height="11" Data="{StaticResource IconArrowRight}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+        </Border>
       </StackPanel>
 
       <!-- Mode-aware brightness: single slider in uniform or ambient-only mixed modes; stacked Live sync + Ambient sliders when both are active. -->
-      <StackPanel Spacing="10">
+      <StackPanel Spacing="10" IsVisible="{Binding ShowBrightness}">
         <StackPanel Spacing="2">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Classes="sliderName" Text="{Binding BrightnessLabel}" />
@@ -335,8 +438,9 @@
                        Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
           </Grid>
           <Slider x:Name="GlobalBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
-                  AutomationProperties.Name="{Binding BrightnessLabel}"
-                  ToolTip.Tip="{Binding BrightnessToolTip}" />
+                  c:SliderReset.DefaultValue="100"
+                  c:SliderReset.Tip="{Binding BrightnessToolTip}"
+                  AutomationProperties.Name="{Binding BrightnessLabel}" />
         </StackPanel>
 
         <StackPanel Spacing="2" IsVisible="{Binding ShowDualBrightnessSliders}">
@@ -346,8 +450,9 @@
                        Text="{Binding AmbientBrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
           </Grid>
           <Slider x:Name="AmbientBrightnessSlider" Minimum="5" Maximum="100" Value="{Binding AmbientBrightnessPercent}"
-                  AutomationProperties.Name="Ambient brightness"
-                  ToolTip.Tip="How bright the ambient lighting is" />
+                  c:SliderReset.DefaultValue="85"
+                  c:SliderReset.Tip="How bright the ambient lighting is"
+                  AutomationProperties.Name="Ambient brightness" />
         </StackPanel>
       </StackPanel>
 
@@ -374,13 +479,18 @@
         </StackPanel>
       </ScrollViewer>
 
-      <!-- Pinned bottom footer: optional update notice and Open Sparkie / Quit actions. -->
+      <!-- Pinned bottom footer: shared non-blocking Undo bar, optional update notice, and Open Sparkie / Quit actions. -->
       <Border x:Name="FooterBorder"
               Grid.Row="2"
               Classes="flyoutSeparator"
               BorderThickness="0,1,0,0"
               Padding="0,8,0,0">
         <StackPanel Spacing="10">
+          <c:UndoBar x:Name="TrayClearedOverridesUndoBar"
+                     Classes="compact"
+                     DataContext="{Binding Main}"
+                     AutoDismiss="False" />
+
           <!-- A downloaded update, for a Sparkie that lives in the tray and rarely shows its window. -->
           <Border Classes="notice" IsVisible="{Binding Main.IsUpdateReadyToInstall}">
             <StackPanel Spacing="6">
