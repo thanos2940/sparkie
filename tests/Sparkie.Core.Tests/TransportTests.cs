@@ -946,6 +946,161 @@ public sealed class LanTransportTests : IDisposable
         Assert.True(scheduler.HasDirtySegments(targets));
     }
 
+    [Fact]
+    public async Task RazerOutput_HealthyStartup_DoesNotDuplicatePrepareOrArm()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 2,
+            LanMode = LanStreamMode.Razer,
+            TurnOnWhenSyncStarts = true,
+            RazerStartDelayMs = 0,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StartReplyTimeoutDuration = TimeSpan.FromMilliseconds(300),
+            AlivePollPeriod = TimeSpan.FromMilliseconds(200),
+        };
+        output.Start();
+        output.Submit([new Rgb(100, 200, 50), new Rgb(50, 100, 200)]);
+
+        Assert.True(SpinWait.SpinUntil(() => !_light.RazerFrames.IsEmpty && _light.Commands.Contains("devStatus"), 5000));
+        await Task.Delay(250, ct);
+
+        Assert.Equal(1, _light.TurnValues.Count(v => v));
+        Assert.Equal(1, _light.BrightnessValues.Count(b => b == 100));
+        Assert.Equal(3, _light.RazerEnables);
+    }
+
+    [Fact]
+    public async Task RazerOutput_SameIpOfflineAtStartRecovery_RePreparesArmsAndRepaints()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        _light.AnswerDevStatus = false;
+        _light.AnswerStatus = false;
+
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 2,
+            LanMode = LanStreamMode.Razer,
+            TurnOnWhenSyncStarts = true,
+            RazerStartDelayMs = 0,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StartReplyTimeoutDuration = TimeSpan.FromMilliseconds(150),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(150),
+            QuickPollPeriod = TimeSpan.FromMilliseconds(150),
+            StatusPollPeriod = TimeSpan.FromMilliseconds(200),
+            RazerKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+
+        Rgb[] colors = [new(210, 40, 20), new(20, 40, 210)];
+        output.Submit(colors);
+        Assert.True(SpinWait.SpinUntil(() => output.State == OutputState.Running && _light.Commands.Contains("devStatus"), 5000));
+        await Task.Delay(250, ct);
+
+        var turnsBefore = _light.TurnValues.Count(v => v);
+        var enablesBefore = _light.RazerEnables;
+        var framesBefore = _light.RazerFrames.Count;
+
+        // Light comes back online at the same IP (e.g. power-cycled with same DHCP lease).
+        _light.RazerArmed = false;
+        _light.DevStatusOn = false;
+        _light.DevStatusBrightness = 40;
+        _light.AnswerDevStatus = true;
+        _light.AnswerStatus = true;
+
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => _light.TurnValues.Count(v => v) > turnsBefore &&
+                      _light.RazerEnables >= enablesBefore + 3 &&
+                      _light.RazerFrames.Count > framesBefore &&
+                      _light.DevStatusOn &&
+                      _light.DevStatusBrightness == 100,
+                5000),
+            $"Expected same-IP recovery prepare+arm+repaint; turns={_light.TurnValues.Count(v => v)}, enables={_light.RazerEnables}, frames={_light.RazerFrames.Count}, on={_light.DevStatusOn}, b={_light.DevStatusBrightness}");
+    }
+
+    [Fact]
+    public async Task ColorWcOutput_DevStatusDetectsPoweredOffOrDimmed_AndRespectsNativeKelvinDimming()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 1,
+            LanMode = LanStreamMode.ColorWc,
+            TurnOnWhenSyncStarts = true,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            StartReplyTimeoutDuration = TimeSpan.FromMilliseconds(200),
+            AlivePollPeriod = TimeSpan.FromMilliseconds(150),
+            PollReplyTimeoutDuration = TimeSpan.FromMilliseconds(150),
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+        output.Submit([new Rgb(180, 90, 40)]);
+        Assert.True(SpinWait.SpinUntil(() => !_light.ColorWcFrames.IsEmpty && _light.DevStatusBrightness == 100, 5000));
+
+        // External app dims the light to 35%: devStatus repair must restore brightness 100 and repaint.
+        var framesBeforeRepair = _light.ColorWcFrames.Count;
+        _light.DevStatusBrightness = 35;
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.DevStatusBrightness == 100 && _light.ColorWcFrames.Count > framesBeforeRepair, 5000),
+            $"Expected devStatus dimmed repair; brightness={_light.DevStatusBrightness}, frames={_light.ColorWcFrames.Count}");
+
+        // Switch to native Kelvin at 45% brightness: devStatus reporting 45% must NOT overwrite hardware brightness to 100%.
+        output.Submit([Rgb.Black], kelvin: 4000, brightnessPercent: 45);
+        Assert.True(SpinWait.SpinUntil(() => _light.DevStatusBrightness == 45, 5000));
+        var brightness100Count = _light.BrightnessValues.Count(b => b == 100);
+        await Task.Delay(400, ct);
+        Assert.Equal(45, _light.DevStatusBrightness);
+        Assert.Equal(brightness100Count, _light.BrightnessValues.Count(b => b == 100));
+
+        // If externally powered off while in Kelvin mode, devStatus still turns it back on and repaints Kelvin.
+        _light.DevStatusOn = false;
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.DevStatusOn, 5000),
+            "Expected devStatus power-off repair even in native Kelvin mode.");
+    }
+
+    [Fact]
+    public async Task PtRealOutput_UsesPerceptualDarkFades_AndPollsFreshFramesDuringDrain()
+    {
+        var device = new DeviceConfig
+        {
+            Address = "127.0.0.1",
+            SegmentCount = 2,
+            LanMode = LanStreamMode.PtRealSegments,
+            TurnOnWhenSyncStarts = false,
+            MaxFps = 60,
+        };
+        await using var output = new LanLightOutput(device, _client, NullLog.Instance)
+        {
+            SlowKeepAliveInterval = TimeSpan.FromSeconds(10),
+        };
+        output.Start();
+
+        // Initial dark frame (peak 10): 2-step dark fade (10 -> 8) has raw distance 2 (< ChangeThreshold 3)
+        // but perceptual distance > 3, so it MUST transmit when UsePerceptualDistance is enabled.
+        Rgb[] initial = [new(10, 10, 10), new(10, 10, 10)];
+        output.Submit(initial);
+        Assert.True(SpinWait.SpinUntil(() => ApplyPtRealFrames(_light.PtRealFrames, 2).SequenceEqual(initial), 5000));
+
+        var countAfterInitial = _light.PtRealFrames.Count;
+        Rgb[] darkFade = [new(8, 8, 8), new(8, 8, 8)];
+        output.Submit(darkFade);
+        Assert.True(
+            SpinWait.SpinUntil(() => _light.PtRealFrames.Count > countAfterInitial && ApplyPtRealFrames(_light.PtRealFrames, 2).SequenceEqual(darkFade), 5000),
+            "Expected 2-step dark fade below peak 48 to transmit under perceptual PtReal scheduling.");
+    }
+
     private static Rgb[] ApplyPtRealFrames(IEnumerable<byte[]> frames, int segmentCount)
     {
         var shown = new Rgb[segmentCount];

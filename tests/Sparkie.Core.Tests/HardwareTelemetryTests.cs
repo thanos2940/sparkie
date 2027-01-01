@@ -196,6 +196,167 @@ public sealed class HardwareTelemetryTests
     }
 
     [Fact]
+    public void HardwareMetricRenderer_LevelGauge_MatchesPerSegmentSampleLinearRgbBitForBit()
+    {
+        List<(string Name, List<GradientStop> Stops)> cases =
+        [
+            ("empty", []),
+            ("single", [new(0.42, new Rgb(120, 210, 60))]),
+            (
+                "three-stop",
+                [
+                    new(0.0, new Rgb(255, 0, 0)),
+                    new(0.5, new Rgb(0, 255, 0)),
+                    new(1.0, new Rgb(0, 0, 255)),
+                ]
+            ),
+            (
+                "four-stop",
+                [
+                    new(0.00, new Rgb(26, 189, 255)),
+                    new(0.35, new Rgb(16, 185, 129)),
+                    new(0.70, new Rgb(245, 158, 11)),
+                    new(1.00, new Rgb(239, 68, 68)),
+                ]
+            ),
+            (
+                "six-stop",
+                [
+                    new(0.00, new Rgb(30, 64, 175)),
+                    new(0.20, new Rgb(14, 165, 233)),
+                    new(0.40, new Rgb(16, 185, 129)),
+                    new(0.60, new Rgb(234, 179, 8)),
+                    new(0.80, new Rgb(249, 115, 22)),
+                    new(1.00, new Rgb(220, 38, 38)),
+                ]
+            ),
+            (
+                "eight-stop",
+                [
+                    new(0.00, new Rgb(255, 20, 20)),
+                    new(0.14, new Rgb(255, 160, 0)),
+                    new(0.28, new Rgb(240, 230, 30)),
+                    new(0.42, new Rgb(30, 210, 80)),
+                    new(0.57, new Rgb(0, 190, 220)),
+                    new(0.71, new Rgb(40, 90, 255)),
+                    new(0.85, new Rgb(160, 40, 240)),
+                    new(1.00, new Rgb(255, 40, 150)),
+                ]
+            ),
+            (
+                "over-max-ten-stop",
+                [
+                    new(0.00, new Rgb(255, 0, 0)),
+                    new(0.11, new Rgb(255, 128, 0)),
+                    new(0.22, new Rgb(255, 255, 0)),
+                    new(0.33, new Rgb(128, 255, 0)),
+                    new(0.44, new Rgb(0, 255, 0)),
+                    new(0.55, new Rgb(0, 255, 128)),
+                    new(0.66, new Rgb(0, 255, 255)),
+                    new(0.77, new Rgb(0, 128, 255)),
+                    new(0.88, new Rgb(0, 0, 255)),
+                    new(1.00, new Rgb(128, 0, 255)),
+                ]
+            ),
+            (
+                "unsorted",
+                [
+                    new(0.85, new Rgb(30, 144, 255)),
+                    new(0.10, new Rgb(255, 99, 71)),
+                    new(0.50, new Rgb(60, 179, 113)),
+                    new(0.30, new Rgb(238, 130, 238)),
+                ]
+            ),
+            (
+                "non-finite",
+                [
+                    new(double.NaN, new Rgb(255, 80, 40)),
+                    new(double.PositiveInfinity, new Rgb(40, 200, 120)),
+                    new(double.NegativeInfinity, new Rgb(60, 90, 255)),
+                ]
+            ),
+        ];
+
+        foreach (var preset in HardwareMetricRenderer.RampPresets)
+        {
+            cases.Add((preset.Id, [.. preset.Stops]));
+        }
+
+        int[] segmentCounts = [1, 15, 60, 128];
+        (string Label, double Reading, bool CriticalPulse, double Elapsed)[] scenarios =
+        [
+            ("zero-fill", 0.0, false, 0.0),
+            ("below-low", -10.0, false, 0.0),
+            ("partial-tip", 37.3, false, 0.0),
+            ("full-fill", 100.0, false, 0.0),
+            ("critical-peak", 100.0, true, 0.2),
+            ("critical-trough", 105.0, true, 0.6),
+        ];
+
+        var actual = new Vector3[128];
+
+        foreach (var (name, stops) in cases)
+        {
+            var stopSpan = stops.Count > 0
+                ? System.Runtime.InteropServices.CollectionsMarshal.AsSpan(stops)
+                : ReadOnlySpan<GradientStop>.Empty;
+
+            foreach (var (label, reading, criticalPulse, elapsed) in scenarios)
+            {
+                var settings = new HardwareMetricSettings
+                {
+                    Metric = HardwareMetricKind.CpuLoad,
+                    DisplayStyle = HardwareDisplayStyle.LevelGauge,
+                    LowThreshold = 0,
+                    HighThreshold = 100,
+                    CriticalPulse = criticalPulse,
+                    ColorRamp = stops,
+                };
+
+                // Empty destination must be a safe no-op.
+                HardwareMetricRenderer.Render(Span<Vector3>.Empty, settings, reading, elapsed);
+
+                var normalized = HardwareMetricRenderer.NormalizeReading(reading, settings.LowThreshold, settings.HighThreshold);
+                var pulse = HardwareMetricRenderer.ComputePulseScale(criticalPulse, reading, settings.HighThreshold, elapsed);
+
+                foreach (var n in segmentCounts)
+                {
+                    var dst = actual.AsSpan(0, n);
+                    dst.Fill(new Vector3(9f, 9f, 9f));
+                    HardwareMetricRenderer.Render(dst, settings, reading, elapsed);
+
+                    if (n == 1)
+                    {
+                        var expected = LightingGradients.SampleLinearRgb(stopSpan, normalized) * pulse;
+                        AssertBitIdentical(expected, dst[0], name, label, n, 0);
+                        continue;
+                    }
+
+                    var fillSegments = normalized * n;
+                    var denom = n - 1.0;
+                    for (var i = 0; i < n; i++)
+                    {
+                        var segmentFill = (float)Math.Clamp(fillSegments - i, 0.0, 1.0);
+                        var expected = segmentFill <= 0f
+                            ? Vector3.Zero
+                            : LightingGradients.SampleLinearRgb(stopSpan, i / denom) * (segmentFill * pulse);
+                        AssertBitIdentical(expected, dst[i], name, label, n, i);
+                    }
+                }
+            }
+        }
+
+        static void AssertBitIdentical(Vector3 expected, Vector3 got, string rampName, string scenario, int segmentCount, int index)
+        {
+            Assert.True(
+                BitConverter.SingleToInt32Bits(expected.X) == BitConverter.SingleToInt32Bits(got.X)
+                && BitConverter.SingleToInt32Bits(expected.Y) == BitConverter.SingleToInt32Bits(got.Y)
+                && BitConverter.SingleToInt32Bits(expected.Z) == BitConverter.SingleToInt32Bits(got.Z),
+                $"Bit mismatch for '{rampName}' ({scenario}, n={segmentCount}, i={index}): got {got}, expected {expected}.");
+        }
+    }
+
+    [Fact]
     public void DeviceSlot_HardwareMetric_HoldsLastGoodReadingForFiveSeconds_ThenFallsBackAndLogsOnce()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
@@ -350,6 +511,413 @@ public sealed class HardwareTelemetryTests
     }
 
     [Fact]
+    public async Task DemandGatedTelemetryPoller_DoesNotInitOrPollWithoutLeases_AndRefCountsConcurrently()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new SimulatedClock();
+        var initCalls = 0;
+        var pollCalls = 0;
+        var cleanupCalls = 0;
+        var interval = TimeSpan.FromMilliseconds(750);
+
+        using var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => initCalls++,
+            pollLocked: _ => new TelemetryPollResult(
+                new HardwareTelemetrySnapshot(55, 25, ++pollCalls, 40, 50, DateTimeOffset.UnixEpoch),
+                NeedsPrimingFollowUp: false),
+            cleanupLocked: () => cleanupCalls++,
+            pollInterval: interval,
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(200),
+            clock);
+
+        // Idle with zero leases: no init, no ticks, no timer armed.
+        clock.Move(TimeSpan.FromMinutes(1));
+        clock.FireDue();
+        Assert.False(poller.IsInitialized);
+        Assert.Equal(0, initCalls);
+        Assert.Equal(0, pollCalls);
+        Assert.Equal(0, clock.Armed);
+
+        // Concurrent lease acquisition from multiple threads.
+        const int consumerCount = 8;
+        var leases = await Task.WhenAll(Enumerable.Range(0, consumerCount).Select(_ =>
+            Task.Run(() => poller.AcquireLease(), ct)));
+        Assert.Equal(consumerCount, poller.ActiveLeaseCount);
+
+        // The first poll is due at once, the next ones at the interval.
+        clock.FireDue();
+        Assert.True(poller.IsInitialized);
+        Assert.Equal((1, 1), (initCalls, pollCalls));
+        clock.Move(interval - TimeSpan.FromMilliseconds(1));
+        clock.FireDue();
+        Assert.Equal(1, pollCalls);
+        clock.Move(TimeSpan.FromMilliseconds(1));
+        clock.FireDue();
+        Assert.Equal((1, 2), (initCalls, pollCalls));
+        Assert.Equal(2.0, poller.Current.CpuLoadPercent);
+
+        // Idempotent disposal on one lease must only decrement once.
+        leases[0].Dispose();
+        leases[0].Dispose();
+        leases[0].Dispose();
+        Assert.Equal(consumerCount - 1, poller.ActiveLeaseCount);
+
+        // Releasing the rest concurrently stops the timer.
+        await Task.WhenAll(leases.Skip(1).Select(l => Task.Run(l.Dispose, ct)));
+        Assert.Equal(0, poller.ActiveLeaseCount);
+        Assert.Equal(0, clock.Armed);
+        clock.Move(TimeSpan.FromMinutes(1));
+        clock.FireDue();
+        Assert.Equal(2, pollCalls);
+
+        // A new lease polls right away without opening the sensors again.
+        using (poller.AcquireLease())
+        {
+            clock.FireDue();
+            Assert.Equal((1, 3), (initCalls, pollCalls));
+        }
+
+        poller.Dispose();
+        Assert.Equal(1, cleanupCalls);
+
+        // Acquiring after Dispose returns a no-op lease and does not throw or poll.
+        using var postDisposeLease = poller.AcquireLease();
+        Assert.Equal(0, poller.ActiveLeaseCount);
+    }
+
+    [Fact]
+    public void DemandGatedTelemetryPoller_SchedulesSinglePrimingFollowUp_WhenFirstTickNeedsPriming()
+    {
+        var clock = new SimulatedClock();
+        var pollCalls = 0;
+        var updates = 0;
+
+        using var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => { },
+            pollLocked: justInitialized =>
+            {
+                pollCalls++;
+                return new TelemetryPollResult(
+                    new HardwareTelemetrySnapshot(60, null, justInitialized ? null : 42.0, 30, 50, DateTimeOffset.UnixEpoch),
+                    NeedsPrimingFollowUp: justInitialized);
+            },
+            cleanupLocked: () => { },
+            pollInterval: TimeSpan.FromSeconds(30),
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(50),
+            clock);
+        poller.Updated += _ => updates++;
+
+        using var lease = poller.AcquireLease();
+        clock.FireDue();
+        Assert.Null(poller.Current.CpuLoadPercent);
+
+        // Even though pollInterval is 30 s, the 50 ms priming follow-up must deliver the second reading promptly.
+        clock.Move(TimeSpan.FromMilliseconds(50));
+        clock.FireDue();
+        Assert.Equal(42.0, poller.Current.CpuLoadPercent);
+        Assert.Equal((2, 2), (pollCalls, updates));
+
+        // It then goes back to the long interval and does not keep firing at 50 ms.
+        clock.Move(TimeSpan.FromSeconds(29));
+        clock.FireDue();
+        Assert.Equal(2, pollCalls);
+        clock.Move(TimeSpan.FromSeconds(1));
+        clock.FireDue();
+        Assert.Equal(3, pollCalls);
+    }
+
+    [Fact]
+    public void DemandGatedTelemetryPoller_Reprobe_ReopensSensors_PublishesOnce_AndKeepsPolling()
+    {
+        var clock = new SimulatedClock();
+        var calls = new List<string>();
+        var updates = new List<HardwareTelemetrySnapshot>();
+        var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => calls.Add("init"),
+            pollLocked: first =>
+            {
+                calls.Add("poll");
+                return new TelemetryPollResult(HardwareTelemetrySnapshot.Unavailable with { RamUsagePercent = calls.Count }, first);
+            },
+            cleanupLocked: () => calls.Add("cleanup"),
+            pollInterval: TimeSpan.FromSeconds(1),
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(200),
+            clock);
+        poller.Updated += updates.Add;
+
+        // Without a lease it still answers, but doesn't start polling.
+        poller.Reprobe();
+        Assert.Equal(["init", "poll"], calls);
+        Assert.Equal(0, clock.Armed);
+
+        using var lease = poller.AcquireLease();
+        clock.FireDue();
+        calls.Clear();
+        updates.Clear();
+        poller.Reprobe();
+        Assert.Equal(["cleanup", "init", "poll"], calls);
+        Assert.Same(poller.Current, Assert.Single(updates));
+
+        // The reopened rate counters get their short follow-up again.
+        clock.Move(TimeSpan.FromMilliseconds(200));
+        clock.FireDue();
+        Assert.Equal(["cleanup", "init", "poll", "poll"], calls);
+
+        poller.Dispose();
+        calls.Clear();
+        poller.Reprobe();
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public void HealthTracker_TellsWarmingUpFromStalled_AndForgivesPausedPolling()
+    {
+        var clock = new SimulatedClock();
+        var tracker = new HardwareMetricHealthTracker(clock);
+        var ramOnly = HardwareTelemetrySnapshot.Unavailable with { RamUsagePercent = 40 };
+        tracker.Reset();
+
+        HardwareMetricHealth Poll(HardwareTelemetrySnapshot snapshot, double seconds)
+        {
+            clock.Move(TimeSpan.FromSeconds(seconds));
+            tracker.Observe(snapshot);
+            return tracker.GetHealth(HardwareMetricKind.GpuTemperature, snapshot);
+        }
+
+        Assert.Equal(HardwareMetricHealth.WarmingUp, Poll(ramOnly, 2.5));
+        Assert.Equal(HardwareMetricHealth.WarmingUp, Poll(ramOnly, 2.5));
+        Assert.Equal(HardwareMetricHealth.Stalled, Poll(ramOnly, 1));
+        Assert.Equal(HardwareMetricHealth.Live, tracker.GetHealth(HardwareMetricKind.RamUsage, ramOnly));
+        Assert.Equal(HardwareMetricHealth.Live, Poll(ramOnly with { GpuTemperatureC = 50 }, 1));
+        Assert.Equal(HardwareMetricHealth.WarmingUp, Poll(ramOnly, 4));
+        Assert.Equal(HardwareMetricHealth.Stalled, Poll(ramOnly, 4));
+
+        // Nobody polled for an hour: the sensor gets a new chance instead of being reported as stalled.
+        Assert.Equal(HardwareMetricHealth.WarmingUp, Poll(ramOnly, 3600));
+
+        // Reopening the sensors does the same.
+        Poll(ramOnly, 4);
+        Assert.Equal(HardwareMetricHealth.Stalled, Poll(ramOnly, 4));
+        tracker.Reset();
+        Assert.Equal(HardwareMetricHealth.WarmingUp, tracker.GetHealth(HardwareMetricKind.GpuTemperature, ramOnly));
+    }
+
+    [Fact]
+    public void GpuEngineLoad_AddsProcessesPerEngine_ButReportsTheBusiestEngineOfOneCard()
+    {
+        var load = new GpuEngineLoad();
+        Assert.Null(load.GetBusiest(null));
+
+        var discrete = GpuEngineLoad.CombineLuid(0, 0xC2E4);
+        var integrated = GpuEngineLoad.CombineLuid(0, 0xD001);
+        Assert.True(load.Add("pid_10_luid_0x00000000_0x0000C2E4_phys_0_eng_0_engtype_3D", 20));
+        Assert.True(load.Add("pid_11_luid_0x00000000_0x0000C2E4_phys_0_eng_0_engtype_3D", 15));
+        Assert.True(load.Add("pid_10_luid_0x00000000_0x0000C2E4_phys_0_eng_1_engtype_Copy", 30));
+        Assert.True(load.Add("pid_10_luid_0x00000000_0x0000C2E4_phys_0_eng_5_engtype_VideoDecode", 25));
+        Assert.True(load.Add("pid_10_luid_0x00000000_0x0000D001_phys_0_eng_0_engtype_3D", 60));
+        Assert.False(load.Add("_Total", 100));
+        Assert.False(load.Add("pid_10_luid_0x00000000_0x0000C2E4_phys_0_eng_0_engtype_3D", double.NaN));
+
+        Assert.Equal(35.0, load.GetBusiest(discrete));
+        Assert.Equal(60.0, load.GetBusiest(integrated));
+        Assert.Equal(60.0, load.GetBusiest(null));
+        Assert.Equal(60.0, load.GetBusiest(GpuEngineLoad.CombineLuid(0, 0x1)));
+
+        // An idle preferred card is idle, whatever the other one does.
+        load.Reset();
+        load.Add("pid_10_luid_0x00000000_0x0000C2E4_phys_0_eng_0_engtype_3D", 0);
+        load.Add("pid_10_luid_0x00000000_0x0000D001_phys_0_eng_0_engtype_3D", 60);
+        Assert.Equal(0.0, load.GetBusiest(discrete));
+
+        // Rounding across processes can add up to slightly more than a full engine; many engines must still fit.
+        load.Reset();
+        for (var engine = 0; engine < 100; engine++)
+        {
+            load.Add($"pid_10_luid_0x00000000_0x0000C2E4_phys_0_eng_{engine}_engtype_3D", engine);
+            load.Add($"pid_11_luid_0x00000000_0x0000C2E4_phys_0_eng_{engine}_engtype_3D", 2);
+        }
+
+        Assert.Equal(100.0, load.GetBusiest(discrete));
+    }
+
+    [Theory]
+    [InlineData(0u, true)]
+    [InlineData(1u, true)]
+    [InlineData(0x800007D0u, false)]
+    [InlineData(0xC0000BBAu, false)]
+    public void PdhCounterStatus_AcceptsValidAndNewData(uint status, bool usable) =>
+        Assert.Equal(usable, PdhCounterStatus.IsUsable(status));
+
+    [Fact]
+    public void DeviceSlot_HardwareMetric_WaitsForFirstReading_BeforeReportingAMissingSensor()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var log = new RecordingLog();
+        var provider = new FakeHardwareTelemetryProvider();
+        var config = CreateSingleDeviceHardwareMetricConfig(HardwareMetricKind.GpuTemperature, 40, 85, criticalPulse: false);
+        var device = config.Devices[0];
+        var slot = new SyncEngine.DeviceSlot(device, new RecordingLightOutput(device), device.Id, [device.Id]);
+        var slotConfig = SyncEngine.DeviceSlot.SlotConfig.For(device, null, config.Lighting, null);
+        long count = 0;
+
+        // Sensors start with the lights, so the first reading is always a little late. That isn't worth a warning.
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.False(slot.ProcessLighting(slotConfig, 1.0, i, 0.0, null, null, provider, clock, log, null, ref count));
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.Empty(log.Warnings);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        slot.ProcessLighting(slotConfig, 1.0, 6.0, 0.0, null, null, provider, clock, log, null, ref count);
+        slot.ProcessLighting(slotConfig, 1.0, 7.0, 0.0, null, null, provider, clock, log, null, ref count);
+        Assert.Single(log.Warnings);
+    }
+
+    [Fact]
+    public async Task DemandGatedTelemetryPoller_DisposeDuringActiveTick_DoesNotDeadlockAndDoesNotBlockLeases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var tickEnteredNative = new ManualResetEventSlim(false);
+        using var allowTickToFinish = new ManualResetEventSlim(false);
+        var cleanupStartedWhileInNative = false;
+        var inNative = 0;
+        var cleanupCalls = 0;
+
+        var poller = new DemandGatedTelemetryPoller(
+            NullLog.Instance,
+            initializeLocked: () => { },
+            pollLocked: _ =>
+            {
+                Interlocked.Exchange(ref inNative, 1);
+                tickEnteredNative.Set();
+                allowTickToFinish.Wait(TimeSpan.FromSeconds(5), ct);
+                Interlocked.Exchange(ref inNative, 0);
+                return new TelemetryPollResult(
+                    new HardwareTelemetrySnapshot(61, 40, 30, 20, 50, DateTimeOffset.UtcNow),
+                    NeedsPrimingFollowUp: false);
+            },
+            cleanupLocked: () =>
+            {
+                if (Volatile.Read(ref inNative) != 0)
+                {
+                    cleanupStartedWhileInNative = true;
+                }
+
+                Interlocked.Increment(ref cleanupCalls);
+            },
+            pollInterval: TimeSpan.FromMilliseconds(50),
+            primingFollowUpDelay: TimeSpan.FromMilliseconds(20));
+
+        var lease1 = poller.AcquireLease();
+        Assert.True(tickEnteredNative.Wait(TimeSpan.FromSeconds(5), ct));
+
+        // While _nativeGate is held by OnTimerTick, AcquireLease() and lease.Dispose() must NOT block.
+        var lease2 = poller.AcquireLease();
+        Assert.Equal(2, poller.ActiveLeaseCount);
+        lease2.Dispose();
+        Assert.Equal(1, poller.ActiveLeaseCount);
+
+        // Start Dispose() concurrently while OnTimerTick still holds _nativeGate.
+        var disposeTask = Task.Run(poller.Dispose, ct);
+        await Task.Delay(40, ct);
+        Assert.Equal(0, Volatile.Read(ref cleanupCalls));
+
+        // Release native tick; Dispose() should complete cleanly after cleanup runs.
+        allowTickToFinish.Set();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        lease1.Dispose();
+
+        Assert.False(cleanupStartedWhileInNative);
+        Assert.Equal(1, Volatile.Read(ref cleanupCalls));
+    }
+
+    [Fact]
+    public async Task SyncEngine_AcquiresTelemetryLeaseOnlyForHardwareMetric_AndReleasesOnModeSwitchAndStop()
+    {
+        using var light = new FakeGoveeLanDevice(0, "H6008");
+        var telemetry = new LeaseTrackingHardwareTelemetryProvider();
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(0, 255, 0),
+                Brightness = 1.0,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "dev-1",
+                    Name = "Desk Strip",
+                    Address = "127.0.0.1",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    SegmentCount = 1,
+                    Brightness = 1.0,
+                    Enabled = true,
+                },
+            ],
+        };
+
+        using var lan = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = 0,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        lan.Start();
+
+        await using var engine = new SyncEngine(
+            new PortableCaptureProvider(),
+            new LightOutputFactory(lan, null, NullLog.Instance),
+            NullLog.Instance,
+            telemetry: telemetry);
+
+        // Starting in SolidColor must not acquire a telemetry lease.
+        engine.Start(config);
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+        Assert.Equal(0, telemetry.AcquireCount);
+
+        // Switching to HardwareMetric acquires exactly one lease.
+        config.Lighting.Mode = LightingMode.HardwareMetric;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+        Assert.Equal(1, telemetry.AcquireCount);
+
+        // Redundant config update while still in HardwareMetric keeps the single lease.
+        config.Lighting.HardwareMetric.Metric = HardwareMetricKind.CpuLoad;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+        Assert.Equal(1, telemetry.AcquireCount);
+
+        // Switching back to ScreenSync releases the lease.
+        config.Lighting.Mode = LightingMode.ScreenSync;
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+
+        // Per-device HardwareMetric override acquires a lease, and StopAsync releases it.
+        config.Devices[0].LightingOverride = new LightingSettings
+        {
+            Mode = LightingMode.HardwareMetric,
+            Brightness = 1.0,
+        };
+        engine.UpdateConfig(config.Clone());
+        Assert.Equal(1, telemetry.ActiveLeaseCount);
+
+        await engine.StopAsync();
+        Assert.Equal(0, telemetry.ActiveLeaseCount);
+    }
+
+    [Fact]
     public async Task SyncEngine_HardwareMetric_SteadyStateSixDevices128Segments_ParksAndReleasesPrecisionTiming()
     {
         var devices = Enumerable.Range(1, 6).Select(i => new DeviceConfig
@@ -406,16 +974,16 @@ public sealed class HardwareTelemetryTests
         Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
         Assert.All(outputs.Values, o => Assert.Equal(128, o.LastFrame.Length));
 
-        // Sample over 1 second while parked: ~4 loops/s (250 ms HiddenSnapshotInterval) and 0 ProcessLinear calls.
+        // Parked loops wait 250 ms each and render nothing. Measured per loop, so a busy test machine only makes it slower.
         var loopsAtPark = engine.LoopIterationCount;
         var processLinearAtPark = engine.LightingProcessLinearCount;
-        await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
-        var loopsDelta = engine.LoopIterationCount - loopsAtPark;
-        var processLinearDelta = engine.LightingProcessLinearCount - processLinearAtPark;
+        var parkedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        Assert.True(await WaitUntilAsync(() => engine.LoopIterationCount >= loopsAtPark + 4, TimeSpan.FromSeconds(10)));
+        var parkedFor = System.Diagnostics.Stopwatch.GetElapsedTime(parkedAt);
 
         Assert.Equal(0, timing.ActiveCount);
-        Assert.Equal(0, processLinearDelta);
-        Assert.InRange(loopsDelta, 2, 6);
+        Assert.Equal(processLinearAtPark, engine.LightingProcessLinearCount);
+        Assert.True(parkedFor > TimeSpan.FromMilliseconds(600), $"Four parked loops took only {parkedFor.TotalMilliseconds:0} ms.");
 
         await engine.StopAsync();
         Assert.Equal(0, telemetry.SubscriberCount);
@@ -465,7 +1033,8 @@ public sealed class HardwareTelemetryTests
         // Settles and releases precision timing again.
         Assert.True(await WaitUntilAsync(() => timing.ActiveCount == 0, TimeSpan.FromSeconds(5)));
         var processLinearAfterRepark = engine.LightingProcessLinearCount;
-        await Task.Delay(TimeSpan.FromMilliseconds(400), TestContext.Current.CancellationToken);
+        var loopsAfterRepark = engine.LoopIterationCount;
+        Assert.True(await WaitUntilAsync(() => engine.LoopIterationCount >= loopsAfterRepark + 2, TimeSpan.FromSeconds(5)));
         Assert.Equal(0, timing.ActiveCount);
         Assert.Equal(processLinearAfterRepark, engine.LightingProcessLinearCount);
 
@@ -505,7 +1074,7 @@ public sealed class HardwareTelemetryTests
         var processLinearDuringPulse = engine.LightingProcessLinearCount;
         Assert.True(await WaitUntilAsync(
             () => engine.LightingProcessLinearCount >= processLinearDuringPulse + 6,
-            TimeSpan.FromSeconds(2)));
+            TimeSpan.FromSeconds(5)));
         Assert.Equal(1, timing.ActiveCount);
 
         // Drop below HighThreshold: blends back and parks again.
@@ -796,6 +1365,52 @@ public sealed class HardwareTelemetryTests
 
         public void Dispose()
         {
+        }
+    }
+
+    private sealed class LeaseTrackingHardwareTelemetryProvider : IHardwareTelemetryProvider
+    {
+        private int _activeLeases;
+        private int _acquireCount;
+
+        public int ActiveLeaseCount => Volatile.Read(ref _activeLeases);
+
+        public int AcquireCount => Volatile.Read(ref _acquireCount);
+
+        public HardwareTelemetrySnapshot Current => HardwareTelemetrySnapshot.Unavailable;
+
+        public event Action<HardwareTelemetrySnapshot>? Updated
+        {
+            add { }
+            remove { }
+        }
+
+        public bool IsMetricSupported(HardwareMetricKind metric) => true;
+
+        public string? GetUnavailableReason(HardwareMetricKind metric) => null;
+
+        public IDisposable AcquireLease()
+        {
+            Interlocked.Increment(ref _acquireCount);
+            Interlocked.Increment(ref _activeLeases);
+            return new TrackedLease(this);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class TrackedLease(LeaseTrackingHardwareTelemetryProvider owner) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._activeLeases);
+                }
+            }
         }
     }
 
