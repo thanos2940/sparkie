@@ -348,12 +348,12 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (!_updatingProjection && !ReferenceEquals(_selectedDevice, value))
+            var previous = _selectedDevice;
+            if (!_updatingProjection && !ReferenceEquals(previous, value) && previous is not null && ReferenceEquals(Editor?.Device, previous))
             {
                 CommitPendingRoomDraft();
             }
 
-            var previous = _selectedDevice;
             if (SetProperty(ref _selectedDevice, value))
             {
                 var releasePin = !_updatingProjection &&
@@ -424,15 +424,6 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     /// <summary>The editor for the selected light (null when nothing is selected, so the editor's bindings never see a null light).</summary>
     public DeviceEditorViewModel? Editor { get; private set; }
-
-    /// <summary>Commits any uncommitted room edit on the active editor if its light is still configured.</summary>
-    public void CommitPendingRoomDraft()
-    {
-        if (Editor is { HasPendingRoomChange: true } editor && Devices.Contains(editor.Device))
-        {
-            editor.CommitRoomDraft();
-        }
-    }
 
     /// <summary>Active guided colour calibration session for the selected light, or null when closed.</summary>
     [ObservableProperty]
@@ -528,7 +519,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasLanProblem => !string.IsNullOrEmpty(LanProblem);
 
-    /// <summary>A Govee API key, pasted to read the names from the Govee Home app. Never saved.</summary>
+    /// <summary>A Govee API key entered by the user. Saved in OS-protected storage when requested, never in config.json.</summary>
     public string ApiKey
     {
         get => _apiKey;
@@ -537,9 +528,28 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _apiKey, value ?? string.Empty))
             {
                 OnPropertyChanged(nameof(CanFetchNames));
+                OnPropertyChanged(nameof(CanSaveApiKey));
                 GetNamesCommand.NotifyCanExecuteChanged();
+                SaveApiKeyCommand.NotifyCanExecuteChanged();
             }
         }
+    }
+
+    public bool HasSavedApiKey => _main.Host.GoveeApiKey is not null;
+
+    public bool CanSaveApiKey => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
+
+    public string SavedApiKeyCaption => HasSavedApiKey
+        ? "Your API key is saved and encrypted for your Windows account. Paste a new one to replace it, or clear it."
+        : "In Govee Home, open Profile, Settings, Apply for API Key. Read names uses it once; save it to play Device scenes too.";
+
+    internal void OnGoveeApiKeyChanged()
+    {
+        OnPropertyChanged(nameof(HasSavedApiKey));
+        OnPropertyChanged(nameof(SavedApiKeyCaption));
+        OnPropertyChanged(nameof(CanFetchNames));
+        GetNamesCommand.NotifyCanExecuteChanged();
+        ClearSavedApiKeyCommand.NotifyCanExecuteChanged();
     }
 
     [ObservableProperty]
@@ -558,11 +568,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanFetchNames))]
-    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand))]
+    [NotifyPropertyChangedFor(nameof(CanFetchNames), nameof(CanSaveApiKey))]
+    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand), nameof(SaveApiKeyCommand))]
     public partial bool IsFetchingNames { get; private set; }
 
-    public bool CanFetchNames => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
+    public bool CanFetchNames => !IsFetchingNames && (!string.IsNullOrWhiteSpace(ApiKey) || HasSavedApiKey);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNamesStatus), nameof(HasNamesError), nameof(HasNamesBanner))]
@@ -679,7 +689,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         NamesStatus = string.Empty;
     }
 
-    /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is cleared on success or when closed.</summary>
+    /// <summary>Reads the lights' names from the Govee Home app using the pasted or saved API key.</summary>
     [RelayCommand(CanExecute = nameof(CanFetchNames))]
     private async Task GetNamesAsync()
     {
@@ -688,7 +698,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var apiKey = ApiKey;
+        var apiKey = !string.IsNullOrWhiteSpace(ApiKey)
+            ? ApiKey.Trim()
+            : _main.Host.GoveeApiKey ?? string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
@@ -712,6 +724,53 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             IsFetchingNames = false;
         }
+    }
+
+    /// <summary>Validates the pasted API key with Govee and saves it in OS-protected storage.</summary>
+    [RelayCommand(CanExecute = nameof(CanSaveApiKey))]
+    private async Task SaveApiKeyAsync()
+    {
+        if (!CanSaveApiKey)
+        {
+            return;
+        }
+
+        var apiKey = ApiKey.Trim();
+        IsFetchingNames = true;
+        IsNamesError = false;
+        NamesStatus = "Testing Govee API key...";
+        try
+        {
+            var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
+            _main.Host.SaveGoveeApiKey(apiKey);
+            _main.ApplyGoveeNames(names);
+            RebuildDiscovered(preferReset: true);
+            ApiKey = string.Empty;
+            IsNamesError = false;
+            NamesStatus = "API key checked and saved.";
+            OnPropertyChanged(nameof(NamesSummary));
+            _main.NotifyGoveeApiKeyChanged();
+        }
+        catch (GoveeCloudException ex)
+        {
+            IsNamesError = true;
+            NamesStatus = ex.Message;
+        }
+        finally
+        {
+            IsFetchingNames = false;
+        }
+    }
+
+    /// <summary>Removes the saved Govee API key from OS-protected storage.</summary>
+    [RelayCommand]
+    private void ClearSavedApiKey()
+    {
+        _main.Host.ClearGoveeApiKey();
+        ApiKey = string.Empty;
+        IsNamesError = false;
+        NamesStatus = "Saved Govee API key cleared.";
+        _main.NotifyGoveeApiKeyChanged();
     }
 
     [RelayCommand]
@@ -1274,6 +1333,22 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return Devices.IndexOf(siblings[targetPos]);
     }
 
+    /// <summary>
+    /// Commits any unsaved room draft on the current editor (e.g. when leaving the Lights page). A light that was removed
+    /// or replaced by reloaded settings keeps its room: its draft must not queue a save of the new settings.
+    /// </summary>
+    public void CommitPendingRoomDraft()
+    {
+        if (Editor is { HasPendingRoomChange: true } editor && Devices.Contains(editor.Device))
+        {
+            editor.CommitRoomDraft();
+        }
+    }
+
+    internal event Action<string>? RoomCommitted;
+
+    internal void NotifyRoomCommitted(string deviceId) => RoomCommitted?.Invoke(deviceId);
+
     private void NotifyReorderState()
     {
         OnPropertyChanged(nameof(CanMoveSelectedUp));
@@ -1313,6 +1388,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         Editor?.Dispose();
+        Editor = null;
         Calibration?.Abort();
         Calibration?.Dispose();
         SegmentFinder?.Abort();
@@ -1843,6 +1919,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 /// <summary>Pairs the selected light with the page's commands and buffered room draft for the editor panel.</summary>
 public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposable
 {
+    private readonly RelayCommand _commitRoomDraftCommand;
     private string _roomDraft;
     private bool _disposed;
 
@@ -1851,6 +1928,7 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
         Page = page;
         Device = device;
         _roomDraft = device.Room;
+        _commitRoomDraftCommand = new RelayCommand(() => CommitRoomDraft(), () => HasPendingRoomChange);
         Device.PropertyChanged += OnDevicePropertyChanged;
     }
 
@@ -1879,16 +1957,37 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
             RoomGroupSync.NormalizeRoomKey(Device.Room),
             StringComparison.Ordinal);
 
-    [RelayCommand(CanExecute = nameof(HasPendingRoomChange))]
-    public void CommitRoomDraft()
+    /// <summary>Alias for <see cref="HasPendingRoomChange"/>.</summary>
+    public bool HasPendingRoomDraft => HasPendingRoomChange;
+
+    public IRelayCommand CommitRoomDraftCommand => _commitRoomDraftCommand;
+
+    /// <summary>Commits <see cref="RoomDraft"/> to <see cref="DeviceViewModel.Room"/> once, matching existing room casing.</summary>
+    public bool CommitRoomDraft()
     {
         var trimmed = RoomGroupSync.NormalizeRoomKey(_roomDraft);
-        if (!string.Equals(trimmed, Device.Room, StringComparison.Ordinal))
+        var resolved = trimmed;
+        if (resolved.Length > 0)
         {
-            Device.Room = trimmed;
+            foreach (var existing in Page.RoomSuggestions)
+            {
+                if (string.Equals(existing, resolved, StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = existing;
+                    break;
+                }
+            }
+        }
+
+        var changed = !string.Equals(resolved, Device.Room, StringComparison.Ordinal);
+        if (changed)
+        {
+            Device.Room = resolved;
+            Page.NotifyRoomCommitted(Device.Id);
         }
 
         SyncRoomDraftFromDevice();
+        return changed;
     }
 
     [RelayCommand(CanExecute = nameof(HasPendingRoomChange))]
@@ -1913,7 +2012,7 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
         }
     }
 
-    private void SyncRoomDraftFromDevice()
+    internal void SyncRoomDraftFromDevice()
     {
         SetProperty(ref _roomDraft, Device.Room, nameof(RoomDraft));
         NotifyRoomDraftStateChanged();
@@ -1922,7 +2021,8 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
     private void NotifyRoomDraftStateChanged()
     {
         OnPropertyChanged(nameof(HasPendingRoomChange));
-        CommitRoomDraftCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(HasPendingRoomDraft));
+        _commitRoomDraftCommand.NotifyCanExecuteChanged();
         RevertRoomDraftCommand.NotifyCanExecuteChanged();
     }
 }

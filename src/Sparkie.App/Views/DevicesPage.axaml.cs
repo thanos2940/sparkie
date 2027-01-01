@@ -103,12 +103,14 @@ public partial class DevicesPage : UserControl
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel.RoomCommitted -= OnRoomCommitted;
         }
 
         _viewModel = viewModel;
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+            _viewModel.RoomCommitted += OnRoomCommitted;
             SyncFlyoutFromViewModel();
         }
     }
@@ -254,6 +256,7 @@ public partial class DevicesPage : UserControl
 
     private void OnRoomBoxAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
+        // The box marks Enter and Esc as handled while its list is open, but they must still save or cancel the draft.
         if (sender is AutoCompleteBox box)
         {
             box.AddHandler(KeyDownEvent, OnRoomBoxKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
@@ -318,7 +321,8 @@ public partial class DevicesPage : UserControl
 
     private void OnRoomEditorLostFocus(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Control container ||
+        if (_revertingRoomDraft ||
+            sender is not Control container ||
             container.DataContext is not DeviceEditorViewModel editor ||
             !editor.HasPendingRoomChange)
         {
@@ -332,6 +336,29 @@ public partial class DevicesPage : UserControl
         }
 
         editor.CommitRoomDraft();
+    }
+
+    private void OnRoomCommitted(string deviceId)
+    {
+        if (_viewModel is null || !this.IsAttachedToVisualTree())
+        {
+            return;
+        }
+
+        // If room regrouping moved the selected row into a newly created/reordered group, ensure it stays visible.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_viewModel is { ShowRoomGroups: true } && RoomGroupsScroller is not null)
+            {
+                var row = RoomGroupsScroller
+                    .GetVisualDescendants()
+                    .OfType<Button>()
+                    .FirstOrDefault(b => b.Classes.Contains("lightRow")
+                        && b.DataContext is DeviceViewModel d
+                        && string.Equals(d.Id, deviceId, StringComparison.Ordinal));
+                row?.BringIntoView();
+            }
+        }, DispatcherPriority.Loaded);
     }
 
     private void HideFlyoutSafely()

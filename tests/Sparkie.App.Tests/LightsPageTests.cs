@@ -1689,9 +1689,13 @@ public sealed class LightsPageTests
 
         var deskGroup = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
         await deskGroup.PowerOffRoomCommand.ExecuteAsync(null);
-        Assert.False(ui.Main.Devices[0].Enabled);
-        Assert.False(ui.Main.Devices[1].Enabled);
+        // Session power-off marks Desk lights powered off for this session without mutating persisted Enabled.
+        Assert.True(ui.Main.Devices[0].Enabled);
+        Assert.True(ui.Main.Devices[1].Enabled);
+        Assert.True(ui.Main.Devices[0].IsSessionPoweredOff);
+        Assert.True(ui.Main.Devices[1].IsSessionPoweredOff);
         Assert.True(ui.Main.Devices[2].Enabled);
+        Assert.False(ui.Main.Devices[2].IsSessionPoweredOff);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), Timeout));
         Assert.True(await UiHarness.WaitUntilAsync(
             () => ui.Bluetooth.Frames.Any(f => f.SequenceEqual(GoveeBle.Power(false))),

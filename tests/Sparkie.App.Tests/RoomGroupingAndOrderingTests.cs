@@ -1639,7 +1639,7 @@ public sealed class RoomGroupingAndOrderingTests
             AssertBareToggleBounds(ui.Window, header, toggle, "DevicesPage RoomGroupHeader");
         }
 
-        // 3. AmbientPage: SpatialScenesToggle (in Scene mode) and RoomGroupHeader switches
+        // 3. AmbientPage: AmbientToggleTile switches in Scene, Gradient, and Hardware modes
         await ui.Main.SetLightingModeAsync(LightingMode.Scene, startIfStopped: false);
         ui.ShowPage(AppPage.Ambient);
         UiHarness.Pump();
@@ -1647,7 +1647,29 @@ public sealed class RoomGroupingAndOrderingTests
             .Single(t => t.Name == "SpatialScenesToggle");
         var spatialTile = spatialToggle.GetVisualAncestors().OfType<Border>().First();
         AssertBareToggleBounds(ui.Window, spatialTile, spatialToggle, "AmbientPage SpatialScenesToggle");
+        Assert.True(WindowRect(ui.Window, spatialToggle).Right <= WindowRect(ui.Window, spatialTile).Right - spatialTile.Padding.Right + 0.5,
+            "AmbientPage SpatialScenesToggle bleeds into Border.sceneControlTile right padding");
         ui.Screenshot("ambient-spatial-toggle");
+
+        await ui.Main.SetLightingModeAsync(LightingMode.Gradient, startIfStopped: false);
+        UiHarness.Pump();
+        var gradientToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "GradientSpatialToggle");
+        var gradientTile = gradientToggle.GetVisualAncestors().OfType<Border>().First();
+        AssertBareToggleBounds(ui.Window, gradientTile, gradientToggle, "AmbientPage GradientSpatialToggle");
+        Assert.True(WindowRect(ui.Window, gradientToggle).Right <= WindowRect(ui.Window, gradientTile).Right - gradientTile.Padding.Right + 0.5,
+            "AmbientPage GradientSpatialToggle bleeds into Border.sceneControlTile right padding");
+        ui.Screenshot("ambient-gradient-toggle");
+
+        await ui.Main.SetLightingModeAsync(LightingMode.HardwareMetric, startIfStopped: false);
+        UiHarness.Pump();
+        var hardwareToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "HardwareCriticalPulseToggle");
+        var hardwareTile = hardwareToggle.GetVisualAncestors().OfType<Border>().First();
+        AssertBareToggleBounds(ui.Window, hardwareTile, hardwareToggle, "AmbientPage HardwareCriticalPulseToggle");
+        Assert.True(WindowRect(ui.Window, hardwareToggle).Right <= WindowRect(ui.Window, hardwareTile).Right - hardwareTile.Padding.Right + 0.5,
+            "AmbientPage HardwareCriticalPulseToggle bleeds into Border.sceneControlTile right padding");
+        ui.Screenshot("ambient-hardware-toggle");
 
         // 4. TrayFlyoutView: RoomGroupHeader and per-device switches
         var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
