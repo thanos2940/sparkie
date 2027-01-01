@@ -1,0 +1,78 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Sparkie.App.Controls"
+             x:Class="Sparkie.App.Controls.ColorSwatchPicker"
+             x:Name="Root"
+             x:DataType="c:ColorSwatchPicker">
+  <UserControl.Resources>
+    <LinearGradientBrush x:Key="PickerHueSpectrumBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+      <GradientStop Color="#FF0000" Offset="0.000" />
+      <GradientStop Color="#FFFF00" Offset="0.167" />
+      <GradientStop Color="#00FF00" Offset="0.333" />
+      <GradientStop Color="#00FFFF" Offset="0.500" />
+      <GradientStop Color="#0000FF" Offset="0.667" />
+      <GradientStop Color="#FF00FF" Offset="0.833" />
+      <GradientStop Color="#FF0000" Offset="1.000" />
+    </LinearGradientBrush>
+  </UserControl.Resources>
+
+  <Button x:Name="SwatchButton"
+          Width="28" Height="28" Padding="2" MinHeight="0" CornerRadius="7"
+          Background="{StaticResource SubtleFillBrush}"
+          BorderBrush="{StaticResource ControlBorderBrush}"
+          BorderThickness="1"
+          ToolTip.Tip="Pick stop colour (Hue, Saturation, or Hex)"
+          AutomationProperties.Name="Pick stop colour">
+    <Border CornerRadius="5" Background="{Binding #Root.SwatchBrush}" />
+    <Button.Flyout>
+      <Flyout Placement="BottomEdgeAlignedRight" VerticalOffset="6">
+        <StackPanel Width="244" Spacing="10" DataContext="{Binding #Root}" x:DataType="c:ColorSwatchPicker">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+            <Border Width="34" Height="34" CornerRadius="8"
+                    Background="{Binding SwatchBrush}"
+                    BorderBrush="{StaticResource ControlBorderBrush}"
+                    BorderThickness="1" />
+            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+              <TextBox x:Name="FlyoutHexBox"
+                       Text="{Binding HexInput, Mode=TwoWay}"
+                       FontFamily="{StaticResource MonoFont}"
+                       FontSize="12"
+                       Padding="8,4"
+                       MaxLength="9"
+                       LostFocus="OnHexLostFocus"
+                       KeyDown="OnHexKeyDown"
+                       AutomationProperties.Name="Stop hex colour" />
+              <TextBlock Classes="caption error"
+                         FontSize="11"
+                         Text="Use 6-digit hex, e.g. #FFA85C"
+                         IsVisible="{Binding IsHexInvalid}" />
+            </StackPanel>
+          </Grid>
+
+          <StackPanel Spacing="2">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="caption" Text="Hue" />
+              <TextBlock Grid.Column="1" Classes="value" Text="{Binding Hue, StringFormat='{}{0:0}°'}" />
+            </Grid>
+            <Slider x:Name="FlyoutHueSlider"
+                    Minimum="0" Maximum="360"
+                    Value="{Binding Hue, Mode=TwoWay}"
+                    AutomationProperties.Name="Stop hue" />
+            <Border Height="4" CornerRadius="2" Background="{StaticResource PickerHueSpectrumBrush}" IsHitTestVisible="False" Margin="0,-6,0,0" />
+          </StackPanel>
+
+          <StackPanel Spacing="2">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="caption" Text="Saturation" />
+              <TextBlock Grid.Column="1" Classes="value" Text="{Binding Saturation, StringFormat='{}{0:0}%'}" />
+            </Grid>
+            <Slider x:Name="FlyoutSaturationSlider"
+                    Minimum="0" Maximum="100"
+                    Value="{Binding Saturation, Mode=TwoWay}"
+                    AutomationProperties.Name="Stop saturation" />
+          </StackPanel>
+        </StackPanel>
+      </Flyout>
+    </Button.Flyout>
+  </Button>
+</UserControl>

@@ -12,7 +12,6 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
     private readonly Action<DeviceRoomGroupViewModel, bool> _setEnabled;
     private readonly Action<DeviceRoomGroupViewModel, double>? _setBrightness;
     private readonly Func<DeviceRoomGroupViewModel, Task>? _powerOff;
-    private readonly Func<DeviceRoomGroupViewModel, bool>? _willPowerOffDisable;
     private double _lastBrightnessPercent;
 
     public DeviceRoomGroupViewModel(
@@ -24,8 +23,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
         bool isFiltered = false,
         int? totalRoomCount = null,
-        Func<DeviceRoomGroupViewModel, Task>? powerOff = null,
-        Func<DeviceRoomGroupViewModel, bool>? willPowerOffDisable = null)
+        Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
     {
         Key = key;
         Name = name;
@@ -34,7 +32,6 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         _setEnabled = setEnabled;
         _setBrightness = setBrightness;
         _powerOff = powerOff;
-        _willPowerOffDisable = willPowerOffDisable;
         Devices = new ObservableCollection<DeviceViewModel>(devices);
         TotalRoomCount = Math.Max(totalRoomCount ?? Devices.Count, Devices.Count);
         _lastBrightnessPercent = BrightnessPercent;
@@ -171,9 +168,14 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
 
     public string PowerOffToolTip => IsAnyPoweringOff
         ? $"Powering off {Scope} lights in {Name}…"
-        : (_willPowerOffDisable?.Invoke(this) ?? false)
-            ? $"Power off {Scope} lights in {Name} and turn them off in Sparkie"
-            : $"Power off {Scope} lights in {Name}";
+        : $"Power off {Scope} lights in {Name}";
+
+    /// <summary>Tooltip of the button itself, which also says why it can't be used when it's disabled.</summary>
+    public string PowerOffHint => IsAnyPoweringOff || CanPowerOffRoom
+        ? PowerOffToolTip
+        : Devices.Any(d => d.HasAddress)
+            ? $"{PowerOffToolTip} (available once Sparkie has finished starting or stopping)"
+            : $"{PowerOffToolTip} (enter their addresses first)";
 
     public string PowerOffAutomationName => $"Power off {Scope} lights in {Name}";
 
@@ -217,5 +219,6 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(IsAnyPoweringOff));
         OnPropertyChanged(nameof(CanPowerOffRoom));
         OnPropertyChanged(nameof(PowerOffToolTip));
+        OnPropertyChanged(nameof(PowerOffHint));
     }
 }

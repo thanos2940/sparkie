@@ -9,6 +9,8 @@ namespace Sparkie.Core.Engine;
 public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? bluetooth, ILog log)
 {
     private readonly BleConnectHistory _connectHistory = new();
+    private readonly BleRateMemory _rateMemory = new();
+    private readonly BleReconnectCoordinator _reconnectCoordinator = new();
 
     public GoveeLanClient Lan { get; } = lan;
 
@@ -26,7 +28,13 @@ public sealed class LightOutputFactory(GoveeLanClient lan, IBluetoothPlatform? b
     {
         TransportKind.Lan => new LanLightOutput(device, Lan, log),
         _ when Bluetooth is null => new UnavailableOutput(device, "Bluetooth control needs the Windows build of Sparkie"),
-        _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate) { ConnectHistory = _connectHistory, TimeProvider = TimeProvider },
+        _ => new BleLightOutput(device, Bluetooth.Links, log, BluetoothConnectGate)
+        {
+            ConnectHistory = _connectHistory,
+            RateMemory = _rateMemory,
+            ReconnectCoordinator = _reconnectCoordinator,
+            TimeProvider = TimeProvider,
+        },
     };
 
     /// <summary>Sends a one-shot hardware power-off command to an idle light (outside an active sync session).</summary>

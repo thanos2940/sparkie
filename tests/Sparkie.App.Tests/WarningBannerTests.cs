@@ -845,15 +845,15 @@ public class WarningBannerTests
         Assert.Equal(
             "All configured lights are turned off in Sparkie. Re-enable lights to send sync output; the preview shows what would be sent.",
             ui.Main.Notice);
-        Assert.True(ui.Main.ShowNoticeReenableAllAction);
+        Assert.True(ui.Main.ShowNoticeReenableLightsAction);
         Assert.True(ui.Main.ShowNoticeOpenLightsAction);
         Assert.False(ui.Main.CanRetryNotice);
         Assert.False(ui.Main.ShowNoticeLogAction);
 
-        var reenableButton = ui.Window.FindControl<Button>("NoticeReenableAllButton");
+        var reenableButton = ui.Window.FindControl<Button>("NoticeReenableLightsButton");
         Assert.NotNull(reenableButton);
         Assert.True(reenableButton.IsEffectivelyVisible);
-        Assert.Equal("Re-enable all & start", reenableButton.Content);
+        Assert.Equal("Turn all on & start", reenableButton.Content);
 
         var openLightsButton = ui.Window.GetVisualDescendants()
             .OfType<Button>()
@@ -869,15 +869,15 @@ public class WarningBannerTests
             ui.Screenshot("banner-all-lights-disabled-warning");
         }
 
-        // Clicking Re-enable all & start enables all addressed lights, dismisses the banner,
+        // Clicking Turn all on & start enables all addressed lights, dismisses the banner,
         // keeps the user on Sync, and immediately begins delivering live output.
-        reenableButton.Command!.Execute(reenableButton.CommandParameter);
+        await ui.Main.ReenableAllLightsAndStartCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
         Assert.All(ui.Main.Devices, d => Assert.True(d.Enabled));
         Assert.False(ui.Main.HasNotice);
         Assert.False(ui.Main.HasBanner);
-        Assert.False(ui.Main.ShowNoticeReenableAllAction);
+        Assert.False(ui.Main.ShowNoticeReenableLightsAction);
         Assert.Equal(AppPage.Sync, ui.Main.CurrentPage);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, TimeSpan.FromSeconds(8)));

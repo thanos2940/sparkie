@@ -162,7 +162,9 @@ public sealed class PowerOffOrchestratorTests
             await light.PowerOffCommand.ExecuteAsync(null);
             UiHarness.Pump();
 
+            // Powering off the last active light stops sync cleanly while preserving persisted Enabled for the next Sync on.
             Assert.True(light.Enabled);
+            Assert.False(light.IsSessionPoweredOff);
             Assert.False(ui.Main.HasPendingSave);
             Assert.False(ui.Main.IsSyncing);
             Assert.False(ui.Host.Engine.IsRunning);
@@ -249,7 +251,7 @@ public sealed class PowerOffOrchestratorTests
     }
 
     [AvaloniaFact]
-    public async Task Power_off_tooltips_clarify_disabling_only_for_subset_during_active_sync()
+    public async Task Power_off_tooltips_reflect_session_power_off_for_subset_during_active_sync()
     {
         await using var ui = UiHarness.Create(ThreeLightsConfig());
         var deskStrip = ui.Main.Devices[0];
@@ -258,38 +260,37 @@ public sealed class PowerOffOrchestratorTests
         var deskGroup = ui.Main.RoomGroups.Single(g => g.Name == "Desk");
         var livingRoomGroup = ui.Main.RoomGroups.Single(g => g.Name == "Living Room");
 
-        // While idle, tooltips do not claim the light will be disabled in Sparkie.
+        // While idle, tooltips use the standard power-off copy.
         Assert.Equal("Power off Corner Lamp", cornerLamp.PowerOffToolTip);
         Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
         Assert.Equal("Power off all lights in Living Room", livingRoomGroup.PowerOffToolTip);
 
-        // Start sync with multiple active lights/rooms: subset tooltips clarify disabling in Sparkie.
+        // Start sync with multiple active lights/rooms.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !ui.Light.RazerFrames.IsEmpty, Timeout));
         UiHarness.Pump();
 
-        Assert.Equal("Power off Corner Lamp and turn it off in Sparkie", cornerLamp.PowerOffToolTip);
-        Assert.Equal("Power off Desk Strip and turn it off in Sparkie", deskStrip.PowerOffToolTip);
-        Assert.Equal("Power off all lights in Desk and turn them off in Sparkie", deskGroup.PowerOffToolTip);
-        Assert.Equal("Power off all lights in Living Room and turn them off in Sparkie", livingRoomGroup.PowerOffToolTip);
+        Assert.Equal("Power off Corner Lamp", cornerLamp.PowerOffToolTip);
+        Assert.Equal("Power off Desk Strip", deskStrip.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
+        Assert.Equal("Power off all lights in Living Room", livingRoomGroup.PowerOffToolTip);
 
-        // Powering off one lamp disables only that lamp while Desk keeps syncing uninterrupted.
+        // Powering off one lamp marks it session-powered-off without mutating Enabled while Desk keeps syncing uninterrupted.
         await cornerLamp.PowerOffCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
-        Assert.False(cornerLamp.Enabled);
+        Assert.True(cornerLamp.Enabled);
+        Assert.True(cornerLamp.IsSessionPoweredOff);
         Assert.True(deskStrip.Enabled);
         Assert.True(monitorBacklight.Enabled);
         Assert.True(ui.Main.IsSyncing);
-
-        // Now Desk is the only active room: powering off Desk stops sync without disabling it, so its tooltip reflects that.
-        Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
-        // Individual lights within Desk still leave the other Desk light syncing.
-        Assert.Equal("Power off Desk Strip and turn it off in Sparkie", deskStrip.PowerOffToolTip);
+        Assert.Equal("Corner Lamp is powered off for this session (send power off again)", cornerLamp.PowerOffToolTip);
 
         await ui.Main.StopSyncAsync();
         UiHarness.Pump();
 
+        Assert.False(cornerLamp.IsSessionPoweredOff);
+        Assert.Equal("Power off Corner Lamp", cornerLamp.PowerOffToolTip);
         Assert.Equal("Power off Desk Strip", deskStrip.PowerOffToolTip);
         Assert.Equal("Power off all lights in Desk", deskGroup.PowerOffToolTip);
         Assert.Empty(ui.BindingErrors);

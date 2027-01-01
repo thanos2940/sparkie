@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
 
 namespace Sparkie.App.Views;
@@ -12,6 +15,29 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Z || e.KeyModifiers != KeyModifiers.Control)
+        {
+            return;
+        }
+
+        if (_boundMain is not { IsOverrideUndoVisible: true, IsBusy: false })
+        {
+            return;
+        }
+
+        // Never hijack Ctrl+Z while typing inside a text input (or NumericUpDown/AutoCompleteBox text box).
+        if (e.Source is Visual visual && visual.FindAncestorOfType<TextBox>(includeSelf: true) is not null)
+        {
+            return;
+        }
+
+        _ = _boundMain.UndoClearedOverridesAsync();
+        e.Handled = true;
     }
 
     protected override void OnDataContextChanged(EventArgs e)

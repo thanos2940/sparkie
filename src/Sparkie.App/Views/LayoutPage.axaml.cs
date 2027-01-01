@@ -46,7 +46,7 @@ public partial class LayoutPage : UserControl
 
     /// <summary>
     /// The page's shortcuts: Ctrl+Z undoes and Ctrl+Y (or Ctrl+Shift+Z) redoes a layout change, Enter in a segment-number
-    /// box picks those segments, and while placing by lighting Enter takes the guess, Backspace goes back and Esc stops.
+    /// box picks those segments, and while placing by lighting Enter takes the guess, S skips, Backspace goes back and Esc stops.
     /// Text boxes keep their own Ctrl+Z.
     /// </summary>
     protected override void OnKeyDown(KeyEventArgs e)
@@ -127,6 +127,7 @@ public partial class LayoutPage : UserControl
         return !layout.IsPlacing ? null : e.Key switch
         {
             Key.Enter => layout.AcceptPlacementGuessCommand,
+            Key.S when !IsTextInputSource(e.Source) => layout.SkipPlacementCommand,
             Key.Back => layout.PlacementBackCommand,
             Key.Escape => layout.FinishPlacingCommand,
             _ => null,

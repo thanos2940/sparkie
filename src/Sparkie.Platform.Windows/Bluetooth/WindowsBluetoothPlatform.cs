@@ -12,6 +12,9 @@ public sealed class WindowsBluetoothPlatform(ILog log) : IBluetoothPlatform, IBl
 
     public IBleLink Create(string address, bool highThroughput) => new WinRtBleLink(address, log, preferHighThroughput: highThroughput);
 
+    public IBleLink CreateOneShot(string address, bool needsNotifications) =>
+        new WinRtBleLink(address, log, preferHighThroughput: false, oneShot: true, needsNotifications: needsNotifications);
+
     public IBleScanner CreateScanner() => new WinRtBleScanner();
 
     public async Task<string?> CheckAvailabilityAsync()

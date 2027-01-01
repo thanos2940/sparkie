@@ -135,8 +135,7 @@ internal static class RoomGroupSync
         Action<DeviceRoomGroupViewModel, bool> setEnabled,
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
         bool isFiltered = false,
-        Func<DeviceRoomGroupViewModel, Task>? powerOff = null,
-        Func<DeviceRoomGroupViewModel, bool>? willPowerOffDisable = null)
+        Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
     {
         if (Matches(target, desired, isFiltered))
         {
@@ -156,8 +155,7 @@ internal static class RoomGroupSync
                 setBrightness,
                 isFiltered,
                 spec.EffectiveTotalRoomCount,
-                powerOff,
-                willPowerOffDisable));
+                powerOff));
         }
 
         return true;
@@ -170,7 +168,6 @@ internal static class RoomGroupSync
         Action<DeviceRoomGroupViewModel, double>? setBrightness = null,
         bool isFiltered = false,
         IReadOnlyDictionary<string, int>? totalRoomCounts = null,
-        Func<DeviceRoomGroupViewModel, Task>? powerOff = null,
-        Func<DeviceRoomGroupViewModel, bool>? willPowerOffDisable = null)
-        => Sync(target, BuildGroups(devices, totalRoomCounts), setEnabled, setBrightness, isFiltered, powerOff, willPowerOffDisable);
+        Func<DeviceRoomGroupViewModel, Task>? powerOff = null)
+        => Sync(target, BuildGroups(devices, totalRoomCounts), setEnabled, setBrightness, isFiltered, powerOff);
 }

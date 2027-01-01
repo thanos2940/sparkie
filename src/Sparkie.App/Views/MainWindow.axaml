@@ -63,11 +63,6 @@
             <TextBlock Text="{Binding Message}" FontSize="13" TextWrapping="Wrap" />
             <TextBlock Classes="caption error" Text="{Binding UpdateError}" IsVisible="{Binding ShowUpdateError}" TextWrapping="Wrap" />
             <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="6">
-              <Button Classes="accent queuedAction"
-                      Content="Re-enable all &amp; start"
-                      IsVisible="{Binding ShowReenableAllAction}"
-                      Command="{Binding Owner.ReenableAllLightsFromNoticeKindCommand}"
-                      CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="{Binding RetryText}"
                       IsVisible="{Binding CanRetry}"
@@ -78,6 +73,11 @@
                       Content="Choose target"
                       IsVisible="{Binding ShowChooseTargetAction}"
                       Command="{Binding Owner.ChooseCaptureTargetFromNoticeKindCommand}"
+                      CommandParameter="{Binding Kind}" />
+              <Button Classes="accent queuedAction"
+                      Content="Turn all on &amp; start"
+                      IsVisible="{Binding ShowReenableLightsAction}"
+                      Command="{Binding Owner.ReenableAllLightsAndStartFromNoticeKindCommand}"
                       CommandParameter="{Binding Kind}" />
               <Button Classes="queuedAction"
                       Content="Open Lights"
@@ -123,7 +123,8 @@
                   Command="{Binding PowerOffAllLightsCommand}"
                   IsEnabled="{Binding CanPowerOffAllLights}"
                   AutomationProperties.Name="Power off all lights"
-                  ToolTip.Tip="{Binding PowerOffAllToolTip}">
+                  ToolTip.Tip="{Binding PowerOffAllToolTip}"
+                  ToolTip.ShowOnDisabled="True">
             <StackPanel Spacing="4" HorizontalAlignment="Center">
               <PathIcon Width="18" Height="18" HorizontalAlignment="Center" Data="{StaticResource IconPower}" />
               <TextBlock Text="Power off all" FontSize="11" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
@@ -138,9 +139,12 @@
                 <PathIcon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconScreen}" />
                 <TextBlock Text="Sync" FontSize="11" HorizontalAlignment="Center" />
               </StackPanel>
-              <Border Name="SyncActiveDot" Classes="navDot" IsVisible="{Binding IsScreenSyncActive}"
+              <Border Name="SyncActiveDot" Classes="navDot"
+                      Classes.warning="{Binding IsCapturePaused}"
+                      Classes.error="{Binding IsCaptureError}"
+                      IsVisible="{Binding IsScreenSyncActive}"
                       HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,8,0" IsHitTestVisible="False"
-                      AutomationProperties.Name="Screen sync active" />
+                      AutomationProperties.Name="{Binding SyncActiveDotAutomationName}" />
             </Panel>
           </ListBoxItem>
           <ListBoxItem AutomationProperties.Name="Ambient" ToolTip.Tip="Solid colours, white warmth, and animated scenes (Ctrl+2)">
@@ -278,15 +282,15 @@
                 </Button.Flyout>
               </Button>
               <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button Name="NoticeReenableAllButton" Classes="accent" Content="Re-enable all &amp; start" VerticalAlignment="Center"
-                        IsVisible="{Binding ShowNoticeReenableAllAction}"
-                        Command="{Binding ReenableAllLightsFromNoticeCommand}" />
                 <Button Content="{Binding NoticeRetryText}" VerticalAlignment="Center"
                         IsVisible="{Binding CanRetryNotice}" IsEnabled="{Binding !IsRetryingNotice}"
                         Command="{Binding RetryNoticeCommand}" />
                 <Button Name="NoticeChooseTargetButton" Classes="accent" Content="Choose target" VerticalAlignment="Center"
                         IsVisible="{Binding ShowNoticeChooseTargetAction}"
                         Command="{Binding ChooseCaptureTargetCommand}" />
+                <Button Name="NoticeReenableLightsButton" Classes="accent" Content="Turn all on &amp; start" VerticalAlignment="Center"
+                        IsVisible="{Binding ShowNoticeReenableLightsAction}"
+                        Command="{Binding ReenableAllLightsAndStartCommand}" />
                 <Button Content="Open Lights" VerticalAlignment="Center"
                         IsVisible="{Binding ShowNoticeOpenLightsAction}"
                         Command="{Binding OpenLightsFromNoticeCommand}" />
@@ -305,22 +309,14 @@
           </StackPanel>
         </Grid>
       </Border>
-      <!-- Inline override-clear confirmation bar for ToggleSyncCommand -->
-      <Border Name="SyncOverrideConfirmationBar"
-              DockPanel.Dock="Top"
-              Classes="banner warning"
-              Margin="32,18,32,0"
-              IsVisible="{Binding IsSyncOverrideConfirmationOpen}">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-          <Border Classes="bannerAccent" />
-          <TextBlock Grid.Column="1" Text="{Binding SyncOverrideConfirmationText}" TextWrapping="Wrap" VerticalAlignment="Center" />
-          <Button Grid.Column="2" Name="ConfirmSyncOverrideClearButton" Classes="accent" Content="Sync all &amp; clear" VerticalAlignment="Center"
-                  Command="{Binding ConfirmSyncOverrideClearCommand}" IsEnabled="{Binding !IsBusy}" />
-          <Button Grid.Column="3" Name="CancelSyncOverrideClearButton" Content="Cancel" VerticalAlignment="Center"
-                  Command="{Binding CancelSyncOverrideClearCommand}" />
-        </Grid>
-      </Border>
-      <ContentControl Content="{Binding CurrentPageViewModel}" />
+      <Panel>
+        <ContentControl Content="{Binding CurrentPageViewModel}" />
+        <c:UndoBar Name="MainUndoBar"
+                   Margin="32,0,32,20"
+                   MaxWidth="640"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Bottom" />
+      </Panel>
     </DockPanel>
   </Grid>
 </Window>

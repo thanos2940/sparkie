@@ -81,7 +81,7 @@ public sealed partial class QueuedBannerItem : ObservableObject
     public partial bool ShowUpdateError { get; private set; }
 
     [ObservableProperty]
-    public partial bool CanRetry { get; private set; }
+    public partial bool CanRetry { get; internal set; }
 
     [ObservableProperty]
     public partial string RetryText { get; private set; } = string.Empty;
@@ -93,13 +93,13 @@ public sealed partial class QueuedBannerItem : ObservableObject
     public partial bool ShowOpenLightsAction { get; private set; }
 
     [ObservableProperty]
+    public partial bool ShowReenableLightsAction { get; private set; }
+
+    [ObservableProperty]
     public partial bool ShowLogAction { get; private set; }
 
     [ObservableProperty]
     public partial bool ShowChooseTargetAction { get; private set; }
-
-    [ObservableProperty]
-    public partial bool ShowReenableAllAction { get; private set; }
 
     public void Update(
         BannerSeverity severity,
@@ -118,7 +118,7 @@ public sealed partial class QueuedBannerItem : ObservableObject
         bool showOpenLightsAction,
         bool showLogAction,
         bool showChooseTargetAction = false,
-        bool showReenableAllAction = false)
+        bool showReenableLightsAction = false)
     {
         Severity = severity;
         Title = title;
@@ -134,8 +134,8 @@ public sealed partial class QueuedBannerItem : ObservableObject
         RetryText = retryText;
         IsRetrying = isRetrying;
         ShowOpenLightsAction = showOpenLightsAction;
+        ShowReenableLightsAction = showReenableLightsAction;
         ShowLogAction = showLogAction;
         ShowChooseTargetAction = showChooseTargetAction;
-        ShowReenableAllAction = showReenableAllAction;
     }
 }
