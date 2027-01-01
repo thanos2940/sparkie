@@ -40,29 +40,33 @@ public readonly record struct EffectiveLightingSummary(
     int SolidColorCount,
     int SceneCount,
     int GradientCount = 0,
-    int HardwareMetricCount = 0)
+    int HardwareMetricCount = 0,
+    int DeviceSceneCount = 0)
 {
-    public int AmbientCount => SolidColorCount + GradientCount + SceneCount + HardwareMetricCount;
+    public int AmbientCount => SolidColorCount + GradientCount + SceneCount + HardwareMetricCount + DeviceSceneCount;
 
-    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount + HardwareMetricCount;
+    public int TotalCount => ScreenSyncCount + SolidColorCount + GradientCount + SceneCount + HardwareMetricCount + DeviceSceneCount;
 
-    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformScreenSync => ScreenSyncCount > 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformSolidColor => SolidColorCount > 0 && ScreenSyncCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformGradient => GradientCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && SceneCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && HardwareMetricCount == 0;
+    public bool IsUniformScene => SceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && HardwareMetricCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsUniformHardwareMetric => HardwareMetricCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0;
+    public bool IsUniformHardwareMetric => HardwareMetricCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && DeviceSceneCount == 0;
 
-    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene && !IsUniformHardwareMetric;
+    public bool IsUniformDeviceScene => DeviceSceneCount > 0 && ScreenSyncCount == 0 && SolidColorCount == 0 && GradientCount == 0 && SceneCount == 0 && HardwareMetricCount == 0;
+
+    public bool IsMixed => TotalCount > 0 && !IsUniformScreenSync && !IsUniformSolidColor && !IsUniformGradient && !IsUniformScene && !IsUniformHardwareMetric && !IsUniformDeviceScene;
 
     public LightingMode? UniformMode => IsUniformScreenSync ? LightingMode.ScreenSync
         : IsUniformSolidColor ? LightingMode.SolidColor
         : IsUniformGradient ? LightingMode.Gradient
         : IsUniformScene ? LightingMode.Scene
         : IsUniformHardwareMetric ? LightingMode.HardwareMetric
+        : IsUniformDeviceScene ? LightingMode.DeviceScene
         : null;
 }
 
@@ -78,8 +82,10 @@ public sealed record ClearedOverrideEntry(string DeviceId, string FallbackTitle,
 
 public sealed record ClearedOverridesSnapshot(
     IReadOnlyList<ClearedOverrideEntry> Overrides,
-    LightingSettings? PreviousSharedLighting,
-    bool WasSyncing);
+    LightingMode? PreviousSharedMode,
+    LightingSettings? PreviousSharedLighting = null,
+    bool? WasRunning = null,
+    string? ActionSummary = null);
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyncDisposable
@@ -112,6 +118,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Action<LanDeviceInfo> _lanDeviceDiscovered;
     private readonly Action _lanListenStateChanged;
+    private readonly Action _displaysChanged;
     private readonly Action<string?> _configSaveResult;
     private readonly Dictionary<string, (RectN?[] Zones, RectN?[]? PlacementZones, int[]? Leaders, DevicePhysicalLayout PhysicalLayout, int[]? ExcludedSegments)> _zones = [];
     private readonly Dictionary<string, IReadOnlyList<Rgb>> _visualColors = [];
@@ -149,7 +156,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private UpdateOutcome? _updateOutcome;
     private bool _updateOutcomeDismissed;
     private string? _noLightsNotice;
+    private string? _allLightsDisabledNotice;
     private string? _generalNotice;
+    private readonly HashSet<string> _sessionPoweredOffDeviceIds = new(StringComparer.Ordinal);
+    private int _overrideUndoVersion;
     private long _lastStatusUpdate = -StatusIntervalMs;
     private DeviceViewModel? _calibrationDevice;
     private ClearedOverridesSnapshot? _clearedOverridesSnapshot;
@@ -272,6 +282,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         host.Lan.DeviceDiscovered += _lanDeviceDiscovered;
         host.Lan.ListenStateChanged += _lanListenStateChanged;
         host.ConfigSaveResult += _configSaveResult;
+        _displaysChanged = () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                SettingsPage.RefreshMonitors();
+            }
+        });
+        host.DisplaysChanged += _displaysChanged;
         _configLoadWarning = host.ConfigProblem;
         _lanWarning = host.LanProblem ?? host.Lan.ListenWarning;
         RefreshNotice();
@@ -280,6 +298,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         RebuildLayers();
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
     }
 
     public AppHost Host { get; }
@@ -326,6 +345,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (oldValue == AppPage.Lights && newValue != AppPage.Lights)
         {
+            LightsPage.CommitPendingRoomDraft();
             _ = LightsPage.CloseSegmentFinderAsync();
             _ = LightsPage.CloseCalibrationAsync();
         }
@@ -350,6 +370,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
         if (IsPreviewPageVisible)
         {
             RebuildLayers();
@@ -390,11 +411,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private EffectiveLightingSummary CountEffectiveModes()
     {
-        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0;
+        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0, deviceScene = 0;
         for (var i = 0; i < Devices.Count; i++)
         {
             var device = Devices[i];
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address))
+            if (!device.Enabled || device.IsSessionPoweredOff || string.IsNullOrWhiteSpace(device.Address))
             {
                 continue;
             }
@@ -413,13 +434,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 case LightingMode.HardwareMetric:
                     hardware++;
                     break;
+                case LightingMode.DeviceScene:
+                    deviceScene++;
+                    break;
                 default:
                     sync++;
                     break;
             }
         }
 
-        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0 && hardware == 0)
+        if (sync == 0 && solid == 0 && gradient == 0 && scene == 0 && hardware == 0 && deviceScene == 0)
         {
             return Host.Config.Lighting.Mode switch
             {
@@ -427,11 +451,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 LightingMode.Gradient => new EffectiveLightingSummary(0, 0, 0, 1),
                 LightingMode.Scene => new EffectiveLightingSummary(0, 0, 1),
                 LightingMode.HardwareMetric => new EffectiveLightingSummary(0, 0, 0, 0, 1),
+                LightingMode.DeviceScene => new EffectiveLightingSummary(0, 0, 0, 0, 0, 1),
                 _ => new EffectiveLightingSummary(1, 0, 0),
             };
         }
 
-        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware);
+        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware, deviceScene);
+    }
+
+    internal void NotifyGoveeApiKeyChanged()
+    {
+        AmbientPage.OnGoveeApiKeyChanged();
+        LightsPage.OnGoveeApiKeyChanged();
     }
 
     public EffectiveLightingSummary EffectiveLightingSummary => CountEffectiveModes();
@@ -529,11 +560,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool CanPowerOffAllLights => !IsBusy && !IsPoweringOffAny && HasAddressableLights;
 
-    public string PowerOffAllToolTip => IsBusy || IsPoweringOffAny
+    public string PowerOffAllToolTip => IsPoweringOffAny
         ? "Powering off lights…"
-        : HasAddressableLights
-            ? "Stop lighting and turn all lights physically off"
-            : "Add a light with an address to power off";
+        : !HasAddressableLights
+            ? "Add a light with an address to power off"
+            : IsBusy
+                ? "Available once Sparkie has finished starting or stopping"
+                : "Stop lighting and turn all lights physically off";
 
     /// <summary>Native tray menu action label reflecting the active lighting mode.</summary>
     public string SyncButtonText => !IsSyncing ? "Start sync"
@@ -558,11 +591,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 ? "Switch your lights from ambient lighting back to live screen sync. (Ctrl+Shift+S)"
                 : "Turn screen sync off and return your lights to normal. (Ctrl+Shift+S)";
 
-    /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running.</summary>
+    /// <summary>System tray icon tooltip reflecting whether screen sync, ambient, or mixed lighting is running, or whether capture is interrupted.</summary>
     public string TrayToolTipText => !IsSyncing ? "Sparkie · Off"
+        : IsCaptureError ? (IsMixedMode ? "Sparkie · Mixed · Screen capture problem" : "Sparkie · Screen capture problem")
+        : IsCapturePaused ? (IsMixedMode ? "Sparkie · Mixed · Capture paused" : "Sparkie · Capture paused")
         : IsMixedMode ? "Sparkie · Mixed lighting on"
         : IsScreenSyncActive ? "Sparkie · Screen sync on"
         : "Sparkie · Ambient on";
+
+    /// <summary>Accessible name for the Sync navigation-rail dot reflecting active, paused, or errored capture.</summary>
+    public string SyncActiveDotAutomationName => IsCaptureError ? "Screen sync error"
+        : IsCapturePaused ? "Screen sync paused"
+        : "Screen sync active";
 
     public string SyncPreviewOverlayTitle => IsAmbientOnlyActive
         ? "Ambient lighting is active"
@@ -577,8 +617,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         LightingMode.Scene => "Your lights are playing an ambient scene. Switch to live sync to follow your screen.",
         LightingMode.Gradient => "Your lights are showing a static gradient. Switch to live sync to follow your screen.",
+        LightingMode.DeviceScene => "Your lights are playing their own scene. Switch to live sync to follow your screen.",
+        LightingMode.HardwareMetric => $"Your lights are showing {DescribeActiveHardwareMetric()}. Switch to live sync to follow your screen.",
         _ => "Your lights are showing a solid colour. Switch to live sync to follow your screen.",
     };
+
+    /// <summary>The sensor the active lights show, which per-light overrides can make a different one than the shared setting.</summary>
+    private string DescribeActiveHardwareMetric()
+    {
+        HardwareMetricKind? shown = null;
+        foreach (var device in Devices)
+        {
+            if (!device.Enabled || device.IsSessionPoweredOff || !device.HasAddress || device.EffectiveLightingMode != LightingMode.HardwareMetric)
+            {
+                continue;
+            }
+
+            var metric = (device.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric;
+            if (shown is { } other && other != metric)
+            {
+                return "hardware sensors";
+            }
+
+            shown = metric;
+        }
+
+        return HardwareMetricSettings.GetDisplayName(shown ?? (Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric);
+    }
 
     /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
     public double ActiveBrightnessPercent
@@ -616,7 +681,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             ConfigChanged();
             if (IsSyncing)
             {
-                Host.Engine.UpdateConfig(Host.Config.Clone());
+                Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
             }
 
             RefreshLightingStatus();
@@ -624,6 +689,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         return any;
     }
+
+    /// <summary>Monotonically incremented whenever a new undo snapshot is recorded, so auto-dismiss timers restart.</summary>
+    public int OverrideUndoVersion => _overrideUndoVersion;
 
     /// <summary>True when a recently cleared set of per-light overrides can be restored via Undo.</summary>
     public bool IsOverrideUndoVisible => _clearedOverridesSnapshot is { Overrides.Count: > 0 };
@@ -646,19 +714,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 names.Add(device?.Title ?? entry.FallbackTitle);
             }
 
-            return names.Count == 1
+            var clearedDetail = names.Count == 1
                 ? $"Cleared 1 custom override ({names[0]})."
                 : $"Cleared {names.Count} custom overrides ({string.Join(", ", names)}).";
+
+            return string.IsNullOrWhiteSpace(snapshot.ActionSummary)
+                ? clearedDetail
+                : $"{snapshot.ActionSummary} {clearedDetail}";
         }
     }
 
-    /// <summary>Captures a deep snapshot of all current per-light overrides and optional shared lighting state before they are cleared.</summary>
-    public ClearedOverridesSnapshot? CaptureOverridesSnapshot(bool captureSharedLighting = true) =>
-        CaptureOverridesSnapshot(Devices, captureSharedLighting);
+    /// <summary>Captures a deep snapshot of all current per-light overrides, optional shared lighting settings, and running state before they are cleared.</summary>
+    public ClearedOverridesSnapshot? CaptureOverridesSnapshot(
+        LightingMode? previousSharedMode = null,
+        string? actionSummary = null,
+        bool captureSharedLighting = true) =>
+        CaptureOverridesSnapshot(Devices, previousSharedMode, actionSummary, captureSharedLighting);
 
-    /// <summary>Captures a deep snapshot of the specified per-light overrides and optional shared lighting state before they are cleared.</summary>
+    /// <summary>Captures a deep snapshot of the specified per-light overrides, optional shared lighting settings, and running state before they are cleared.</summary>
     public ClearedOverridesSnapshot? CaptureOverridesSnapshot(
         IEnumerable<DeviceViewModel> devices,
+        LightingMode? previousSharedMode = null,
+        string? actionSummary = null,
         bool captureSharedLighting = true)
     {
         var entries = new List<ClearedOverrideEntry>();
@@ -673,17 +750,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return entries.Count > 0
             ? new ClearedOverridesSnapshot(
                 entries,
+                previousSharedMode,
                 captureSharedLighting ? Host.Config.Lighting.Clone() : null,
-                IsSyncing)
+                IsSyncing,
+                actionSummary)
             : null;
     }
 
-    /// <summary>Records an active override-clear undo snapshot shared across Live sync, Ambient, and the tray flyout.</summary>
+    /// <summary>Records an active override-clear undo snapshot shared across the main window and tray flyout.</summary>
     public void SetOverrideUndoSnapshot(ClearedOverridesSnapshot? snapshot)
     {
         _clearedOverridesSnapshot = snapshot is { Overrides.Count: > 0 } ? snapshot : null;
+        if (_clearedOverridesSnapshot is not null)
+        {
+            _overrideUndoVersion++;
+            OnPropertyChanged(nameof(OverrideUndoVersion));
+        }
+
         NotifyOverrideUndoChanged();
     }
+
+    /// <summary>Discards any active override-clear undo snapshot.</summary>
+    [RelayCommand]
+    public void DismissOverrideUndo() => ClearOverrideUndoSnapshot();
 
     /// <summary>Discards any active override-clear undo snapshot.</summary>
     public void ClearOverrideUndoSnapshot()
@@ -737,16 +826,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     public Task ApplySharedLightingClearingOverridesAsync(
         LightingMode mode,
         bool startIfStopped,
-        Action<LightingSettings>? mutateSharedLighting = null)
+        Action<LightingSettings>? mutateSharedLighting = null,
+        string? actionSummary = null)
     {
         if (_disposed)
         {
             return Task.CompletedTask;
         }
 
-        var snapshot = CaptureOverridesSnapshot(captureSharedLighting: true);
-        var cleared = ClearAllLightingOverrides(notify: false);
         var lighting = Host.Config.Lighting;
+        var previousMode = lighting.Mode;
+        var snapshot = CaptureOverridesSnapshot(
+            previousSharedMode: previousMode != mode ? previousMode : null,
+            actionSummary: actionSummary,
+            captureSharedLighting: true);
+        var cleared = ClearAllLightingOverrides(notify: false);
         var modeChanged = cleared || lighting.Mode != mode;
         if (!modeChanged && mutateSharedLighting is null && !startIfStopped)
         {
@@ -760,7 +854,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Task task;
         if (IsSyncing)
         {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
             RefreshLightingStatus();
             if (modeChanged)
             {
@@ -787,83 +881,79 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return task;
     }
 
-    /// <summary>Restores the prior shared lighting settings, stopped state, and every cleared per-light override from the active snapshot.</summary>
-    public async Task<bool> UndoClearedOverridesAsync()
+    /// <summary>Restores the prior shared lighting settings, every cleared per-light override, and prior running state.</summary>
+    public bool UndoClearedOverrides()
+    {
+        // While sync is starting or stopping, the running state can't be put back yet: keep the undo for afterwards.
+        var snapshot = _clearedOverridesSnapshot;
+        if (_disposed || IsBusy || snapshot is null)
+        {
+            return false;
+        }
+
+        var (restored, targetRunning) = RestoreOverridesSnapshotCore(snapshot);
+        if (!restored)
+        {
+            return false;
+        }
+
+        if (targetRunning is bool shouldRun && shouldRun != IsSyncing)
+        {
+            _ = shouldRun ? StartSyncAsync() : StopSyncAsync();
+        }
+
+        return true;
+    }
+
+    /// <summary>Async command used by <see cref="Controls.UndoBar"/> to restore overrides, shared lighting, and running state.</summary>
+    [RelayCommand]
+    public async Task UndoClearedOverridesAsync()
     {
         if (_disposed || IsBusy || _clearedOverridesSnapshot is null)
         {
-            return false;
+            return;
         }
 
         if (!await TryEnterGateAsync(_syncGate))
         {
-            return false;
+            return;
         }
 
-        var shouldStop = false;
+        bool restored;
+        bool? targetRunning;
         var shouldNotifySyncState = false;
         try
         {
-            if (_disposed || IsBusy)
-            {
-                return false;
-            }
-
             var snapshot = _clearedOverridesSnapshot;
-            if (snapshot is null)
+            if (_disposed || IsBusy || snapshot is null)
             {
-                return false;
+                return;
             }
 
-            ClearOverrideUndoSnapshot();
-
-            var sharedChanged = false;
-            if (snapshot.PreviousSharedLighting is { } previousShared)
+            (restored, targetRunning) = RestoreOverridesSnapshotCore(snapshot);
+            if (!restored)
             {
-                Host.Config.Lighting = previousShared.Clone();
-                sharedChanged = true;
+                return;
             }
 
-            var restoredAny = false;
-            foreach (var entry in snapshot.Overrides)
-            {
-                var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
-                if (device is null)
-                {
-                    continue;
-                }
-
-                device.SetLightingOverride(entry.Override.Clone(), notify: false);
-                restoredAny = true;
-            }
-
-            shouldStop = !snapshot.WasSyncing && (IsSyncing || Host.Engine.IsRunning);
-            if (!restoredAny && !sharedChanged && !shouldStop)
-            {
-                return false;
-            }
-
-            ConfigChanged();
-            if (!shouldStop)
-            {
-                if (IsSyncing)
-                {
-                    Host.Engine.UpdateConfig(Host.Config.Clone());
-                    shouldNotifySyncState = true;
-                }
-
-                RefreshLightingStatus();
-                AmbientPage?.SyncControlsFromTarget();
-            }
+            shouldNotifySyncState = IsSyncing && targetRunning != false;
         }
         finally
         {
             ReleaseGate(_syncGate);
         }
 
-        if (shouldStop)
+        if (targetRunning is bool shouldRun && shouldRun != IsSyncing)
         {
-            await StopSyncAsync();
+            if (shouldRun)
+            {
+                await StartSyncAsync();
+            }
+            else
+            {
+                await StopSyncAsync();
+            }
+
             RefreshLightingStatus();
             AmbientPage?.SyncControlsFromTarget();
         }
@@ -871,8 +961,52 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             NotifySyncStateChanged();
         }
+    }
 
-        return true;
+    private (bool Restored, bool? TargetRunning) RestoreOverridesSnapshotCore(ClearedOverridesSnapshot snapshot)
+    {
+        ClearOverrideUndoSnapshot();
+
+        var sharedChanged = false;
+        if (snapshot.PreviousSharedLighting is { } previousShared)
+        {
+            Host.Config.Lighting = previousShared.Clone();
+            sharedChanged = true;
+        }
+        else if (snapshot.PreviousSharedMode is { } previousMode && Host.Config.Lighting.Mode != previousMode)
+        {
+            Host.Config.Lighting.Mode = previousMode;
+            sharedChanged = true;
+        }
+
+        var restoredAny = false;
+        foreach (var entry in snapshot.Overrides)
+        {
+            var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
+            if (device is null)
+            {
+                continue;
+            }
+
+            device.SetLightingOverride(entry.Override.Clone(), notify: false);
+            restoredAny = true;
+        }
+
+        var runningWillChange = snapshot.WasRunning is bool shouldRun && shouldRun != IsSyncing;
+        if (!restoredAny && !sharedChanged && !runningWillChange)
+        {
+            return (false, null);
+        }
+
+        ConfigChanged();
+        if (IsSyncing && snapshot.WasRunning != false)
+        {
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+        }
+
+        RefreshLightingStatus();
+        AmbientPage?.SyncControlsFromTarget();
+        return (true, snapshot.WasRunning);
     }
 
     private void NotifyOverrideUndoChanged()
@@ -958,10 +1092,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             item.IsRetrying = value;
         }
+
+        RefreshPowerOffRetryState();
+    }
+
+    /// <summary>Re-evaluates Retry on the power-off failure banner, whether it is on top or queued.</summary>
+    private void RefreshPowerOffRetryState()
+    {
+        if (_activeNoticeKind == NoticeKind.PowerOffFailed)
+        {
+            OnPropertyChanged(nameof(CanRetryNotice));
+        }
+
+        foreach (var item in QueuedBanners)
+        {
+            if (item.Kind == NoticeKind.PowerOffFailed)
+            {
+                item.CanRetry = CanRetryNoticeKind(item.Kind);
+            }
+        }
     }
 
     /// <summary>True when the active notice offers a direct shortcut to the Lights page.</summary>
     public bool ShowNoticeOpenLightsAction => ShowsOpenLightsAction(_activeNoticeKind);
+
+    /// <summary>True when the active notice offers a one-click action to re-enable all disabled lights and start syncing.</summary>
+    public bool ShowNoticeReenableLightsAction => ShowsReenableLightsAction(_activeNoticeKind);
 
     /// <summary>True when the active notice is an operational warning or update failure that has details in the Log page.</summary>
     public bool ShowNoticeLogAction => ShowsLogAction(_activeNoticeKind);
@@ -972,7 +1128,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     private bool CanRetryNoticeKind(NoticeKind kind) => kind switch
     {
         NoticeKind.ConfigSave => true,
-        NoticeKind.PowerOffFailed => !IsBusy && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasAddress)),
+        // While the retry itself runs the button stays in place (disabled) instead of disappearing.
+        NoticeKind.PowerOffFailed => !IsBusy && (IsRetryingNotice || !IsPoweringOffAny) && _failedPowerOffDeviceIds.Any(id => Devices.Any(d => string.Equals(d.Id, id, StringComparison.Ordinal) && d.HasAddress)),
         NoticeKind.SyncStartError => true,
         NoticeKind.CaptureError or NoticeKind.CapturePaused => IsSyncing && HasScreenSyncLights,
         NoticeKind.LanListen => Host.LanProblem is null && (Host.Lan.IsListenPortContested || Host.Lan.ListenWarning is not null),
@@ -994,7 +1151,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             or NoticeKind.UpdateOutcomeRetryable
             or NoticeKind.UpdateOutcomeInstalled;
 
-    private static bool ShowsOpenLightsAction(NoticeKind kind) => kind == NoticeKind.NoLightsConfigured;
+    private static bool ShowsOpenLightsAction(NoticeKind kind) => kind is NoticeKind.NoLightsConfigured or NoticeKind.AllLightsDisabled;
+
+    private static bool ShowsReenableLightsAction(NoticeKind kind) => kind == NoticeKind.AllLightsDisabled;
 
     private static bool ShowsLogAction(NoticeKind kind) => kind is NoticeKind.ConfigSave
         or NoticeKind.UiException
@@ -1071,7 +1230,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         nameof(IsPreviewDimmed),
         nameof(HasInformationalCaptureNotice),
         nameof(CapturePreviewOverlayTitle),
-        nameof(CapturePreviewOverlayCaption))]
+        nameof(CapturePreviewOverlayCaption),
+        nameof(TrayToolTipText),
+        nameof(SyncActiveDotAutomationName))]
     public partial CaptureHealthState CaptureState { get; private set; } = CaptureHealthState.Active;
 
     /// <summary>Something about the captured picture worth knowing, such as protected video being blacked out.</summary>
@@ -1144,6 +1305,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         UpdatePreviewDemand();
         UpdateLogPageActive();
+        UpdateAmbientPageActive();
         if (!value)
         {
             // The orientation walk loops on the real light until stopped: hiding the window to the tray (or
@@ -1151,6 +1313,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             LayoutPage.ClearIdleSnapshot();
             _ = LayoutPage.StopWalkAsync();
             _ = LayoutPage.StopSelectionLightAsync();
+            LightsPage.CommitPendingRoomDraft();
             _ = LightsPage.CloseSegmentFinderAsync();
             _ = LightsPage.CloseCalibrationAsync();
         }
@@ -1182,6 +1345,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public event Action? SyncStateChanged;
 
+    /// <summary>A light's mode menu went to the Ambient page to pick a device scene; the tray then shows the window.</summary>
+    public event Action? DeviceScenePickerOpened;
+
     public event Action? VisualColorsChanged;
 
     internal event Action? NoticeNavigationRequested;
@@ -1208,7 +1374,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         ConfigChanged();
         if (IsSyncing)
         {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
             RefreshLightingStatus();
             if (modeChanged)
             {
@@ -1227,51 +1393,41 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     internal void NotifySyncStateChanged() => SyncStateChanged?.Invoke();
 
-    [ObservableProperty]
-    public partial bool IsSyncOverrideConfirmationOpen { get; private set; }
-
-    public string SyncOverrideConfirmationText => FormatOverrideClearMessage("Switching all lights to live sync");
-
     [RelayCommand]
-    private Task ToggleSyncAsync()
+    private async Task ToggleSyncAsync()
     {
         if (IsScreenSyncActive)
         {
-            return StopSyncAsync();
+            await StopSyncAsync();
+            return;
         }
 
         if (!HasScreenSyncLights)
         {
-            if (HasAnyLightingOverrides)
+            var previousMode = Host.Config.Lighting.Mode;
+            var snapshot = HasAnyLightingOverrides
+                ? CaptureOverridesSnapshot(
+                    previousSharedMode: previousMode != LightingMode.ScreenSync ? previousMode : null,
+                    actionSummary: "All lights switched to Live sync.")
+                : null;
+            await ActivateLightingModeAsync(LightingMode.ScreenSync);
+            if (snapshot is not null && !HasAnyLightingOverrides)
             {
-                OnPropertyChanged(nameof(SyncOverrideConfirmationText));
-                IsSyncOverrideConfirmationOpen = true;
-                return Task.CompletedTask;
+                SetOverrideUndoSnapshot(snapshot);
             }
 
-            IsSyncOverrideConfirmationOpen = false;
-            return ActivateLightingModeAsync(LightingMode.ScreenSync);
+            return;
         }
 
         if (IsSyncing)
         {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
             RefreshLightingStatus();
-            return Task.CompletedTask;
+            return;
         }
 
-        return StartSyncAsync();
+        await StartSyncAsync();
     }
-
-    [RelayCommand]
-    private Task ConfirmSyncOverrideClearAsync()
-    {
-        IsSyncOverrideConfirmationOpen = false;
-        return ApplySharedLightingClearingOverridesAsync(LightingMode.ScreenSync, startIfStopped: true);
-    }
-
-    [RelayCommand]
-    private void CancelSyncOverrideClear() => IsSyncOverrideConfirmationOpen = false;
 
     /// <summary>Stops all active lighting (screen sync or ambient) and returns lights to normal.</summary>
     [RelayCommand]
@@ -1330,6 +1486,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             case NoticeKind.ConfigLoad:
                 _configLoadDismissed = true;
                 break;
+            case NoticeKind.AllLightsDisabled:
+                _allLightsDisabledNotice = null;
+                break;
             case NoticeKind.NoLightsConfigured:
                 _noLightsNotice = null;
                 break;
@@ -1361,6 +1520,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     [RelayCommand]
+    private async Task ReenableAllLightsAndStartAsync()
+    {
+        if (_disposed || IsBusy)
+        {
+            return;
+        }
+
+        var targets = Devices.Where(d => d.HasAddress && !d.Enabled).ToList();
+        if (targets.Count > 0)
+        {
+            SetDevicesEnabled(targets, true);
+        }
+
+        ClearAllSessionPoweredOff();
+        _allLightsDisabledNotice = null;
+        RefreshNotice();
+        NoticeNavigationRequested?.Invoke();
+
+        if (IsSyncing)
+        {
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            RefreshLightingStatus();
+            UpdateSyncSummary();
+            return;
+        }
+
+        await StartSyncAsync();
+    }
+
+    [RelayCommand]
+    private Task ReenableAllLightsAndStartFromNoticeKindAsync(NoticeKind kind) =>
+        kind == NoticeKind.AllLightsDisabled ? ReenableAllLightsAndStartAsync() : Task.CompletedTask;
+
+    [RelayCommand]
     private void ViewLogFromNotice()
     {
         CurrentPage = AppPage.Log;
@@ -1377,9 +1570,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
     }
 
-    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    /// <summary>Focuses the inline Capture source bar when already on Sync, or navigates to Settings at the Screen capture section from other pages.</summary>
     [RelayCommand]
     private void ChooseCaptureTarget()
+    {
+        if (CurrentPage == AppPage.Sync)
+        {
+            SyncPage.RequestFocusCaptureSource();
+            return;
+        }
+
+        OpenCaptureTargetSettings();
+    }
+
+    /// <summary>Navigates to Settings at the Screen capture section so the user can choose a new display or window.</summary>
+    internal void OpenCaptureTargetSettings()
     {
         CurrentPage = AppPage.Settings;
         SettingsPage.RequestScrollToCapture();
@@ -1390,6 +1595,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         if (kind != NoticeKind.None)
         {
+            NoticeNavigationRequested?.Invoke();
             ChooseCaptureTarget();
         }
     }
@@ -1565,7 +1771,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     return;
                 }
 
-                var config = Host.Config.Clone();
+                if (Devices.Any(d => d.Enabled && d.HasAddress)
+                    && Devices.Where(d => d.Enabled && d.HasAddress).All(d => d.IsSessionPoweredOff))
+                {
+                    ClearAllSessionPoweredOff();
+                }
+
+                var config = BuildEngineConfigSnapshot();
                 if (StartEngineForTesting is { } startEngine)
                 {
                     startEngine(config);
@@ -1578,7 +1790,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 IsSyncing = true;
                 foreach (var device in Devices)
                 {
-                    device.ClearRuntime(!device.Enabled ? "Turned off in Sparkie"
+                    device.ClearRuntime(device.IsSessionPoweredOff ? "Powered off for this session"
+                        : !device.Enabled ? "Turned off in Sparkie"
                         : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address" : "Starting...");
                 }
 
@@ -1587,9 +1800,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
                 _syncStartError = null;
                 _generalNotice = null;
-                _noLightsNotice = HasEnabledAddressedLight()
-                    ? null
-                    : "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                if (!Devices.Any(d => d.HasAddress))
+                {
+                    _allLightsDisabledNotice = null;
+                    _noLightsNotice = "No lights are set up yet. Add one on the Lights page; the preview shows what would be sent.";
+                }
+                else if (!HasEnabledAddressedLight())
+                {
+                    _noLightsNotice = null;
+                    _allLightsDisabledNotice = "All your lights are turned off in Sparkie.";
+                }
+                else
+                {
+                    _noLightsNotice = null;
+                    _allLightsDisabledNotice = null;
+                }
+
                 RefreshNotice();
             }
             catch (Exception ex)
@@ -1608,6 +1834,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             ReleaseGate(_syncGate);
         }
 
+        AmbientPage.ReconcileDeviceScenes(restart: true);
         SyncStateChanged?.Invoke();
     }
 
@@ -1676,6 +1903,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 Preview.Content = RectN.Full;
                 Preview.ScreenAverage = null;
                 ScreenStripColors = [];
+                ClearAllSessionPoweredOff();
                 foreach (var device in Devices)
                 {
                     device.ClearRuntime("Not syncing");
@@ -1696,18 +1924,106 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return results;
     }
 
+    internal AppConfig BuildEngineConfigSnapshot()
+    {
+        var snapshot = Host.Config.Clone();
+        if (_sessionPoweredOffDeviceIds.Count == 0)
+        {
+            return snapshot;
+        }
+
+        for (var i = 0; i < snapshot.Devices.Count; i++)
+        {
+            if (_sessionPoweredOffDeviceIds.Contains(snapshot.Devices[i].Id))
+            {
+                snapshot.Devices[i].Enabled = false;
+            }
+        }
+
+        return snapshot;
+    }
+
+    private void SetDevicesSessionPoweredOff(IEnumerable<DeviceViewModel> devices, bool poweredOff)
+    {
+        var changed = false;
+        foreach (var device in devices)
+        {
+            if (poweredOff)
+            {
+                if (_sessionPoweredOffDeviceIds.Add(device.Id))
+                {
+                    device.IsSessionPoweredOff = true;
+                    device.ClearRuntime("Powered off for this session");
+                    AmbientPage.ForgetDeviceScene(device);
+                    changed = true;
+                }
+            }
+            else if (_sessionPoweredOffDeviceIds.Remove(device.Id))
+            {
+                device.IsSessionPoweredOff = false;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            RefreshLightingStatus();
+            UpdateSyncSummary();
+            RebuildLayers();
+        }
+    }
+
+    private void ClearAllSessionPoweredOff()
+    {
+        if (_sessionPoweredOffDeviceIds.Count == 0)
+        {
+            return;
+        }
+
+        _sessionPoweredOffDeviceIds.Clear();
+        foreach (var device in Devices)
+        {
+            device.IsSessionPoweredOff = false;
+        }
+    }
+
+    /// <summary>Wakes a light that was powered off during the current sync session without changing its persisted Enabled flag.</summary>
+    public Task WakeLightAsync(DeviceViewModel? device)
+    {
+        if (_disposed || device is null || !device.IsSessionPoweredOff || !Devices.Contains(device))
+        {
+            return Task.CompletedTask;
+        }
+
+        _sessionPoweredOffDeviceIds.Remove(device.Id);
+        device.IsSessionPoweredOff = false;
+        device.ClearPowerOffError();
+        if (IsSyncing)
+        {
+            device.ClearRuntime("Starting...");
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            AmbientPage.ReconcileDeviceScenes();
+        }
+
+        RefreshLightingStatus();
+        UpdateSyncSummary();
+        RebuildLayers();
+        return Task.CompletedTask;
+    }
+
     private bool HasEnabledAddressedLight() =>
         Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address));
 
     private void ClearSyncNotices()
     {
-        if (_syncStartError is null && _noLightsNotice is null && _generalNotice is null)
+        if (_syncStartError is null && _noLightsNotice is null && _allLightsDisabledNotice is null && _generalNotice is null)
         {
             return;
         }
 
         _syncStartError = null;
         _noLightsNotice = null;
+        _allLightsDisabledNotice = null;
         _generalNotice = null;
         RefreshNotice();
     }
@@ -1722,31 +2038,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         ct.ThrowIfCancellationRequested();
-        await StopActiveTestsAndCalibrationAsync();
-        if (_disposed)
-        {
-            return;
-        }
 
-        ct.ThrowIfCancellationRequested();
-
-        var targets = Devices.Where(d => d.HasAddress).ToList();
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
+        // Claim every light before the first await: a second click during test teardown must find them busy.
+        var claimed = Devices.Where(d => d.HasAddress).ToList();
         IsBusy = true;
-        foreach (var device in targets)
-        {
-            device.IsPoweringOff = true;
-            device.ClearPowerOffError();
-        }
-
-        RefreshPowerOffStates();
+        ClaimForPowerOff(claimed);
 
         try
         {
+            await StopActiveTestsAndCalibrationAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var targets = claimed.Where(d => Devices.Contains(d) && d.HasAddress).ToList();
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
             var results = new List<PowerOffResult>(targets.Count);
             HashSet<string> activeEndpoints = [];
             if (IsSyncing || Host.Engine.IsRunning)
@@ -1797,7 +2110,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            foreach (var device in targets)
+            foreach (var device in claimed)
             {
                 device.IsPoweringOff = false;
             }
@@ -1844,41 +2157,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         ct.ThrowIfCancellationRequested();
 
-        var targets = devices
+        var claimed = devices
             .Where(d => Devices.Contains(d) && d.HasAddress && !d.IsPoweringOff)
             .Distinct()
             .ToList();
-        if (targets.Count == 0)
+        if (claimed.Count == 0)
         {
             return;
         }
 
-        await StopActiveTestsAndCalibrationAsync(targets);
-        if (_disposed)
-        {
-            return;
-        }
-
-        ct.ThrowIfCancellationRequested();
-
-        targets = targets
-            .Where(d => Devices.Contains(d) && d.HasAddress && !d.IsPoweringOff)
-            .ToList();
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
-        foreach (var device in targets)
-        {
-            device.IsPoweringOff = true;
-            device.ClearPowerOffError();
-        }
-
-        RefreshPowerOffStates();
+        // Claim the lights before the first await: a second click during test teardown must find them busy.
+        ClaimForPowerOff(claimed);
 
         try
         {
+            await StopActiveTestsAndCalibrationAsync(claimed);
+            if (_disposed)
+            {
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var targets = claimed.Where(d => Devices.Contains(d) && d.HasAddress).ToList();
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
             var results = new List<PowerOffResult>(targets.Count);
             HashSet<string> activeEndpoints = [];
             if (IsSyncing || Host.Engine.IsRunning)
@@ -1897,7 +2203,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     .ToList();
 
                 var targetSet = targets.ToHashSet();
-                var willLeaveNoEnabledAddressable = !Devices.Any(d => !targetSet.Contains(d) && d.Enabled && d.HasAddress);
+                var willLeaveNoEnabledAddressable = !Devices.Any(d => !targetSet.Contains(d) && d.Enabled && !d.IsSessionPoweredOff && d.HasAddress);
                 if (willLeaveNoEnabledAddressable)
                 {
                     var idleLanTask = overlappedLanTargets.Count > 0
@@ -1908,18 +2214,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                     await Task.WhenAll(stopTask, idleLanTask);
                     results.AddRange(await stopTask);
                     results.AddRange(await idleLanTask);
-                    SetDevicesEnabled(targets, false);
                 }
                 else
                 {
-                    SetDevicesEnabled(targets, false);
+                    SetDevicesSessionPoweredOff(targets, true);
                     _applyTimer.Stop();
                     var targetIds = targets.Select(d => d.Id).ToArray();
 
                     var idleLanTask = overlappedLanTargets.Count > 0
                         ? PowerOffIdleDevicesAsync(overlappedLanTargets, ct)
                         : Task.FromResult(Array.Empty<PowerOffResult>());
-                    var engineTask = Host.Engine.PowerOffDevicesAsync(targetIds, Host.Config.Clone(), ct);
+                    var engineTask = Host.Engine.PowerOffDevicesAsync(targetIds, BuildEngineConfigSnapshot(), ct);
 
                     await Task.WhenAll(engineTask, idleLanTask);
                     results.AddRange(await engineTask);
@@ -1950,13 +2255,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
         finally
         {
-            foreach (var device in targets)
+            foreach (var device in claimed)
             {
                 device.IsPoweringOff = false;
             }
 
             RefreshPowerOffStates();
         }
+    }
+
+    /// <summary>Marks lights as powering off, so every power-off and retry button treats them as busy at once.</summary>
+    private void ClaimForPowerOff(List<DeviceViewModel> devices)
+    {
+        foreach (var device in devices)
+        {
+            device.IsPoweringOff = true;
+            device.ClearPowerOffError();
+        }
+
+        RefreshPowerOffStates();
     }
 
     private static HashSet<string> ActiveEndpointKeys(IReadOnlyList<ILightOutput> activeOutputs)
@@ -2218,10 +2535,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage?.RefreshRoomGroupStates();
-        if (_activeNoticeKind == NoticeKind.PowerOffFailed)
-        {
-            OnPropertyChanged(nameof(CanRetryNotice));
-        }
+        RefreshPowerOffRetryState();
     }
 
     /// <summary>Shows a test pattern on one light (through the running sync when it is already connected there).</summary>
@@ -2704,7 +3018,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     private DeviceViewModel CreateDeviceViewModel(DeviceConfig device) =>
-        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d), () => IsBusy);
+        new(device, OnDeviceChanged, () => Host.Config.Lighting, d => PowerOffLightAsync(d), () => IsBusy, d => WakeLightAsync(d), PickDeviceScene);
+
+    private void PickDeviceScene(DeviceViewModel device)
+    {
+        AmbientPage.ShowDeviceScenesFor(device);
+        CurrentPage = AppPage.Ambient;
+        DeviceScenePickerOpened?.Invoke();
+    }
 
     public DeviceViewModel AddDevice(DeviceConfig device)
     {
@@ -2989,7 +3310,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     partial void OnIsSavePendingChanged(bool value) => SaveStateChanged?.Invoke();
 
-    /// <summary>Raised when <see cref="IsSavePending"/> changes (an edit queued a save or a save flushed to disk).</summary>
+    /// <summary>True when the last save failed, so the newest edits are not on disk (also after its banner is dismissed).</summary>
+    public bool HasSaveError => _configSaveWarning is not null;
+
+    /// <summary>Raised when <see cref="IsSavePending"/> or <see cref="HasSaveError"/> changes (an edit queued a save, or a save finished or failed).</summary>
     public event Action? SaveStateChanged;
 
     /// <summary>Call after any settings edit: applies it to the running sync shortly and saves.</summary>
@@ -3093,6 +3417,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         _zones.Clear();
         _visualColors.Clear();
         _snapshotDevices.Clear();
+        _sessionPoweredOffDeviceIds.Clear();
 
         Devices.Clear();
         for (var i = 0; i < Host.Config.Devices.Count; i++)
@@ -3123,7 +3448,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (IsSyncing && !_stopPending && !_disposed)
         {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
         }
     }
 
@@ -3191,6 +3516,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Host.Lan.DeviceDiscovered -= _lanDeviceDiscovered;
         Host.Lan.ListenStateChanged -= _lanListenStateChanged;
         Host.ConfigSaveResult -= _configSaveResult;
+        Host.DisplaysChanged -= _displaysChanged;
         AmbientPage.Dispose();
         LayoutPage.Dispose();
         LightsPage.Dispose();
@@ -3415,7 +3741,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         if (IsSyncing && !_stopPending)
         {
-            Host.Engine.UpdateConfig(Host.Config.Clone());
+            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            AmbientPage.ReconcileDeviceScenes();
         }
         else if (!IsSyncing)
         {
@@ -3440,7 +3767,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         if (!_disposed)
         {
             ApplyConfigSaveResult(saveError);
-            if (saveError is null && !_saveTimer.IsEnabled && IsLatestConfigSave(sequence))
+            // A failed save is no longer pending either: HasSaveError tells the two apart.
+            if (!_saveTimer.IsEnabled && IsLatestConfigSave(sequence))
             {
                 SetSavePending(false);
             }
@@ -3489,6 +3817,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void ApplyConfigSaveResult(string? error)
     {
+        var hadSaveError = HasSaveError;
         if (error is null)
         {
             _configSaveWarning = null;
@@ -3498,6 +3827,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             _configSaveWarning = error;
             _configSaveDismissed = false;
+        }
+
+        if (hadSaveError != HasSaveError)
+        {
+            OnPropertyChanged(nameof(HasSaveError));
+            SaveStateChanged?.Invoke();
         }
 
         RefreshNotice();
@@ -3631,6 +3966,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             candidates.Add((NoticeKind.UpdateOutcomeRetryable, BannerSeverity.Warning, FormatUpdateOutcomeMessage(retryableOutcome)));
         }
 
+        if (!string.IsNullOrEmpty(_allLightsDisabledNotice))
+        {
+            candidates.Add((NoticeKind.AllLightsDisabled, BannerSeverity.Warning, _allLightsDisabledNotice));
+        }
+
         if (!string.IsNullOrEmpty(_noLightsNotice))
         {
             candidates.Add((NoticeKind.NoLightsConfigured, BannerSeverity.Info, _noLightsNotice));
@@ -3704,6 +4044,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             OnPropertyChanged(nameof(CanRetryNotice));
             OnPropertyChanged(nameof(NoticeRetryText));
             OnPropertyChanged(nameof(ShowNoticeOpenLightsAction));
+            OnPropertyChanged(nameof(ShowNoticeReenableLightsAction));
             OnPropertyChanged(nameof(ShowNoticeLogAction));
             OnPropertyChanged(nameof(ShowNoticeChooseTargetAction));
         }
@@ -3791,7 +4132,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 isRetrying: IsRetryingNotice,
                 showOpenLightsAction: !isUpdate && ShowsOpenLightsAction(kind),
                 showLogAction: !isUpdate && ShowsLogAction(kind),
-                showChooseTargetAction: !isUpdate && ShowsChooseTargetAction(kind));
+                showChooseTargetAction: !isUpdate && ShowsChooseTargetAction(kind),
+                showReenableLightsAction: !isUpdate && ShowsReenableLightsAction(kind));
         }
     }
 
@@ -3838,6 +4180,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         var geometryChanged = (scope & DeviceChangeScope.GeometryLayout) != 0;
         var identityChanged = (scope & DeviceChangeScope.IdentityRoom) != 0;
         var lightingChanged = (scope & DeviceChangeScope.LightingState) != 0;
+
+        if (lightingChanged && _sessionPoweredOffDeviceIds.Remove(device.Id))
+        {
+            device.IsSessionPoweredOff = false;
+        }
+
+        if ((_noLightsNotice is not null || _allLightsDisabledNotice is not null) && HasEnabledAddressedLight())
+        {
+            _noLightsNotice = null;
+            _allLightsDisabledNotice = null;
+            RefreshNotice();
+        }
 
         if (geometryChanged)
         {
@@ -4039,6 +4393,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 // showing it as connected with its last colours.
                 var reason = !device.Enabled ? "Turned off in Sparkie"
                     : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address"
+                    : device.IsSessionPoweredOff ? null
+                    : device.EffectiveLightingMode == LightingMode.DeviceScene ? DescribeDeviceSceneStatus(device)
                     : null;
                 if (reason is not null && (device.StatusText != reason || device.State is not null || device.VisualColors.Count > 0))
                 {
@@ -4107,6 +4463,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             Host.Engine.ReturnPreviewFrame(snapshot.Frame);
         }
     }
+
+    private static string DescribeDeviceSceneStatus(DeviceViewModel device) => device.CanPlayDeviceScenes
+        ? $"Playing {device.LightingModeBadge} on the light itself"
+        : "Can't play device scenes — pick another mode for this light";
 
     private void UpdateScreenStrip(EngineSnapshot snapshot, Dictionary<string, DeviceSnapshot> byId)
     {
@@ -4204,9 +4564,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             device.NotifyLightingModeChanged();
         }
 
-        if (_noLightsNotice is not null && HasEnabledAddressedLight())
+        if ((_noLightsNotice is not null || _allLightsDisabledNotice is not null) && HasEnabledAddressedLight())
         {
             _noLightsNotice = null;
+            _allLightsDisabledNotice = null;
             RefreshNotice();
         }
 
@@ -4296,11 +4657,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private void NotifyModeStateChanged()
     {
-        if (IsSyncOverrideConfirmationOpen && (IsScreenSyncActive || HasScreenSyncLights || !HasAnyLightingOverrides))
-        {
-            IsSyncOverrideConfirmationOpen = false;
-        }
-
         OnPropertyChanged(nameof(EffectiveLightingSummary));
         OnPropertyChanged(nameof(HasAnyLightingOverrides));
         OnPropertyChanged(nameof(LightingOverrideCount));
@@ -4321,11 +4677,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
+        OnPropertyChanged(nameof(SyncActiveDotAutomationName));
         OnPropertyChanged(nameof(SyncPreviewOverlayTitle));
         OnPropertyChanged(nameof(SyncPreviewOverlayCaption));
         OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         OnPropertyChanged(nameof(ActiveBrightnessPercent));
-        OnPropertyChanged(nameof(SyncOverrideConfirmationText));
         SyncPage?.NotifyState();
     }
 
@@ -4340,8 +4696,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return;
         }
 
-        var active = Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address)).ToList();
-        var running = active.Count(d => d.State == OutputState.Running);
+        var active = Devices.Where(d => d.Enabled && !d.IsSessionPoweredOff && !string.IsNullOrWhiteSpace(d.Address)).ToList();
+
+        // A light playing its own firmware scene has no connection to Sparkie to wait for.
+        var running = active.Count(d => d.State == OutputState.Running || d.EffectiveLightingMode == LightingMode.DeviceScene);
         var summary = CountEffectiveModes();
         var syncCount = summary.ScreenSyncCount;
         var ambientCount = summary.AmbientCount;
@@ -4416,6 +4774,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             {
                 SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing {LightingScenes.Find(firstEffective.SceneId).Name}";
             }
+            else if (allSameMode && firstEffective.Mode == LightingMode.DeviceScene)
+            {
+                SyncHeadline = active.All(d => d.EffectiveLighting.MatchesForActiveMode(firstEffective))
+                    ? $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing {active[0].LightingModeBadge}"
+                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} playing their own scenes";
+            }
+            else if (allSameMode && firstEffective.Mode == LightingMode.HardwareMetric)
+            {
+                var firstMetric = (firstEffective.HardwareMetric ?? new HardwareMetricSettings()).Metric;
+                var sameMetric = active.All(d => (d.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric == firstMetric);
+                SyncHeadline = sameMetric
+                    ? $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing {HardwareMetricSettings.GetDisplayName(firstMetric)}"
+                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing hardware sensors";
+            }
             else
             {
                 SyncHeadline = $"Ambient · {running} {(running == 1 ? "light" : "lights")} on custom modes";
@@ -4449,6 +4821,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Log flushing only runs while the Logs page is actually visible.</summary>
     private void UpdateLogPageActive() =>
         LogPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Log);
+
+    /// <summary>Hardware sensors are only read for the Ambient page while it is actually visible.</summary>
+    private void UpdateAmbientPageActive() =>
+        AmbientPage.SetActive(IsWindowVisible && CurrentPage == AppPage.Ambient);
 
     private void RebuildLayers(Dictionary<string, DeviceSnapshot>? runtime = null)
     {
@@ -4536,16 +4912,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         Preview.Layers = layers;
     }
 
-    private static PreviewLightingState CreatePreviewLightingState(LightingSettings lighting) => new(
-        lighting.Mode,
-        lighting.SolidColor,
-        LightingScenes.Find(lighting.SceneId).Id,
-        (float)Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness),
-        lighting.SpatialScenes,
-        (float)lighting.SceneDirectionDegrees,
-        ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(lighting.GradientStops)),
-        lighting.GradientSpatial,
-        (float)lighting.GradientAngleDegrees);
+    private PreviewLightingState CreatePreviewLightingState(LightingSettings lighting)
+    {
+        var hwColor = default(Rgb);
+        if (lighting.Mode == LightingMode.HardwareMetric)
+        {
+            var hw = lighting.HardwareMetric ?? new HardwareMetricSettings();
+            var stops = LightingSettings.NormalizeGradientStops(hw.ColorRamp);
+            var reading = Host.Telemetry.Current.GetValue(hw.Metric);
+            var normalized = reading is double v && double.IsFinite(v)
+                ? HardwareMetricRenderer.NormalizeReading(v, hw.LowThreshold, hw.HighThreshold)
+                : 0.5;
+            hwColor = LightingGradients.SampleSrgb(stops.ToArray(), normalized);
+        }
+
+        return new PreviewLightingState(
+            lighting.Mode,
+            lighting.SolidColor,
+            LightingScenes.Find(lighting.SceneId).Id,
+            (float)Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness),
+            lighting.SpatialScenes,
+            (float)lighting.SceneDirectionDegrees,
+            ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(lighting.GradientStops)),
+            lighting.GradientSpatial,
+            (float)lighting.GradientAngleDegrees,
+            hwColor);
+    }
 
     private LogDiagnosticSnapshot CreateLogDiagnostics()
     {

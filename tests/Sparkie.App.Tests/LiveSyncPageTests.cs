@@ -658,7 +658,7 @@ public sealed class LiveSyncPageTests
     }
 
     [AvaloniaFact]
-    public async Task ToggleSync_with_per_light_overrides_in_ambient_only_active_state_confirms_on_sync_and_non_sync_pages()
+    public async Task ToggleSync_with_per_light_overrides_in_ambient_only_active_state_switches_immediately_with_full_undo()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Ambient);
@@ -666,6 +666,7 @@ public sealed class LiveSyncPageTests
         // Start solid colour ambient lighting and give one light a custom ambient override.
         ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive && ui.Main.Devices[0].State == OutputState.Running, Timeout));
+        var initialSolidColor = ui.Host.Config.Lighting.SolidColor;
 
         var desk = ui.Main.Devices[2];
         desk.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.Scene);
@@ -675,71 +676,56 @@ public sealed class LiveSyncPageTests
         Assert.False(ui.Main.HasScreenSyncLights);
         Assert.True(ui.Main.HasAnyLightingOverrides);
 
-        var confirmBar = ui.Window.FindControl<Border>("SyncOverrideConfirmationBar");
-        Assert.NotNull(confirmBar);
-        Assert.False(confirmBar.IsVisible);
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
+        Assert.False(undoBar.IsVisible);
 
-        // On SyncPage, ToggleSyncCommand opens the confirmation banner without clearing overrides.
+        // On SyncPage, ToggleSyncCommand switches immediately and shows the non-blocking UndoBar.
         ui.ShowPage(AppPage.Sync);
         UiHarness.Pump();
 
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
-        Assert.Contains("1 custom override", ui.Main.SyncOverrideConfirmationText, StringComparison.Ordinal);
-        Assert.Contains(desk.Title, ui.Main.SyncOverrideConfirmationText, StringComparison.Ordinal);
-        Assert.True(desk.HasLightingOverride);
-        Assert.True(ui.Main.IsAmbientOnlyActive);
-        Assert.False(ui.Main.IsScreenSyncActive);
-        ui.Screenshot("sync-override-confirm-sync-page");
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.True(ui.Main.IsOverrideUndoVisible);
+        Assert.True(undoBar.IsVisible);
+        Assert.Contains("1 custom override", ui.Main.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, ui.Main.OverrideUndoText, StringComparison.Ordinal);
 
-        // Repeated ToggleSyncCommand triggers remain a safe no-op while the banner is open.
-        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        // Undo restores the per-light override, prior shared lighting settings, and running ambient state.
+        await ui.Main.UndoClearedOverridesCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
+
+        Assert.False(ui.Main.IsOverrideUndoVisible);
+        Assert.False(undoBar.IsVisible);
         Assert.True(desk.HasLightingOverride);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.Scene, desk.EffectiveLightingMode);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(initialSolidColor, ui.Host.Config.Lighting.SolidColor);
         Assert.True(ui.Main.IsAmbientOnlyActive);
 
-        // Cancel dismisses the banner and preserves overrides and ambient state.
-        ui.Main.CancelSyncOverrideClearCommand.Execute(null);
-        UiHarness.Pump();
-        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.False(confirmBar.IsVisible);
-        Assert.True(desk.HasLightingOverride);
-        Assert.True(ui.Main.IsAmbientOnlyActive);
-
-        // Triggering ToggleSyncCommand from a non-sync page (e.g. Ambient via Ctrl+Shift+S) shows the banner in place.
+        // Triggering ToggleSyncCommand from a non-sync page (e.g. Ambient via Ctrl+Shift+S) also switches with UndoBar visible in place.
         ui.ShowPage(AppPage.Ambient);
         UiHarness.Pump();
 
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         UiHarness.Pump();
         Assert.Equal(AppPage.Ambient, ui.Main.CurrentPage);
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
-        Assert.True(desk.HasLightingOverride);
-        ui.Screenshot("sync-override-confirm-ambient-page");
-
-        // Confirming switches to screen sync and clears all overrides.
-        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.False(confirmBar.IsVisible);
         Assert.False(ui.Main.HasAnyLightingOverrides);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Main.IsScreenSyncActive);
-        Assert.False(ui.Main.IsAmbientActive);
-        Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.True(undoBar.IsVisible);
 
         await ui.Main.StopSyncAsync();
         AssertNoBindingErrors(ui);
     }
 
     [AvaloniaFact]
-    public async Task ToggleSync_with_per_light_overrides_in_idle_state_confirms_and_auto_dismisses_when_overrides_change()
+    public async Task ToggleSync_with_per_light_overrides_in_idle_state_switches_and_undo_restores_idle_state()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Ambient);
@@ -748,7 +734,6 @@ public sealed class LiveSyncPageTests
         ui.Main.AmbientPage.ColorSwatches[0].SelectCommand.Execute(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsAmbientActive, Timeout));
 
-        var bars = ui.Main.Devices[0];
         var desk = ui.Main.Devices[2];
         desk.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.Scene);
         UiHarness.Pump();
@@ -761,56 +746,40 @@ public sealed class LiveSyncPageTests
         Assert.False(ui.Main.HasScreenSyncLights);
         Assert.True(ui.Main.HasAnyLightingOverrides);
 
-        var confirmBar = ui.Window.FindControl<Border>("SyncOverrideConfirmationBar");
-        Assert.NotNull(confirmBar);
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
 
         ui.ShowPage(AppPage.Sync);
         UiHarness.Pump();
 
-        // Triggering ToggleSyncCommand while idle opens confirmation without starting sync or clearing overrides.
+        // Triggering ToggleSyncCommand while idle switches immediately, starts live sync, and shows UndoBar.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(desk.HasLightingOverride);
+        Assert.True(ui.Main.IsOverrideUndoVisible);
+        Assert.True(undoBar.IsVisible);
+
+        // Undo restores the per-light override, prior ambient shared mode, AND stops sync back to idle.
+        await ui.Main.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
         Assert.False(ui.Main.IsSyncing);
         Assert.True(desk.HasLightingOverride);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.Scene, desk.EffectiveLightingMode);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.False(ui.Main.IsOverrideUndoVisible);
+        Assert.False(undoBar.IsVisible);
 
-        // Switching any light back to ScreenSync makes HasScreenSyncLights true and auto-dismisses the banner.
-        bars.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.ScreenSync);
-        UiHarness.Pump();
-        Assert.True(ui.Main.HasScreenSyncLights);
-        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.False(confirmBar.IsVisible);
-
-        // Restore bars override so HasScreenSyncLights is false again, re-open confirmation, then clear the remaining override manually.
-        bars.ClearLightingOverrideCommand.Execute(null);
-        UiHarness.Pump();
-        Assert.False(ui.Main.HasScreenSyncLights);
-
+        // Switch to screen sync again and verify Dismiss hides UndoBar while keeping screen sync active.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
-
-        desk.ClearLightingOverrideCommand.Execute(null);
-        UiHarness.Pump();
-        Assert.False(ui.Main.HasAnyLightingOverrides);
-        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.False(confirmBar.IsVisible);
-
-        // Re-apply override, re-open confirmation, and confirm Sync all & clear to start screen sync.
-        desk.SetLightingModeCommand.Execute(Sparkie.Core.Lighting.LightingMode.Scene);
-        UiHarness.Pump();
-        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-        Assert.True(confirmBar.IsVisible);
-
-        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
         UiHarness.Pump();
 
-        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.False(confirmBar.IsVisible);
+        Assert.True(undoBar.IsVisible);
+        ui.Main.DismissOverrideUndoCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(undoBar.IsVisible);
         Assert.False(ui.Main.HasAnyLightingOverrides);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Main.IsScreenSyncActive);
@@ -830,15 +799,11 @@ public sealed class LiveSyncPageTests
         var tv = ui.Main.Devices[1];
         var desk = ui.Main.Devices[2];
 
-        var undoBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "ClearedOverridesUndoBar");
-        var undoButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "UndoClearedOverridesButton");
-        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DismissClearedOverridesButton");
-
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
         Assert.False(undoBar.IsVisible);
-        Assert.Contains("banner", undoBar.Classes);
-        Assert.Contains("info", undoBar.Classes);
 
-        // 1. Running mixed state: SyncAllConfirmationBar -> Sync all & clear shows ClearedOverridesUndoBar across Sync, Ambient, and Main.
+        // 1. Running mixed state: RequestSyncAllCommand switches immediately and shows MainUndoBar across Sync, Ambient, and Main.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
         UiHarness.Pump();
@@ -861,18 +826,17 @@ public sealed class LiveSyncPageTests
         Assert.True(ui.Main.IsMixedActive);
         await syncVm.RequestSyncAllCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.True(syncVm.IsSyncAllConfirmationOpen);
 
-        await syncVm.ConfirmSyncAllCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-
-        Assert.False(syncVm.IsSyncAllConfirmationOpen);
         Assert.False(ui.Main.HasAnyLightingOverrides);
         Assert.True(ui.Main.IsSyncing);
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.True(syncVm.IsOverrideUndoVisible);
         Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
         Assert.True(undoBar.IsVisible);
+        var undoButton = undoBar.FindControl<Button>("UndoBarActionButton");
+        var dismissButton = undoBar.FindControl<Button>("UndoBarDismissButton");
+        Assert.NotNull(undoButton);
+        Assert.NotNull(dismissButton);
         Assert.Contains("Cleared 2 custom overrides", syncVm.OverrideUndoText, StringComparison.Ordinal);
         Assert.Contains(tv.Title, syncVm.OverrideUndoText, StringComparison.Ordinal);
         Assert.Contains(desk.Title, syncVm.OverrideUndoText, StringComparison.Ordinal);
@@ -915,7 +879,7 @@ public sealed class LiveSyncPageTests
         Assert.Equal("aurora", tv.Model.LightingOverride.SceneId);
         Assert.Equal(0.50, tv.Model.LightingOverride.Brightness, 3);
 
-        // 2. Stopped state: SyncOverrideConfirmationBar -> Sync all & clear starts Live sync; Undo stops lighting and restores shared ambient settings + overrides.
+        // 2. Stopped state: ToggleSyncCommand switches immediately and starts Live sync; Undo stops lighting and restores shared ambient settings + overrides.
         await ui.Main.TurnOffCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
@@ -932,10 +896,6 @@ public sealed class LiveSyncPageTests
         Assert.True(desk.HasLightingOverride);
 
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-
-        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
         UiHarness.Pump();
 
@@ -944,7 +904,7 @@ public sealed class LiveSyncPageTests
         Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
         Assert.True(syncVm.IsOverrideUndoVisible);
         Assert.True(undoBar.IsVisible);
-        Assert.Equal($"Cleared 1 custom override ({desk.Title}).", syncVm.OverrideUndoText);
+        Assert.Contains($"Cleared 1 custom override ({desk.Title}).", syncVm.OverrideUndoText, StringComparison.Ordinal);
 
         await syncVm.UndoClearedOverridesCommand.ExecuteAsync(null);
         UiHarness.Pump();
@@ -962,8 +922,6 @@ public sealed class LiveSyncPageTests
 
         // 3. Dismiss clears the undo banner across SyncPage and AmbientPage.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
         UiHarness.Pump();
         Assert.True(syncVm.IsOverrideUndoVisible);

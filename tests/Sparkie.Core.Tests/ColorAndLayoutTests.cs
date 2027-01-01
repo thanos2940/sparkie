@@ -351,9 +351,10 @@ public class ScRgbTests
         var sdrWhite = Convert(SdrWhite, SdrWhite, SdrWhite);
         Assert.Equal(sdrWhite.R, sdrWhite.G);
         Assert.Equal(sdrWhite.G, sdrWhite.B);
-        Assert.Equal(new Rgb(243, 243, 243), sdrWhite);
+        // K = 0.88 C1 rational shoulder maps 1.0 SDR white to 0.94 linear -> sRGB 248.
+        Assert.Equal(new Rgb(248, 248, 248), sdrWhite);
 
-        // Half of SDR white is below the 0.85 soft-shoulder knee and is 188 in SDR, so it stays 188 here too.
+        // Half of SDR white is below the 0.88 soft-shoulder knee and is 188 in SDR, so it stays 188 here too.
         Assert.Equal(new Rgb(188, 188, 188), Convert(SdrWhite / 2, SdrWhite / 2, SdrWhite / 2));
         Assert.Equal(Rgb.Black, Convert(0, 0, 0));
     }
@@ -361,17 +362,21 @@ public class ScRgbTests
     [Fact]
     public void BrightHighlights_KeepTheirHue()
     {
-        // Twice as bright as SDR white, orange: soft-shoulder scales channels uniformly, preserving the 2:1 R:G ratio.
+        // Twice as bright as SDR white, orange: below the 3x specular white-mix knee, channels scale uniformly (exact 2:1 R:G).
         var orange = Convert(2 * SdrWhite, SdrWhite, 0);
-        Assert.Equal(new Rgb(251, 185, 0), orange);
+        Assert.Equal(new Rgb(254, 187, 0), orange);
         Assert.Equal(0.5, Srgb.ToLinear(orange.G) / Srgb.ToLinear(orange.R), 2);
     }
 
     [Fact]
-    public void ColoursOutsideSrgb_AreClipped()
+    public void ColoursOutsideSrgb_CompressTowardWhiteWithPeakPreserved()
     {
-        Assert.Equal(Convert(0f, SdrWhite, 0f), Convert(-0.2f, SdrWhite, -0.1f));
-        Assert.Equal(new Rgb(0, 243, 0), Convert(-0.2f, SdrWhite, -0.1f));
+        // Wide-gamut negative scRGB channels (-0.2, SdrWhite, -0.1) use peak-preserving min-shift instead of hard zero clamp:
+        // green peak stays at full SDR white (248), red is 0, and blue lifts slightly to preserve wide-gamut green hue.
+        var wideGreen = Convert(-0.2f, SdrWhite, -0.1f);
+        Assert.Equal(0, wideGreen.R);
+        Assert.Equal(248, wideGreen.G);
+        Assert.InRange(wideGreen.B, 40, 56);
     }
 
     [Fact]
@@ -404,8 +409,16 @@ public class ScRgbTests
     public void PositiveInfinity_MapsToPeakBrightness_AndPreservesDominantHue()
     {
         Assert.Equal(Rgb.White, ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, Half.PositiveInfinity));
-        Assert.Equal(new Rgb(255, 0, 0), ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f));
-        Assert.Equal(new Rgb(255, 255, 0), ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f));
+
+        // Extreme specular (+Inf -> 125.0 = 10,000 nits) saturates peak to 255 and gently mixes specular white while keeping red strictly dominant.
+        var extremeRed = ConvertHalf(Half.PositiveInfinity, (Half)1f, (Half)0f);
+        Assert.Equal(255, extremeRed.R);
+        Assert.True(extremeRed.R > extremeRed.G && extremeRed.G >= extremeRed.B);
+
+        var extremeYellow = ConvertHalf(Half.PositiveInfinity, Half.PositiveInfinity, (Half)0f);
+        Assert.Equal(255, extremeYellow.R);
+        Assert.Equal(255, extremeYellow.G);
+        Assert.True(extremeYellow.B < 255);
     }
 
     [Fact]

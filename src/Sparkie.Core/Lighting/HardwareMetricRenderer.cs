@@ -109,6 +109,18 @@ public static class HardwareMetricRenderer
         // Level gauge on multi-segment strips: light segments proportionally from 0 to normalized * n,
         // colouring each lit segment according to its position along the ramp and smoothing the tip segment.
         var fillSegments = normalized * n;
+        if (fillSegments <= 0.0)
+        {
+            dst.Clear();
+            return;
+        }
+
+        Span<double> positions = stackalloc double[LightingSettings.MaxGradientStops];
+        Span<Vector3> labStops = stackalloc Vector3[LightingSettings.MaxGradientStops];
+        var count = LightingGradients.PrepareStops(stops, positions, labStops);
+        var posSlice = positions[..count];
+        var labSlice = labStops[..count];
+
         var denom = n - 1.0;
         for (var i = 0; i < n; i++)
         {
@@ -120,7 +132,7 @@ public static class HardwareMetricRenderer
             }
 
             var stopPos = i / denom;
-            var baseColor = LightingGradients.SampleLinearRgb(stops, stopPos);
+            var baseColor = LightingGradients.SampleLinear(posSlice, labSlice, stopPos);
             dst[i] = baseColor * (segmentFill * pulse);
         }
     }
