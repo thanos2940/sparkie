@@ -520,7 +520,7 @@ public sealed class GoveeLanClient : IDisposable
     {
         Start();
         Interlocked.Increment(ref _scanCount);
-        var scan = GoveeLan.Scan();
+        var scan = GoveeLan.ScanPayload;
         var interfaces = (_options.UseMulticast || _options.UseBroadcast)
             ? GetLocalInterfaces().ToArray()
             : [];
@@ -612,7 +612,14 @@ public sealed class GoveeLanClient : IDisposable
     /// Fire-and-forget command to a light's control port, sent once the light is ready for another datagram
     /// (see <see cref="GoveeLanOptions.CommandSpacing"/>). Datagrams to one light go out in call order.
     /// </summary>
-    public ValueTask<bool> SendAsync(IPAddress address, byte[] payload, CancellationToken ct = default)
+    public ValueTask<bool> SendAsync(IPAddress address, byte[] payload, CancellationToken ct = default) =>
+        SendAsync(address, payload.AsMemory(), ct);
+
+    /// <summary>
+    /// Zero-allocation fire-and-forget command to a light's control port, paced by <see cref="GoveeLanOptions.CommandSpacing"/>.
+    /// Callers must keep <paramref name="payload"/> valid until the returned <see cref="ValueTask{TResult}"/> completes.
+    /// </summary>
+    public ValueTask<bool> SendAsync(IPAddress address, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
     {
         var pacer = PacerFor(address);
         return pacer.SendAsync(
@@ -629,7 +636,7 @@ public sealed class GoveeLanClient : IDisposable
             {
                 var pacer = PacerFor(address);
                 await pacer.SendAsync(
-                    (Client: this, EndPoint: pacer.ScanEndPoint!, SocketAddress: pacer.ScanSocketAddress!, Payload: GoveeLan.Scan()),
+                    (Client: this, EndPoint: pacer.ScanEndPoint!, SocketAddress: pacer.ScanSocketAddress!, Payload: GoveeLan.ScanPayload),
                     static state => state.Client.TrySendScanDirect(state.EndPoint, state.SocketAddress, state.Payload),
                     token).ConfigureAwait(false);
             },
@@ -655,14 +662,14 @@ public sealed class GoveeLanClient : IDisposable
 
     public async Task<LanDeviceStatus?> QueryStatusAsync(IPAddress address, TimeSpan timeout, CancellationToken ct = default)
     {
-        var data = await RequestAsync(address, GoveeLan.DevStatus(), "devStatus", timeout, ct).ConfigureAwait(false);
+        var data = await RequestAsync(address, GoveeLan.DevStatusPayload, "devStatus", timeout, ct).ConfigureAwait(false);
         return data is JsonElement d ? GoveeLan.ParseDevStatus(d) : null;
     }
 
     /// <summary>Whether razer streaming is armed; null if the light doesn't answer the status query.</summary>
     public async Task<bool?> QueryRazerArmedAsync(IPAddress address, TimeSpan timeout, CancellationToken ct = default)
     {
-        var data = await RequestAsync(address, GoveeLan.RazerStatus(), "status", timeout, ct).ConfigureAwait(false);
+        var data = await RequestAsync(address, GoveeLan.RazerStatusPayload, "status", timeout, ct).ConfigureAwait(false);
         if (data is not JsonElement d || d.ValueKind != JsonValueKind.Object || !d.TryGetProperty("pt", out var pt) || pt.ValueKind != JsonValueKind.String)
         {
             return null;
@@ -794,7 +801,7 @@ public sealed class GoveeLanClient : IDisposable
         }
     }
 
-    private async Task<JsonElement?> RequestAsync(IPAddress address, byte[] payload, string replyCommand, TimeSpan timeout, CancellationToken ct)
+    private async Task<JsonElement?> RequestAsync(IPAddress address, ReadOnlyMemory<byte> payload, string replyCommand, TimeSpan timeout, CancellationToken ct)
     {
         Start();
         var id = Interlocked.Increment(ref _nextWaiterId);
@@ -869,12 +876,12 @@ public sealed class GoveeLanClient : IDisposable
         }
     }
 
-    private bool TrySendScan(Socket socket, IPAddress via, IPAddress destination, byte[] scan, Action<Socket> prepare)
+    private bool TrySendScan(Socket socket, IPAddress via, IPAddress destination, ReadOnlyMemory<byte> scan, Action<Socket> prepare)
     {
         try
         {
             prepare(socket);
-            socket.SendTo(scan, new IPEndPoint(destination, _options.ScanPort));
+            socket.SendTo(scan.Span, SocketFlags.None, new IPEndPoint(destination, _options.ScanPort));
             return true;
         }
         catch (SocketException ex)
@@ -889,13 +896,13 @@ public sealed class GoveeLanClient : IDisposable
     }
 
     /// <summary>Sends a direct scan packet from the port-4002 listen socket when available (falling back to the command socket).</summary>
-    private bool TrySendScanDirect(IPAddress address, byte[] payload)
+    private bool TrySendScanDirect(IPAddress address, ReadOnlyMemory<byte> payload)
     {
         var pacer = PacerFor(address);
         return TrySendScanDirect(pacer.ScanEndPoint!, pacer.ScanSocketAddress!, payload);
     }
 
-    private bool TrySendScanDirect(IPEndPoint endPoint, SocketAddress socketAddress, byte[] payload)
+    private bool TrySendScanDirect(IPEndPoint endPoint, SocketAddress socketAddress, ReadOnlyMemory<byte> payload)
     {
         if (_disposed)
         {
@@ -918,7 +925,7 @@ public sealed class GoveeLanClient : IDisposable
 
             try
             {
-                socket.SendTo(payload, SocketFlags.None, socketAddress);
+                socket.SendTo(payload.Span, SocketFlags.None, socketAddress);
                 return true;
             }
             catch (SocketException ex)
@@ -942,7 +949,7 @@ public sealed class GoveeLanClient : IDisposable
                 new IPEndPoint(addr, state.ScanPort)),
             (Spacing: _options.CommandSpacing, CommandPort: _options.CommandPort, ScanPort: _options.ScanPort));
 
-    private bool TrySend(IPEndPoint endPoint, SocketAddress socketAddress, byte[] payload)
+    private bool TrySend(IPEndPoint endPoint, SocketAddress socketAddress, ReadOnlyMemory<byte> payload)
     {
         if (_disposed)
         {
@@ -958,7 +965,7 @@ public sealed class GoveeLanClient : IDisposable
 
         try
         {
-            command.SendTo(payload, SocketFlags.None, socketAddress);
+            command.SendTo(payload.Span, SocketFlags.None, socketAddress);
             return true;
         }
         catch (SocketException ex)
@@ -988,7 +995,16 @@ public sealed class GoveeLanClient : IDisposable
         Scan();
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e) => HandleNetworkAddressChanged();
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        // Offload interface enumeration and IGMP re-joins off the OS network-change callback thread.
+        ThreadPool.UnsafeQueueUserWorkItem(static client => client.HandleNetworkAddressChanged(), this, preferLocal: false);
+    }
 
     internal void HandleNetworkAddressChanged()
     {

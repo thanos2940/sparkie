@@ -167,6 +167,60 @@ public class GoveeLanTests
     [InlineData("""{"msg":{"data":{}}}""")]
     public void Garbage_IsRejected(string text) => Assert.False(GoveeLan.TryParse(Encoding.UTF8.GetBytes(text), out _, out _));
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(15, true)]
+    [InlineData(128, true)]
+    [InlineData(132, false)]
+    [InlineData(255, true)]
+    public void WriteRazer_SpanWriter_MatchesArrayOverload_AndAllocatesZeroBytes(int count, bool gradient)
+    {
+        var colors = Enumerable.Range(0, count)
+            .Select(i => new Rgb((byte)(i * 7), (byte)(255 - i), (byte)((i * 13) & 0xFF)))
+            .ToArray();
+        var expected = GoveeLan.Razer(colors, gradient);
+        var destination = new byte[GoveeLan.MaxRazerJsonLength(count)];
+
+        // Warm up JIT / static tables before measuring thread allocations.
+        var warmupWritten = GoveeLan.WriteRazer(destination, colors, gradient);
+        Assert.Equal(expected, destination[..warmupWritten]);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var written = GoveeLan.WriteRazer(destination, colors, gradient);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(expected.Length, written);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void WriteColorWc_And_WritePtRealPacked_MatchArrayOverloads_AndAllocateZeroBytes()
+    {
+        var colorDest = new byte[128];
+        var color = new Rgb(12, 134, 245);
+        Assert.Equal(GoveeLan.ColorWc(color, 4000), colorDest[..GoveeLan.WriteColorWc(colorDest, color, 4000)]);
+
+        var beforeColor = GC.GetAllocatedBytesForCurrentThread();
+        var colorLen = GoveeLan.WriteColorWc(colorDest, color, 4000);
+        var colorAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeColor;
+        Assert.True(colorLen > 0);
+        Assert.Equal(0, colorAlloc);
+
+        var packed = new byte[3 * GoveeBle.FrameLength];
+        GoveeBle.WriteSegmentColor(packed.AsSpan(0, 20), new Rgb(255, 0, 0), 0b001);
+        GoveeBle.WriteSegmentColor(packed.AsSpan(20, 20), new Rgb(0, 255, 0), 0b010);
+        GoveeBle.WriteSegmentColor(packed.AsSpan(40, 20), new Rgb(0, 0, 255), 0b100);
+        var ptDest = new byte[GoveeLan.MaxPtRealPackedJsonLength(3)];
+        var expectedPt = GoveeLan.PtRealPacked(packed);
+        Assert.Equal(expectedPt, ptDest[..GoveeLan.WritePtRealPacked(ptDest, packed)]);
+
+        var beforePt = GC.GetAllocatedBytesForCurrentThread();
+        var ptLen = GoveeLan.WritePtRealPacked(ptDest, packed);
+        var ptAlloc = GC.GetAllocatedBytesForCurrentThread() - beforePt;
+        Assert.Equal(expectedPt.Length, ptLen);
+        Assert.Equal(0, ptAlloc);
+    }
+
     private static string S(byte[] b) => Encoding.UTF8.GetString(b);
 }
 

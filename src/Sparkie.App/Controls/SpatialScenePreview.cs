@@ -1103,6 +1103,13 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                 destination.Fill(solid);
                 return;
             }
+
+            if (state.Mode == LightingMode.HardwareMetric)
+            {
+                var hwColor = ScaleRgb(state.HardwarePreviewColor, state.Brightness);
+                destination.Fill(hwColor);
+                return;
+            }
         }
 
         destination.Fill(NonTargetIdleColor);
@@ -1216,6 +1223,10 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             else if (state.Mode == LightingMode.SolidColor)
             {
                 rgbSpan.Fill(ScaleRgb(state.SolidColor, state.Brightness));
+            }
+            else if (state.Mode == LightingMode.HardwareMetric)
+            {
+                rgbSpan.Fill(ScaleRgb(state.HardwarePreviewColor, state.Brightness));
             }
             else
             {
