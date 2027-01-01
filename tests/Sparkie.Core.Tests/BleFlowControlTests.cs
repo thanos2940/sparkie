@@ -399,6 +399,81 @@ public sealed class BleFlowControlTests
         });
     }
 
+    [Theory]
+    [InlineData(120)]
+    [InlineData(300)]
+    public void Six_light_owner_fleet_runs_without_drops_or_stalling_strips(double adapterRate)
+    {
+        // Models the owner's 6-BLE-light fleet on one 60 ms Balanced adapter:
+        // H6054 (12-seg), H6199 (15-seg), H617C (15-seg), and 3x H6008 bulbs (safe 4 msg/s setting, drops >4.5/s).
+        var h6008 = BalancedBulb with
+        {
+            PacketsPerSecond = 4,
+            MaxFps = 30,
+            OverloadRate = 4.5,
+            OverloadDropAfterMs = 15_000,
+        };
+        var fleet = new[]
+        {
+            BalancedStrip,
+            BalancedStrip with { Segments = 15 },
+            BalancedStrip with { Segments = 15 },
+            h6008,
+            h6008,
+            h6008,
+        };
+
+        var reports = BleSimulation.Run(
+            new BleScenario { Links = fleet, AdapterRate = _ => adapterRate },
+            seed: 1,
+            seconds: 45,
+            messagesPerSecond: 40);
+
+        Assert.All(reports, r => Assert.Equal(0, r.Drops));
+        foreach (var strip in reports.Take(3))
+        {
+            Assert.InRange(strip.MessagesPerSecond, 16, 40);
+            Assert.InRange(strip.Delay95, 0, 250);
+            Assert.InRange(strip.LongestFreeze, 0, 350);
+        }
+
+        foreach (var bulb in reports.Skip(3))
+        {
+            Assert.InRange(bulb.MessagesPerSecond, 2.0, 4.2);
+            Assert.Equal(0, bulb.Drops);
+        }
+    }
+
+    [Fact]
+    public void Persistently_flapping_bulb_enters_quarantine_and_shields_sibling_strips()
+    {
+        var coordinator = new Sparkie.Core.Ble.BleReconnectCoordinator();
+        var flappingBulb = BalancedBulb with
+        {
+            PacketsPerSecond = 4,
+            Drops = [12_000, 25_000, 40_000, 60_000, 105_000],
+            ReconnectMs = 1200,
+        };
+        var scenario = new BleScenario
+        {
+            Links = [BalancedStrip, BalancedStrip with { Segments = 15 }, BalancedStrip with { Segments = 15 }, flappingBulb],
+            AdapterRate = static _ => 300,
+            ReconnectCoordinator = coordinator,
+        };
+
+        var reports = BleSimulation.Run(scenario, seed: 1, seconds: 100, messagesPerSecond: 30);
+        Assert.True(coordinator.QuarantineActivations >= 1, "Expected flapping bulb to activate quarantine backoff.");
+        // Disposing at end of simulation resets active quarantine cleanly.
+        Assert.False(coordinator.IsQuarantined("A4:C1:38:00:00:03"));
+
+        // Healthy strips stay responsive across the entire 100 s run even while the flapping bulb drops repeatedly.
+        foreach (var strip in reports.Take(3))
+        {
+            Assert.InRange(strip.MessagesPerSecond, 20, 30);
+            Assert.InRange(strip.LongestFreeze, 0, 400);
+        }
+    }
+
     private sealed class IntentionalCloseTrackingLink : BleLinkStubBase
     {
         public bool IntentionalCloseMarked { get; private set; }

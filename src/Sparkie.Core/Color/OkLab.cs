@@ -176,7 +176,7 @@ public static class OkLab
     /// Computes the exact constant-lightness, constant-hue sRGB gamut boundary chroma C_max for lightness
     /// <paramref name="l"/> in (0, 1) and normalized hue direction (<paramref name="a"/>, <paramref name="b"/>).
     /// </summary>
-    private static float FindMaxChroma(float l, float a, float b)
+    internal static float FindMaxChroma(float l, float a, float b)
     {
         var (lCusp, cCusp) = FindCusp(a, b);
 

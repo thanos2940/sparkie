@@ -54,6 +54,12 @@ public interface IBleLink : IAsyncDisposable
 public interface IBleLinkFactory
 {
     IBleLink Create(string address, bool highThroughput);
+
+    /// <summary>
+    /// Creates a lightweight one-shot link (for example, to send a single power-off frame) that skips streaming
+    /// settle delays, link-speed rebalancing, and unnecessary notification subscription when <paramref name="needsNotifications"/> is false.
+    /// </summary>
+    IBleLink CreateOneShot(string address, bool needsNotifications) => Create(address, highThroughput: false);
 }
 
 public sealed record BleAdvertisement(string Address, string Name, short Rssi, string? Sku, bool LooksLikeGovee);

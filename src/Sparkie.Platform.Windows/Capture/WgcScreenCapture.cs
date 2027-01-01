@@ -250,9 +250,16 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             capture.StartSession(item);
             return capture;
         }
-        catch
+        catch (Exception ex)
         {
-            // Window may have closed or minimized between enumeration and session creation.
+            if (TryCreateRejection(ex, hwnd, label) is { } rejection)
+            {
+                capture.Dispose();
+                throw rejection;
+            }
+
+            // The window closed or was minimised between enumeration and session creation.
+            log.Debug("Capture", $"Couldn't start capturing {label}; waiting for it: {ex.Message}");
             capture._windowMonitorCache.Clear();
             capture._targetHwnd = IntPtr.Zero;
             capture.Notice = WaitingForWindowNotice;
@@ -659,12 +666,27 @@ internal sealed partial class WgcScreenCapture : IScreenCapture
             var item = CreateCaptureItemForWindow(hwnd);
             StartSession(item);
         }
-        catch
+        catch (Exception ex)
         {
+            var rejection = TryCreateRejection(ex, _targetHwnd, matched.Label);
             StopSession();
             _targetHwnd = IntPtr.Zero;
+            if (rejection is not null)
+            {
+                // The sync engine reports it, and retries less and less often.
+                throw rejection;
+            }
+
+            _log.Debug("Capture", $"Couldn't start capturing {matched.Label}; waiting for it: {ex.Message}");
         }
     }
+
+    private static WindowCaptureRejectedException? TryCreateRejection(Exception ex, IntPtr hwnd, string label) =>
+        WindowCaptureRejectedException.TryCreate(
+            ex,
+            label,
+            WindowsEnumerator.IsWindowAlive(hwnd),
+            WindowsEnumerator.IsWindowMinimized(hwnd));
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
     {

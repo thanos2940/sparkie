@@ -315,6 +315,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             {
                 if (previousTab == OverviewTab && _selectedDetailTab != OverviewTab)
                 {
+                    CommitPendingRoomDraft();
                     _ = CloseSegmentFinderAsync();
                 }
 
@@ -348,6 +349,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             }
 
             var previous = _selectedDevice;
+            if (!ReferenceEquals(previous, value) && previous is not null && ReferenceEquals(Editor?.Device, previous))
+            {
+                CommitPendingRoomDraft();
+            }
+
             if (SetProperty(ref _selectedDevice, value))
             {
                 var releasePin = !_updatingProjection &&
@@ -379,6 +385,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
                     _ = CloseSegmentFinderAsync();
                 }
 
+                Editor?.Dispose();
                 Editor = value is null ? null : new DeviceEditorViewModel(this, value);
                 OnPropertyChanged(nameof(Editor));
                 OnPropertyChanged(nameof(HasSelection));
@@ -512,7 +519,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public bool HasLanProblem => !string.IsNullOrEmpty(LanProblem);
 
-    /// <summary>A Govee API key, pasted to read the names from the Govee Home app. Never saved.</summary>
+    /// <summary>A Govee API key entered by the user. Saved in OS-protected storage when requested, never in config.json.</summary>
     public string ApiKey
     {
         get => _apiKey;
@@ -521,9 +528,28 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             if (SetProperty(ref _apiKey, value ?? string.Empty))
             {
                 OnPropertyChanged(nameof(CanFetchNames));
+                OnPropertyChanged(nameof(CanSaveApiKey));
                 GetNamesCommand.NotifyCanExecuteChanged();
+                SaveApiKeyCommand.NotifyCanExecuteChanged();
             }
         }
+    }
+
+    public bool HasSavedApiKey => _main.Host.GoveeApiKey is not null;
+
+    public bool CanSaveApiKey => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
+
+    public string SavedApiKeyCaption => HasSavedApiKey
+        ? "Your API key is saved and encrypted for your Windows account. Paste a new one to replace it, or clear it."
+        : "In Govee Home, open Profile, Settings, Apply for API Key. Read names uses it once; save it to play Device scenes too.";
+
+    internal void OnGoveeApiKeyChanged()
+    {
+        OnPropertyChanged(nameof(HasSavedApiKey));
+        OnPropertyChanged(nameof(SavedApiKeyCaption));
+        OnPropertyChanged(nameof(CanFetchNames));
+        GetNamesCommand.NotifyCanExecuteChanged();
+        ClearSavedApiKeyCommand.NotifyCanExecuteChanged();
     }
 
     [ObservableProperty]
@@ -542,11 +568,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     private void ToggleNameImport() => ShowNameImport = !ShowNameImport;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanFetchNames))]
-    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand))]
+    [NotifyPropertyChangedFor(nameof(CanFetchNames), nameof(CanSaveApiKey))]
+    [NotifyCanExecuteChangedFor(nameof(GetNamesCommand), nameof(SaveApiKeyCommand))]
     public partial bool IsFetchingNames { get; private set; }
 
-    public bool CanFetchNames => !IsFetchingNames && !string.IsNullOrWhiteSpace(ApiKey);
+    public bool CanFetchNames => !IsFetchingNames && (!string.IsNullOrWhiteSpace(ApiKey) || HasSavedApiKey);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNamesStatus), nameof(HasNamesError), nameof(HasNamesBanner))]
@@ -663,7 +689,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         NamesStatus = string.Empty;
     }
 
-    /// <summary>Reads the lights' names from the Govee Home app with the pasted key, which is cleared on success or when closed.</summary>
+    /// <summary>Reads the lights' names from the Govee Home app using the pasted or saved API key.</summary>
     [RelayCommand(CanExecute = nameof(CanFetchNames))]
     private async Task GetNamesAsync()
     {
@@ -672,7 +698,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var apiKey = ApiKey;
+        var apiKey = !string.IsNullOrWhiteSpace(ApiKey)
+            ? ApiKey.Trim()
+            : _main.Host.GoveeApiKey ?? string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
@@ -696,6 +724,53 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         {
             IsFetchingNames = false;
         }
+    }
+
+    /// <summary>Validates the pasted API key with Govee and saves it in OS-protected storage.</summary>
+    [RelayCommand(CanExecute = nameof(CanSaveApiKey))]
+    private async Task SaveApiKeyAsync()
+    {
+        if (!CanSaveApiKey)
+        {
+            return;
+        }
+
+        var apiKey = ApiKey.Trim();
+        IsFetchingNames = true;
+        IsNamesError = false;
+        NamesStatus = "Testing Govee API key...";
+        try
+        {
+            var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
+            _main.Host.SaveGoveeApiKey(apiKey);
+            _main.ApplyGoveeNames(names);
+            RebuildDiscovered(preferReset: true);
+            ApiKey = string.Empty;
+            IsNamesError = false;
+            NamesStatus = "API key checked and saved.";
+            OnPropertyChanged(nameof(NamesSummary));
+            _main.NotifyGoveeApiKeyChanged();
+        }
+        catch (GoveeCloudException ex)
+        {
+            IsNamesError = true;
+            NamesStatus = ex.Message;
+        }
+        finally
+        {
+            IsFetchingNames = false;
+        }
+    }
+
+    /// <summary>Removes the saved Govee API key from OS-protected storage.</summary>
+    [RelayCommand]
+    private void ClearSavedApiKey()
+    {
+        _main.Host.ClearGoveeApiKey();
+        ApiKey = string.Empty;
+        IsNamesError = false;
+        NamesStatus = "Saved Govee API key cleared.";
+        _main.NotifyGoveeApiKeyChanged();
     }
 
     [RelayCommand]
@@ -1257,6 +1332,22 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         return Devices.IndexOf(siblings[targetPos]);
     }
 
+    /// <summary>
+    /// Commits any unsaved room draft on the current editor (e.g. when leaving the Lights page). A light that was removed
+    /// or replaced by reloaded settings keeps its room: its draft must not queue a save of the new settings.
+    /// </summary>
+    public void CommitPendingRoomDraft()
+    {
+        if (Editor is { } editor && Devices.Contains(editor.Device))
+        {
+            editor.CommitRoomDraft();
+        }
+    }
+
+    internal event Action<string>? RoomCommitted;
+
+    internal void NotifyRoomCommitted(string deviceId) => RoomCommitted?.Invoke(deviceId);
+
     private void NotifyReorderState()
     {
         OnPropertyChanged(nameof(CanMoveSelectedUp));
@@ -1295,6 +1386,8 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        Editor?.Dispose();
+        Editor = null;
         Calibration?.Abort();
         Calibration?.Dispose();
         SegmentFinder?.Abort();
@@ -1822,10 +1915,133 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 }
 
-/// <summary>Pairs the selected light with the page's commands for the editor panel.</summary>
-public sealed partial class DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
+/// <summary>Pairs the selected light with the page's commands for the editor panel and holds a deferred room draft.</summary>
+public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposable
 {
-    public DevicesPageViewModel Page { get; } = page;
+    private string _roomDraft;
+    private bool _isRoomDraftDirty;
+    private bool _disposed;
 
-    public DeviceViewModel Device { get; } = device;
+    public DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
+    {
+        Page = page;
+        Device = device;
+        _roomDraft = device.Room;
+        Device.PropertyChanged += OnDevicePropertyChanged;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Device.PropertyChanged -= OnDevicePropertyChanged;
+    }
+
+    public DevicesPageViewModel Page { get; }
+
+    public DeviceViewModel Device { get; }
+
+    private void OnDevicePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!_isRoomDraftDirty && (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(DeviceViewModel.Room)))
+        {
+            var latest = Device.Room;
+            if (!string.Equals(_roomDraft, latest, StringComparison.Ordinal))
+            {
+                _roomDraft = latest;
+                OnPropertyChanged(nameof(RoomDraft));
+                OnPropertyChanged(nameof(HasPendingRoomDraft));
+            }
+        }
+    }
+
+    /// <summary>Local room input buffer so typing does not rebuild room groups or suggestions on every keystroke.</summary>
+    public string RoomDraft
+    {
+        get => _roomDraft;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (SetProperty(ref _roomDraft, next))
+            {
+                _isRoomDraftDirty = !string.Equals(NormalizeDraft(_roomDraft), NormalizeDraft(Device.Room), StringComparison.Ordinal);
+                OnPropertyChanged(nameof(HasPendingRoomDraft));
+            }
+        }
+    }
+
+    public bool HasPendingRoomDraft =>
+        _isRoomDraftDirty && !string.Equals(NormalizeDraft(_roomDraft), NormalizeDraft(Device.Room), StringComparison.Ordinal);
+
+    /// <summary>Commits <see cref="RoomDraft"/> to <see cref="DeviceViewModel.Room"/> once, matching existing room casing.</summary>
+    public bool CommitRoomDraft()
+    {
+        if (!_isRoomDraftDirty)
+        {
+            return false;
+        }
+
+        _isRoomDraftDirty = false;
+        var trimmed = NormalizeDraft(_roomDraft);
+        var resolved = trimmed;
+        if (resolved.Length > 0)
+        {
+            foreach (var existing in Page.RoomSuggestions)
+            {
+                if (string.Equals(existing, resolved, StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = existing;
+                    break;
+                }
+            }
+        }
+
+        var current = NormalizeDraft(Device.Room);
+        var changed = !string.Equals(current, resolved, StringComparison.Ordinal);
+
+        if (!string.Equals(_roomDraft, resolved, StringComparison.Ordinal))
+        {
+            _roomDraft = resolved;
+            OnPropertyChanged(nameof(RoomDraft));
+        }
+
+        if (changed)
+        {
+            Device.Room = resolved;
+            OnPropertyChanged(nameof(HasPendingRoomDraft));
+            Page.NotifyRoomCommitted(Device.Id);
+            return true;
+        }
+
+        OnPropertyChanged(nameof(HasPendingRoomDraft));
+        return false;
+    }
+
+    /// <summary>Discards any unsaved room draft and restores the committed room name.</summary>
+    public void RevertRoomDraft()
+    {
+        _isRoomDraftDirty = false;
+        var committed = Device.Room;
+        if (!string.Equals(_roomDraft, committed, StringComparison.Ordinal))
+        {
+            _roomDraft = committed;
+            OnPropertyChanged(nameof(RoomDraft));
+        }
+
+        OnPropertyChanged(nameof(HasPendingRoomDraft));
+    }
+
+    internal void SyncRoomDraftFromDevice()
+    {
+        if (!_isRoomDraftDirty)
+        {
+            RevertRoomDraft();
+        }
+    }
+
+    private static string NormalizeDraft(string? text) => (text ?? string.Empty).Trim();
 }

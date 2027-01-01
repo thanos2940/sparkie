@@ -439,3 +439,252 @@ public class GoveeNameMatcherTests
     private static void AssertNames(string?[] actual, params string?[] expected) =>
         Assert.Equal(string.Join(" | ", expected.Select(n => n ?? "(none)")), string.Join(" | ", actual.Select(n => n ?? "(none)")));
 }
+
+public class GoveeDeviceSceneCloudTests
+{
+    private const string DeviceId = "AA:BB:CC:DD:EE:FF:00:11";
+    private const string Sku = "H6056";
+
+    [Fact]
+    public void ParseDeviceScenes_ReadsBuiltInObjectAndIntegerValues()
+    {
+        var json = FakeGoveeCloud.DeviceScenesJson(
+            Sku,
+            DeviceId,
+            ("Sunrise", 3853, 4280),
+            ("Fireworks", 9901, null));
+
+        var scenes = GoveeCloudClient.ParseDeviceScenes(json, GoveeDeviceSceneKind.BuiltIn);
+        Assert.Equal(2, scenes.Count);
+
+        Assert.Equal("Sunrise", scenes[0].Name);
+        Assert.Equal(3853, scenes[0].Id);
+        Assert.Equal(4280, scenes[0].ParamId);
+        Assert.Equal(GoveeDeviceSceneKind.BuiltIn, scenes[0].Kind);
+        Assert.Equal("Nature", scenes[0].Category);
+
+        Assert.Equal("Fireworks", scenes[1].Name);
+        Assert.Equal(9901, scenes[1].Id);
+        Assert.Null(scenes[1].ParamId);
+        Assert.Equal("Festival", scenes[1].Category);
+    }
+
+    [Fact]
+    public void ParseDeviceScenes_ReadsDiyScenes()
+    {
+        var json = FakeGoveeCloud.DeviceDiyScenesJson(
+            Sku,
+            DeviceId,
+            ("Cyberpunk Desk", 123456),
+            ("Reading Warmth", 789012));
+
+        var scenes = GoveeCloudClient.ParseDeviceScenes(json, GoveeDeviceSceneKind.Diy);
+        Assert.Equal(2, scenes.Count);
+        Assert.All(scenes, s =>
+        {
+            Assert.Equal(GoveeDeviceSceneKind.Diy, s.Kind);
+            Assert.Equal("diyScene", s.Instance);
+        });
+        Assert.Equal(("Cyberpunk Desk", 123456), (scenes[0].Name, scenes[0].Id));
+        Assert.Equal(("Reading Warmth", 789012), (scenes[1].Name, scenes[1].Id));
+    }
+
+    [Fact]
+    public void BuildControlPayload_FormatsBuiltInAndDiyCorrectly()
+    {
+        var builtInWithParam = new GoveeDeviceScene
+        {
+            Id = 3853,
+            ParamId = 4280,
+            Name = "Sunrise",
+            Kind = GoveeDeviceSceneKind.BuiltIn,
+        };
+        var builtInPayload = GoveeCloudClient.BuildControlPayload(Sku, DeviceId, builtInWithParam);
+        Assert.Contains("\"instance\":\"lightScene\"", builtInPayload);
+        Assert.Contains("\"paramId\":4280", builtInPayload);
+        Assert.Contains("\"id\":3853", builtInPayload);
+
+        var diy = new GoveeDeviceScene
+        {
+            Id = 123456,
+            Name = "Cyberpunk Desk",
+            Kind = GoveeDeviceSceneKind.Diy,
+        };
+        var diyPayload = GoveeCloudClient.BuildControlPayload(Sku, DeviceId, diy);
+        Assert.Contains("\"instance\":\"diyScene\"", diyPayload);
+        Assert.Contains("\"value\":123456", diyPayload);
+        Assert.DoesNotContain("paramId", diyPayload);
+    }
+
+    [Fact]
+    public async Task GetAllDeviceScenes_PostsToBothEndpointsAndCombinesResults()
+    {
+        var cloud = new FakeGoveeCloud
+        {
+            RespondRequest = (method, uri, body) =>
+            {
+                Assert.Equal(HttpMethod.Post, method);
+                Assert.NotNull(body);
+                Assert.Contains(DeviceId, body);
+                Assert.Contains(Sku, body);
+                if (uri == GoveeCloudClient.DeviceScenesUri)
+                {
+                    return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(Sku, DeviceId, ("Sunrise", 3853, 4280)));
+                }
+
+                if (uri == GoveeCloudClient.DeviceDiyScenesUri)
+                {
+                    return (HttpStatusCode.OK, FakeGoveeCloud.DeviceDiyScenesJson(Sku, DeviceId, ("My DIY", 555)));
+                }
+
+                return (HttpStatusCode.NotFound, "");
+            },
+        };
+
+        using var http = new HttpClient(cloud);
+        var client = new GoveeCloudClient(http);
+        var scenes = await client.GetAllDeviceScenesAsync("test-key", Sku, DeviceId, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, scenes.Count);
+        Assert.Contains(scenes, s => s.Kind == GoveeDeviceSceneKind.BuiltIn && s.Name == "Sunrise" && s.ParamId == 4280);
+        Assert.Contains(scenes, s => s.Kind == GoveeDeviceSceneKind.Diy && s.Name == "My DIY" && s.Id == 555);
+        Assert.Equal(2, cloud.DetailedRequests.Count);
+        Assert.All(cloud.DetailedRequests, r => Assert.Equal("test-key", r.Key));
+    }
+
+    [Fact]
+    public async Task SetDeviceScene_PostsControlPayload()
+    {
+        var cloud = new FakeGoveeCloud
+        {
+            RespondRequest = (method, uri, _) =>
+            {
+                Assert.Equal(HttpMethod.Post, method);
+                Assert.Equal(GoveeCloudClient.DeviceControlUri, uri);
+                return (HttpStatusCode.OK, FakeGoveeCloud.ControlSuccessJson());
+            },
+        };
+
+        using var http = new HttpClient(cloud);
+        var client = new GoveeCloudClient(http);
+        var scene = new GoveeDeviceScene
+        {
+            Id = 3853,
+            ParamId = 4280,
+            Name = "Sunrise",
+            Kind = GoveeDeviceSceneKind.BuiltIn,
+        };
+
+        await client.SetDeviceSceneAsync("test-key", Sku, DeviceId, scene, TestContext.Current.CancellationToken);
+
+        var req = Assert.Single(cloud.DetailedRequests);
+        Assert.Equal(GoveeCloudClient.DeviceControlUri, req.Uri);
+        Assert.Equal("test-key", req.Key);
+        Assert.NotNull(req.Body);
+        Assert.Contains("\"instance\":\"lightScene\"", req.Body);
+        Assert.Contains("\"id\":3853", req.Body);
+        Assert.Contains("\"paramId\":4280", req.Body);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, GoveeCloudErrorKind.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden, GoveeCloudErrorKind.Unauthorized)]
+    [InlineData(HttpStatusCode.TooManyRequests, GoveeCloudErrorKind.RateLimited)]
+    public async Task GetDeviceScenes_MapsAuthAndRateLimitErrors(HttpStatusCode status, GoveeCloudErrorKind expectedKind)
+    {
+        var cloud = new FakeGoveeCloud { RespondRequest = (_, _, _) => (status, "") };
+        using var http = new HttpClient(cloud);
+        var ex = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(http).GetDeviceScenesAsync("bad-key", Sku, DeviceId, TestContext.Current.CancellationToken));
+        Assert.Equal(expectedKind, ex.ErrorKind);
+    }
+
+    [Fact]
+    public async Task GetDeviceScenes_MapsNetworkAndTimeoutErrors()
+    {
+        var networkCloud = new FakeGoveeCloud { RespondRequest = (_, _, _) => throw new HttpRequestException("offline") };
+        using var netHttp = new HttpClient(networkCloud);
+        var netEx = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(netHttp).GetDeviceScenesAsync("key", Sku, DeviceId, TestContext.Current.CancellationToken));
+        Assert.Equal(GoveeCloudErrorKind.Network, netEx.ErrorKind);
+
+        var timeoutCloud = new FakeGoveeCloud { RespondRequest = (_, _, _) => throw new TaskCanceledException("timeout") };
+        using var timeoutHttp = new HttpClient(timeoutCloud);
+        var timeoutEx = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+            new GoveeCloudClient(timeoutHttp).GetDeviceScenesAsync("key", Sku, DeviceId, TestContext.Current.CancellationToken));
+        Assert.Equal(GoveeCloudErrorKind.Timeout, timeoutEx.ErrorKind);
+    }
+
+    [Fact]
+    public void GoveeSceneCache_PersistsAndReloadsFromDisk()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-cache-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(dir, "govee-scene-cache.json");
+            var cache = new GoveeSceneCache(path);
+            var scenes = new[]
+            {
+                new GoveeDeviceScene { Id = 10, ParamId = 20, Name = "Aurora", Kind = GoveeDeviceSceneKind.BuiltIn, Category = "Nature" },
+                new GoveeDeviceScene { Id = 99, Name = "My Glow", Kind = GoveeDeviceSceneKind.Diy, Category = "DIY" },
+            };
+
+            cache.Set(DeviceId, Sku, scenes);
+            Assert.True(File.Exists(path));
+
+            // Reload into a fresh cache instance.
+            var reloaded = new GoveeSceneCache(path);
+            Assert.True(reloaded.TryGet(DeviceId, Sku, out var catalog));
+            Assert.NotNull(catalog);
+            Assert.Equal(2, catalog.Scenes.Count);
+            Assert.Equal("Aurora", catalog.Scenes[0].Name);
+            Assert.Equal(20, catalog.Scenes[0].ParamId);
+            Assert.Equal("My Glow", catalog.Scenes[1].Name);
+
+            reloaded.Clear();
+            Assert.False(reloaded.TryGet(DeviceId, Sku, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void UserFileSecretStore_ProtectsKeyOutsideConfigJson()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-secret-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new UserFileSecretStore(dir);
+            Assert.Null(store.Load(ISecretStore.GoveeApiKeyName));
+
+            store.Save(ISecretStore.GoveeApiKeyName, "super-secret-govee-key-1234");
+            Assert.Equal("super-secret-govee-key-1234", store.Load(ISecretStore.GoveeApiKeyName));
+
+            // Raw file on disk must not contain the plaintext key.
+            var secretFile = Path.Combine(dir, "govee-api-key.secret");
+            Assert.True(File.Exists(secretFile));
+            var rawText = File.ReadAllText(secretFile);
+            Assert.DoesNotContain("super-secret-govee-key-1234", rawText);
+
+            // Serialized config.json never contains any API key field.
+            var configJson = Sparkie.Core.Config.ConfigStore.Serialize(new Sparkie.Core.Config.AppConfig());
+            Assert.DoesNotContain("super-secret-govee-key-1234", configJson);
+            Assert.DoesNotContain("goveeApiKey", configJson, StringComparison.OrdinalIgnoreCase);
+
+            store.Delete(ISecretStore.GoveeApiKeyName);
+            Assert.Null(store.Load(ISecretStore.GoveeApiKeyName));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+}
