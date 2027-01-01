@@ -549,28 +549,54 @@
                         </Grid>
                         <StackPanel>
                           <TextBlock Classes="label" Text="Room" />
-                          <AutoCompleteBox x:Name="RoomAutoCompleteBox"
-                                           Text="{Binding RoomDraft, Mode=TwoWay}"
-                                           ItemsSource="{Binding Page.RoomSuggestions}"
-                                           FilterMode="Contains"
-                                           MinimumPrefixLength="0"
-                                           PlaceholderText="Optional, e.g. Desk or Living room"
-                                           AttachedToVisualTree="OnRoomAutoCompleteAttached"
-                                           DetachedFromVisualTree="OnRoomAutoCompleteDetached"
-                                           DropDownClosed="OnRoomAutoCompleteDropDownClosed"
-                                           LostFocus="OnRoomAutoCompleteLostFocus"
-                                           AutomationProperties.Name="Room">
-                            <AutoCompleteBox.Styles>
-                              <Style Selector="AutoCompleteBox /template/ TextBox#PART_TextBox">
-                                <Setter Property="AutomationProperties.Name" Value="Room" />
-                              </Style>
-                            </AutoCompleteBox.Styles>
-                          </AutoCompleteBox>
-                          <TextBlock x:Name="RoomDraftHintText"
+                          <Grid x:Name="RoomInputRow"
+                                ColumnDefinitions="*,Auto,Auto"
+                                LostFocus="OnRoomEditorLostFocus">
+                            <AutoCompleteBox x:Name="RoomAutoCompleteBox"
+                                             Text="{Binding RoomDraft, Mode=TwoWay}"
+                                             ItemsSource="{Binding Page.RoomSuggestions}"
+                                             FilterMode="Contains"
+                                             MinimumPrefixLength="0"
+                                             PlaceholderText="Optional, e.g. Desk or Living room"
+                                             Classes.pending="{Binding HasPendingRoomChange}"
+                                             AttachedToVisualTree="OnRoomBoxAttachedToVisualTree"
+                                             DetachedFromVisualTree="OnRoomBoxDetachedFromVisualTree"
+                                             DropDownClosed="OnRoomBoxDropDownClosed"
+                                             AutomationProperties.Name="Room">
+                              <AutoCompleteBox.Styles>
+                                <Style Selector="AutoCompleteBox /template/ TextBox#PART_TextBox">
+                                  <Setter Property="AutomationProperties.Name" Value="Room" />
+                                </Style>
+                                <Style Selector="AutoCompleteBox.pending /template/ TextBox#PART_TextBox">
+                                  <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                </Style>
+                              </AutoCompleteBox.Styles>
+                            </AutoCompleteBox>
+                            <Button x:Name="RoomApplyButton"
+                                    Grid.Column="1"
+                                    Classes="accent"
+                                    Margin="8,0,0,0"
+                                    Padding="12,6"
+                                    VerticalAlignment="Stretch"
+                                    Content="Apply"
+                                    Command="{Binding CommitRoomDraftCommand}"
+                                    IsVisible="{Binding HasPendingRoomChange}"
+                                    AutomationProperties.Name="Apply room" />
+                            <Button x:Name="RoomRevertButton"
+                                    Grid.Column="2"
+                                    Margin="6,0,0,0"
+                                    Padding="12,6"
+                                    VerticalAlignment="Stretch"
+                                    Content="Revert"
+                                    Command="{Binding RevertRoomDraftCommand}"
+                                    IsVisible="{Binding HasPendingRoomChange}"
+                                    AutomationProperties.Name="Revert room" />
+                          </Grid>
+                          <TextBlock x:Name="RoomPendingHint"
                                      Classes="caption"
                                      Margin="0,4,0,0"
-                                     Text="Press Enter to save, Esc to cancel."
-                                     IsVisible="{Binding HasPendingRoomDraft}" />
+                                     Text="Press Enter to apply · Room list updates when saved"
+                                     IsVisible="{Binding HasPendingRoomChange}" />
                         </StackPanel>
                         <Button HorizontalAlignment="Left" Content="Use suggested settings"
                                 IsEnabled="{Binding Device.CanApplyModelDefaults}" Command="{Binding Page.ApplyModelDefaultsCommand}" />

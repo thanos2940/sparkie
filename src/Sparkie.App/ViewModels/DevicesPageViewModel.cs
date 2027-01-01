@@ -349,7 +349,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
             }
 
             var previous = _selectedDevice;
-            if (!ReferenceEquals(previous, value) && previous is not null && ReferenceEquals(Editor?.Device, previous))
+            if (!_updatingProjection && !ReferenceEquals(previous, value) && previous is not null && ReferenceEquals(Editor?.Device, previous))
             {
                 CommitPendingRoomDraft();
             }
@@ -1112,6 +1112,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     public void ReloadFromConfig()
     {
+        Editor?.RevertRoomDraft();
         ClearRemovedDeviceUndo();
         _pinnedEditedDevice = null;
         if (_searchQuery.Length > 0)
@@ -1338,7 +1339,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     /// </summary>
     public void CommitPendingRoomDraft()
     {
-        if (Editor is { } editor && Devices.Contains(editor.Device))
+        if (Editor is { HasPendingRoomChange: true } editor && Devices.Contains(editor.Device))
         {
             editor.CommitRoomDraft();
         }
@@ -1915,11 +1916,11 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
     }
 }
 
-/// <summary>Pairs the selected light with the page's commands for the editor panel and holds a deferred room draft.</summary>
+/// <summary>Pairs the selected light with the page's commands and buffered room draft for the editor panel.</summary>
 public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposable
 {
+    private readonly RelayCommand _commitRoomDraftCommand;
     private string _roomDraft;
-    private bool _isRoomDraftDirty;
     private bool _disposed;
 
     public DeviceEditorViewModel(DevicesPageViewModel page, DeviceViewModel device)
@@ -1927,39 +1928,15 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
         Page = page;
         Device = device;
         _roomDraft = device.Room;
+        _commitRoomDraftCommand = new RelayCommand(() => CommitRoomDraft(), () => HasPendingRoomChange);
         Device.PropertyChanged += OnDevicePropertyChanged;
-    }
-
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        Device.PropertyChanged -= OnDevicePropertyChanged;
     }
 
     public DevicesPageViewModel Page { get; }
 
     public DeviceViewModel Device { get; }
 
-    private void OnDevicePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (!_isRoomDraftDirty && (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(DeviceViewModel.Room)))
-        {
-            var latest = Device.Room;
-            if (!string.Equals(_roomDraft, latest, StringComparison.Ordinal))
-            {
-                _roomDraft = latest;
-                OnPropertyChanged(nameof(RoomDraft));
-                OnPropertyChanged(nameof(HasPendingRoomDraft));
-            }
-        }
-    }
-
-    /// <summary>Local room input buffer so typing does not rebuild room groups or suggestions on every keystroke.</summary>
+    /// <summary>Uncommitted room text shown in the Room input until explicitly applied.</summary>
     public string RoomDraft
     {
         get => _roomDraft;
@@ -1968,25 +1945,27 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
             var next = value ?? string.Empty;
             if (SetProperty(ref _roomDraft, next))
             {
-                _isRoomDraftDirty = !string.Equals(NormalizeDraft(_roomDraft), NormalizeDraft(Device.Room), StringComparison.Ordinal);
-                OnPropertyChanged(nameof(HasPendingRoomDraft));
+                NotifyRoomDraftStateChanged();
             }
         }
     }
 
-    public bool HasPendingRoomDraft =>
-        _isRoomDraftDirty && !string.Equals(NormalizeDraft(_roomDraft), NormalizeDraft(Device.Room), StringComparison.Ordinal);
+    /// <summary>True when <see cref="RoomDraft"/> differs from the committed <see cref="DeviceViewModel.Room"/> after trimming.</summary>
+    public bool HasPendingRoomChange =>
+        !string.Equals(
+            RoomGroupSync.NormalizeRoomKey(_roomDraft),
+            RoomGroupSync.NormalizeRoomKey(Device.Room),
+            StringComparison.Ordinal);
+
+    /// <summary>Alias for <see cref="HasPendingRoomChange"/>.</summary>
+    public bool HasPendingRoomDraft => HasPendingRoomChange;
+
+    public IRelayCommand CommitRoomDraftCommand => _commitRoomDraftCommand;
 
     /// <summary>Commits <see cref="RoomDraft"/> to <see cref="DeviceViewModel.Room"/> once, matching existing room casing.</summary>
     public bool CommitRoomDraft()
     {
-        if (!_isRoomDraftDirty)
-        {
-            return false;
-        }
-
-        _isRoomDraftDirty = false;
-        var trimmed = NormalizeDraft(_roomDraft);
+        var trimmed = RoomGroupSync.NormalizeRoomKey(_roomDraft);
         var resolved = trimmed;
         if (resolved.Length > 0)
         {
@@ -2000,48 +1979,50 @@ public sealed partial class DeviceEditorViewModel : ObservableObject, IDisposabl
             }
         }
 
-        var current = NormalizeDraft(Device.Room);
-        var changed = !string.Equals(current, resolved, StringComparison.Ordinal);
-
-        if (!string.Equals(_roomDraft, resolved, StringComparison.Ordinal))
-        {
-            _roomDraft = resolved;
-            OnPropertyChanged(nameof(RoomDraft));
-        }
-
+        var changed = !string.Equals(resolved, Device.Room, StringComparison.Ordinal);
         if (changed)
         {
             Device.Room = resolved;
-            OnPropertyChanged(nameof(HasPendingRoomDraft));
             Page.NotifyRoomCommitted(Device.Id);
-            return true;
         }
 
-        OnPropertyChanged(nameof(HasPendingRoomDraft));
-        return false;
+        SyncRoomDraftFromDevice();
+        return changed;
     }
 
-    /// <summary>Discards any unsaved room draft and restores the committed room name.</summary>
-    public void RevertRoomDraft()
+    [RelayCommand(CanExecute = nameof(HasPendingRoomChange))]
+    public void RevertRoomDraft() => SyncRoomDraftFromDevice();
+
+    public void Dispose()
     {
-        _isRoomDraftDirty = false;
-        var committed = Device.Room;
-        if (!string.Equals(_roomDraft, committed, StringComparison.Ordinal))
+        if (_disposed)
         {
-            _roomDraft = committed;
-            OnPropertyChanged(nameof(RoomDraft));
+            return;
         }
 
-        OnPropertyChanged(nameof(HasPendingRoomDraft));
+        _disposed = true;
+        Device.PropertyChanged -= OnDevicePropertyChanged;
+    }
+
+    private void OnDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(DeviceViewModel.Room))
+        {
+            SyncRoomDraftFromDevice();
+        }
     }
 
     internal void SyncRoomDraftFromDevice()
     {
-        if (!_isRoomDraftDirty)
-        {
-            RevertRoomDraft();
-        }
+        SetProperty(ref _roomDraft, Device.Room, nameof(RoomDraft));
+        NotifyRoomDraftStateChanged();
     }
 
-    private static string NormalizeDraft(string? text) => (text ?? string.Empty).Trim();
+    private void NotifyRoomDraftStateChanged()
+    {
+        OnPropertyChanged(nameof(HasPendingRoomChange));
+        OnPropertyChanged(nameof(HasPendingRoomDraft));
+        _commitRoomDraftCommand.NotifyCanExecuteChanged();
+        RevertRoomDraftCommand.NotifyCanExecuteChanged();
+    }
 }

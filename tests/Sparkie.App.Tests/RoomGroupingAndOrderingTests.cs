@@ -1700,6 +1700,345 @@ public sealed class RoomGroupingAndOrderingTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task Typing_room_draft_defers_commits_keeps_suggestions_stable_and_commits_once_on_enter_or_apply()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        var deskBars = ui.Main.Devices[0];
+        var monitorStrip = ui.Main.Devices[1];
+        var bedsideLamp = ui.Main.Devices[2];
+        var cornerLamp = ui.Main.Devices[4];
+        deskBars.Room = "Desk";
+        monitorStrip.Room = "Desk";
+        bedsideLamp.Room = "Bedroom";
+        ui.Main.FlushSave();
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = cornerLamp;
+        UiHarness.Pump();
+
+        var editor = Assert.IsType<DeviceEditorViewModel>(page.Editor);
+        Assert.Equal(string.Empty, editor.RoomDraft);
+        Assert.False(editor.HasPendingRoomChange);
+        Assert.Equal(["Bedroom", "Desk"], page.RoomSuggestions);
+
+        var roomBox = ui.Window.GetVisualDescendants().OfType<AutoCompleteBox>()
+            .Single(b => b.Name == "RoomAutoCompleteBox");
+        var applyButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Name == "RoomApplyButton");
+        var revertButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Name == "RoomRevertButton");
+        var pendingHint = ui.Window.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Name == "RoomPendingHint");
+
+        Assert.False(applyButton.IsVisible);
+        Assert.False(revertButton.IsVisible);
+        Assert.False(pendingHint.IsVisible);
+
+        var roomPropertyChanges = 0;
+        var mainGroupChanges = 0;
+        var filteredGroupChanges = 0;
+        var saveTransitions = 0;
+        cornerLamp.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(DeviceViewModel.Room))
+            {
+                roomPropertyChanges++;
+            }
+        };
+        ui.Main.RoomGroups.CollectionChanged += (_, _) => mainGroupChanges++;
+        page.FilteredRoomGroups.CollectionChanged += (_, _) => filteredGroupChanges++;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+
+        roomBox.Focus();
+        UiHarness.Pump();
+
+        // Type "  Living room  " one character at a time (15 chars): zero commits, zero group rebuilds, zero auto-saves.
+        var typed = string.Empty;
+        foreach (var ch in "  Living room  ")
+        {
+            typed += ch;
+            roomBox.Text = typed;
+            UiHarness.Pump();
+
+            Assert.Equal(string.Empty, cornerLamp.Room);
+            Assert.Equal(0, roomPropertyChanges);
+            Assert.Equal(0, mainGroupChanges);
+            Assert.Equal(0, filteredGroupChanges);
+            Assert.Equal(0, saveTransitions);
+            Assert.False(ui.Main.HasPendingSave);
+            Assert.Equal(["Bedroom", "Desk"], page.RoomSuggestions);
+
+            if (typed == "  Liv")
+            {
+                Assert.True(editor.HasPendingRoomChange);
+                Assert.True(applyButton.IsVisible);
+                Assert.True(revertButton.IsVisible);
+                Assert.True(pendingHint.IsVisible);
+                Assert.Contains("Enter to apply", pendingHint.Text, StringComparison.Ordinal);
+                pendingHint.BringIntoView();
+                UiHarness.Pump();
+                ui.Screenshot("rooms-draft-pending");
+            }
+        }
+
+        Assert.Equal("  Living room  ", editor.RoomDraft);
+        Assert.True(editor.HasPendingRoomChange);
+        Assert.Equal(["Bedroom", "Desk", "Ungrouped"], ui.Main.RoomGroups.Select(g => g.Name).ToArray());
+
+        // Pressing Enter commits the trimmed value once and updates Lights, Sync, and Ambient views atomically.
+        ui.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
+        UiHarness.Pump();
+
+        Assert.Equal("Living room", cornerLamp.Room);
+        Assert.Equal("Living room", editor.RoomDraft);
+        Assert.False(editor.HasPendingRoomChange);
+        Assert.False(applyButton.IsVisible);
+        Assert.False(revertButton.IsVisible);
+        Assert.False(pendingHint.IsVisible);
+        Assert.Equal(1, roomPropertyChanges);
+        Assert.Equal(1, saveTransitions);
+        Assert.True(ui.Main.HasPendingSave);
+        Assert.Equal(["Bedroom", "Desk", "Living room"], page.RoomSuggestions);
+        Assert.Contains(ui.Main.RoomGroups, g => g.Name == "Living room" && g.Devices.Contains(cornerLamp));
+        Assert.Contains(page.FilteredRoomGroups, g => g.Name == "Living room" && g.Devices.Contains(cornerLamp));
+        Assert.Contains(ui.Main.AmbientPage.Targets, t => t.Label == "Room: Living room");
+
+        // Clicking Apply commits once as well.
+        ui.Main.FlushSave();
+        roomPropertyChanges = 0;
+        saveTransitions = 0;
+        roomBox.Text = "  Studio  ";
+        UiHarness.Pump();
+        Assert.True(editor.HasPendingRoomChange);
+        Assert.True(applyButton.IsVisible);
+        Assert.Equal(0, roomPropertyChanges);
+
+        applyButton.Focus();
+        UiHarness.Pump();
+        Assert.True(editor.HasPendingRoomChange);
+        Assert.Equal(0, roomPropertyChanges);
+
+        applyButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal("Studio", cornerLamp.Room);
+        Assert.Equal("Studio", editor.RoomDraft);
+        Assert.False(editor.HasPendingRoomChange);
+        Assert.False(applyButton.IsVisible);
+        Assert.Equal(1, roomPropertyChanges);
+        Assert.Equal(1, saveTransitions);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Room_draft_commits_on_dropdown_selection_lost_focus_selection_switch_and_page_leave()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        var deskBars = ui.Main.Devices[0];
+        var bedsideLamp = ui.Main.Devices[2];
+        var cornerLamp = ui.Main.Devices[4];
+        deskBars.Room = "Desk";
+        bedsideLamp.Room = "Bedroom";
+        ui.Main.FlushSave();
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = cornerLamp;
+        UiHarness.Pump();
+
+        var roomBox = ui.Window.GetVisualDescendants().OfType<AutoCompleteBox>()
+            .Single(b => b.Name == "RoomAutoCompleteBox");
+
+        // 1. Autocomplete dropdown selection commits immediately when dropdown closes with SelectedItem matching Text.
+        roomBox.Focus();
+        roomBox.IsDropDownOpen = true;
+        UiHarness.Pump();
+        roomBox.SelectedItem = "Desk";
+        roomBox.Text = "Desk";
+        roomBox.IsDropDownOpen = false;
+        UiHarness.Pump();
+
+        Assert.Equal("Desk", cornerLamp.Room);
+        Assert.False(page.Editor!.HasPendingRoomChange);
+
+        // 2. LostFocus commits the pending draft once.
+        ui.Main.FlushSave();
+        var saveTransitions = 0;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+
+        roomBox.Focus();
+        roomBox.Text = "  Office  ";
+        UiHarness.Pump();
+        Assert.Equal("Desk", cornerLamp.Room);
+        Assert.Equal(0, saveTransitions);
+
+        ui.Window.FocusManager?.Focus(null);
+        UiHarness.Pump();
+        Assert.Equal("Office", cornerLamp.Room);
+        Assert.Equal("Office", page.Editor.RoomDraft);
+        Assert.False(page.Editor.HasPendingRoomChange);
+        Assert.Equal(1, saveTransitions);
+
+        // 3. Switching SelectedDevice commits the previous device's draft once.
+        ui.Main.FlushSave();
+        saveTransitions = 0;
+        roomBox.Focus();
+        roomBox.Text = "Hallway";
+        UiHarness.Pump();
+        Assert.Equal("Office", cornerLamp.Room);
+        Assert.Equal(0, saveTransitions);
+
+        page.SelectedDevice = bedsideLamp;
+        UiHarness.Pump();
+        Assert.Equal("Hallway", cornerLamp.Room);
+        Assert.Equal("Bedroom", page.Editor!.RoomDraft);
+        Assert.False(page.Editor.HasPendingRoomChange);
+        Assert.Equal(1, saveTransitions);
+
+        // 4. Leaving DevicesPage commits the pending draft once.
+        ui.Main.FlushSave();
+        saveTransitions = 0;
+        page.Editor.RoomDraft = "Garage";
+        UiHarness.Pump();
+        Assert.Equal("Bedroom", bedsideLamp.Room);
+        Assert.Equal(0, saveTransitions);
+
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        Assert.Equal("Garage", bedsideLamp.Room);
+        Assert.Contains(ui.Main.RoomGroups, g => g.Name == "Garage" && g.Devices.Contains(bedsideLamp));
+        Assert.Equal(1, saveTransitions);
+
+        // 5. Detaching DevicesPage from the visual tree commits any pending draft once.
+        var detachedWindow = new Window
+        {
+            Width = 1100,
+            Height = 760,
+            Content = new DevicesPage { DataContext = page },
+        };
+        detachedWindow.Show();
+        UiHarness.Pump();
+        try
+        {
+            ui.Main.FlushSave();
+            saveTransitions = 0;
+            page.Editor!.RoomDraft = "Attic";
+            UiHarness.Pump();
+            Assert.Equal("Garage", bedsideLamp.Room);
+            Assert.Equal(0, saveTransitions);
+
+            detachedWindow.Content = null;
+            UiHarness.Pump();
+            Assert.Equal("Attic", bedsideLamp.Room);
+            Assert.Equal(1, saveTransitions);
+        }
+        finally
+        {
+            detachedWindow.Close();
+        }
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Room_draft_reverts_on_escape_and_revert_button_without_side_effects_and_syncs_external_changes()
+    {
+        await using var ui = UiHarness.Create(MultiLightConfig());
+        var deskBars = ui.Main.Devices[0];
+        var cornerLamp = ui.Main.Devices[4];
+        deskBars.Room = "Desk";
+        cornerLamp.Room = "Desk";
+        ui.Main.FlushSave();
+        ui.ShowPage(AppPage.Lights);
+
+        var page = ui.Main.LightsPage;
+        page.SelectedDevice = cornerLamp;
+        UiHarness.Pump();
+
+        var editor = Assert.IsType<DeviceEditorViewModel>(page.Editor);
+        var roomBox = ui.Window.GetVisualDescendants().OfType<AutoCompleteBox>()
+            .Single(b => b.Name == "RoomAutoCompleteBox");
+        var revertButton = ui.Window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Name == "RoomRevertButton");
+
+        var roomPropertyChanges = 0;
+        var mainGroupChanges = 0;
+        var saveTransitions = 0;
+        cornerLamp.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(DeviceViewModel.Room))
+            {
+                roomPropertyChanges++;
+            }
+        };
+        ui.Main.RoomGroups.CollectionChanged += (_, _) => mainGroupChanges++;
+        ui.Main.SaveStateChanged += () => saveTransitions++;
+
+        // 1. Escape reverts RoomDraft with zero side effects.
+        roomBox.Focus();
+        roomBox.Text = "Temporary";
+        UiHarness.Pump();
+        Assert.True(editor.HasPendingRoomChange);
+
+        ui.Window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+        UiHarness.Pump();
+
+        Assert.Equal("Desk", cornerLamp.Room);
+        Assert.Equal("Desk", editor.RoomDraft);
+        Assert.False(editor.HasPendingRoomChange);
+        Assert.Equal(0, roomPropertyChanges);
+        Assert.Equal(0, mainGroupChanges);
+        Assert.Equal(0, saveTransitions);
+
+        // 2. Focusing and clicking Revert does not trigger LostFocus commit and restores Desk cleanly.
+        roomBox.Focus();
+        roomBox.Text = "Temporary2";
+        UiHarness.Pump();
+        Assert.True(editor.HasPendingRoomChange);
+        Assert.True(revertButton.IsVisible);
+
+        revertButton.Focus();
+        UiHarness.Pump();
+        Assert.True(editor.HasPendingRoomChange);
+        Assert.Equal(0, roomPropertyChanges);
+
+        revertButton.Command!.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal("Desk", cornerLamp.Room);
+        Assert.Equal("Desk", editor.RoomDraft);
+        Assert.False(editor.HasPendingRoomChange);
+        Assert.False(revertButton.IsVisible);
+        Assert.Equal(0, roomPropertyChanges);
+        Assert.Equal(0, mainGroupChanges);
+        Assert.Equal(0, saveTransitions);
+
+        // 3. External Room change syncs RoomDraft and clears pending state.
+        roomBox.Text = "Uncommitted";
+        UiHarness.Pump();
+        Assert.True(editor.HasPendingRoomChange);
+
+        cornerLamp.Room = "Bedroom";
+        UiHarness.Pump();
+        Assert.Equal("Bedroom", editor.RoomDraft);
+        Assert.False(editor.HasPendingRoomChange);
+
+        // 4. ReloadFromHostConfigAsync syncs the new editor's RoomDraft cleanly without committing stale edits.
+        page.Editor!.RoomDraft = "UnsavedBeforeReload";
+        UiHarness.Pump();
+        Assert.True(page.Editor.HasPendingRoomChange);
+
+        await ui.Main.ReloadFromHostConfigAsync();
+        UiHarness.Pump();
+        Assert.NotNull(page.Editor);
+        Assert.Equal(page.Editor.Device.Room, page.Editor.RoomDraft);
+        Assert.False(page.Editor.HasPendingRoomChange);
+        Assert.Equal("Bedroom", ui.Main.Devices.Single(d => d.Id == "corner-lamp").Room);
+        Assert.Empty(ui.BindingErrors);
+    }
+
     private static Rect WindowRect(Window window, Control control)
     {
         var origin = control.TranslatePoint(default, window)

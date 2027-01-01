@@ -254,18 +254,28 @@ public partial class DevicesPage : UserControl
         e.Handled = true;
     }
 
-    private void OnRoomAutoCompleteAttached(object? sender, VisualTreeAttachmentEventArgs e)
+    private void OnRoomBoxAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
         // The box marks Enter and Esc as handled while its list is open, but they must still save or cancel the draft.
-        (sender as AutoCompleteBox)?.AddHandler(KeyDownEvent, OnRoomAutoCompleteKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+        if (sender is AutoCompleteBox box)
+        {
+            box.AddHandler(KeyDownEvent, OnRoomBoxKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+        }
     }
 
-    private void OnRoomAutoCompleteDetached(object? sender, VisualTreeAttachmentEventArgs e) =>
-        (sender as AutoCompleteBox)?.RemoveHandler(KeyDownEvent, OnRoomAutoCompleteKeyDown);
-
-    private void OnRoomAutoCompleteKeyDown(object? sender, KeyEventArgs e)
+    private void OnRoomBoxDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
-        if (sender is not AutoCompleteBox box || box.DataContext is not DeviceEditorViewModel editor)
+        if (sender is AutoCompleteBox box)
+        {
+            box.RemoveHandler(KeyDownEvent, OnRoomBoxKeyDown);
+        }
+    }
+
+    private void OnRoomBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is not AutoCompleteBox box ||
+            box.DataContext is not DeviceEditorViewModel editor ||
+            e.KeyModifiers != KeyModifiers.None)
         {
             return;
         }
@@ -293,45 +303,39 @@ public partial class DevicesPage : UserControl
         }
     }
 
-    private void OnRoomAutoCompleteDropDownClosed(object? sender, EventArgs e)
+    private void OnRoomBoxDropDownClosed(object? sender, EventArgs e)
     {
-        if (_revertingRoomDraft || sender is not AutoCompleteBox box || box.DataContext is not DeviceEditorViewModel editor)
+        if (_revertingRoomDraft ||
+            sender is not AutoCompleteBox box ||
+            box.DataContext is not DeviceEditorViewModel editor)
         {
             return;
         }
 
-        // Only auto-commit on dropdown close when a suggestion was picked (matching an existing room).
-        var text = (box.Text ?? string.Empty).Trim();
-        if (box.SelectedItem is not null || (text.Length > 0 && editor.Page.RoomSuggestions.Any(s => string.Equals(s, text, StringComparison.OrdinalIgnoreCase))))
+        if (box.SelectedItem is string selected &&
+            string.Equals(selected, box.Text, StringComparison.Ordinal))
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!_revertingRoomDraft && ReferenceEquals(box.DataContext, editor))
-                {
-                    editor.CommitRoomDraft();
-                }
-            }, DispatcherPriority.Input);
+            editor.CommitRoomDraft();
         }
     }
 
-    private void OnRoomAutoCompleteLostFocus(object? sender, RoutedEventArgs e)
+    private void OnRoomEditorLostFocus(object? sender, RoutedEventArgs e)
     {
-        if (_revertingRoomDraft || sender is not AutoCompleteBox box || box.DataContext is not DeviceEditorViewModel editor)
+        if (_revertingRoomDraft ||
+            sender is not Control container ||
+            container.DataContext is not DeviceEditorViewModel editor ||
+            !editor.HasPendingRoomChange)
         {
             return;
         }
 
-        // LostFocus bubbles from the inner TextBox; defer and verify focus actually left the AutoCompleteBox.
-        Dispatcher.UIThread.Post(() =>
+        var focused = TopLevel.GetTopLevel(container)?.FocusManager?.GetFocusedElement() as Visual;
+        if (focused is not null && (ReferenceEquals(focused, container) || container.IsVisualAncestorOf(focused)))
         {
-            if (!_revertingRoomDraft
-                && ReferenceEquals(box.DataContext, editor)
-                && !box.IsKeyboardFocusWithin
-                && !box.IsDropDownOpen)
-            {
-                editor.CommitRoomDraft();
-            }
-        }, DispatcherPriority.Input);
+            return;
+        }
+
+        editor.CommitRoomDraft();
     }
 
     private void OnRoomCommitted(string deviceId)
