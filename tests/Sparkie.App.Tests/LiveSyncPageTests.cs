@@ -789,6 +789,155 @@ public sealed class LiveSyncPageTests
         AssertNoBindingErrors(ui);
     }
 
+    [AvaloniaFact]
+    public async Task Live_sync_override_clear_shows_inline_undo_bar_and_restores_overrides_shared_settings_and_stopped_state()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Sync);
+
+        var syncVm = ui.Main.SyncPage;
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
+        Assert.False(undoBar.IsVisible);
+
+        // 1. Running mixed state: RequestSyncAllCommand switches immediately and shows MainUndoBar across Sync, Ambient, and Main.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        UiHarness.Pump();
+
+        desk.SetLightingOverride(new Sparkie.Core.Lighting.LightingSettings
+        {
+            Mode = Sparkie.Core.Lighting.LightingMode.SolidColor,
+            SolidColor = new Sparkie.Core.Color.Rgb(255, 180, 90),
+            SolidKelvin = 2700,
+            Brightness = 0.65,
+        });
+        tv.SetLightingOverride(new Sparkie.Core.Lighting.LightingSettings
+        {
+            Mode = Sparkie.Core.Lighting.LightingMode.Scene,
+            SceneId = "aurora",
+            Brightness = 0.50,
+        });
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsMixedActive);
+        await syncVm.RequestSyncAllCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.True(syncVm.IsOverrideUndoVisible);
+        Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
+        Assert.True(undoBar.IsVisible);
+        var undoButton = undoBar.FindControl<Button>("UndoBarActionButton");
+        var dismissButton = undoBar.FindControl<Button>("UndoBarDismissButton");
+        Assert.NotNull(undoButton);
+        Assert.NotNull(dismissButton);
+        Assert.Contains("Cleared 2 custom overrides", syncVm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(tv.Title, syncVm.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, syncVm.OverrideUndoText, StringComparison.Ordinal);
+        ui.Screenshot("live-sync-override-undo");
+
+        // Verify narrow width (1000 px) layout has no clipping or overlap on Undo banner.
+        ui.Window.Width = 1000;
+        UiHarness.Pump();
+        var barOrigin = undoBar.TranslatePoint(default, ui.Window);
+        var undoOrigin = undoButton.TranslatePoint(default, ui.Window);
+        var dismissOrigin = dismissButton.TranslatePoint(default, ui.Window);
+        Assert.NotNull(barOrigin);
+        Assert.NotNull(undoOrigin);
+        Assert.NotNull(dismissOrigin);
+        var barRect = new Rect(barOrigin.Value, undoBar.Bounds.Size);
+        var undoRect = new Rect(undoOrigin.Value, undoButton.Bounds.Size);
+        var dismissRect = new Rect(dismissOrigin.Value, dismissButton.Bounds.Size);
+        Assert.True(barRect.Right <= 1000);
+        Assert.False(undoRect.Intersects(dismissRect));
+        ui.Window.Width = 1280;
+        UiHarness.Pump();
+
+        // Clicking Undo restores both overrides and keeps Live sync running.
+        var engineUpdatesBefore = ui.Host.Engine.ConfigUpdateCount;
+        await syncVm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(syncVm.IsOverrideUndoVisible);
+        Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+        Assert.False(undoBar.IsVisible);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(ui.Main.IsMixedActive);
+        Assert.True(ui.Host.Engine.ConfigUpdateCount > engineUpdatesBefore);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.SolidColor, desk.Model.LightingOverride!.Mode);
+        Assert.Equal(2700, desk.Model.LightingOverride.SolidKelvin);
+        Assert.Equal(0.65, desk.Model.LightingOverride.Brightness, 3);
+        Assert.True(tv.HasLightingOverride);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.Scene, tv.Model.LightingOverride!.Mode);
+        Assert.Equal("aurora", tv.Model.LightingOverride.SceneId);
+        Assert.Equal(0.50, tv.Model.LightingOverride.Brightness, 3);
+
+        // 2. Stopped state: ToggleSyncCommand switches immediately and starts Live sync; Undo stops lighting and restores shared ambient settings + overrides.
+        await ui.Main.TurnOffCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        tv.ClearLightingOverride();
+        ui.Host.Config.Lighting.Mode = Sparkie.Core.Lighting.LightingMode.SolidColor;
+        ui.Host.Config.Lighting.SolidColor = new Sparkie.Core.Color.Rgb(24, 96, 180);
+        ui.Host.Config.Lighting.SolidKelvin = 3200;
+        ui.Host.Config.Lighting.Brightness = 0.70;
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ui.Main.HasScreenSyncLights);
+        Assert.True(desk.HasLightingOverride);
+
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.True(ui.Main.IsSyncing);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.True(syncVm.IsOverrideUndoVisible);
+        Assert.True(undoBar.IsVisible);
+        Assert.Contains($"Cleared 1 custom override ({desk.Title}).", syncVm.OverrideUndoText, StringComparison.Ordinal);
+
+        await syncVm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(syncVm.IsOverrideUndoVisible);
+        Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+        Assert.False(undoBar.IsVisible);
+        Assert.Equal(Sparkie.Core.Lighting.LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(new Sparkie.Core.Color.Rgb(24, 96, 180), ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(3200, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(0.70, ui.Host.Config.Lighting.Brightness, 3);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(2700, desk.Model.LightingOverride!.SolidKelvin);
+
+        // 3. Dismiss clears the undo banner across SyncPage and AmbientPage.
+        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsScreenSyncActive, Timeout));
+        UiHarness.Pump();
+        Assert.True(syncVm.IsOverrideUndoVisible);
+        Assert.True(ui.Main.AmbientPage.IsOverrideUndoVisible);
+
+        syncVm.DismissOverrideUndoCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.False(syncVm.IsOverrideUndoVisible);
+        Assert.False(ui.Main.AmbientPage.IsOverrideUndoVisible);
+        Assert.False(undoBar.IsVisible);
+
+        await ui.Main.StopSyncAsync();
+        AssertNoBindingErrors(ui);
+    }
+
     private static void Click(Window window, Control control, Point local)
     {
         control.BringIntoView();
