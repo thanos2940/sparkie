@@ -652,6 +652,7 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                 var highlightIds = HighlightIds;
                 if (highlightIds is not null)
                 {
+                    // Draw untargeted landmarks first so targeted lights and their focus outlines stay crisp on top.
                     for (var i = 0; i < layers.Count; i++)
                     {
                         var layer = layers[i];

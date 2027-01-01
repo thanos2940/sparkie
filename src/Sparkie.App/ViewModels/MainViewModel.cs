@@ -4331,7 +4331,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 }
             }
 
-            UpdateSyncSummary();
+            UpdateSyncSummaryCore(notifyAmbientState: false);
         }
 
         if (showPreview)
@@ -4585,8 +4585,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         SyncPage?.NotifyState();
     }
 
-    private void UpdateSyncSummary()
+    private void UpdateSyncSummary() => UpdateSyncSummaryCore(notifyAmbientState: true);
+
+    private void UpdateSyncSummaryCore(bool notifyAmbientState)
     {
+        var previousHeadline = SyncHeadline;
         if (!IsSyncing)
         {
             SyncHeadline = OffHeadline;
@@ -4703,13 +4706,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             TrayHeadline = "On · " + SyncHeadline;
         }
 
-        OnPropertyChanged(nameof(LightingMode));
-        if (!IsSyncing)
+        if (notifyAmbientState)
         {
-            RebuildLayers();
-        }
+            OnPropertyChanged(nameof(LightingMode));
+            if (!IsSyncing)
+            {
+                RebuildLayers();
+            }
 
-        AmbientPage?.NotifyState();
+            AmbientPage?.NotifyState();
+        }
+        else if (!string.Equals(previousHeadline, SyncHeadline, StringComparison.Ordinal))
+        {
+            AmbientPage?.NotifyHeadlineChanged();
+        }
     }
 
     private bool IsPreviewPageVisible => IsWindowVisible && CurrentPage is AppPage.Sync or AppPage.Layout;

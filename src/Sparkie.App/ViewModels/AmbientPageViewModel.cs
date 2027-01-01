@@ -215,6 +215,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsTargetingAllLights));
             OnPropertyChanged(nameof(HasIndividualTarget));
+            UpdatePreviewScopeLabel();
             NotifyOverridePropertiesChanged();
             SyncControlsFromTarget();
             if (IsDeviceSceneMode)
@@ -1874,12 +1875,14 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             OnPropertyChanged(nameof(SelectedTarget));
             OnPropertyChanged(nameof(IsTargetingAllLights));
             OnPropertyChanged(nameof(HasIndividualTarget));
+            UpdatePreviewScopeLabel();
             NotifyOverridePropertiesChanged();
             SyncControlsFromTarget();
         }
         else
         {
             RefreshSelectedTargetDeviceIds();
+            UpdatePreviewScopeLabel();
             NotifyRoomStateChanged();
             NotifyEffectiveBrightnessChanged();
         }
@@ -1896,6 +1899,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectedTarget));
         OnPropertyChanged(nameof(IsTargetingAllLights));
         OnPropertyChanged(nameof(HasIndividualTarget));
+        UpdatePreviewScopeLabel();
         NotifyOverridePropertiesChanged();
         SyncControlsFromTarget();
         RefreshSelections();
@@ -1916,6 +1920,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             else
             {
                 RefreshSelectedTargetDeviceIds();
+                UpdatePreviewScopeLabel();
                 NotifyRoomStateChanged();
                 NotifyEffectiveBrightnessChanged();
             }
@@ -1994,6 +1999,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         NotifyEffectiveBrightnessChanged();
         RefreshSelections();
     }
+
+    internal void NotifyHeadlineChanged() => OnPropertyChanged(nameof(AmbientHeadline));
 
     internal void NotifyEffectiveBrightnessChanged()
     {
