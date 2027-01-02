@@ -20,7 +20,8 @@ public readonly record struct LightingAggregateState(
     bool AllSameSolidColor,
     bool AllSameGradientStops,
     bool AllSameHardwareMetric,
-    LightingSettings Representative);
+    LightingSettings Representative,
+    bool AllSameSegmentPaint = false);
 
 /// <summary>Shared lighting mode catalog and mixed-state aggregation helpers for Ambient and Tray surfaces.</summary>
 public static class LightingProjection
@@ -37,6 +38,7 @@ public static class LightingProjection
         new(LightingMode.Scene, "Scene"),
         new(LightingMode.HardwareMetric, "Hardware"),
         new(LightingMode.DeviceScene, "Device scene"),
+        new(LightingMode.SegmentPaint, "Paint segments"),
     ];
 
     /// <summary>
@@ -76,7 +78,8 @@ public static class LightingProjection
                 AllSameSolidColor: fallbackShared.Mode == LightingMode.SolidColor,
                 AllSameGradientStops: fallbackShared.Mode == LightingMode.Gradient,
                 AllSameHardwareMetric: fallbackShared.Mode == LightingMode.HardwareMetric,
-                Representative: fallbackShared);
+                Representative: fallbackShared,
+                AllSameSegmentPaint: fallbackShared.Mode == LightingMode.SegmentPaint);
         }
 
         var first = firstDevice.EffectiveLighting;
@@ -92,11 +95,13 @@ public static class LightingProjection
                 AllSameSolidColor: first.Mode == LightingMode.SolidColor,
                 AllSameGradientStops: first.Mode == LightingMode.Gradient,
                 AllSameHardwareMetric: first.Mode == LightingMode.HardwareMetric,
-                Representative: first);
+                Representative: first,
+                AllSameSegmentPaint: first.Mode == LightingMode.SegmentPaint);
         }
 
         var firstSceneId = LightingScenes.Find(first.SceneId).Id;
         var firstHw = first.HardwareMetric;
+        var firstPaint = first.SegmentPaint ?? new SegmentPaintSettings { BaseColor = first.SolidColor };
 
         var allMatchActiveMode = true;
         var allSameMode = true;
@@ -108,6 +113,7 @@ public static class LightingProjection
         var allSameGradientStops = allGradientMode;
         var allHardwareMode = first.Mode == LightingMode.HardwareMetric;
         var allSameHardwareMetric = allHardwareMode;
+        var allSameSegmentPaint = first.Mode == LightingMode.SegmentPaint;
         var allSameBrightness = true;
 
         LightingSettings? repPreferred = null;
@@ -197,6 +203,19 @@ public static class LightingProjection
                 }
             }
 
+            if (lighting.Mode != LightingMode.SegmentPaint)
+            {
+                allSameSegmentPaint = false;
+            }
+            else if (allSameSegmentPaint)
+            {
+                var otherPaint = lighting.SegmentPaint ?? new SegmentPaintSettings { BaseColor = lighting.SolidColor };
+                if (!otherPaint.Matches(firstPaint))
+                {
+                    allSameSegmentPaint = false;
+                }
+            }
+
             if (Math.Abs(lighting.Brightness - first.Brightness) > 1e-6)
             {
                 allSameBrightness = false;
@@ -220,7 +239,8 @@ public static class LightingProjection
             AllSameSolidColor: allSameSolidColor,
             AllSameGradientStops: allSameGradientStops,
             AllSameHardwareMetric: allSameHardwareMetric,
-            Representative: repPreferred ?? repAmbient ?? repOverride ?? first);
+            Representative: repPreferred ?? repAmbient ?? repOverride ?? first,
+            AllSameSegmentPaint: allSameSegmentPaint);
     }
 
     public static string FormatDeviceSummary(DeviceViewModel device)
@@ -236,6 +256,7 @@ public static class LightingProjection
                 : $"{device.Title}: Solid {l.SolidColor.ToHex()} ({pct:0}%)",
             LightingMode.HardwareMetric => $"{device.Title}: {HardwareMetricSettings.GetDisplayName((l.HardwareMetric ?? new HardwareMetricSettings()).Metric)} ({pct:0}%)",
             LightingMode.DeviceScene => $"{device.Title}: {l.DeviceScene?.DisplayName ?? "Device scene"} (on the light)",
+            LightingMode.SegmentPaint => $"{device.Title}: Paint segments ({pct:0}%)",
             _ => $"{device.Title}: Screen sync",
         };
     }

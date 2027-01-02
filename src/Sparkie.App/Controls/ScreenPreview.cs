@@ -32,7 +32,9 @@ public readonly record struct PreviewLightingState(
     ImmutableArray<CoreGradientStop> GradientStops = default,
     bool GradientSpatial = true,
     float GradientAngleDegrees = 0f,
-    Rgb HardwarePreviewColor = default)
+    Rgb HardwarePreviewColor = default,
+    Rgb SegmentPaintBaseColor = default,
+    ImmutableArray<Rgb> SegmentPaintColors = default)
 {
     public bool Equals(PreviewLightingState other) =>
         Mode == other.Mode
@@ -44,7 +46,9 @@ public readonly record struct PreviewLightingState(
         && GradientSpatial == other.GradientSpatial
         && GradientAngleDegrees.Equals(other.GradientAngleDegrees)
         && HardwarePreviewColor == other.HardwarePreviewColor
-        && GradientStopsEqual(GradientStops, other.GradientStops);
+        && SegmentPaintBaseColor == other.SegmentPaintBaseColor
+        && GradientStopsEqual(GradientStops, other.GradientStops)
+        && RgbArrayEqual(SegmentPaintColors, other.SegmentPaintColors);
 
     public override int GetHashCode()
     {
@@ -58,6 +62,7 @@ public readonly record struct PreviewLightingState(
         hash.Add(GradientSpatial);
         hash.Add(GradientAngleDegrees);
         hash.Add(HardwarePreviewColor);
+        hash.Add(SegmentPaintBaseColor);
 
         if (GradientStops.IsDefaultOrEmpty)
         {
@@ -72,7 +77,43 @@ public readonly record struct PreviewLightingState(
             }
         }
 
+        if (SegmentPaintColors.IsDefaultOrEmpty)
+        {
+            hash.Add(0);
+        }
+        else
+        {
+            hash.Add(SegmentPaintColors.Length);
+            for (var i = 0; i < SegmentPaintColors.Length; i++)
+            {
+                hash.Add(SegmentPaintColors[i]);
+            }
+        }
+
         return hash.ToHashCode();
+    }
+
+    private static bool RgbArrayEqual(ImmutableArray<Rgb> left, ImmutableArray<Rgb> right)
+    {
+        if (left.IsDefaultOrEmpty)
+        {
+            return right.IsDefaultOrEmpty;
+        }
+
+        if (right.IsDefaultOrEmpty || left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (left[i] != right[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool GradientStopsEqual(ImmutableArray<CoreGradientStop> left, ImmutableArray<CoreGradientStop> right)

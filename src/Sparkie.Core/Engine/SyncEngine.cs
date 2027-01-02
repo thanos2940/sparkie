@@ -1188,6 +1188,7 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingMode.Gradient => "Gradient",
             LightingMode.Scene => $"Scene · {LightingScenes.Find(firstSceneId).Name}",
             LightingMode.HardwareMetric => $"Hardware · {HardwareMetricSettings.GetDisplayName(firstMetric ?? HardwareMetricKind.GpuTemperature)}",
+            LightingMode.SegmentPaint => "Paint segments",
             _ => DescribeSingleAmbientMode(fallback),
         };
     }
@@ -1201,6 +1202,7 @@ public sealed class SyncEngine : IAsyncDisposable
             LightingMode.DeviceScene => lighting.DeviceScene is { HasSelection: true } ds
                 ? (ds.Kind == Cloud.GoveeDeviceSceneKind.Diy ? $"DIY · {ds.DisplayName}" : $"Device scene · {ds.DisplayName}")
                 : "Device scene",
+            LightingMode.SegmentPaint => "Paint segments",
             _ => $"Scene · {LightingScenes.Find(lighting.SceneId).Name}",
         };
 
@@ -1374,7 +1376,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 var dtLighting = Math.Min((nowLighting - lastLoop).TotalSeconds, 0.5);
                 lastLoop = nowLighting;
 
-                var isStaticAmbient = pipeline.Slots.All(static entry => entry.Config.Lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric);
+                var isStaticAmbient = pipeline.Slots.All(static entry => entry.Config.Lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric or LightingMode.SegmentPaint);
                 var hasOverrides = !_tests.IsEmpty || !_staticFrames.IsEmpty;
 
                 if (solidColorParked)
@@ -1866,7 +1868,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     return false;
                 }
             }
-            else if (mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric)
+            else if (mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric or LightingMode.SegmentPaint)
             {
                 if (!entry.Slot.IsStaticAmbientIdle(entry.Config, test, staticFrame, _telemetry, telemetryVersion))
                 {
@@ -2467,6 +2469,9 @@ public sealed class SyncEngine : IAsyncDisposable
         private double _lastGradientAngleDegrees;
         private readonly GradientStop[] _lastGradientStops = new GradientStop[LightingSettings.MaxGradientStops];
         private int _lastGradientStopCount;
+        private Rgb _lastSegmentPaintBaseColor;
+        private Rgb[] _lastSegmentPaintResolved = [];
+        private int _lastSegmentPaintCount;
         private bool _wasTest;
         private double _sceneTime;
         private static readonly TimeSpan TelemetryHoldDuration = HardwareTelemetrySnapshot.StallThreshold;
@@ -2591,7 +2596,7 @@ public sealed class SyncEngine : IAsyncDisposable
             long telemetryVersion = 0)
         {
             var lighting = config.Lighting;
-            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode is not (LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric))
+            if (test is not null || staticFrame is not null || _wasTest || lighting.Mode is not (LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric or LightingMode.SegmentPaint))
             {
                 return false;
             }
@@ -2688,7 +2693,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 : 0;
 
             if (!_wasTest &&
-                lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric &&
+                lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.HardwareMetric or LightingMode.SegmentPaint &&
                 MatchesStaticAmbientCache(config, lighting, brightness, telemetry, telemetryVersion) &&
                 _processor.IsSettled)
             {
@@ -2702,7 +2707,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _lightingColor.Brightness = brightness;
             var ambientAdjust = device.ColorAdjust with { RelativeBrightness = 0f };
             Interlocked.Increment(ref processLinearCount);
-            var canParkAfterSubmit = lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient;
+            var canParkAfterSubmit = lighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.SegmentPaint;
             if (lighting.Mode == LightingMode.SolidColor)
             {
                 var c = lighting.SolidColor;
@@ -2773,6 +2778,33 @@ public sealed class SyncEngine : IAsyncDisposable
                 _lastTelemetryCriticalPulse = criticalPulseActive;
                 _lastTelemetryReadFailed = readFailed;
                 canParkAfterSubmit = !isHoldingStale && !criticalPulseActive && !readFailed;
+            }
+            else if (lighting.Mode == LightingMode.SegmentPaint)
+            {
+                var paint = lighting.SegmentPaint;
+                var baseColor = paint?.BaseColor ?? lighting.SolidColor;
+                var segmentColors = paint?.SegmentColors;
+                var dst = _visualRawLinear.AsSpan(0, channels);
+                for (var i = 0; i < channels; i++)
+                {
+                    var c = segmentColors is not null && segmentColors.TryGetValue(i, out var painted)
+                        ? painted
+                        : baseColor;
+                    dst[i] = new Vector3(
+                        (float)Srgb.ToLinear(c.R),
+                        (float)Srgb.ToLinear(c.G),
+                        (float)Srgb.ToLinear(c.B));
+                }
+
+                if (config.Leaders is { } leaders && channels > 1)
+                {
+                    AverageGroupedLinear(dst, leaders);
+                }
+
+                ZeroExcludedLinear(config.ExcludedMask, _visualRawLinear, channels);
+                var groupLeaders = channels > 1 ? config.Leaders.AsSpan() : default;
+                _processor.ProcessLinear(_visualRawLinear, _visualOutput, _lightingColor, ambientAdjust, dt, ShouldSpatialDither(device, channels), groupLeaders);
+                SaveSegmentPaintCache(config, brightness, baseColor, segmentColors, channels);
             }
             else
             {
@@ -2944,6 +2976,34 @@ public sealed class SyncEngine : IAsyncDisposable
                     ReferenceEquals(currentSnapshot, _lastTelemetrySnapshot);
             }
 
+            if (lighting.Mode == LightingMode.SegmentPaint)
+            {
+                var channels = config.Device.EffectiveSegmentCount;
+                if (_lastSegmentPaintCount != channels || _lastSegmentPaintResolved.Length < channels)
+                {
+                    return false;
+                }
+
+                var paint = lighting.SegmentPaint;
+                var baseColor = paint?.BaseColor ?? lighting.SolidColor;
+                if (baseColor != _lastSegmentPaintBaseColor)
+                {
+                    return false;
+                }
+
+                var map = paint?.SegmentColors;
+                for (var i = 0; i < channels; i++)
+                {
+                    var c = map is not null && map.TryGetValue(i, out var painted) ? painted : baseColor;
+                    if (c != _lastSegmentPaintResolved[i])
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
             if (lighting.Mode != LightingMode.Gradient ||
                 lighting.GradientSpatial != _lastGradientSpatial ||
                 (lighting.GradientSpatial && lighting.GradientAngleDegrees != _lastGradientAngleDegrees))
@@ -2981,8 +3041,33 @@ public sealed class SyncEngine : IAsyncDisposable
             var count = Math.Min(stops.Length, LightingSettings.MaxGradientStops);
             stops[..count].CopyTo(_lastGradientStops);
             _lastGradientStopCount = count;
+            _lastSegmentPaintCount = 0;
             _lastTelemetrySnapshot = null;
             _lastSlotConfig = config;
+        }
+
+        private void SaveSegmentPaintCache(SlotConfig config, double brightness, Rgb baseColor, Dictionary<int, Rgb>? segmentColors, int channels)
+        {
+            _lastLightingMode = LightingMode.SegmentPaint;
+            _lastSolidKelvin = null;
+            _lastLightingBrightness = brightness;
+            _lastGradientStopCount = 0;
+            _lastTelemetrySnapshot = null;
+            _lastSlotConfig = config;
+            _lastSegmentPaintBaseColor = baseColor;
+            if (_lastSegmentPaintResolved.Length < channels)
+            {
+                _lastSegmentPaintResolved = new Rgb[channels];
+            }
+
+            for (var i = 0; i < channels; i++)
+            {
+                _lastSegmentPaintResolved[i] = segmentColors is not null && segmentColors.TryGetValue(i, out var painted)
+                    ? painted
+                    : baseColor;
+            }
+
+            _lastSegmentPaintCount = channels;
         }
 
         /// <param name="screenAverageLinear">
@@ -3228,6 +3313,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastLightingMode = null;
             _lastSolidKelvin = null;
             _lastGradientStopCount = 0;
+            _lastSegmentPaintCount = 0;
             _lastTelemetrySnapshot = null;
             _lastTelemetryVersion = 0;
             _lastTelemetryHolding = false;

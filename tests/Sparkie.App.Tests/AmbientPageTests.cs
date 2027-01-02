@@ -580,7 +580,7 @@ public sealed class AmbientPageTests
             .Where(r => r.Classes.Contains("segment"))
             .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
             .ToList();
-        Assert.Equal(5, modeCaptions.Count);
+        Assert.Equal(6, modeCaptions.Count);
 
         var sceneButtons = ui.Window.GetVisualDescendants()
             .OfType<Button>()
@@ -1508,7 +1508,7 @@ public sealed class AmbientPageTests
         var ambientSliders = ui.Window.GetVisualDescendants().OfType<Slider>()
             .Where(s => AutomationProperties.GetName(s) == "Ambient brightness")
             .ToList();
-        Assert.Equal(4, ambientSliders.Count);
+        Assert.Equal(5, ambientSliders.Count);
 
         // Targeting a single light (85% Ambient brightness x 80% Light cap = 68% effective) displays the readout.
         vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
@@ -3993,6 +3993,210 @@ public sealed class AmbientPageTests
         Assert.False(vm.IsOverrideUndoVisible);
         Assert.Equal(135.0, deskLeft.Model.LightingOverride!.SceneDirectionDegrees, 4);
         Assert.Equal(135.0, deskRight.Model.LightingOverride!.SceneDirectionDegrees, 4);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_segment_paint_tab_paints_selects_eyedrops_erases_clears_and_captures_screenshot()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var modeRadio = ui.Window.GetVisualDescendants().OfType<RadioButton>().Single(r => r.Name == "SegmentPaintModeRadio");
+        Assert.NotNull(modeRadio);
+
+        // Switch to Paint segments tab.
+        vm.IsSegmentPaintMode = true;
+        UiHarness.Pump();
+
+        Assert.True(vm.IsSegmentPaintMode);
+        Assert.False(vm.IsSolidMode);
+        Assert.False(vm.IsGradientMode);
+        Assert.False(vm.IsSceneMode);
+
+        var shapeView = ui.Window.GetVisualDescendants().OfType<DeviceShapeView>().Single(c => c.Name == "PaintDeviceShapeView");
+        var pickerBar = ui.Window.GetVisualDescendants().OfType<SegmentPickerBar>().Single(c => c.Name == "PaintSegmentPickerBar");
+        Assert.True(shapeView.IsEffectivelyVisible);
+        Assert.True(pickerBar.IsEffectivelyVisible);
+        Assert.True(vm.IsBrushTool);
+
+        // Brush tool: paint segments 0, 1, 2 coral red.
+        vm.HexColor = "#FF4D4D";
+        UiHarness.Pump();
+        vm.PaintNodeCommand.Execute(0);
+        vm.PaintNodeCommand.Execute(1);
+        vm.PaintNodeCommand.Execute(2);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.SegmentPaint, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(new Rgb(0xFF, 0x4D, 0x4D), ui.Host.Config.Lighting.SegmentPaint!.ResolveColor(0));
+        Assert.Equal(new Rgb(0xFF, 0x4D, 0x4D), ui.Host.Config.Lighting.SegmentPaint!.ResolveColor(2));
+        Assert.Equal("Showing painted segments at 85%", vm.AmbientHeadline);
+
+        // Select & fill tool: parse range "6-8" via shared SegmentPickerBar and fill with teal.
+        vm.IsSelectAndFillTool = true;
+        UiHarness.Pump();
+        vm.SegmentRangeText = "6-8";
+        vm.SelectRangeCommand.Execute(null);
+        UiHarness.Pump();
+
+        Assert.Equal([5, 6, 7], vm.PaintSelectedSegments);
+        Assert.Contains("6–8", vm.PaintSelectionSummary, StringComparison.Ordinal);
+
+        vm.HexColor = "#2DD4BF";
+        UiHarness.Pump();
+        Assert.Equal(new Rgb(0x2D, 0xD4, 0xBF), ui.Host.Config.Lighting.SegmentPaint!.ResolveColor(5));
+        Assert.Equal(new Rgb(0x2D, 0xD4, 0xBF), ui.Host.Config.Lighting.SegmentPaint!.ResolveColor(6));
+        Assert.Equal(new Rgb(0x2D, 0xD4, 0xBF), ui.Host.Config.Lighting.SegmentPaint!.ResolveColor(7));
+
+        // Capture screenshot of the populated Paint segments editor for visual inspection.
+        ui.Screenshot("ambient-paint-segments");
+
+        // Eyedropper picks segment 0's colour back into the active brush without mutating painted segments.
+        vm.IsEyedropperTool = true;
+        UiHarness.Pump();
+        vm.PaintNodeCommand.Execute(0);
+        UiHarness.Pump();
+        Assert.Equal("#FF4D4D", vm.HexColor);
+        Assert.Equal(new Rgb(0xFF, 0x4D, 0x4D), vm.PaintBrushColor);
+
+        // Eraser resets segment 0 back to base colour.
+        vm.IsEraserTool = true;
+        UiHarness.Pump();
+        vm.PaintNodeCommand.Execute(0);
+        UiHarness.Pump();
+        Assert.False(ui.Host.Config.Lighting.SegmentPaint!.SegmentColors.ContainsKey(0));
+        Assert.Equal(ui.Host.Config.Lighting.SegmentPaint.BaseColor, vm.PaintPreviewColors[0]);
+
+        // Set base colour from active brush.
+        vm.HexColor = "#1E293B";
+        UiHarness.Pump();
+        vm.SetBaseColorFromBrushCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Equal("#1E293B", vm.PaintBaseColorHex);
+        Assert.Equal(new Rgb(0x1E, 0x29, 0x3B), ui.Host.Config.Lighting.SegmentPaint.BaseColor);
+
+        // Clear all painted segments.
+        vm.ClearAllPaintedSegmentsCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.Empty(ui.Host.Config.Lighting.SegmentPaint.SegmentColors);
+        Assert.All(vm.PaintPreviewColors, c => Assert.Equal(new Rgb(0x1E, 0x29, 0x3B), c));
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_segment_paint_single_segment_notice_overrides_and_undo_restore()
+    {
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SolidColor,
+                SolidColor = new Rgb(255, 168, 92),
+                Brightness = 0.85,
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "razer-strip",
+                    Name = "Desk Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 10,
+                },
+                new DeviceConfig
+                {
+                    Id = "single-bulb",
+                    Name = "Corner Bulb",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.2",
+                    SegmentCount = 1,
+                },
+                new DeviceConfig
+                {
+                    Id = "colorwc-bar",
+                    Name = "Whole-Light Bar",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.ColorWc,
+                    Address = "127.0.0.3",
+                    SegmentCount = 6,
+                },
+                new DeviceConfig
+                {
+                    Id = "ble-single",
+                    Name = "BLE Lamp",
+                    Transport = TransportKind.Ble,
+                    BleMode = BleStreamMode.SingleColor,
+                    Address = "AA:BB:CC:DD:EE:FF",
+                    SegmentCount = 6,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsSegmentPaintMode = true;
+        UiHarness.Pump();
+
+        var strip = ui.Main.Devices.Single(d => d.Id == "razer-strip");
+        var bulb = ui.Main.Devices.Single(d => d.Id == "single-bulb");
+        var colorWc = ui.Main.Devices.Single(d => d.Id == "colorwc-bar");
+        var bleSingle = ui.Main.Devices.Single(d => d.Id == "ble-single");
+
+        // Multi-segment Razer strip has no single-segment notice.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, strip));
+        UiHarness.Pump();
+        Assert.False(vm.ShowSingleSegmentPaintNotice);
+
+        // Single-segment bulb, ColorWc LAN device, and SingleColor BLE device all show inline notice.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, bulb));
+        UiHarness.Pump();
+        Assert.True(vm.ShowSingleSegmentPaintNotice);
+
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, colorWc));
+        UiHarness.Pump();
+        Assert.True(vm.ShowSingleSegmentPaintNotice);
+
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, bleSingle));
+        UiHarness.Pump();
+        Assert.True(vm.ShowSingleSegmentPaintNotice);
+
+        // Paint per-light override on the multi-segment strip, clear it, and undo -> restores painted map.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, strip));
+        UiHarness.Pump();
+        vm.HexColor = "#38BDF8";
+        vm.PaintNodeCommand.Execute(0);
+        vm.PaintNodeCommand.Execute(4);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        Assert.True(strip.HasLightingOverride);
+        Assert.Equal(LightingMode.SegmentPaint, strip.EffectiveLightingMode);
+        Assert.Equal("Painted", strip.LightingModeBadge);
+        Assert.Equal(new Rgb(0x38, 0xBD, 0xF8), strip.Model.LightingOverride!.SegmentPaint!.ResolveColor(4));
+
+        vm.ClearSelectedTargetOverrideCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(strip.HasLightingOverride);
+        Assert.True(vm.IsOverrideUndoVisible);
+
+        await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(strip.HasLightingOverride);
+        Assert.Equal(LightingMode.SegmentPaint, strip.EffectiveLightingMode);
+        Assert.Equal(new Rgb(0x38, 0xBD, 0xF8), strip.Model.LightingOverride!.SegmentPaint!.ResolveColor(0));
+        Assert.Equal(new Rgb(0x38, 0xBD, 0xF8), strip.Model.LightingOverride!.SegmentPaint!.ResolveColor(4));
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);

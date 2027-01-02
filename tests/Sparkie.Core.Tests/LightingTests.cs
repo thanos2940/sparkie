@@ -3739,4 +3739,181 @@ public class LightingTests
             }
         }
     }
+
+    [Fact]
+    public void SegmentPaintSettings_Normalize_Clone_Matches_AndConfigJsonBackwardCompatibility()
+    {
+        var paint = new SegmentPaintSettings
+        {
+            BaseColor = new Rgb(30, 40, 50),
+            SegmentColors = new Dictionary<int, Rgb>
+            {
+                [-1] = new(255, 0, 0),
+                [0] = new(255, 100, 50),
+                [2] = new(30, 40, 50), // equals BaseColor -> should be dropped
+                [SegmentPaintSettings.MaxSegmentIndex + 1] = new(0, 255, 0),
+                [5] = new(45, 212, 191),
+            },
+        };
+
+        paint.Normalize();
+        Assert.Equal(2, paint.SegmentColors.Count);
+        Assert.Equal(new Rgb(255, 100, 50), paint.ResolveColor(0));
+        Assert.Equal(new Rgb(30, 40, 50), paint.ResolveColor(2));
+        Assert.Equal(new Rgb(45, 212, 191), paint.ResolveColor(5));
+
+        var settingsA = new LightingSettings
+        {
+            Mode = LightingMode.SegmentPaint,
+            SolidColor = new Rgb(10, 20, 30),
+            Brightness = 0.85,
+            SegmentPaint = paint,
+        };
+
+        var cloned = settingsA.Clone();
+        Assert.True(settingsA.MatchesForActiveMode(cloned));
+
+        // Mutating the clone does not affect the original and breaks equality.
+        cloned.SegmentPaint!.SegmentColors[7] = new Rgb(250, 200, 10);
+        Assert.False(settingsA.SegmentPaint!.SegmentColors.ContainsKey(7));
+        Assert.False(settingsA.MatchesForActiveMode(cloned));
+
+        // SolidColor differences do not matter while in SegmentPaint mode.
+        var clonedDifferentSolid = settingsA.Clone();
+        clonedDifferentSolid.SolidColor = new Rgb(200, 200, 200);
+        Assert.True(settingsA.MatchesForActiveMode(clonedDifferentSolid));
+
+        // Old config.json without "segmentPaint" defaults BaseColor from SolidColor with empty map.
+        const string legacyJson = """
+            {
+              "lighting": {
+                "mode": "SolidColor",
+                "solidColor": { "r": 255, "g": 120, "b": 40 },
+                "brightness": 0.9
+              }
+            }
+            """;
+        var loadedLegacy = System.Text.Json.JsonSerializer.Deserialize(legacyJson, SparkieJsonContext.Default.AppConfig)!;
+        ConfigStore.Normalize(loadedLegacy);
+        Assert.NotNull(loadedLegacy.Lighting.SegmentPaint);
+        Assert.Equal(new Rgb(255, 120, 40), loadedLegacy.Lighting.SegmentPaint!.BaseColor);
+        Assert.Empty(loadedLegacy.Lighting.SegmentPaint.SegmentColors);
+
+        // Round-trip serialization preserves SegmentPaint mode and sparse map.
+        var config = new AppConfig { Lighting = settingsA };
+        var json = System.Text.Json.JsonSerializer.Serialize(config, SparkieJsonContext.Default.AppConfig);
+        var roundTripped = System.Text.Json.JsonSerializer.Deserialize(json, SparkieJsonContext.Default.AppConfig)!;
+        ConfigStore.Normalize(roundTripped);
+        Assert.Equal(LightingMode.SegmentPaint, roundTripped.Lighting.Mode);
+        Assert.True(settingsA.MatchesForActiveMode(roundTripped.Lighting));
+        Assert.Equal(new Rgb(45, 212, 191), roundTripped.Lighting.SegmentPaint!.ResolveColor(5));
+    }
+
+    [Fact]
+    public async Task SyncEngine_SegmentPaint_RendersPerSegmentColors_RespectsGroupsAndExcluded_ParksAndWakesOnEdit()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = LanTransportTests.FreeUdpPort();
+        using var device = new FakeGoveeLanDevice(replyPort, "H619A");
+        using var client = new GoveeLanClient(NullLog.Instance, new GoveeLanOptions
+        {
+            CommandPort = device.CommandPort,
+            ScanPort = device.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+            CommandSpacing = TimeSpan.Zero,
+        });
+        client.Start();
+
+        var capture = CountingCapture(new Rgb(0, 255, 0));
+        await using var engine = new SyncEngine(capture, new LightOutputFactory(client, null, NullLog.Instance), NullLog.Instance);
+
+        var baseColor = new Rgb(20, 40, 80);
+        var red = new Rgb(255, 0, 0);
+        var green = new Rgb(0, 255, 0);
+        var blue = new Rgb(0, 0, 255);
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.SegmentPaint,
+                Brightness = 1.0,
+                SegmentPaint = new SegmentPaintSettings
+                {
+                    BaseColor = baseColor,
+                    SegmentColors = new Dictionary<int, Rgb>
+                    {
+                        [0] = red,
+                        [2] = green,
+                        [3] = blue, // grouped with leader 2 -> should render leader 2's green
+                        [5] = new(255, 255, 255), // excluded -> should render black
+                    },
+                },
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "paint-strip",
+                    Name = "Paint Strip",
+                    Transport = TransportKind.Lan,
+                    LanMode = LanStreamMode.Razer,
+                    Address = "127.0.0.1",
+                    SegmentCount = 6,
+                    RazerStartDelayMs = 0,
+                    Groups = [new SegmentGroup { Members = [2, 3] }],
+                    ExcludedSegments = [5],
+                },
+            ],
+        };
+
+        engine.Start(config);
+
+        var groupedAvg = new Rgb(0, 188, 188); // linear average of green (0,255,0) and blue (0,0,255)
+        var frame = await device.WaitForRazerFrameAsync(
+            f => f.Length == 6
+                && f[0].DistanceTo(red) <= 4
+                && f[1].DistanceTo(baseColor) <= 4
+                && f[2] == f[3]
+                && f[2].DistanceTo(groupedAvg) <= 4
+                && f[4].DistanceTo(baseColor) <= 4
+                && f[5] == Rgb.Black,
+            TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, capture.CreateCount);
+        Assert.InRange(frame[0].DistanceTo(red), 0, 4);
+        Assert.Equal(frame[2], frame[3]);
+        Assert.InRange(frame[2].DistanceTo(groupedAvg), 0, 4);
+        Assert.Equal(Rgb.Black, frame[5]);
+
+        // Verify static ambient parking: frame count stops growing once settled.
+        await Task.Delay(250, ct);
+        var countAtRest = device.RazerFrames.Count;
+        await Task.Delay(350, ct);
+        Assert.Equal(countAtRest, device.RazerFrames.Count);
+
+        // Editing a single segment wakes the slot immediately and sends the updated frame.
+        var gold = new Rgb(255, 200, 0);
+        config.Lighting.SegmentPaint!.SegmentColors[1] = gold;
+        engine.UpdateConfig(config);
+
+        var updated = await device.WaitForRazerFrameAsync(
+            f => f.Length == 6 && f[1].DistanceTo(gold) <= 4,
+            TimeSpan.FromSeconds(5));
+        Assert.InRange(updated[1].DistanceTo(gold), 0, 4);
+        Assert.Equal(0, capture.CreateCount);
+
+        // Editing brightness also wakes the slot.
+        config.Lighting.Brightness = 0.5;
+        engine.UpdateConfig(config);
+
+        var dimmed = await device.WaitForRazerFrameAsync(
+            f => f.Length == 6 && f[0].R < 200 && f[0].R > 80,
+            TimeSpan.FromSeconds(5));
+        Assert.InRange(dimmed[0].R, 81, 199);
+        Assert.Equal(0, capture.CreateCount);
+
+        await engine.StopAsync();
+    }
 }

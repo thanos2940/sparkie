@@ -173,10 +173,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             RefreshSelectedTargetDeviceIds();
             UpdatePreviewScopeLabel();
+            RefreshSegmentPaintState();
         };
         RefreshTargets();
 
-        if (TargetLighting.Mode is LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene)
+        if (TargetLighting.Mode is LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene or LightingMode.SegmentPaint)
         {
             _activeAmbientTab = TargetLighting.Mode;
         }
@@ -188,6 +189,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         InitializeHardwareMode();
         InitializeDeviceScenesMode();
+        InitializeSegmentPaintMode();
         SyncColorControlsForActiveTab();
         UpdateKelvinThumbBrush((int)Math.Round(_kelvin));
         RefreshSelections();
@@ -431,7 +433,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private EffectiveLightingSummary GetSelectedRoomSummary()
     {
-        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0, deviceScene = 0;
+        int sync = 0, solid = 0, gradient = 0, scene = 0, hardware = 0, deviceScene = 0, segmentPaint = 0;
         foreach (var device in GetActiveSelectedRoomDevices())
         {
             switch (device.EffectiveLightingMode)
@@ -451,13 +453,16 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 case LightingMode.DeviceScene:
                     deviceScene++;
                     break;
+                case LightingMode.SegmentPaint:
+                    segmentPaint++;
+                    break;
                 default:
                     sync++;
                     break;
             }
         }
 
-        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware, deviceScene);
+        return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware, deviceScene, segmentPaint);
     }
 
     private readonly record struct EditableTargets(
@@ -703,6 +708,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                     LightingMode.DeviceScene => roomTarget.DeviceScene is { HasSelection: true } roomDs
                         ? $"{roomName}: Running {(roomDs.Kind == Sparkie.Core.Cloud.GoveeDeviceSceneKind.Diy ? "DIY mode" : "firmware scene")} {roomDs.DisplayName} on the lights themselves"
                         : $"{roomName}: Device scenes — pick a firmware scene or DIY mode",
+                    LightingMode.SegmentPaint => $"{roomName}: Showing painted segments at {BrightnessPercent:0}%",
                     _ => $"{roomName}: Screen sync is running — pick a colour or scene to switch",
                 };
             }
@@ -733,6 +739,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 LightingMode.Scene => $"{prefix}Playing {LightingScenes.Find(target.SceneId).Name} at {BrightnessPercent:0}%",
                 LightingMode.HardwareMetric => $"{prefix}Live hardware telemetry · {HardwareMetricSettings.GetDisplayName((target.HardwareMetric ?? new HardwareMetricSettings()).Metric)} at {BrightnessPercent:0}%",
                 LightingMode.DeviceScene => $"{prefix}Device scenes — pick a firmware scene or DIY mode",
+                LightingMode.SegmentPaint => $"{prefix}Showing painted segments at {BrightnessPercent:0}%",
                 _ => _main.IsMixedMode && IsTargetingAllLights
                     ? _main.SyncHeadline
                     : $"{prefix}Screen sync is running — pick a colour or scene to switch",
@@ -1193,6 +1200,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                     {
                         SetSelectedGradientStopColor(parsed);
                     }
+                    else if (_activeAmbientTab == LightingMode.SegmentPaint)
+                    {
+                        SetPaintBrushColor(parsed, updateHsb: true, fillIfSelecting: true);
+                    }
                     else
                     {
                         SetSolidColor(parsed);
@@ -1252,9 +1263,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         _updatingColor = true;
         try
         {
-            var fallback = _activeAmbientTab == LightingMode.Gradient
-                ? GetSelectedGradientStopColor()
-                : TargetLighting.SolidColor;
+            var fallback = _activeAmbientTab switch
+            {
+                LightingMode.Gradient => GetSelectedGradientStopColor(),
+                LightingMode.SegmentPaint => _paintBrushColor,
+                _ => TargetLighting.SolidColor,
+            };
             _hexColor = fallback.ToHex();
             OnPropertyChanged(nameof(HexColor));
             IsHexColorInvalid = false;
@@ -1513,6 +1527,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(IsSegmentPaintMode));
         NotifyRoomStateChanged();
         NotifyOverridePropertiesChanged();
         NotifyAffectedDevices(affectedDevices);
@@ -1537,6 +1552,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(IsSegmentPaintMode));
         NotifyRoomStateChanged();
         OnPropertyChanged(nameof(AmbientHeadline));
         NotifyOverridePropertiesChanged();
@@ -1567,6 +1583,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsSceneMode));
                 OnPropertyChanged(nameof(IsHardwareMode));
                 OnPropertyChanged(nameof(IsDeviceSceneMode));
+                OnPropertyChanged(nameof(IsSegmentPaintMode));
                 RefreshSelections();
             },
             commitConfig: false);
@@ -1724,6 +1741,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                     OnPropertyChanged(nameof(IsSceneMode));
                     OnPropertyChanged(nameof(IsHardwareMode));
                     OnPropertyChanged(nameof(IsDeviceSceneMode));
+                    OnPropertyChanged(nameof(IsSegmentPaintMode));
                 }
             },
             lightweightDrag: !shouldActivate,
@@ -1882,6 +1900,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             RefreshSelectedTargetDeviceIds();
             NotifyRoomStateChanged();
             NotifyEffectiveBrightnessChanged();
+            RefreshSegmentPaintState();
         }
 
         PruneOverrideUndoSnapshot();
@@ -1947,6 +1966,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 NotifyOverridePropertiesChanged();
             }
         }
+        else if ((scope & DeviceChangeScope.GeometryLayout) != 0 && (matchesSelected || IsTargetingAllLights))
+        {
+            RefreshSegmentPaintState();
+        }
     }
 
     public void NotifyState()
@@ -1955,7 +1978,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         if (_lastObservedTargetMode != targetMode)
         {
             _lastObservedTargetMode = targetMode;
-            if (targetMode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene)
+            if (targetMode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene or LightingMode.SegmentPaint)
             {
                 SetActiveAmbientTab(targetMode);
             }
@@ -1975,6 +1998,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(IsSegmentPaintMode));
         OnPropertyChanged(nameof(IsWhiteTemperatureActive));
         OnPropertyChanged(nameof(KelvinText));
         OnPropertyChanged(nameof(SpatialScenes));
@@ -1989,6 +2013,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         NotifyGradientPropertiesChangedIfNeeded();
         NotifyHardwarePropertiesChanged();
         NotifyDeviceScenePropertiesChanged();
+        RefreshSegmentPaintColorsAndBase();
         NotifyRoomStateChanged();
         NotifyOverridePropertiesChanged();
         NotifyEffectiveBrightnessChanged();
@@ -2082,11 +2107,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     {
         var target = TargetLighting;
         _lastObservedTargetMode = target.Mode;
-        if (target.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene)
+        if (target.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene or LightingMode.SegmentPaint)
         {
             SetActiveAmbientTab(target.Mode);
         }
 
+        RefreshSegmentPaintState();
         SyncColorControlsForActiveTab();
         OnPropertyChanged(nameof(BrightnessPercent));
         OnPropertyChanged(nameof(SceneSpeedPercent));
@@ -2102,6 +2128,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             var stops = GetCachedGradientStops();
             _selectedGradientStopIndex = Math.Clamp(_selectedGradientStopIndex, 0, stops.Count - 1);
             SyncFromSolidColor(stops[_selectedGradientStopIndex].Color);
+        }
+        else if (_activeAmbientTab == LightingMode.SegmentPaint)
+        {
+            SyncFromSolidColor(_paintBrushColor);
+            RefreshPaintSwatchSelections();
         }
         else
         {
@@ -2141,6 +2172,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(IsSegmentPaintMode));
+        if (mode == LightingMode.SegmentPaint)
+        {
+            RefreshSegmentPaintState();
+        }
+
         SyncColorControlsForActiveTab();
 
         if (mode == LightingMode.DeviceScene)
@@ -2174,7 +2211,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
         if (IsTargetingAllLights)
         {
-            if (_main.IsAmbientOnlyActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene))
+            if (_main.IsAmbientOnlyActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene or LightingMode.SegmentPaint))
             {
                 _ = _main.SetLightingModeAsync(mode, startIfStopped: false, clearOverrides: false);
                 return;
@@ -2184,7 +2221,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             return;
         }
 
-        if (IsAmbientActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene))
+        if (IsAmbientActive || (!_main.IsSyncing && TargetLighting.Mode is LightingMode.SolidColor or LightingMode.Gradient or LightingMode.Scene or LightingMode.HardwareMetric or LightingMode.DeviceScene or LightingMode.SegmentPaint))
         {
             var (lightings, affectedDevices) = GetOrCreateEditableTargets();
             var modeChanged = lightings.Any(l => l.Mode != mode);
@@ -2213,6 +2250,10 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         if (_activeAmbientTab == LightingMode.Gradient)
         {
             SetSelectedGradientStopColor(color, updateHsb: false);
+        }
+        else if (_activeAmbientTab == LightingMode.SegmentPaint)
+        {
+            SetPaintBrushColor(color, updateHsb: false, fillIfSelecting: true);
         }
         else
         {
@@ -2255,6 +2296,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
             OnPropertyChanged(nameof(IsSceneMode));
             OnPropertyChanged(nameof(IsHardwareMode));
             OnPropertyChanged(nameof(IsDeviceSceneMode));
+            OnPropertyChanged(nameof(IsSegmentPaintMode));
             _ = EnsureAmbientRunningAsync(modeChanged);
         }
         else

@@ -3,16 +3,16 @@
              xmlns:vm="using:Sparkie.App.ViewModels"
              x:Class="Sparkie.App.Controls.SegmentPickerBar"
              x:Name="Root"
-             x:DataType="vm:LayoutPageViewModel">
+             x:DataType="vm:ISegmentSelectionHost">
   <UserControl.Resources>
     <DataTemplate x:Key="PartHeaderTemplate" x:DataType="x:String">
       <Button Margin="0,0,6,6" Padding="9,4" Content="{Binding}"
-              Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
+              Command="{Binding $parent[ItemsControl].((vm:ISegmentSelectionHost)DataContext).SelectPartCommand}"
               CommandParameter="{Binding}" />
     </DataTemplate>
     <DataTemplate x:Key="CompactPartHeaderTemplate" x:DataType="x:String">
       <Button Margin="0,0,6,2" Padding="9,4" Content="{Binding}"
-              Command="{Binding $parent[ItemsControl].((vm:LayoutPageViewModel)DataContext).SelectPartCommand}"
+              Command="{Binding $parent[ItemsControl].((vm:ISegmentSelectionHost)DataContext).SelectPartCommand}"
               CommandParameter="{Binding}" />
     </DataTemplate>
   </UserControl.Resources>

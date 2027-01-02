@@ -106,6 +106,18 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     public static readonly StyledProperty<ICommand?> CanvasClickedCommandProperty =
         AvaloniaProperty.Register<DeviceShapeView, ICommand?>(nameof(CanvasClickedCommand));
 
+    /// <summary>Direct paint mode: clicking a segment invokes <see cref="NodePaintedCommand"/> instead of changing selection.</summary>
+    public static readonly StyledProperty<bool> IsPaintModeProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(IsPaintMode));
+
+    /// <summary>When true in <see cref="IsPaintMode"/>, dragging across segments continuously invokes <see cref="NodePaintedCommand"/>.</summary>
+    public static readonly StyledProperty<bool> AllowDragPaintProperty =
+        AvaloniaProperty.Register<DeviceShapeView, bool>(nameof(AllowDragPaint));
+
+    /// <summary>Executed with the hit visual segment index (<see cref="int"/>) during <see cref="IsPaintMode"/>.</summary>
+    public static readonly StyledProperty<ICommand?> NodePaintedCommandProperty =
+        AvaloniaProperty.Register<DeviceShapeView, ICommand?>(nameof(NodePaintedCommand));
+
     private const double DragThresholdPx = 4.0;
 
     private static readonly IBrush HousingBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x11, 0x13, 0x19));
@@ -165,6 +177,8 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     private int? _anchorIndex;
     private HashSet<int> _preDragSelection = [];
     private bool _isMovingNodes;
+    private bool _isPainting;
+    private int? _lastPaintedNode;
     private bool _selectedOnPress;
     private int _pressClicks = 1;
     private (Rect Canvas, int Columns, int Rows, Geometry? Lines) _gridLines;
@@ -267,6 +281,24 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
     {
         get => GetValue(CanvasClickedCommandProperty);
         set => SetValue(CanvasClickedCommandProperty, value);
+    }
+
+    public bool IsPaintMode
+    {
+        get => GetValue(IsPaintModeProperty);
+        set => SetValue(IsPaintModeProperty, value);
+    }
+
+    public bool AllowDragPaint
+    {
+        get => GetValue(AllowDragPaintProperty);
+        set => SetValue(AllowDragPaintProperty, value);
+    }
+
+    public ICommand? NodePaintedCommand
+    {
+        get => GetValue(NodePaintedCommandProperty);
+        set => SetValue(NodePaintedCommandProperty, value);
     }
 
     public DevicePhysicalLayout? Layout
@@ -473,6 +505,25 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
             return;
         }
 
+        if (IsPaintMode)
+        {
+            _isPointerDown = true;
+            _isPainting = true;
+            _lastPaintedNode = null;
+            if (HitTestNode(pos) is int paintTarget)
+            {
+                _lastPaintedNode = paintTarget;
+                if (NodePaintedCommand?.CanExecute(paintTarget) == true)
+                {
+                    NodePaintedCommand.Execute(paintTarget);
+                }
+            }
+
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         _isPointerDown = true;
         _isDragging = false;
         _pressPoint = pos;
@@ -534,6 +585,21 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
 
         if (IsCalibrationTargetMode)
         {
+            return;
+        }
+
+        if (_isPainting)
+        {
+            if (AllowDragPaint && HitTestNode(pos) is int dragTarget && dragTarget != _lastPaintedNode)
+            {
+                _lastPaintedNode = dragTarget;
+                if (NodePaintedCommand?.CanExecute(dragTarget) == true)
+                {
+                    NodePaintedCommand.Execute(dragTarget);
+                }
+            }
+
+            e.Handled = true;
             return;
         }
         var dx = pos.X - _pressPoint.X;
@@ -598,14 +664,24 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         var hit = _pressNode ?? HitTestNode(pos);
 
         var wasMoving = _isMovingNodes;
+        var wasPainting = _isPainting;
         var selectedOnPress = _selectedOnPress;
         _isPointerDown = false;
         _isDragging = false;
         _isMovingNodes = false;
+        _isPainting = false;
+        _lastPaintedNode = null;
         _selectedOnPress = false;
         if (ReferenceEquals(e.Pointer.Captured, this))
         {
             e.Pointer.Capture(null);
+        }
+
+        if (wasPainting)
+        {
+            InvalidateVisual();
+            e.Handled = true;
+            return;
         }
 
         if (IsPlacing)
@@ -649,6 +725,8 @@ public sealed partial class DeviceShapeView : Control, ICustomHitTest
         _isPointerDown = false;
         _isDragging = false;
         _isMovingNodes = false;
+        _isPainting = false;
+        _lastPaintedNode = null;
         InvalidateVisual();
     }
 
