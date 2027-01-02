@@ -38,7 +38,8 @@ public sealed class UiHarness : IAsyncDisposable
         IHardwareTelemetryProvider? telemetryProvider,
         ISystemLifecycleEvents? lifecycle,
         TimeProvider? lifecycleTimeProvider,
-        ISecretStore? secretStore)
+        ISecretStore? secretStore,
+        string? configResolutionWarning)
     {
         Logger.Sink = _sink;
         Directory = Path.Combine(Path.GetTempPath(), "sparkie-ui-" + Guid.NewGuid().ToString("N"));
@@ -75,6 +76,7 @@ public sealed class UiHarness : IAsyncDisposable
             ConfigPath = ConfigPath,
             LogPath = null,
             ConfigSource = configSource,
+            ConfigResolutionWarning = configResolutionWarning,
             LanOptions = new GoveeLanOptions
             {
                 CommandPort = Light.CommandPort,
@@ -136,8 +138,9 @@ public sealed class UiHarness : IAsyncDisposable
         IHardwareTelemetryProvider? telemetryProvider = null,
         ISystemLifecycleEvents? lifecycle = null,
         TimeProvider? lifecycleTimeProvider = null,
-        ISecretStore? secretStore = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, lifecycle, lifecycleTimeProvider, secretStore);
+        ISecretStore? secretStore = null,
+        string? configResolutionWarning = null) =>
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, lifecycle, lifecycleTimeProvider, secretStore, configResolutionWarning);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {
