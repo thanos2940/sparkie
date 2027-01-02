@@ -1295,6 +1295,7 @@ public sealed class SyncEngine : IAsyncDisposable
         var loopStart = TimeProvider.GetTimestamp();
         TimeSpan Elapsed() => TimeProvider.GetElapsedTime(loopStart);
         var lastLoop = Elapsed();
+        var lastSceneLoop = lastLoop;
         var lastSnapshot = TimeSpan.Zero;
         TimeSpan? nextTick = null;
         TimeSpan? captureRetryAt = null;
@@ -1355,6 +1356,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     cachedSceneMetrics = SceneMetrics.None;
                     allModeAccentLock = default;
                     sceneAnalyzer.Reset();
+                    lastSceneLoop = Elapsed();
                     lastFrameArrived = false;
                     screenSyncIdle = false;
                     content = RectN.Full;
@@ -1504,6 +1506,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         capture = _captures.Create(pipeline.Capture);
                         letterbox.Reset();
                         sceneAnalyzer.Reset();
+                        lastSceneLoop = Elapsed();
                         content = RectN.Full;
                         lastLetterboxSeq = -1;
                         lastPreviewSeq = -1;
@@ -1526,6 +1529,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         && last is not null
                         && _tests.IsEmpty
                         && _staticFrames.IsEmpty
+                        && (pipeline.Color.SceneAdaptation <= 0f || sceneAnalyzer.IsStatsSettled)
                         && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
                     usedIdleWait = useIdleWait;
                     var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
@@ -1556,6 +1560,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         cachedSceneMetrics = SceneMetrics.None;
                         allModeAccentLock = default;
                         sceneAnalyzer.Reset();
+                        lastSceneLoop = Elapsed();
                         lastFrameArrived = false;
                         screenSyncIdle = false;
                         content = RectN.Full;
@@ -1593,6 +1598,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     cachedSceneMetrics = SceneMetrics.None;
                     allModeAccentLock = default;
                     sceneAnalyzer.Reset();
+                    lastSceneLoop = Elapsed();
                     lastFrameArrived = false;
                     screenSyncIdle = false;
                     content = RectN.Full;
@@ -1627,6 +1633,8 @@ public sealed class SyncEngine : IAsyncDisposable
             }
 
             var now = Elapsed();
+            var sceneDt = Math.Max(0.0, (now - lastSceneLoop).TotalSeconds);
+            lastSceneLoop = now;
             var postIdleOrRetry = usedIdleWait || (wasCaptureRetry && captureRetryAt is null && !pipeline.HasAmbient);
             if (postIdleOrRetry)
             {
@@ -1706,12 +1714,12 @@ public sealed class SyncEngine : IAsyncDisposable
                 {
                     if (!hasCachedSceneMetrics)
                     {
-                        cachedSceneMetrics = sceneAnalyzer.Update(sampler, dt);
+                        cachedSceneMetrics = sceneAnalyzer.Update(sampler, sceneDt);
                         hasCachedSceneMetrics = true;
                     }
                     else
                     {
-                        cachedSceneMetrics = cachedSceneMetrics with { IsCut = false };
+                        cachedSceneMetrics = sceneAnalyzer.AdvanceTime(sceneDt);
                     }
 
                     frameScene = cachedSceneMetrics;
@@ -1789,6 +1797,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 && _captureState != CaptureHealthState.Paused
                 && _tests.IsEmpty
                 && _staticFrames.IsEmpty
+                && (pipeline.Color.SceneAdaptation <= 0f || sceneAnalyzer.IsStatsSettled)
                 && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
 
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
@@ -2459,6 +2468,10 @@ public sealed class SyncEngine : IAsyncDisposable
         private RectN _lastContent;
         private ColorSettings? _lastColorSettings;
         private SlotConfig? _lastSlotConfig;
+        private bool _lastSceneHasMetrics;
+        private float _lastSceneMeanL;
+        private float _lastSceneP90L;
+        private float _lastSceneMeanC;
         private LightingMode? _lastLightingMode;
         private Rgb _lastSolidColor;
         private int? _lastSolidKelvin;
@@ -3026,8 +3039,15 @@ public sealed class SyncEngine : IAsyncDisposable
                 return;
             }
 
+            var sceneStatsChanged = color.SceneAdaptation > 0f
+                && (scene.HasFrameMetrics != _lastSceneHasMetrics
+                    || scene.MeanL != _lastSceneMeanL
+                    || scene.P90L != _lastSceneP90L
+                    || scene.MeanC != _lastSceneMeanC);
+
             if (!_wasTest &&
                 !scene.IsCut &&
+                !sceneStatsChanged &&
                 frame.Frame is { } f &&
                 ReferenceEquals(f, _lastFrame) &&
                 f.Sequence == _lastFrameSequence &&
@@ -3159,6 +3179,10 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastContent = content;
             _lastColorSettings = color;
             _lastSlotConfig = config;
+            _lastSceneHasMetrics = scene.HasFrameMetrics;
+            _lastSceneMeanL = scene.MeanL;
+            _lastSceneP90L = scene.P90L;
+            _lastSceneMeanC = scene.MeanC;
 
             MapAndSubmit(config, channels);
         }

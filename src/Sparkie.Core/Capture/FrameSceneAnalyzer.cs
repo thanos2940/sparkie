@@ -33,7 +33,9 @@ public sealed class FrameSceneAnalyzer
     private const float ActiveCellMinL = 0.04f;
     private const int MinActiveCells = 16;
     private const float StatsTauSeconds = 1.5f;
+    private const float StatsSettledEpsilon = 0.002f;
     private const float CutCooldownSeconds = 0.35f;
+    private const float MaxDtSeconds = 10.0f;
     private const int LightnessBins = 8;
     private const int HueSectors = 8;
     private const int HistLength = LightnessBins + HueSectors + 1; // 8 lightness + 8 hue + 1 neutral = 17
@@ -51,12 +53,25 @@ public sealed class FrameSceneAnalyzer
     private float _smoothedMeanL = 0.5f;
     private float _smoothedP90L = 0.75f;
     private float _smoothedMeanC = 0.10f;
+    private float _rawMeanL;
+    private float _rawP90L;
+    private float _rawMeanC;
     private bool _hasSmoothedStats;
     private float _timeSinceLastCut = CutCooldownSeconds;
     private SceneMetrics _lastMetrics = SceneMetrics.None;
 
     /// <summary>Most recently computed metrics.</summary>
     public SceneMetrics LastMetrics => _lastMetrics;
+
+    /// <summary>
+    /// True when smoothed scene statistics match the latest raw frame statistics within
+    /// <see cref="StatsSettledEpsilon"/> (or before any frame has been analyzed).
+    /// </summary>
+    public bool IsStatsSettled =>
+        !_hasSmoothedStats
+        || (MathF.Abs(_smoothedMeanL - _rawMeanL) <= StatsSettledEpsilon
+            && MathF.Abs(_smoothedP90L - _rawP90L) <= StatsSettledEpsilon
+            && MathF.Abs(_smoothedMeanC - _rawMeanC) <= StatsSettledEpsilon);
 
     /// <summary>
     /// Clears temporal cell/histogram history (call when capture source, resolution, HDR state,
@@ -67,6 +82,9 @@ public sealed class FrameSceneAnalyzer
         _hasPrevCells = false;
         _hasPrevHist = false;
         _hasSmoothedStats = false;
+        _rawMeanL = 0f;
+        _rawP90L = 0f;
+        _rawMeanC = 0f;
         _timeSinceLastCut = CutCooldownSeconds;
         _lastMetrics = SceneMetrics.None;
     }
@@ -96,8 +114,8 @@ public sealed class FrameSceneAnalyzer
             return _lastMetrics;
         }
 
-        var dt = (float)Math.Clamp(double.IsFinite(dtSeconds) ? dtSeconds : 0.0, 0.0, 0.5);
-        _timeSinceLastCut = MathF.Min(10f, _timeSinceLastCut + dt);
+        var dt = (float)Math.Clamp(double.IsFinite(dtSeconds) ? dtSeconds : 0.0, 0.0, MaxDtSeconds);
+        _timeSinceLastCut = MathF.Min(MaxDtSeconds, _timeSinceLastCut + dt);
 
         if (_prevCells.Length < count)
         {
@@ -224,6 +242,10 @@ public sealed class FrameSceneAnalyzer
             _timeSinceLastCut = 0f;
         }
 
+        _rawMeanL = rawMeanL;
+        _rawP90L = rawP90L;
+        _rawMeanC = rawMeanC;
+
         // Smooth scene statistics with tau = 1.5 s, snapping immediately on a detected cut or first frame.
         if (!_hasSmoothedStats || isCut || dt <= 0f)
         {
@@ -234,10 +256,7 @@ public sealed class FrameSceneAnalyzer
         }
         else
         {
-            var alpha = 1f - MathF.Exp(-dt / StatsTauSeconds);
-            _smoothedMeanL += (rawMeanL - _smoothedMeanL) * alpha;
-            _smoothedP90L += (rawP90L - _smoothedP90L) * alpha;
-            _smoothedMeanC += (rawMeanC - _smoothedMeanC) * alpha;
+            StepSmoothedStats(dt);
         }
 
         // Save current cells & histogram for next frame comparison (zero allocation).
@@ -258,6 +277,53 @@ public sealed class FrameSceneAnalyzer
             CutScore: cutScore,
             IsCut: isCut);
         return _lastMetrics;
+    }
+
+    /// <summary>
+    /// Advances cut cooldown and steps the 1.5 s EMA toward the latest raw frame statistics on duplicate ticks
+    /// without re-scanning cell grids. Always clears <see cref="SceneMetrics.IsCut"/>. Zero heap allocations.
+    /// </summary>
+    public SceneMetrics AdvanceTime(double dtSeconds)
+    {
+        var dt = (float)Math.Clamp(double.IsFinite(dtSeconds) ? dtSeconds : 0.0, 0.0, MaxDtSeconds);
+        _timeSinceLastCut = MathF.Min(MaxDtSeconds, _timeSinceLastCut + dt);
+
+        if (!_hasSmoothedStats)
+        {
+            _lastMetrics = _lastMetrics with { IsCut = false };
+            return _lastMetrics;
+        }
+
+        if (dt > 0f && !IsStatsSettled)
+        {
+            StepSmoothedStats(dt);
+        }
+
+        _lastMetrics = _lastMetrics with
+        {
+            MeanL = _smoothedMeanL,
+            P90L = _smoothedP90L,
+            MeanC = _smoothedMeanC,
+            IsCut = false,
+        };
+        return _lastMetrics;
+    }
+
+    private void StepSmoothedStats(float dt)
+    {
+        var alpha = 1f - MathF.Exp(-dt / StatsTauSeconds);
+        _smoothedMeanL += (_rawMeanL - _smoothedMeanL) * alpha;
+        _smoothedP90L += (_rawP90L - _smoothedP90L) * alpha;
+        _smoothedMeanC += (_rawMeanC - _smoothedMeanC) * alpha;
+
+        if (MathF.Abs(_smoothedMeanL - _rawMeanL) <= StatsSettledEpsilon
+            && MathF.Abs(_smoothedP90L - _rawP90L) <= StatsSettledEpsilon
+            && MathF.Abs(_smoothedMeanC - _rawMeanC) <= StatsSettledEpsilon)
+        {
+            _smoothedMeanL = _rawMeanL;
+            _smoothedP90L = _rawP90L;
+            _smoothedMeanC = _rawMeanC;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

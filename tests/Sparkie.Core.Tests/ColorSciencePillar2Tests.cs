@@ -298,6 +298,299 @@ public class ColorSciencePillar2Tests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void SceneAnalyzer_PostIdleWallTime_RecoversCutCooldownAndAdvancesEma()
+    {
+        var sampler = new FrameSampler();
+        var analyzer = new FrameSceneAnalyzer();
+
+        var darkFrame = BuildSplitRatio(160, 90, 1.0, new Rgb(45, 30, 20), new Rgb(45, 30, 20), seq: 1);
+        var brightCyan = BuildSplitRatio(160, 90, 1.0, new Rgb(40, 230, 255), new Rgb(40, 230, 255), seq: 2);
+        var darkFrame2 = BuildSplitRatio(160, 90, 1.0, new Rgb(45, 30, 20), new Rgb(45, 30, 20), seq: 3);
+        var brightCyan2 = BuildSplitRatio(160, 90, 1.0, new Rgb(40, 230, 255), new Rgb(40, 230, 255), seq: 4);
+
+        sampler.Load(darkFrame);
+        analyzer.Update(sampler, 1.0 / 60.0);
+
+        // First hard cut enters 0.35 s refractory cooldown.
+        sampler.Load(brightCyan);
+        var firstCut = analyzer.Update(sampler, 0.4);
+        Assert.True(firstCut.IsCut);
+
+        // Cut immediately during cooldown is suppressed.
+        sampler.Load(darkFrame2);
+        var suppressed = analyzer.Update(sampler, 0.05);
+        Assert.False(suppressed.IsCut);
+
+        // Multi-second idle wait (2.0 s) recovers cooldown so the next hard cut fires immediately.
+        sampler.Load(brightCyan2);
+        var postIdleCut = analyzer.Update(sampler, 2.0);
+        Assert.True(postIdleCut.IsCut, $"Expected post-idle scene cut after 2.0 s wait, got Score={postIdleCut.CutScore:F3}");
+
+        // Multi-second non-cut wakeup (3.0 s) advances EMA far beyond the legacy 0.5 s clamp (1 - e^-3/1.5 ~= 0.865 vs 0.283).
+        var emaAnalyzer = new FrameSceneAnalyzer();
+        var dimBase = BuildSplitRatio(160, 90, 1.0, new Rgb(50, 50, 50), new Rgb(50, 50, 50), seq: 10);
+        var slightlyBrighter = BuildSplitRatio(160, 90, 0.70, new Rgb(50, 50, 50), new Rgb(180, 180, 180), seq: 11);
+
+        var targetProbe = new FrameSceneAnalyzer();
+        sampler.Load(slightlyBrighter);
+        var rawTarget = targetProbe.Update(sampler, 1.0 / 60.0);
+
+        sampler.Load(dimBase);
+        var initial = emaAnalyzer.Update(sampler, 1.0 / 60.0);
+        sampler.Load(slightlyBrighter);
+        var afterLongIdle = emaAnalyzer.Update(sampler, 3.0);
+        Assert.False(afterLongIdle.IsCut);
+        var progress = (afterLongIdle.MeanL - initial.MeanL) / (rawTarget.MeanL - initial.MeanL);
+        Assert.InRange(progress, 0.80f, 0.92f);
+    }
+
+    [Fact]
+    public void SceneAnalyzer_AdvanceTime_ConvergesEmaOn24FpsDuplicateTicks_AndClearsIsCut()
+    {
+        var sampler = new FrameSampler();
+        var baseFrame = BuildSplitRatio(160, 90, 1.0, new Rgb(50, 50, 50), new Rgb(50, 50, 50), seq: 1);
+        var shiftedFrame = BuildSplitRatio(160, 90, 0.70, new Rgb(50, 50, 50), new Rgb(180, 180, 180), seq: 2);
+
+        var analyzerContinuous = new FrameSceneAnalyzer();
+        var analyzer24Fps = new FrameSceneAnalyzer();
+
+        sampler.Load(baseFrame);
+        analyzerContinuous.Update(sampler, 1.0 / 120.0);
+        analyzer24Fps.Update(sampler, 1.0 / 120.0);
+
+        // Simulate 3.0 seconds at 120 Hz where a 24 fps video only produces a new frame every 5th tick.
+        const double tickDt = 1.0 / 120.0;
+        const int totalTicks = 360;
+        sampler.Load(shiftedFrame);
+        for (var tick = 0; tick < totalTicks; tick++)
+        {
+            var continuous = analyzerContinuous.Update(sampler, tickDt);
+            Assert.False(continuous.IsCut);
+
+            var stepped = (tick % 5) == 0
+                ? analyzer24Fps.Update(sampler, tickDt)
+                : analyzer24Fps.AdvanceTime(tickDt);
+            Assert.False(stepped.IsCut);
+        }
+
+        Assert.InRange(MathF.Abs(analyzer24Fps.LastMetrics.MeanL - analyzerContinuous.LastMetrics.MeanL), 0f, 0.003f);
+        Assert.InRange(MathF.Abs(analyzer24Fps.LastMetrics.P90L - analyzerContinuous.LastMetrics.P90L), 0f, 0.003f);
+        Assert.InRange(MathF.Abs(analyzer24Fps.LastMetrics.MeanC - analyzerContinuous.LastMetrics.MeanC), 0f, 0.003f);
+
+        // AdvanceTime must also clear IsCut immediately and advance cut cooldown across duplicate ticks.
+        var cutAnalyzer = new FrameSceneAnalyzer();
+        var dark = BuildSplitRatio(160, 90, 1.0, new Rgb(45, 30, 20), new Rgb(45, 30, 20), seq: 20);
+        var cyan = BuildSplitRatio(160, 90, 1.0, new Rgb(40, 230, 255), new Rgb(40, 230, 255), seq: 21);
+
+        sampler.Load(dark);
+        cutAnalyzer.Update(sampler, 1.0 / 60.0);
+        sampler.Load(cyan);
+        var cut1 = cutAnalyzer.Update(sampler, 0.4);
+        Assert.True(cut1.IsCut);
+
+        for (var i = 0; i < 24; i++)
+        {
+            var dup = cutAnalyzer.AdvanceTime(1.0 / 60.0); // 24 / 60 = 0.40 s > 0.35 s cooldown
+            Assert.False(dup.IsCut);
+        }
+
+        sampler.Load(dark);
+        var cut2 = cutAnalyzer.Update(sampler, 1.0 / 60.0);
+        Assert.True(cut2.IsCut, "Expected duplicate-tick AdvanceTime calls to recover 0.35 s cut cooldown.");
+    }
+
+    [Fact]
+    public void SceneAnalyzer_IsStatsSettled_SnapsToRawStatsWithinEpsilon_AndResetsCleanly()
+    {
+        var sampler = new FrameSampler();
+        var analyzer = new FrameSceneAnalyzer();
+
+        Assert.True(analyzer.IsStatsSettled);
+
+        var frameA = BuildSplitRatio(160, 90, 1.0, new Rgb(50, 50, 50), new Rgb(50, 50, 50), seq: 1);
+        var frameB = BuildSplitRatio(160, 90, 0.70, new Rgb(50, 50, 50), new Rgb(180, 180, 180), seq: 2);
+
+        // First frame snaps immediately -> settled.
+        sampler.Load(frameA);
+        analyzer.Update(sampler, 1.0 / 60.0);
+        Assert.True(analyzer.IsStatsSettled);
+
+        // Non-cut shift -> not settled yet.
+        sampler.Load(frameB);
+        var shifted = analyzer.Update(sampler, 1.0 / 60.0);
+        Assert.False(shifted.IsCut);
+        Assert.False(analyzer.IsStatsSettled);
+
+        // Measure exact raw stats of frameB via a fresh analyzer.
+        var rawProbe = new FrameSceneAnalyzer();
+        var rawB = rawProbe.Update(sampler, 1.0 / 60.0);
+
+        // AdvanceTime converges and snaps cleanly to raw values.
+        var ticksToSettle = 0;
+        while (!analyzer.IsStatsSettled && ticksToSettle < 1200)
+        {
+            analyzer.AdvanceTime(1.0 / 60.0);
+            ticksToSettle++;
+        }
+
+        Assert.True(analyzer.IsStatsSettled, "Expected FrameSceneAnalyzer to settle within 20 s of AdvanceTime ticks.");
+        Assert.InRange(ticksToSettle, 10, 900);
+        Assert.Equal(rawB.MeanL, analyzer.LastMetrics.MeanL);
+        Assert.Equal(rawB.P90L, analyzer.LastMetrics.P90L);
+        Assert.Equal(rawB.MeanC, analyzer.LastMetrics.MeanC);
+
+        // Once snapped, further AdvanceTime calls keep exact values without drift.
+        var afterSettled = analyzer.AdvanceTime(1.0 / 60.0);
+        Assert.Equal(rawB.MeanL, afterSettled.MeanL);
+        Assert.Equal(rawB.P90L, afterSettled.P90L);
+        Assert.Equal(rawB.MeanC, afterSettled.MeanC);
+
+        // Reset clears raw/smoothed state cleanly.
+        analyzer.Reset();
+        Assert.True(analyzer.IsStatsSettled);
+        Assert.Equal(SceneMetrics.None, analyzer.LastMetrics);
+        Assert.Equal(SceneMetrics.None, analyzer.AdvanceTime(0.1));
+    }
+
+    [Fact]
+    public void SceneAnalyzer_AdvanceTime_ZeroAllocations()
+    {
+        var sampler = new FrameSampler();
+        var analyzer = new FrameSceneAnalyzer();
+
+        var frameA = BuildSplitRatio(160, 90, 1.0, new Rgb(50, 50, 50), new Rgb(50, 50, 50), seq: 1);
+        var frameB = BuildSplitRatio(160, 90, 0.70, new Rgb(50, 50, 50), new Rgb(180, 180, 180), seq: 2);
+
+        // Warmup Tier-1 JIT for both converging and settled paths.
+        sampler.Load(frameA);
+        analyzer.Update(sampler, 1.0 / 60.0);
+        sampler.Load(frameB);
+        analyzer.Update(sampler, 1.0 / 60.0);
+        for (var i = 0; i < 60; i++)
+        {
+            analyzer.AdvanceTime(1.0 / 60.0);
+        }
+
+        Thread.Sleep(50);
+        for (var i = 0; i < 40; i++)
+        {
+            analyzer.AdvanceTime(1.0 / 60.0);
+        }
+
+        // Reset back into an actively converging state and verify zero steady-state allocations.
+        analyzer.Reset();
+        sampler.Load(frameA);
+        analyzer.Update(sampler, 1.0 / 60.0);
+        sampler.Load(frameB);
+        analyzer.Update(sampler, 1.0 / 60.0);
+
+        const int ticks = 200;
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < ticks; i++)
+        {
+            _ = analyzer.AdvanceTime(1.0 / 60.0);
+        }
+
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0L, (allocAfter - allocBefore) / ticks);
+    }
+
+    [Fact]
+    public async Task DeviceSlot_Process_BypassesFastPathWhenSceneStatsChange_OnlyWhenSceneAdaptationEnabled()
+    {
+        var device = new DeviceConfig
+        {
+            Id = "scene-fastpath-test",
+            Name = "Scene Test Light",
+            Sku = "H6008",
+            Transport = TransportKind.Ble,
+            Address = "00:11:22:33:44:55",
+            SegmentCount = 1,
+        };
+
+        var frame = BuildSplitRatio(160, 90, 1.0, new Rgb(45, 30, 20), new Rgb(45, 30, 20), seq: 1);
+        var sampler = new FrameSampler();
+        sampler.Load(frame);
+        Vector3? screenAverageLinear = sampler.SumLinear(RectN.Full, 0f);
+
+        var darkScene = new SceneMetrics(HasFrameMetrics: true, MeanL: 0.16f, P90L: 0.35f, MeanC: 0.05f, Moved: 0f, Remixed: 0f, CutScore: 0f, IsCut: false);
+        var brightScene = new SceneMetrics(HasFrameMetrics: true, MeanL: 0.82f, P90L: 0.96f, MeanC: 0.04f, Moved: 0f, Remixed: 0f, CutScore: 0f, IsCut: false);
+        var zoneClock = ZoneClock.Create(1.0 / 60.0, isSceneCut: false);
+
+        // 1. With SceneAdaptation > 0, changing scene stats on the same frame must bypass the unchanged-frame fast-path.
+        await using var adaptOutput = new RecordingLightOutput(device);
+        var adaptColor = new ColorSettings { Saturation = 1.0, Gamma = 1.0, BlackThreshold = 0, SmoothingMs = 0, RelativeBrightness = 0.5f, SceneAdaptation = 1.0f };
+        var adaptConfig = SyncEngine.DeviceSlot.SlotConfig.For(device, adaptColor, new LightingSettings { Mode = LightingMode.ScreenSync }, null);
+        var adaptSlot = new SyncEngine.DeviceSlot(device, adaptOutput, "ble:test", []);
+
+        adaptSlot.Process(adaptConfig, sampler, RectN.Full, adaptColor, screenAverageLinear, 1.0 / 60.0, 1.0, in darkScene, in zoneClock, null);
+        var darkRgb = adaptOutput.LastRgb;
+
+        adaptSlot.Process(adaptConfig, sampler, RectN.Full, adaptColor, screenAverageLinear, 1.0 / 60.0, 1.02, in brightScene, in zoneClock, null);
+        var brightRgb = adaptOutput.LastRgb;
+
+        Assert.True(brightRgb.R < darkRgb.R - 15, $"Expected SceneAdaptation fast-path bypass to update output on same frame: dark={darkRgb} bright={brightRgb}");
+
+        // 2. With SceneAdaptation == 0, changing scene stats on the same frame must stay on the fast-path.
+        await using var flatOutput = new RecordingLightOutput(device);
+        var flatColor = new ColorSettings { Saturation = 1.0, Gamma = 1.0, BlackThreshold = 0, SmoothingMs = 0, RelativeBrightness = 0.5f, SceneAdaptation = 0.0f };
+        var flatConfig = SyncEngine.DeviceSlot.SlotConfig.For(device, flatColor, new LightingSettings { Mode = LightingMode.ScreenSync }, null);
+        var flatSlot = new SyncEngine.DeviceSlot(device, flatOutput, "ble:test", []);
+
+        flatSlot.Process(flatConfig, sampler, RectN.Full, flatColor, screenAverageLinear, 1.0 / 60.0, 1.0, in darkScene, in zoneClock, null);
+        var submitsAfterFirst = flatOutput.SubmitCount;
+        var firstFlatRgb = flatOutput.LastRgb;
+
+        flatSlot.Process(flatConfig, sampler, RectN.Full, flatColor, screenAverageLinear, 1.0 / 60.0, 1.02, in brightScene, in zoneClock, null);
+        Assert.Equal(firstFlatRgb, flatOutput.LastRgb);
+        Assert.Equal(submitsAfterFirst, flatOutput.SubmitCount);
+    }
+
+    private sealed class RecordingLightOutput(DeviceConfig device) : ILightOutput
+    {
+        public DeviceConfig Device { get; } = device;
+
+        public OutputState State => OutputState.Running;
+
+        public string Status => "Connected";
+
+        public double FramesPerSecond => 0;
+
+        public double PacketsPerSecond => 0;
+
+        public int SubmitCount { get; private set; }
+
+        public Rgb LastRgb { get; private set; }
+
+        public event EventHandler<string>? AddressChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0)
+        {
+            SubmitCount++;
+            if (!colors.IsEmpty)
+            {
+                LastRgb = colors[0];
+            }
+        }
+
+        public void UpdateSettings(DeviceConfig device)
+        {
+        }
+
+        public Task StopAsync() => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
     public void SceneAdaptation_LiftsDarkCinema_AndAttenuatesBrightDesktopDarkCorners()
     {
         var darkScene = new SceneMetrics(HasFrameMetrics: true, MeanL: 0.16f, P90L: 0.35f, MeanC: 0.05f, Moved: 0f, Remixed: 0f, CutScore: 0f, IsCut: false);
