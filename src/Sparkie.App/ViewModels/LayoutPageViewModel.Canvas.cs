@@ -99,7 +99,7 @@ public sealed partial class LayoutPageViewModel
     private (DeviceViewModel Device, Rgb[] Frame)? DesiredSelectionLight()
     {
         if (_lightCancelled || !ShowSelectionOnLight || _main.CurrentPage != AppPage.Layout || !_main.IsWindowVisible ||
-            _main.IsBusy || SelectedDevice is not { } device || IsWalkPlaying || IsSegmentCalibrationActive ||
+            _main.IsBusy || SelectedDevice is not { IsPoweringOff: false } device || IsWalkPlaying || IsSegmentCalibrationActive ||
             string.IsNullOrWhiteSpace(device.Address) || (_main.IsSyncing && !_main.CanOverrideWhileSyncing(device)))
         {
             return null;

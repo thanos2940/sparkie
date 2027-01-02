@@ -21,6 +21,7 @@ public sealed class AutoUpgradeCapture : IScreenCapture
     private bool _loggedNonTransientFailure;
     private int _failedAttempts;
     private long _lastAttempt;
+    private bool _retryNow;
     private bool _disposed;
 
     public AutoUpgradeCapture(
@@ -61,8 +62,9 @@ public sealed class AutoUpgradeCapture : IScreenCapture
         if (_usingFallback)
         {
             var retryDelay = DxgiCapturePolicy.GetUpgradeRetryDelay(_failedAttempts);
-            if (_timeProvider.GetElapsedTime(_lastAttempt) >= retryDelay)
+            if (_retryNow || _timeProvider.GetElapsedTime(_lastAttempt) >= retryDelay)
             {
+                _retryNow = false;
                 TryUpgrade();
             }
         }
@@ -96,6 +98,16 @@ public sealed class AutoUpgradeCapture : IScreenCapture
             failing.Dispose();
             return _active.CaptureFrame(timeoutMs, settled);
         }
+    }
+
+    /// <summary>
+    /// Forgets earlier failures, so the next <see cref="CaptureFrame(int)"/> tries the preferred capture again at once.
+    /// Call it from the capturing thread when something changed that may have made it work, such as unlocking the PC.
+    /// </summary>
+    public void ResetUpgradeBackoff()
+    {
+        _failedAttempts = 0;
+        _retryNow = _usingFallback;
     }
 
     public void Dispose()
