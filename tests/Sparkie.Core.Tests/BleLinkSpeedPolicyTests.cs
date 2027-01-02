@@ -99,4 +99,44 @@ public sealed class BleLinkSpeedPolicyTests
         Assert.Equal(2, _policy.CountLights(t + BleLinkSpeedPolicy.CountAfterLoss - TimeSpan.FromSeconds(1)));
         Assert.Equal(1, _policy.CountLights(t + BleLinkSpeedPolicy.CountAfterLoss));
     }
+
+    [Fact]
+    public void Preparing_counts_light_without_erasing_CountAfterLoss_when_retry_fails_before_Found()
+    {
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 2);
+        _policy.Found(_third, 3);
+        var dropped = TimeSpan.FromMinutes(10);
+
+        // Light 3 drops unexpectedly -> enters 2-minute CountAfterLoss window.
+        Assert.True(_policy.Closed(_third, dropped, intentional: false));
+        Assert.Equal(3, _policy.CountLights(dropped + TimeSpan.FromSeconds(5)));
+
+        // Retry link enters Preparing, then fails and closes before reaching Found.
+        // The 2-minute CountAfterLoss window must remain intact so lights 1 & 2 stay in Balanced.
+        var retryLink = new object();
+        _policy.Preparing(retryLink, 3);
+        Assert.Equal(3, _policy.CountLights(dropped + TimeSpan.FromSeconds(6)));
+
+        Assert.False(_policy.Closed(retryLink, dropped + TimeSpan.FromSeconds(11), intentional: false));
+        Assert.Equal(3, _policy.CountLights(dropped + BleLinkSpeedPolicy.CountAfterLoss - TimeSpan.FromSeconds(1)));
+        Assert.Equal(2, _policy.CountLights(dropped + BleLinkSpeedPolicy.CountAfterLoss));
+    }
+
+    [Fact]
+    public void Preparing_three_lights_concurrently_counts_all_three_and_clears_offline_immediately()
+    {
+        _policy.Preparing(_first, 1);
+        _policy.Preparing(_second, 2);
+        _policy.Preparing(_third, 3);
+        Assert.Equal(3, _policy.CountLights(TimeSpan.Zero));
+
+        // Lights 1 & 2 are found; light 3 is offline and fails during PrepareAsync.
+        _policy.Found(_first, 1);
+        _policy.Found(_second, 2);
+        Assert.False(_policy.Closed(_third, TimeSpan.FromSeconds(5), intentional: false));
+
+        // Light 3 never reached Found and had no prior CountAfterLoss, so count drops immediately to 2.
+        Assert.Equal(2, _policy.CountLights(TimeSpan.FromSeconds(5)));
+    }
 }

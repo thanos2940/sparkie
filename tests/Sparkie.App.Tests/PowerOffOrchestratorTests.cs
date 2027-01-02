@@ -161,7 +161,9 @@ public sealed class PowerOffOrchestratorTests
             await light.PowerOffCommand.ExecuteAsync(null);
             UiHarness.Pump();
 
-            Assert.False(light.Enabled);
+            // Powering off the last active light stops sync cleanly while preserving persisted Enabled for the next Sync on.
+            Assert.True(light.Enabled);
+            Assert.False(light.IsSessionPoweredOff);
             Assert.False(ui.Main.IsSyncing);
             Assert.False(ui.Host.Engine.IsRunning);
             Assert.Equal("Off — your lights are back to normal", ui.Main.SyncHeadline);

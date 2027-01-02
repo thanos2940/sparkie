@@ -161,7 +161,8 @@ public class ConfigPortabilityAndTransferTests
         var importedDevice = ui.Main.Devices[0];
         Assert.True(importedDevice.Enabled);
         await importedDevice.PowerOffCommand.ExecuteAsync(null);
-        Assert.False(importedDevice.Enabled);
+        Assert.True(importedDevice.Enabled);
+        Assert.True(importedDevice.IsSessionPoweredOff);
         Assert.True(
             await UiHarness.WaitUntilAsync(() => ui.Light.TurnValues.Contains(false), AsyncTimeout),
             "Expected per-light PowerOffCommand after import to send hardware power-off.");
