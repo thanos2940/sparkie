@@ -133,6 +133,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowStatusRestoreButton && !HasPendingRestore;
 
+    public bool CanTransferConfig => !_main.IsBusy && !_main.IsPoweringOffAny;
+
+    internal void RefreshConfigTransferState()
+    {
+        OnPropertyChanged(nameof(CanTransferConfig));
+        ImportSettingsCommand.NotifyCanExecuteChanged();
+        ConfirmImportSettingsCommand.NotifyCanExecuteChanged();
+        RestoreBackupSettingsCommand.NotifyCanExecuteChanged();
+    }
+
     /// <summary>Injectable file-picker delegate for Export settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
     internal Func<Task<string?>>? PickExportPathAsync { get; set; }
 
@@ -1484,9 +1494,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanTransferConfig))]
     private async Task ImportSettingsAsync()
     {
+        if (!CanTransferConfig)
+        {
+            return;
+        }
+
         if (PickImportPathAsync is null)
         {
             ClearPendingTransfer();
@@ -1549,9 +1564,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         ClearPendingTransfer();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanTransferConfig))]
     private async Task ConfirmImportSettingsAsync()
     {
+        if (!CanTransferConfig)
+        {
+            return;
+        }
+
         if (HasPendingRestore)
         {
             await ExecuteRestoreBackupAsync();
@@ -1559,16 +1579,22 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
 
         var sourcePath = _pendingImportPath;
-        ClearPendingTransfer();
         if (string.IsNullOrWhiteSpace(sourcePath))
         {
+            ClearPendingTransfer();
             return;
         }
 
         if (_main.HasPendingSave)
         {
             await _main.FlushSaveAsync();
+            if (!CanTransferConfig)
+            {
+                return;
+            }
         }
+
+        ClearPendingTransfer();
 
         var (imported, backupPath, error) = await Task.Run(() =>
         {
@@ -1595,9 +1621,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanTransferConfig))]
     private async Task RestoreBackupSettingsAsync()
     {
+        if (!CanTransferConfig)
+        {
+            return;
+        }
+
         ClearPendingTransfer();
         var backupPath = _main.Host.BackupConfigPath;
         var (loaded, previewConfig, error) = await Task.Run(() =>
@@ -1634,12 +1665,21 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     private async Task ExecuteRestoreBackupAsync()
     {
-        ClearPendingTransfer();
+        if (!CanTransferConfig)
+        {
+            return;
+        }
 
         if (_main.HasPendingSave)
         {
             await _main.FlushSaveAsync();
+            if (!CanTransferConfig)
+            {
+                return;
+            }
         }
+
+        ClearPendingTransfer();
 
         var (restored, error) = await Task.Run(() =>
         {

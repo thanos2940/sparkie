@@ -2435,6 +2435,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         RoomGroupSync.RefreshStates(RoomGroups);
         LightsPage?.RefreshRoomGroupStates();
+        SettingsPage?.RefreshConfigTransferState();
         RefreshPowerOffRetryState();
     }
 
@@ -3303,52 +3304,91 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// </summary>
     public async Task ReloadFromHostConfigAsync()
     {
-        if (_disposed)
+        if (_disposed || IsBusy || IsPoweringOffAny)
         {
             return;
         }
 
-        await StopActiveTestsAndCalibrationAsync();
-
-        _applyTimer.Stop();
-        _saveTimer.Stop();
-        SetSavePending(false);
-
-        _zones.Clear();
-        _visualColors.Clear();
-        _snapshotDevices.Clear();
-        _sessionPoweredOffDeviceIds.Clear();
-
-        Devices.Clear();
-        for (var i = 0; i < Host.Config.Devices.Count; i++)
+        if (!await TryEnterGateAsync(_syncGate))
         {
-            var device = Host.Config.Devices[i];
-            device.SortOrder = i;
-            Devices.Add(CreateDeviceViewModel(device));
+            return;
         }
 
-        SyncRoomGroups();
-        PruneOverrideUndoSnapshot();
-        SettingsPage.ReloadFromConfig();
-        AmbientPage.ReloadFromConfig();
-        LightsPage.ReloadFromConfig();
-        LayoutPage.ReloadFromConfig();
-        SyncPage.NotifyState();
-
-        RebuildLayers();
-        RefreshLightingStatus();
-        RefreshPowerOffStates();
-        OnPropertyChanged(nameof(ActiveBrightnessPercent));
-        OnPropertyChanged(nameof(LightingMode));
-        NotifySyncStateChanged();
-
-        _configLoadWarning = null;
-        _configLoadDismissed = false;
-        RefreshNotice();
-
-        if (IsSyncing && !_stopPending && !_disposed)
+        var shouldReconcileDeviceScenes = false;
+        try
         {
-            Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            if (_disposed || IsBusy || IsPoweringOffAny)
+            {
+                return;
+            }
+
+            IsBusy = true;
+            try
+            {
+                await StopActiveTestsAndCalibrationAsync();
+                if (_disposed || IsPoweringOffAny)
+                {
+                    return;
+                }
+
+                _applyTimer.Stop();
+                _saveTimer.Stop();
+                SetSavePending(false);
+
+                _zones.Clear();
+                _visualColors.Clear();
+                _snapshotDevices.Clear();
+                _sessionPoweredOffDeviceIds.Clear();
+                _failedPowerOffDeviceIds.Clear();
+                _failedPowerOffResults.Clear();
+                _failedPowerOffEndpoints.Clear();
+
+                Devices.Clear();
+                for (var i = 0; i < Host.Config.Devices.Count; i++)
+                {
+                    var device = Host.Config.Devices[i];
+                    device.SortOrder = i;
+                    Devices.Add(CreateDeviceViewModel(device));
+                }
+
+                SyncRoomGroups();
+                PruneOverrideUndoSnapshot();
+                SettingsPage.ReloadFromConfig();
+                AmbientPage.ReloadFromConfig();
+                LightsPage.ReloadFromConfig();
+                LayoutPage.ReloadFromConfig();
+                SyncPage.NotifyState();
+
+                RebuildLayers();
+                RefreshLightingStatus();
+                RefreshPowerOffStates();
+                OnPropertyChanged(nameof(ActiveBrightnessPercent));
+                OnPropertyChanged(nameof(LightingMode));
+                NotifySyncStateChanged();
+
+                _configLoadWarning = null;
+                _configLoadDismissed = false;
+                RebuildPowerOffWarning(unDismiss: false);
+
+                if (IsSyncing && !_stopPending && !_disposed)
+                {
+                    Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+                    shouldReconcileDeviceScenes = true;
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+        finally
+        {
+            ReleaseGate(_syncGate);
+        }
+
+        if (shouldReconcileDeviceScenes && IsSyncing && !_stopPending && !_disposed)
+        {
+            AmbientPage.ReconcileDeviceScenes(restart: true);
         }
     }
 
