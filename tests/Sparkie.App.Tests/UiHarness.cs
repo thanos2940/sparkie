@@ -11,7 +11,9 @@ using Sparkie.App.Tests.Fakes;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
+using Sparkie.Core.Engine;
 using Sparkie.Core.Lan;
 using Sparkie.Core.Telemetry;
 using Sparkie.Core.Tests.Fakes;
@@ -34,6 +36,9 @@ public sealed class UiHarness : IAsyncDisposable
         IScreenCaptureProvider? captureProvider,
         ConfigDirectorySource configSource,
         IHardwareTelemetryProvider? telemetryProvider,
+        ISystemLifecycleEvents? lifecycle,
+        TimeProvider? lifecycleTimeProvider,
+        ISecretStore? secretStore,
         string? configResolutionWarning)
     {
         Logger.Sink = _sink;
@@ -60,9 +65,12 @@ public sealed class UiHarness : IAsyncDisposable
         UpdateTarget = Path.Combine(appFolder, "Sparkie.exe");
         Bluetooth = new FakeBluetooth();
         Cloud = new FakeGoveeCloud();
+        Secrets = secretStore ?? new InMemorySecretStore();
         Host = AppHost.Create(new AppHostOptions
         {
             CloudHandler = Cloud,
+            SecretStore = Secrets,
+            SceneCachePath = Path.Combine(Directory, "govee-scene-cache.json"),
             UpdateHandler = updateHandler ?? new EmptyUpdateHandler(),
             Updater = new AppUpdater(Path.Combine(Directory, "local"), UpdateTarget, canInstallUpdates),
             ConfigPath = ConfigPath,
@@ -82,7 +90,9 @@ public sealed class UiHarness : IAsyncDisposable
                 captureProvider ?? new PortableCaptureProvider(),
                 Bluetooth,
                 startup,
-                Telemetry: telemetryProvider),
+                Telemetry: telemetryProvider,
+                Lifecycle: lifecycle),
+            LifecycleTimeProvider = lifecycleTimeProvider,
         });
         Host.Platform.Startup?.Reconcile();
         Main = new MainViewModel(Host);
@@ -105,6 +115,8 @@ public sealed class UiHarness : IAsyncDisposable
     /// <summary>Govee's cloud, for reading names from the Govee Home app.</summary>
     public FakeGoveeCloud Cloud { get; }
 
+    public ISecretStore Secrets { get; }
+
     public AppHost Host { get; }
 
     public MainViewModel Main { get; }
@@ -124,8 +136,11 @@ public sealed class UiHarness : IAsyncDisposable
         IScreenCaptureProvider? captureProvider = null,
         ConfigDirectorySource configSource = ConfigDirectorySource.Default,
         IHardwareTelemetryProvider? telemetryProvider = null,
+        ISystemLifecycleEvents? lifecycle = null,
+        TimeProvider? lifecycleTimeProvider = null,
+        ISecretStore? secretStore = null,
         string? configResolutionWarning = null) =>
-        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, configResolutionWarning);
+        new(config, updateHandler, canInstallUpdates, updateFolderNeedsPermission, listenPort, listenRetryInterval, startup, captureProvider, configSource, telemetryProvider, lifecycle, lifecycleTimeProvider, secretStore, configResolutionWarning);
 
     private sealed class EmptyUpdateHandler : HttpMessageHandler
     {

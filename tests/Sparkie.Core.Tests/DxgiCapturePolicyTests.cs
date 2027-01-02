@@ -450,6 +450,50 @@ public class DxgiCapturePolicyTests
     }
 
     [Fact]
+    public void AutoUpgradeCapture_ResetUpgradeBackoff_TriesThePreferredCaptureOnTheNextFrame()
+    {
+        var time = new ManualTimeProvider();
+        var attempts = 0;
+        var works = false;
+        using var capture = new AutoUpgradeCapture(
+            () =>
+            {
+                attempts++;
+                return works ? new FakeCapture("Desktop Duplication · Healthy") : throw new InvalidOperationException("Locked.");
+            },
+            _ => true,
+            new FakeCapture("GDI fallback"),
+            NullLog.Instance,
+            time);
+        foreach (var seconds in (int[])[1, 2, 4, 8])
+        {
+            time.Advance(TimeSpan.FromSeconds(seconds));
+            capture.CaptureFrame(16);
+        }
+
+        Assert.Equal(4, attempts);
+        capture.CaptureFrame(16);
+        Assert.Equal(4, attempts);
+
+        // Still locked: one immediate try, then the backoff starts over at its shortest step.
+        capture.ResetUpgradeBackoff();
+        capture.CaptureFrame(16);
+        capture.CaptureFrame(16);
+        Assert.Equal((5, 1), (attempts, capture.FailedUpgradeAttempts));
+
+        works = true;
+        capture.ResetUpgradeBackoff();
+        capture.CaptureFrame(16);
+        Assert.Equal(6, attempts);
+        Assert.False(capture.IsUsingFallback);
+
+        // Nothing to upgrade any more.
+        capture.ResetUpgradeBackoff();
+        capture.CaptureFrame(16);
+        Assert.Equal(6, attempts);
+    }
+
+    [Fact]
     public void AutoUpgradeCapture_RepeatedDeferredNotSupportedException_EscalatesBackoffReusesStandbyAndLogsOnce()
     {
         var time = new ManualTimeProvider();

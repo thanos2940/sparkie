@@ -179,7 +179,8 @@
     "lanMode": null,
     "bleMode": "SingleColorAlt",
     "notes": "Single colour; Bluetooth colour command 0x0D (LightSync). Try the older command if it doesn't change colour.",
-    "shape": "Bulb"
+    "shape": "Bulb",
+    "blePacketsPerSecond": 4
   },
   {
     "sku": "H6061",
