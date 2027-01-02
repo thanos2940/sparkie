@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 
 namespace Sparkie.Core.Cloud;
@@ -122,28 +123,108 @@ public sealed class GoveeCloudClient(HttpClient http)
         string deviceId,
         CancellationToken cancellationToken = default)
     {
-        var builtIn = await GetDeviceScenesAsync(apiKey, sku, deviceId, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<GoveeDeviceScene> diy;
+        apiKey = ValidateApiKeyFormat(apiKey);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = linkedCts.Token;
+
+        async Task<IReadOnlyList<GoveeDeviceScene>> FetchBuiltInAsync()
+        {
+            try
+            {
+                return await GetDeviceScenesAsync(apiKey, sku, deviceId, token).ConfigureAwait(false);
+            }
+            catch (GoveeCloudException)
+            {
+                await linkedCts.CancelAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        async Task<IReadOnlyList<GoveeDeviceScene>> FetchDiyAsync()
+        {
+            try
+            {
+                return await GetDeviceDiyScenesAsync(apiKey, sku, deviceId, token).ConfigureAwait(false);
+            }
+            catch (GoveeCloudException ex) when (IsFatalDeviceSceneError(ex.ErrorKind))
+            {
+                await linkedCts.CancelAsync().ConfigureAwait(false);
+                throw;
+            }
+            catch (GoveeCloudException)
+            {
+                // Some models do not expose DIY scenes via OpenAPI; keep built-in scenes usable.
+                return [];
+            }
+        }
+
+        var builtInTask = FetchBuiltInAsync();
+        var diyTask = FetchDiyAsync();
+
+        Exception? builtInError = null;
+        IReadOnlyList<GoveeDeviceScene>? builtIn = null;
         try
         {
-            diy = await GetDeviceDiyScenesAsync(apiKey, sku, deviceId, cancellationToken).ConfigureAwait(false);
+            builtIn = await builtInTask.ConfigureAwait(false);
         }
-        catch (GoveeCloudException ex) when (ex.ErrorKind is not (GoveeCloudErrorKind.Unauthorized or GoveeCloudErrorKind.InvalidKey or GoveeCloudErrorKind.RateLimited or GoveeCloudErrorKind.Network or GoveeCloudErrorKind.Timeout))
+        catch (Exception ex)
         {
-            // Some models do not expose DIY scenes via OpenAPI; keep built-in scenes usable.
-            diy = [];
+            builtInError = ex;
         }
 
-        if (diy.Count == 0)
+        Exception? diyError = null;
+        IReadOnlyList<GoveeDeviceScene>? diy = null;
+        try
         {
-            return builtIn;
+            diy = await diyTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            diyError = ex;
         }
 
-        var combined = new List<GoveeDeviceScene>(builtIn.Count + diy.Count);
+        if (builtInError is GoveeCloudException builtInCloud && IsFatalDeviceSceneError(builtInCloud.ErrorKind))
+        {
+            ExceptionDispatchInfo.Throw(builtInCloud);
+        }
+
+        if (diyError is GoveeCloudException diyCloud)
+        {
+            ExceptionDispatchInfo.Throw(diyCloud);
+        }
+
+        if (builtInError is GoveeCloudException)
+        {
+            ExceptionDispatchInfo.Throw(builtInError);
+        }
+
+        if (builtInError is not null)
+        {
+            ExceptionDispatchInfo.Throw(builtInError);
+        }
+
+        if (diyError is not null)
+        {
+            ExceptionDispatchInfo.Throw(diyError);
+        }
+
+        if (diy!.Count == 0)
+        {
+            return builtIn!;
+        }
+
+        var combined = new List<GoveeDeviceScene>(builtIn!.Count + diy.Count);
         combined.AddRange(builtIn);
         combined.AddRange(diy);
         return combined;
     }
+
+    private static bool IsFatalDeviceSceneError(GoveeCloudErrorKind errorKind) =>
+        errorKind is GoveeCloudErrorKind.Unauthorized
+            or GoveeCloudErrorKind.InvalidKey
+            or GoveeCloudErrorKind.RateLimited
+            or GoveeCloudErrorKind.Network
+            or GoveeCloudErrorKind.Timeout;
 
     /// <summary>Activates a built-in firmware scene or saved DIY mode on a Wi-Fi light via OpenAPI v2.</summary>
     public async Task SetDeviceSceneAsync(

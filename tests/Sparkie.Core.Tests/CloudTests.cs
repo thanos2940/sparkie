@@ -687,4 +687,146 @@ public class GoveeDeviceSceneCloudTests
             }
         }
     }
+
+    [Fact]
+    public async Task GetAllDeviceScenes_RunsBuiltInAndDiyInParallel_HandlesNonFatalDiyError_AndCancelsSiblingOnFatalError()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        // 1. Both requests must overlap in flight to release each other, and built-in precedes DIY.
+        var builtInStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var diyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parallelCloud = new FakeGoveeCloud
+        {
+            RespondRequestAsync = async (_, uri, _, token) =>
+            {
+                if (uri == GoveeCloudClient.DeviceScenesUri)
+                {
+                    builtInStarted.TrySetResult();
+                    await diyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(Sku, DeviceId, ("Sunrise", 3853, 4280)));
+                }
+
+                if (uri == GoveeCloudClient.DeviceDiyScenesUri)
+                {
+                    diyStarted.TrySetResult();
+                    await builtInStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    return (HttpStatusCode.OK, FakeGoveeCloud.DeviceDiyScenesJson(Sku, DeviceId, ("My DIY", 555)));
+                }
+
+                return (HttpStatusCode.NotFound, "");
+            },
+        };
+
+        using (var http = new HttpClient(parallelCloud))
+        {
+            var scenes = await new GoveeCloudClient(http).GetAllDeviceScenesAsync("test-key", Sku, DeviceId, ct);
+            Assert.Equal(2, scenes.Count);
+            Assert.Equal(GoveeDeviceSceneKind.BuiltIn, scenes[0].Kind);
+            Assert.Equal("Sunrise", scenes[0].Name);
+            Assert.Equal(GoveeDeviceSceneKind.Diy, scenes[1].Kind);
+            Assert.Equal("My DIY", scenes[1].Name);
+        }
+
+        // 2. Non-fatal DIY error preserves built-in scenes.
+        var nonFatalDiyCloud = new FakeGoveeCloud
+        {
+            RespondRequest = (_, uri, _) => uri == GoveeCloudClient.DeviceScenesUri
+                ? (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(Sku, DeviceId, ("Sunrise", 3853, 4280)))
+                : (HttpStatusCode.InternalServerError, ""),
+        };
+
+        using (var http = new HttpClient(nonFatalDiyCloud))
+        {
+            var scenes = await new GoveeCloudClient(http).GetAllDeviceScenesAsync("test-key", Sku, DeviceId, ct);
+            var only = Assert.Single(scenes);
+            Assert.Equal(GoveeDeviceSceneKind.BuiltIn, only.Kind);
+            Assert.Equal("Sunrise", only.Name);
+        }
+
+        // 3. Fatal DIY errors (Unauthorized, RateLimited) propagate and cancel the sibling built-in request.
+        foreach (var (status, expectedKind) in new[]
+        {
+            (HttpStatusCode.Unauthorized, GoveeCloudErrorKind.Unauthorized),
+            (HttpStatusCode.TooManyRequests, GoveeCloudErrorKind.RateLimited),
+        })
+        {
+            var builtInCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fatalCloud = new FakeGoveeCloud
+            {
+                RespondRequestAsync = async (_, uri, _, token) =>
+                {
+                    if (uri == GoveeCloudClient.DeviceScenesUri)
+                    {
+                        using var reg = token.Register(() => builtInCancelled.TrySetResult());
+                        await Task.Delay(TimeSpan.FromSeconds(10), token);
+                        return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(Sku, DeviceId, ("Sunrise", 3853, 4280)));
+                    }
+
+                    return (status, "");
+                },
+            };
+
+            using var http = new HttpClient(fatalCloud);
+            var ex = await Assert.ThrowsAsync<GoveeCloudException>(() =>
+                new GoveeCloudClient(http).GetAllDeviceScenesAsync("test-key", Sku, DeviceId, ct));
+            Assert.Equal(expectedKind, ex.ErrorKind);
+            await builtInCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
+    [Fact]
+    public async Task GoveeSceneCache_ConcurrentWrites_DoNotThrowOrCorruptDiskCache()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-cache-concurrent-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(dir, GoveeSceneCache.CacheFileName);
+            var cache = new GoveeSceneCache(path);
+            const int deviceCount = 16;
+
+            var tasks = new Task[deviceCount];
+            for (var i = 0; i < deviceCount; i++)
+            {
+                var index = i;
+                tasks[i] = Task.Run(() =>
+                {
+                    var devId = $"AA:BB:CC:DD:EE:FF:00:{index:X2}";
+                    var scenes = new[]
+                    {
+                        new GoveeDeviceScene { Id = 100 + index, ParamId = 200 + index, Name = $"Scene {index}", Kind = GoveeDeviceSceneKind.BuiltIn },
+                    };
+
+                    if (index % 2 == 0)
+                    {
+                        cache.Set(Sku, devId, scenes);
+                    }
+                    else
+                    {
+                        cache.SetRange([(Sku, devId, scenes)]);
+                    }
+                }, TestContext.Current.CancellationToken);
+            }
+
+            await Task.WhenAll(tasks);
+
+            Assert.True(File.Exists(path));
+            var reloaded = new GoveeSceneCache(path);
+            for (var i = 0; i < deviceCount; i++)
+            {
+                var devId = $"AA:BB:CC:DD:EE:FF:00:{i:X2}";
+                Assert.True(reloaded.TryGet(Sku, devId, out var catalog));
+                Assert.NotNull(catalog);
+                var scene = Assert.Single(catalog.Scenes);
+                Assert.Equal($"Scene {i}", scene.Name);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }

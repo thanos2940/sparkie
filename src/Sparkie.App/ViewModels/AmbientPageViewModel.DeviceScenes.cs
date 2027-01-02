@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Runtime.ExceptionServices;
 using Avalonia;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -139,6 +140,8 @@ public sealed partial class DeviceSceneItemViewModel : ObservableObject
 
 public sealed partial class AmbientPageViewModel
 {
+    private const int MaxConcurrentDeviceSceneFetches = 4;
+
     private static readonly string[] DefaultDeviceSceneCategories = ["All", "Nature", "Mood", "Festival", "Life"];
 
     private readonly List<DeviceSceneItemViewModel> _allDeviceScenes = [];
@@ -158,6 +161,7 @@ public sealed partial class AmbientPageViewModel
     private string _unsupportedDeviceSceneTargetsText = string.Empty;
     private bool _hasCompatibleDeviceSceneTargets;
     private int _deviceSceneLoadVersion;
+    private CancellationTokenSource? _deviceSceneLoadCts;
     private int _activeDeviceSceneLaunches;
 
     /// <summary>The scene each light was last told to play while lighting is on, by light ID.</summary>
@@ -397,10 +401,11 @@ public sealed partial class AmbientPageViewModel
         EvaluateDeviceSceneTargets();
     }
 
-    internal void OnGoveeApiKeyChanged()
+    internal void OnGoveeApiKeyChanged(bool reloadDeviceScenes = true)
     {
         if (!HasGoveeApiKey)
         {
+            CancelActiveDeviceSceneLoad();
             _isDeviceSceneApiKeyEditorOpen = false;
             _allDeviceScenes.Clear();
             _deviceSceneLookup.Clear();
@@ -422,7 +427,7 @@ public sealed partial class AmbientPageViewModel
         RefreshDeviceScenesCommand.NotifyCanExecuteChanged();
         TestDeviceSceneApiKeyCommand.NotifyCanExecuteChanged();
 
-        if (HasGoveeApiKey && IsDeviceSceneMode)
+        if (reloadDeviceScenes && HasGoveeApiKey && IsDeviceSceneMode)
         {
             _ = EnsureDeviceScenesLoadedAsync(forceRefresh: false);
         }
@@ -515,7 +520,7 @@ public sealed partial class AmbientPageViewModel
             DeviceSceneApiKeyStatus = string.Empty;
             IsDeviceSceneApiKeyStatusError = false;
             SetDeviceSceneError(string.Empty);
-            _main.NotifyGoveeApiKeyChanged();
+            _main.NotifyGoveeApiKeyChanged(reloadDeviceScenes: false);
             await EnsureDeviceScenesLoadedAsync(forceRefresh: true);
         }
         catch (GoveeCloudException ex)
@@ -642,9 +647,32 @@ public sealed partial class AmbientPageViewModel
         OnPropertyChanged(nameof(DeviceSceneEmptyStateText));
     }
 
+    private void CancelActiveDeviceSceneLoad()
+    {
+        var previous = _deviceSceneLoadCts;
+        _deviceSceneLoadCts = null;
+        if (previous is null)
+        {
+            return;
+        }
+
+        try
+        {
+            previous.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            previous.Dispose();
+        }
+    }
+
     internal async Task EnsureDeviceScenesLoadedAsync(bool forceRefresh)
     {
         // Whatever an earlier load is still fetching was for another selection or key.
+        CancelActiveDeviceSceneLoad();
         var loadVersion = ++_deviceSceneLoadVersion;
         EvaluateDeviceSceneTargets();
         SetDeviceSceneError(string.Empty);
@@ -663,37 +691,100 @@ public sealed partial class AmbientPageViewModel
             return;
         }
 
+        var loadCts = new CancellationTokenSource();
+        _deviceSceneLoadCts = loadCts;
+        var loadToken = loadCts.Token;
+
         IsLoadingDeviceScenes = true;
         try
         {
-            var perDeviceScenes = new List<(DeviceViewModel Device, IReadOnlyList<GoveeDeviceScene> Scenes)>(compatible.Count);
-            foreach (var device in compatible)
+            var results = new IReadOnlyList<GoveeDeviceScene>?[compatible.Count];
+            var toFetch = new List<(int Index, string Sku, string LanDeviceId)>();
+            for (var i = 0; i < compatible.Count; i++)
             {
+                var device = compatible[i];
                 var sku = device.Model.Sku;
                 var lanDeviceId = device.Model.LanDeviceId;
-                IReadOnlyList<GoveeDeviceScene> scenes;
                 if (!forceRefresh && _main.Host.SceneCache.TryGet(sku, lanDeviceId, out var cached))
                 {
-                    scenes = cached.Scenes;
+                    results[i] = cached.Scenes;
                 }
                 else
                 {
-                    scenes = await _main.Host.Cloud.GetAllDeviceScenesAsync(apiKey, sku, lanDeviceId);
-                    _main.Host.SceneCache.Set(sku, lanDeviceId, scenes);
+                    toFetch.Add((i, sku, lanDeviceId));
                 }
-
-                perDeviceScenes.Add((device, scenes));
             }
 
-            if (loadVersion != _deviceSceneLoadVersion)
+            if (toFetch.Count > 0)
+            {
+                using var batchCts = CancellationTokenSource.CreateLinkedTokenSource(loadToken);
+                using var throttle = new SemaphoreSlim(MaxConcurrentDeviceSceneFetches, MaxConcurrentDeviceSceneFetches);
+                GoveeCloudException? fatalError = null;
+                Exception? firstError = null;
+
+                var tasks = new Task[toFetch.Count];
+                for (var t = 0; t < toFetch.Count; t++)
+                {
+                    var item = toFetch[t];
+                    tasks[t] = FetchDeviceScenesForLightAsync(
+                        apiKey,
+                        item.Sku,
+                        item.LanDeviceId,
+                        item.Index,
+                        results,
+                        throttle,
+                        batchCts,
+                        ex => Interlocked.CompareExchange(ref fatalError, ex, null),
+                        ex => Interlocked.CompareExchange(ref firstError, ex, null));
+                }
+
+                await Task.WhenAll(tasks);
+
+                if (loadToken.IsCancellationRequested || loadVersion != _deviceSceneLoadVersion)
+                {
+                    return;
+                }
+
+                var fetchedEntries = new List<(string Sku, string DeviceId, IReadOnlyList<GoveeDeviceScene> Scenes)>(toFetch.Count);
+                foreach (var item in toFetch)
+                {
+                    if (results[item.Index] is { } scenes)
+                    {
+                        fetchedEntries.Add((item.Sku, item.LanDeviceId, scenes));
+                    }
+                }
+
+                if (fetchedEntries.Count > 0)
+                {
+                    _main.Host.SceneCache.SetRange(fetchedEntries);
+                }
+
+                var errorToThrow = fatalError ?? firstError;
+                if (errorToThrow is not null)
+                {
+                    ExceptionDispatchInfo.Throw(errorToThrow);
+                }
+            }
+
+            if (loadToken.IsCancellationRequested || loadVersion != _deviceSceneLoadVersion)
             {
                 return;
+            }
+
+            var perDeviceScenes = new List<(DeviceViewModel Device, IReadOnlyList<GoveeDeviceScene> Scenes)>(compatible.Count);
+            for (var i = 0; i < compatible.Count; i++)
+            {
+                perDeviceScenes.Add((compatible[i], results[i]!));
             }
 
             BuildCommonDeviceSceneCatalog(perDeviceScenes);
             RebuildDeviceSceneCategories();
             ApplyDeviceSceneFilters();
             RefreshDeviceSceneSelections();
+        }
+        catch (OperationCanceledException) when (loadToken.IsCancellationRequested)
+        {
+            // Superseded by a newer target, refresh, or cleared API key.
         }
         catch (GoveeCloudException ex)
         {
@@ -715,10 +806,64 @@ public sealed partial class AmbientPageViewModel
         }
         finally
         {
+            if (ReferenceEquals(_deviceSceneLoadCts, loadCts))
+            {
+                _deviceSceneLoadCts = null;
+                loadCts.Dispose();
+            }
+
             if (loadVersion == _deviceSceneLoadVersion)
             {
                 IsLoadingDeviceScenes = false;
                 OnPropertyChanged(nameof(DeviceSceneEmptyStateText));
+            }
+        }
+    }
+
+    private async Task FetchDeviceScenesForLightAsync(
+        string apiKey,
+        string sku,
+        string lanDeviceId,
+        int index,
+        IReadOnlyList<GoveeDeviceScene>?[] results,
+        SemaphoreSlim throttle,
+        CancellationTokenSource batchCts,
+        Action<GoveeCloudException> recordFatalError,
+        Action<Exception> recordError)
+    {
+        var token = batchCts.Token;
+        var acquired = false;
+        try
+        {
+            await throttle.WaitAsync(token).ConfigureAwait(false);
+            acquired = true;
+            var scenes = await _main.Host.Cloud
+                .GetAllDeviceScenesAsync(apiKey, sku, lanDeviceId, token)
+                .ConfigureAwait(false);
+            results[index] = scenes;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Cancelled either because the load was superseded or because a sibling hit a fatal error.
+        }
+        catch (GoveeCloudException ex)
+        {
+            recordError(ex);
+            if (ex.ErrorKind is GoveeCloudErrorKind.RateLimited or GoveeCloudErrorKind.Unauthorized)
+            {
+                recordFatalError(ex);
+                await batchCts.CancelAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            recordError(ex);
+        }
+        finally
+        {
+            if (acquired)
+            {
+                throttle.Release();
             }
         }
     }
