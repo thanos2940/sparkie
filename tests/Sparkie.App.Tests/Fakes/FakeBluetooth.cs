@@ -28,6 +28,8 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
     /// <summary>Optional hook invoked during ConnectAsync(address, ct) to simulate delays, timeouts, or errors.</summary>
     public Func<string, CancellationToken, Task>? OnConnectAsync { get; set; }
 
+    /// <summary>Optional hook invoked before a simulated BLE frame write completes (for simulating transport errors in tests).</summary>
+    public Func<string, ReadOnlyMemory<byte>, CancellationToken, Task>? OnWriteAsync { get; set; }
     public IBleLinkFactory Links => this;
 
     public IBleLink Create(string address, bool highThroughput) => new Link(this, address);
@@ -95,25 +97,28 @@ public sealed class FakeBluetooth : IBluetoothPlatform, IBleLinkFactory
             _owner.ConnectedAddresses.Enqueue(Address);
             if (_owner.OnConnectAsync is { } onConnect)
             {
-                await onConnect(Address, ct);
+                await onConnect(Address, ct).ConfigureAwait(false);
             }
 
-            await _inner.ConnectAsync(ct);
+            await _inner.ConnectAsync(ct).ConfigureAwait(false);
         }
 
         public Task<byte[]?> ReadVersionAsync(CancellationToken ct) => _inner.ReadVersionAsync(ct);
 
-        public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
         {
+            if (_owner.OnWriteAsync is { } hook)
+            {
+                await hook(Address, data, ct).ConfigureAwait(false);
+            }
+
             _inner.SegmentReadbackCount = _owner.SegmentReadbackCount;
-            var task = _inner.WriteAsync(data, ct);
+            await _inner.WriteAsync(data, ct).ConfigureAwait(false);
             Interlocked.Increment(ref _owner._writes);
             while (_inner.Frames.TryDequeue(out var frame))
             {
                 _owner.Frames.Enqueue(frame);
             }
-
-            return task;
         }
 
         public async ValueTask DisposeAsync()

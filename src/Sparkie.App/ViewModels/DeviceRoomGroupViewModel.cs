@@ -166,28 +166,34 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         ? $"Toggle {Scope} lights in {Name} ({EnabledCount} of {Devices.Count} lights on, turns {(IsFiltered ? "matching lights" : "all")} on)"
         : $"Toggle {Scope} lights in {Name}";
 
+    public bool HasAddressedDevice => Devices.Any(d => d.HasValidAddress);
+
+    public bool IsAnyPoweringOff => Devices.Any(d => d.IsPoweringOff);
+
+    public bool IsPoweringOff => IsAnyPoweringOff;
+
+    public bool CanPowerOffRoom => !IsAnyPoweringOff && Devices.Any(d => d.CanPowerOff);
+
     public string PowerOffToolTip => IsAnyPoweringOff
         ? $"Powering off {Scope} lights in {Name}…"
-        : $"Power off {Scope} lights in {Name}";
+        : !HasAddressedDevice
+            ? $"Add an address to power off {Scope} lights in {Name}"
+            : $"Power off {Scope} lights in {Name}";
 
     /// <summary>Tooltip of the button itself, which also says why it can't be used when it's disabled.</summary>
     public string PowerOffHint => IsAnyPoweringOff || CanPowerOffRoom
         ? PowerOffToolTip
-        : Devices.Any(d => d.HasAddress)
-            ? $"{PowerOffToolTip} (available once Sparkie has finished starting or stopping)"
-            : $"{PowerOffToolTip} (enter their addresses first)";
+        : HasAddressedDevice
+            ? $"Power off {Scope} lights in {Name} (available once Sparkie has finished starting or stopping)"
+            : PowerOffToolTip;
 
     public string PowerOffAutomationName => $"Power off {Scope} lights in {Name}";
-
-    public bool IsAnyPoweringOff => Devices.Any(d => d.IsPoweringOff);
-
-    public bool CanPowerOffRoom => !IsAnyPoweringOff && Devices.Any(d => d.CanPowerOff);
 
     [RelayCommand]
     private void ToggleRoom() => _setEnabled(this, !IsAllEnabled);
 
-    [RelayCommand]
-    private Task PowerOffRoomAsync() => IsAnyPoweringOff ? Task.CompletedTask : (_powerOff?.Invoke(this) ?? Task.CompletedTask);
+    [RelayCommand(CanExecute = nameof(CanPowerOffRoom))]
+    private Task PowerOffRoomAsync() => CanPowerOffRoom ? (_powerOff?.Invoke(this) ?? Task.CompletedTask) : Task.CompletedTask;
 
     /// <summary>Re-evaluates only the room brightness, and only notifies when the shown value moved.</summary>
     internal void RefreshBrightness()
@@ -204,7 +210,7 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(BrightnessPercent));
     }
 
-    /// <summary>Re-evaluates group toggle state, brightness, and counts after member states change.</summary>
+    /// <summary>Re-evaluates group toggle state, brightness, power-off guards, and counts after member states change.</summary>
     public void RefreshState()
     {
         OnPropertyChanged(nameof(EnabledCount));
@@ -216,9 +222,12 @@ public sealed partial class DeviceRoomGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(CompactCount));
         OnPropertyChanged(nameof(ToggleToolTip));
         OnPropertyChanged(nameof(ToggleAutomationName));
+        OnPropertyChanged(nameof(HasAddressedDevice));
         OnPropertyChanged(nameof(IsAnyPoweringOff));
+        OnPropertyChanged(nameof(IsPoweringOff));
         OnPropertyChanged(nameof(CanPowerOffRoom));
         OnPropertyChanged(nameof(PowerOffToolTip));
         OnPropertyChanged(nameof(PowerOffHint));
+        PowerOffRoomCommand.NotifyCanExecuteChanged();
     }
 }
