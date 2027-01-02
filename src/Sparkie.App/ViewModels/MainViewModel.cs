@@ -636,7 +636,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             var metric = (device.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric;
             if (commonMetric is { } other && other != metric)
             {
-                return "hardware telemetry";
+                return "hardware sensors";
             }
 
             commonMetric = metric;
@@ -4686,7 +4686,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 var sameMetric = active.All(d => (d.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric == firstMetric);
                 SyncHeadline = sameMetric
                     ? $"Ambient · {running} {(running == 1 ? "light" : "lights")} tracking {HardwareMetricSettings.GetDisplayName(firstMetric)}"
-                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} tracking hardware telemetry";
+                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} tracking hardware sensors";
             }
             else
             {
