@@ -1529,6 +1529,12 @@ public sealed class SyncEngine : IAsyncDisposable
                         && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
                     usedIdleWait = useIdleWait;
                     var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
+                    if (!useIdleWait && NextDelayedFrameDue(pipeline.Slots) is TimeSpan nextDelayedDue)
+                    {
+                        var remainingMs = (int)Math.Clamp(Math.Ceiling((nextDelayedDue - Elapsed()).TotalMilliseconds), 0, int.MaxValue);
+                        captureTimeoutMs = Math.Min(captureTimeoutMs, remainingMs);
+                    }
+
                     var frame = capture.CaptureFrame(captureTimeoutMs, settled: useIdleWait);
                     lastFrameArrived = frame is not null;
                     if (frame is not null)
@@ -3388,7 +3394,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 _colorVersion++;
             }
 
-            if (hardwareSame)
+            var flushPendingDelay = !holdBack && _delayLine is { Count: > 0 };
+            if (hardwareSame && !flushPendingDelay)
             {
                 if (_repeats >= MaxUnchangedRepeats(device))
                 {
