@@ -14,6 +14,7 @@ using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Telemetry;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -1597,7 +1598,7 @@ public sealed class RoomGroupingAndOrderingTests
     [AvaloniaFact]
     public async Task Bare_toggle_switches_have_no_negative_margin_and_fit_within_containers_across_all_views()
     {
-        await using var ui = UiHarness.Create(MultiLightConfig());
+        await using var ui = UiHarness.Create(MultiLightConfig(), telemetryProvider: new AvailableHardwareTelemetryProvider());
         ui.Main.Devices[0].Room = "Desk";
         ui.Main.Devices[1].Room = "Desk";
         ui.Main.Devices[2].Room = "Wall";
@@ -1705,5 +1706,30 @@ public sealed class RoomGroupingAndOrderingTests
         var origin = control.TranslatePoint(default, window)
             ?? throw new InvalidOperationException($"Failed to translate {control.GetType().Name} to window coordinates.");
         return new Rect(origin, control.Bounds.Size);
+    }
+
+    private sealed class AvailableHardwareTelemetryProvider : IHardwareTelemetryProvider
+    {
+        public HardwareTelemetrySnapshot Current { get; } = new(
+            GpuTemperatureC: 62.0,
+            GpuLoadPercent: 35.0,
+            CpuLoadPercent: 28.0,
+            RamUsagePercent: 45.0,
+            VramUsagePercent: 40.0,
+            TimestampUtc: DateTimeOffset.UtcNow);
+
+        public event Action<HardwareTelemetrySnapshot>? Updated
+        {
+            add { }
+            remove { }
+        }
+
+        public bool IsMetricSupported(HardwareMetricKind metric) => true;
+
+        public string? GetUnavailableReason(HardwareMetricKind metric) => null;
+
+        public void Dispose()
+        {
+        }
     }
 }

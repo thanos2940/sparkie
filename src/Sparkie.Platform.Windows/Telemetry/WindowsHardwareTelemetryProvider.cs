@@ -40,10 +40,10 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
     private NvmlBackend? _nvml;
     private AdlBackend? _adl;
 
-    private bool _cpuSupported;
-    private bool _gpuLoadSupported;
-    private bool _vramSupported;
-    private bool _gpuTempSupported;
+    private volatile bool _cpuSupported;
+    private volatile bool _gpuLoadSupported;
+    private volatile bool _vramSupported;
+    private volatile bool _gpuTempSupported;
     private string? _gpuTempSource;
 
     // What the last finished probe found, read from any thread. Null until the first probe is done; while re-probing it

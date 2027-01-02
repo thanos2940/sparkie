@@ -39,8 +39,10 @@ public sealed class HardwareModeTests
         Assert.Equal(LightingMode.HardwareMetric, ui.Host.Config.Lighting.Mode);
         Assert.True(vm.IsHardwareMode);
         Assert.Equal("68°C", vm.HardwareLiveValueText);
+        Assert.Equal("Live", vm.HardwareLiveStatusText);
         Assert.Equal("GPU Temperature", vm.HardwareMetricDisplayName);
         Assert.False(vm.HasHardwareUnavailableNote);
+        Assert.False(vm.ShowHardwareRetryButton);
         Assert.Equal(5, vm.HardwareMetrics.Count);
         Assert.All(vm.HardwareMetrics, m => Assert.True(m.IsAvailable));
 
@@ -97,7 +99,7 @@ public sealed class HardwareModeTests
     {
         var telemetry = new FakeHardwareTelemetryProvider(
             gpuTempSupported: false,
-            gpuTempUnavailableReason: "GPU temperature requires an NVIDIA or AMD GPU driver.");
+            gpuTempUnavailableReason: "GPU temperature requires a supported NVIDIA or AMD graphics driver.");
         telemetry.Publish(new HardwareTelemetrySnapshot(
             GpuTemperatureC: null,
             GpuLoadPercent: 41.0,
@@ -115,11 +117,64 @@ public sealed class HardwareModeTests
 
         Assert.Equal(HardwareMetricKind.CpuLoad, ui.Host.Config.Lighting.HardwareMetric.Metric);
         Assert.Equal("27%", vm.HardwareLiveValueText);
+        Assert.Equal("Live", vm.HardwareLiveStatusText);
         Assert.True(vm.HasHardwareUnavailableNote);
         Assert.Contains("NVIDIA or AMD", vm.HardwareUnavailableNote);
+        AssertNoRawDriverAcronyms(vm.HardwareUnavailableNote);
 
+        // Disabled GPU Temp pill has plain-language tooltip with zero raw driver acronyms.
         var gpuTempOption = vm.HardwareMetrics.Single(m => m.Metric == HardwareMetricKind.GpuTemperature);
         Assert.False(gpuTempOption.IsAvailable);
+        Assert.NotNull(gpuTempOption.ToolTip);
+        Assert.Contains("NVIDIA or AMD", gpuTempOption.ToolTip);
+        Assert.All(vm.HardwareMetrics, m => AssertNoRawDriverAcronyms(m.ToolTip));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task HardwareMode_ZeroSensors_ShowsEmptyState_HidesControls_AndPreventsActivation()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: NullHardwareTelemetryProvider.Instance);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        Assert.False(vm.HasAnyAvailableHardwareMetric);
+        Assert.True(vm.HasNoSupportedHardwareMetrics);
+
+        var initialMode = ui.Host.Config.Lighting.Mode;
+        vm.IsHardwareMode = true;
+        UiHarness.Pump();
+
+        // Hardware tab shows empty state, hides ramp/threshold controls, and never activates HardwareMetric.
+        Assert.True(vm.IsHardwareMode);
+        Assert.NotEqual(LightingMode.HardwareMetric, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(initialMode, ui.Host.Config.Lighting.Mode);
+
+        var emptyBanner = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "HardwareEmptyStateBanner");
+        var controlsPanel = ui.Window.GetVisualDescendants().OfType<StackPanel>().Single(p => p.Name == "HardwareControlsPanel");
+        Assert.True(emptyBanner.IsVisible);
+        Assert.False(controlsPanel.IsVisible);
+
+        var texts = ui.VisibleTexts().ToList();
+        Assert.Contains("No hardware sensors available", texts);
+        Assert.Contains("Retry sensors", texts);
+        Assert.Contains("Switch to Solid colour", texts);
+        AssertNoRawDriverAcronyms(vm.HardwareEmptyStateDescription);
+        AssertNoRawDriverAcronyms(vm.HardwareUnavailableNote);
+
+        // Attempting to edit display style, thresholds, or toggle ambient must not activate LightingMode.HardwareMetric.
+        vm.SetHardwareDisplayStyle(HardwareDisplayStyle.LevelGauge);
+        vm.HardwareLowThreshold = 30;
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.NotEqual(LightingMode.HardwareMetric, ui.Host.Config.Lighting.Mode);
+        Assert.False(ui.Main.IsSyncing);
+
+        // Clicking Switch to Solid colour leaves the empty state cleanly.
+        vm.SwitchToSolidColorCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.True(vm.IsSolidMode);
+        Assert.False(vm.IsHardwareMode);
         Assert.Empty(ui.BindingErrors);
     }
 
@@ -151,6 +206,18 @@ public sealed class HardwareModeTests
         Assert.Equal(LightingMode.HardwareMetric, deviceCfg.LightingOverride.Mode);
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.Empty(ui.BindingErrors);
+    }
+
+    private static void AssertNoRawDriverAcronyms(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        Assert.DoesNotContain("NVML", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ADL", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DXGI", text, StringComparison.OrdinalIgnoreCase);
     }
 
     [AvaloniaFact]
@@ -1130,7 +1197,9 @@ public sealed class HardwareModeTests
 
     private sealed class FakeHardwareTelemetryProvider(
         bool gpuTempSupported,
-        string? gpuTempUnavailableReason = null) : IHardwareTelemetryProvider
+        bool vramSupported = true,
+        string? gpuTempUnavailableReason = null,
+        string? vramUnavailableReason = null) : IHardwareTelemetryProvider
     {
         private volatile HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
         private Action<HardwareTelemetrySnapshot>? _updated;
@@ -1150,21 +1219,31 @@ public sealed class HardwareModeTests
             remove => _updated -= value;
         }
 
+        public bool IsMetricSupported(HardwareMetricKind metric) =>
+            metric switch
+            {
+                HardwareMetricKind.GpuTemperature => gpuTempSupported,
+                HardwareMetricKind.VramUsage => vramSupported,
+                _ => true,
+            };
+
         public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) =>
             !IsMetricSupported(metric) ? HardwareMetricHealth.Unavailable
             : metric == Stalled ? HardwareMetricHealth.Stalled
             : _current.HasValidValue(metric) ? HardwareMetricHealth.Live
             : HardwareMetricHealth.WarmingUp;
 
-        public void Reprobe() => OnReprobe?.Invoke();
-
-        public bool IsMetricSupported(HardwareMetricKind metric) =>
-            metric != HardwareMetricKind.GpuTemperature || gpuTempSupported;
-
         public string? GetUnavailableReason(HardwareMetricKind metric) =>
-            metric == HardwareMetricKind.GpuTemperature && !gpuTempSupported
-                ? gpuTempUnavailableReason ?? "GPU temperature unavailable."
-                : null;
+            metric switch
+            {
+                HardwareMetricKind.GpuTemperature when !gpuTempSupported =>
+                    gpuTempUnavailableReason ?? "GPU temperature requires a supported NVIDIA or AMD graphics driver.",
+                HardwareMetricKind.VramUsage when !vramSupported =>
+                    vramUnavailableReason ?? "Video memory monitoring isn't available on this graphics adapter.",
+                _ => null,
+            };
+
+        public void Reprobe() => OnReprobe?.Invoke();
 
         public void Publish(HardwareTelemetrySnapshot snapshot)
         {

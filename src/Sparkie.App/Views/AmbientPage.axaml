@@ -665,8 +665,54 @@
       <!-- HARDWARE TELEMETRY -->
       <Border Name="HardwareModeCard" Classes="card" IsVisible="{Binding IsHardwareMode}">
         <StackPanel Spacing="16">
+          <!-- Zero-sensor empty state -->
+          <Border Name="HardwareEmptyStateBanner"
+                  Classes="banner warning"
+                  IsVisible="{Binding HasNoSupportedHardwareMetrics}">
+            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
+              <Border Classes="bannerAccent" />
+              <PathIcon Grid.Column="1"
+                        Width="18" Height="18"
+                        Data="{StaticResource IconWarning}"
+                        Foreground="{StaticResource WarningBrush}"
+                        VerticalAlignment="Top"
+                        Margin="0,2,0,0" />
+              <StackPanel Grid.Column="2" Spacing="10">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="No hardware sensors available" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" />
+                  <TextBlock Name="HardwareEmptyStateText"
+                             Classes="caption"
+                             Text="{Binding HardwareEmptyStateDescription}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <WrapPanel Orientation="Horizontal">
+                  <Button Name="EmptyStateRetryHardwareSensorsButton"
+                          Margin="0,0,8,4"
+                          Padding="10,6"
+                          Classes.busy="{Binding IsReprobingHardwareSensors}"
+                          Command="{Binding RetryHardwareSensorCommand}"
+                          IsEnabled="{Binding !IsReprobingHardwareSensors}"
+                          AutomationProperties.Name="Retry sensors"
+                          ToolTip.Tip="Re-detect hardware telemetry sensors">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <PathIcon Classes="refreshIcon" Width="13" Height="13" Data="{StaticResource IconRefresh}" />
+                      <TextBlock Text="{Binding RetryHardwareSensorsText}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Button>
+                  <Button Name="SwitchToSolidColorButton"
+                          Margin="0,0,0,4"
+                          Classes="accent"
+                          Content="Switch to Solid colour"
+                          Command="{Binding SwitchToSolidColorCommand}"
+                          AutomationProperties.Name="Switch to Solid colour" />
+                </WrapPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
+
           <!-- Top Bar: Live Readout + Whole light / Level gauge toggle -->
-          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,14">
+          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,14"
+                  IsVisible="{Binding HasAnyAvailableHardwareMetric}">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
                 <Border Name="HardwareLiveSwatch"
@@ -737,7 +783,7 @@
           </Border>
 
           <!-- Sensor Pills + Optional Unavailable Note -->
-          <StackPanel Spacing="8">
+          <StackPanel Spacing="8" IsVisible="{Binding HasAnyAvailableHardwareMetric}">
             <ItemsControl Name="HardwareMetricsList" ItemsSource="{Binding HardwareMetrics}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -768,7 +814,9 @@
                        TextWrapping="Wrap" />
           </StackPanel>
 
-          <StackPanel Name="HardwareControlsPanel" Spacing="12" IsEnabled="{Binding HasAnyAvailableHardwareMetric}">
+          <StackPanel Name="HardwareControlsPanel" Spacing="12"
+                      IsEnabled="{Binding HasAnyAvailableHardwareMetric}"
+                      IsVisible="{Binding HasAnyAvailableHardwareMetric}">
             <!-- Full-width colour ramp editor -->
             <Border Name="HardwareRampEditorBand" Classes="sceneControlTile" Padding="14">
               <StackPanel Spacing="12">

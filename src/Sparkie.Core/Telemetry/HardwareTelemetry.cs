@@ -133,9 +133,15 @@ public sealed class NullHardwareTelemetryProvider : IHardwareTelemetryProvider
 
     public bool IsMetricSupported(HardwareMetricKind metric) => false;
 
+    public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) => HardwareMetricHealth.Unavailable;
+
     public string? GetUnavailableReason(HardwareMetricKind metric) => "Hardware telemetry is only available on Windows.";
 
     public IDisposable AcquireLease() => NoOpTelemetryLease.Instance;
+
+    public void Reprobe()
+    {
+    }
 
     public void Dispose()
     {

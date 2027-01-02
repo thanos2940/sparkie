@@ -1410,6 +1410,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return;
             }
 
+            if (_activeAmbientTab == LightingMode.HardwareMetric && !HasAnyAvailableHardwareMetric)
+            {
+                return;
+            }
+
             if (!TryGetActivationScene(out var deviceScene))
             {
                 return;
@@ -1460,6 +1465,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return;
             }
 
+            if (_activeAmbientTab == LightingMode.HardwareMetric && !HasAnyAvailableHardwareMetric)
+            {
+                return;
+            }
+
             if (!TryGetActivationScene(out var deviceScene))
             {
                 return;
@@ -1481,6 +1491,11 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             await _main.StopSyncAsync();
             NotifyState();
+            return;
+        }
+
+        if (_activeAmbientTab == LightingMode.HardwareMetric && !HasAnyAvailableHardwareMetric)
+        {
             return;
         }
 

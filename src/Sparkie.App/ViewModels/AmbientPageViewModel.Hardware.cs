@@ -115,6 +115,8 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
     }
 
+    public bool HasNoSupportedHardwareMetrics => !HasAnyAvailableHardwareMetric;
+
     public Rgb HardwareSelectedStopColor
     {
         get
@@ -291,20 +293,31 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
             if (!telemetry.IsMetricSupported(HardwareMetricKind.GpuTemperature))
             {
-                var reason = telemetry.GetUnavailableReason(HardwareMetricKind.GpuTemperature);
-                if (!string.IsNullOrWhiteSpace(reason))
-                {
-                    return reason;
-                }
+                return telemetry.GetUnavailableReason(HardwareMetricKind.GpuTemperature)
+                    ?? "No hardware sensors are available on this device.";
             }
 
             return string.Empty;
         }
     }
 
+    public string HardwareEmptyStateDescription
+    {
+        get
+        {
+            var reason = _main.Host.Telemetry.GetUnavailableReason(ActiveHardwareMetric);
+            return string.IsNullOrWhiteSpace(reason)
+                ? "No hardware sensors were detected on this device. Retry sensor detection or switch to Solid colour."
+                : $"{reason} Retry sensor detection or switch to Solid colour.";
+        }
+    }
+
     /// <summary>True while "Try again" is looking for the sensors, which can take a few seconds.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RetryHardwareSensorsText))]
     public partial bool IsReprobingHardwareSensors { get; private set; }
+
+    public string RetryHardwareSensorsText => IsReprobingHardwareSensors ? "Retrying…" : "Retry sensors";
 
     partial void OnIsReprobingHardwareSensorsChanged(bool value) => NotifyHardwareLiveState();
 
@@ -348,6 +361,8 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
     }
 
+    [RelayCommand]
+    private void SwitchToSolidColor() => IsSolidMode = true;
     public bool IsHardwareWholeLight
     {
         get => TargetHardwareMetric.DisplayStyle == HardwareDisplayStyle.WholeLight;
@@ -396,7 +411,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void ApplyHardwareThreshold(double value, bool isLow)
     {
-        if (!double.IsFinite(value))
+        if (!HasAnyAvailableHardwareMetric || !double.IsFinite(value))
         {
             return;
         }
@@ -762,6 +777,11 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public void SetHardwareDisplayStyle(HardwareDisplayStyle style)
     {
+        if (!HasAnyAvailableHardwareMetric)
+        {
+            return;
+        }
+
         if (TargetHardwareMetric.DisplayStyle == style && TargetLighting.Mode == LightingMode.HardwareMetric)
         {
             return;
@@ -991,6 +1011,11 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void ApplyHardwareEditLive()
     {
+        if (!HasAnyAvailableHardwareMetric)
+        {
+            return;
+        }
+
         var shouldActivate = IsTargetingAllLights
             ? (!IsAmbientActive || TargetLighting.Mode != LightingMode.HardwareMetric)
             : (!_main.IsSyncing || TargetLighting.Mode != LightingMode.HardwareMetric);
@@ -1032,6 +1057,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
     private void NotifyHardwarePropertiesChanged()
     {
         InvalidateHardwareRampStopsCache();
+        OnPropertyChanged(nameof(HasAnyAvailableHardwareMetric));
+        OnPropertyChanged(nameof(HasNoSupportedHardwareMetrics));
+        OnPropertyChanged(nameof(HardwareEmptyStateDescription));
         OnPropertyChanged(nameof(ActiveHardwareMetric));
         OnPropertyChanged(nameof(HardwareMetricDisplayName));
         OnPropertyChanged(nameof(HardwareRampTitle));
@@ -1276,6 +1304,8 @@ public sealed partial class AmbientPageViewModel : IDisposable
         if (next.HasAnyMetric != previous.HasAnyMetric)
         {
             OnPropertyChanged(nameof(HasAnyAvailableHardwareMetric));
+            OnPropertyChanged(nameof(HasNoSupportedHardwareMetrics));
+            OnPropertyChanged(nameof(HardwareEmptyStateDescription));
         }
     }
 
