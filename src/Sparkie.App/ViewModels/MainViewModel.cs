@@ -459,9 +459,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return new EffectiveLightingSummary(sync, solid, scene, gradient, hardware, deviceScene);
     }
 
-    internal void NotifyGoveeApiKeyChanged()
+    internal void NotifyGoveeApiKeyChanged(bool reloadDeviceScenes = true)
     {
-        AmbientPage.OnGoveeApiKeyChanged();
+        AmbientPage.OnGoveeApiKeyChanged(reloadDeviceScenes);
         LightsPage.OnGoveeApiKeyChanged();
     }
 

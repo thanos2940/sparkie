@@ -474,6 +474,109 @@ public sealed class DeviceScenesUiTests
         Assert.Empty(ui.BindingErrors);
     }
 
+    [AvaloniaFact]
+    public async Task SaveDeviceSceneApiKey_ColdCache_SendsSingleBuiltInAndDiyRequestPerWifiLight()
+    {
+        await using var ui = UiHarness.Create(CreateWifiAndBleConfig());
+        ConfigureMockScenes(ui.Cloud);
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+
+        vm.DeviceSceneApiKeyInput = "govee-cold-cache-key";
+        await vm.SaveDeviceSceneApiKeyCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => vm.ShowDeviceSceneBrowser && !vm.IsLoadingDeviceScenes && vm.FilteredDeviceScenes.Count > 0, Timeout));
+
+        // 2 compatible Wi-Fi lights (Desk Bars + Floor Lamp; Bedside Lamp is BLE):
+        // exactly 1 built-in + 1 DIY request per light, zero duplicate reloads.
+        Assert.Equal(2, ui.Cloud.DetailedRequests.Count(r => r.Uri == GoveeCloudClient.DeviceScenesUri));
+        Assert.Equal(2, ui.Cloud.DetailedRequests.Count(r => r.Uri == GoveeCloudClient.DeviceDiyScenesUri));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SwitchingSelectedTargetMidLoad_CancelsSupersededRequests_AndShowsLatestTargetCatalog()
+    {
+        await using var ui = UiHarness.Create(CreateWifiAndBleConfig(), secretStore: StoreWithKey());
+
+        var firstLoadInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelledCount = 0;
+        var allowSecondLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loadGeneration = 0;
+
+        ui.Cloud.RespondRequestAsync = async (_, uri, body, token) =>
+        {
+            var isFloorLamp = body is not null && body.Contains("11:22:33:44:55:66:77:88", StringComparison.OrdinalIgnoreCase);
+
+            if (Volatile.Read(ref loadGeneration) == 0)
+            {
+                if (isFloorLamp)
+                {
+                    firstLoadInFlight.TrySetResult();
+                }
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), token);
+                }
+                catch (OperationCanceledException)
+                {
+                    Interlocked.Increment(ref cancelledCount);
+                    throw;
+                }
+            }
+
+            await allowSecondLoad.Task.WaitAsync(token);
+
+            if (uri == GoveeCloudClient.DeviceScenesUri)
+            {
+                return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(
+                    "H6056",
+                    "AA:BB:CC:DD:EE:FF:00:11",
+                    ("Sunrise", 3853, 4280),
+                    ("Fireworks", 6003, 4320)));
+            }
+
+            if (uri == GoveeCloudClient.DeviceDiyScenesUri)
+            {
+                return (HttpStatusCode.OK, FakeGoveeCloud.DeviceDiyScenesJson(
+                    "H6056",
+                    "AA:BB:CC:DD:EE:FF:00:11",
+                    ("Lo-Fi Study", 900200)));
+            }
+
+            return (HttpStatusCode.NotFound, "");
+        };
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        vm.IsDeviceSceneMode = true;
+
+        // Wait until the All lights load has requests actively in flight.
+        await firstLoadInFlight.Task.WaitAsync(Timeout, TestContext.Current.CancellationToken);
+        Assert.True(vm.IsLoadingDeviceScenes);
+
+        // Switch target mid-load to Desk Bars only.
+        Volatile.Write(ref loadGeneration, 1);
+        var desk = ui.Main.Devices[0];
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        allowSecondLoad.TrySetResult();
+
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => !vm.IsLoadingDeviceScenes && vm.FilteredDeviceScenes.Count == 3, Timeout));
+
+        // The superseded All lights requests must have been cancelled without surfacing an error.
+        Assert.True(Volatile.Read(ref cancelledCount) > 0);
+        Assert.False(vm.HasDeviceSceneError);
+        Assert.Contains(vm.FilteredDeviceScenes, s => s.Name == "Sunrise");
+        Assert.Contains(vm.FilteredDeviceScenes, s => s.Name == "Fireworks");
+        Assert.Contains(vm.FilteredDeviceScenes, s => s.Name == "Lo-Fi Study");
+        Assert.Empty(ui.BindingErrors);
+    }
+
 #if WINDOWS
     [Fact]
     public void WindowsSecretStore_RoundTrips_AndNeverWritesTheKeyAsText()

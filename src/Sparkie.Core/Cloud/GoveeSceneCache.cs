@@ -42,6 +42,7 @@ public sealed class GoveeSceneCache
 
     private readonly string? _cachePath;
     private readonly Lock _gate = new();
+    private readonly Lock _fileGate = new();
     private readonly Dictionary<string, GoveeDeviceSceneCatalog> _entries = new(StringComparer.OrdinalIgnoreCase);
 
     public GoveeSceneCache(string? cachePath = null)
@@ -71,45 +72,61 @@ public sealed class GoveeSceneCache
 
     public void Set(string sku, string deviceId, IReadOnlyList<GoveeDeviceScene> scenes, DateTimeOffset? fetchedUtc = null)
     {
-        var normalizedSku = (sku ?? string.Empty).Trim().ToUpperInvariant();
-        var normalizedId = (deviceId ?? string.Empty).Trim();
-        var key = MakeDeviceKey(normalizedSku, normalizedId);
-        var entry = new GoveeDeviceSceneCatalog
-        {
-            Sku = normalizedSku,
-            DeviceId = normalizedId,
-            FetchedUtc = fetchedUtc ?? DateTimeOffset.UtcNow,
-            Scenes = [.. scenes.Select(static s => s.Clone())],
-        };
-
-        GoveeSceneCacheDocument? snapshot;
+        var (key, entry) = CreateEntry(sku, deviceId, scenes, fetchedUtc ?? DateTimeOffset.UtcNow);
         lock (_gate)
         {
             _entries[key] = entry;
-            snapshot = _cachePath is null ? null : BuildDocumentLocked();
         }
 
-        if (snapshot is not null)
+        PersistSnapshot();
+    }
+
+    public void SetRange(
+        IEnumerable<(string Sku, string DeviceId, IReadOnlyList<GoveeDeviceScene> Scenes)> entries,
+        DateTimeOffset? fetchedUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var timestamp = fetchedUtc ?? DateTimeOffset.UtcNow;
+        var prepared = new List<(string Key, GoveeDeviceSceneCatalog Entry)>();
+        foreach (var (sku, deviceId, scenes) in entries)
         {
-            SaveDocument(snapshot);
+            prepared.Add(CreateEntry(sku, deviceId, scenes, timestamp));
         }
+
+        if (prepared.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            foreach (var (key, entry) in prepared)
+            {
+                _entries[key] = entry;
+            }
+        }
+
+        PersistSnapshot();
     }
 
     public void Clear()
     {
-        lock (_gate)
+        lock (_fileGate)
         {
-            _entries.Clear();
-        }
-
-        if (_cachePath is not null && File.Exists(_cachePath))
-        {
-            try
+            lock (_gate)
             {
-                File.Delete(_cachePath);
+                _entries.Clear();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+            if (_cachePath is not null && File.Exists(_cachePath))
             {
+                try
+                {
+                    File.Delete(_cachePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
             }
         }
     }
@@ -151,13 +168,51 @@ public sealed class GoveeSceneCache
         }
     }
 
+    private static (string Key, GoveeDeviceSceneCatalog Entry) CreateEntry(
+        string sku,
+        string deviceId,
+        IReadOnlyList<GoveeDeviceScene> scenes,
+        DateTimeOffset fetchedUtc)
+    {
+        var normalizedSku = (sku ?? string.Empty).Trim().ToUpperInvariant();
+        var normalizedId = (deviceId ?? string.Empty).Trim();
+        var key = MakeDeviceKey(normalizedSku, normalizedId);
+        var entry = new GoveeDeviceSceneCatalog
+        {
+            Sku = normalizedSku,
+            DeviceId = normalizedId,
+            FetchedUtc = fetchedUtc,
+            Scenes = [.. scenes.Select(static s => s.Clone())],
+        };
+        return (key, entry);
+    }
+
+    private void PersistSnapshot()
+    {
+        if (_cachePath is null)
+        {
+            return;
+        }
+
+        lock (_fileGate)
+        {
+            GoveeSceneCacheDocument snapshot;
+            lock (_gate)
+            {
+                snapshot = BuildDocumentLocked();
+            }
+
+            SaveDocumentLocked(snapshot);
+        }
+    }
+
     private GoveeSceneCacheDocument BuildDocumentLocked() => new()
     {
         SchemaVersion = 1,
         Devices = _entries.Values.Select(static e => e.Clone()).ToList(),
     };
 
-    private void SaveDocument(GoveeSceneCacheDocument document)
+    private void SaveDocumentLocked(GoveeSceneCacheDocument document)
     {
         if (_cachePath is null)
         {

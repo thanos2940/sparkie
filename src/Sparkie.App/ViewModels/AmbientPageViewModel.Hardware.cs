@@ -653,6 +653,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
 
         _hardwareDisposed = true;
+        CancelActiveDeviceSceneLoad();
         if (_telemetryProbedHandler is not null)
         {
             _main.Host.Telemetry.Updated -= _telemetryProbedHandler;
