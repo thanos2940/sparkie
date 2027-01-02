@@ -118,6 +118,45 @@ public sealed class FrameSampler
 
     private static readonly Vector256<int> VNextIdx = Vector256.Create(1, 2, 3, 4, 5, 6, 7, 0);
     private static readonly Vector256<int> VPrevIdx = Vector256.Create(7, 0, 1, 2, 3, 4, 5, 6);
+    private static readonly double[] InvMaxPlus005 = BuildInvMaxPlus005Table();
+
+    private static double[] BuildInvMaxPlus005Table()
+    {
+        var decode = Srgb.LinearTable;
+        var table = new double[256];
+        for (var i = 0; i < 256; i++)
+        {
+            table[i] = 6.0 / (decode[i] + 0.05);
+        }
+
+        return table;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float FastCbrtScalar(float x)
+    {
+        if (x <= 0f)
+        {
+            return 0f;
+        }
+
+        var bits = BitConverter.SingleToUInt32Bits(x);
+        var y = BitConverter.UInt32BitsToSingle((uint)((bits * 0x55555556UL) >> 32) + 709958130u);
+        var y3 = y * y * y;
+        return y * ((y3 + x + x) / (y3 + y3 + x));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector3 OkLabFromLinearFast(Vector3 rgb)
+    {
+        var l = FastCbrtScalar((0.4122214708f * rgb.X) + (0.5363325363f * rgb.Y) + (0.0514459929f * rgb.Z));
+        var m = FastCbrtScalar((0.2119034982f * rgb.X) + (0.6806995451f * rgb.Y) + (0.1073969566f * rgb.Z));
+        var s = FastCbrtScalar((0.0883024619f * rgb.X) + (0.2817188376f * rgb.Y) + (0.6299787005f * rgb.Z));
+        return new Vector3(
+            (0.2104542553f * l) + (0.7936177850f * m) - (0.0040720468f * s),
+            (1.9779984951f * l) - (2.4285922050f * m) + (0.4505937099f * s),
+            (0.0259040371f * l) + (0.7827717662f * m) - (0.8086757660f * s));
+    }
 
     private double[] _table = [];
     private double[] _weightedTable = [];
@@ -149,6 +188,7 @@ public sealed class FrameSampler
     internal int HueTableCapacity => _hueTable.Length;
 
     /// <summary>Prepares <paramref name="frame"/> for measuring. Loading the frame that is already loaded does nothing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Load(ScreenFrame frame)
     {
         if (ReferenceEquals(frame, Frame))
@@ -189,19 +229,25 @@ public sealed class FrameSampler
             Unsafe.Add(ref tableRef, row + 2) = 0;
 
             double r = 0, g = 0, b = 0;
-            var p = y * width * 4;
-            for (var x = 3; x < rowLength; x += 3, p += 4)
+            ref var cur = ref Unsafe.Add(ref tableRef, row + 3);
+            ref var prev = ref Unsafe.Add(ref tableRef, above + 3);
+            ref var pix = ref Unsafe.Add(ref pixelRef, y * width * 4);
+            for (var x = 0; x < width; x++)
             {
-                var pb = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p));
-                var pg = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 1));
-                var pr = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 2));
+                var bgra = Unsafe.ReadUnaligned<uint>(ref pix);
+                pix = ref Unsafe.Add(ref pix, 4);
+                var pb = Unsafe.Add(ref decodeRef, (nuint)(bgra & 0xFFu));
+                var pg = Unsafe.Add(ref decodeRef, (nuint)((bgra >> 8) & 0xFFu));
+                var pr = Unsafe.Add(ref decodeRef, (nuint)((bgra >> 16) & 0xFFu));
 
                 r += pr;
                 g += pg;
                 b += pb;
-                Unsafe.Add(ref tableRef, row + x) = Unsafe.Add(ref tableRef, above + x) + r;
-                Unsafe.Add(ref tableRef, row + x + 1) = Unsafe.Add(ref tableRef, above + x + 1) + g;
-                Unsafe.Add(ref tableRef, row + x + 2) = Unsafe.Add(ref tableRef, above + x + 2) + b;
+                cur = prev + r;
+                Unsafe.Add(ref cur, 1) = Unsafe.Add(ref prev, 1) + g;
+                Unsafe.Add(ref cur, 2) = Unsafe.Add(ref prev, 2) + b;
+                cur = ref Unsafe.Add(ref cur, 3);
+                prev = ref Unsafe.Add(ref prev, 3);
             }
         }
 
@@ -225,6 +271,7 @@ public sealed class FrameSampler
         return _cellLab.AsSpan(0, cols * rows);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void EnsureCells()
     {
         if (_cellsReady)
@@ -254,6 +301,7 @@ public sealed class FrameSampler
         ref var tRef = ref MemoryMarshal.GetArrayDataReference(_table);
         ref var linRef = ref MemoryMarshal.GetArrayDataReference(_cellLinear);
 
+        var invFullCell = 1.0 / (cellSide * cellSide);
         var idx = 0;
         for (var cy = 0; cy < rows; cy++)
         {
@@ -262,6 +310,7 @@ public sealed class FrameSampler
             var row0 = py0 * rowLength;
             var row1 = py1 * rowLength;
             var dy = py1 - py0;
+            var invRowFull = dy == cellSide ? invFullCell : 1.0 / (cellSide * dy);
 
             for (var cx = 0; cx < cols; cx++, idx++)
             {
@@ -269,7 +318,8 @@ public sealed class FrameSampler
                 var px1 = Math.Min(w, px0 + cellSide);
                 var c0 = px0 * 3;
                 var c1 = px1 * 3;
-                var invArea = 1.0 / ((px1 - px0) * dy);
+                var dx = px1 - px0;
+                var invArea = dx == cellSide ? invRowFull : 1.0 / (dx * dy);
 
                 var i00 = row0 + c0;
                 var i10 = row0 + c1;
@@ -295,6 +345,7 @@ public sealed class FrameSampler
         _cellsReady = true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void ConvertCellsToOkLab(Vector3[] linear, Vector3[] lab, int count)
     {
         var i = 0;
@@ -370,6 +421,7 @@ public sealed class FrameSampler
         return Vector256.ConditionalSelect(posMask, refined, Vector256<float>.Zero);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void EnsureHueTable()
     {
         if (_hueTableReady)
@@ -444,10 +496,10 @@ public sealed class FrameSampler
                 Unsafe.Add(ref htRef, dstOff + 16 + k0) = (uint)(int)(w0 * lin.Y);
                 Unsafe.Add(ref htRef, dstOff + 24 + k0) = (uint)(int)(w0 * lin.Z);
 
-                Unsafe.Add(ref htRef, dstOff + k1)      += (uint)(int)w1;
-                Unsafe.Add(ref htRef, dstOff + 8 + k1)  += (uint)(int)(w1 * lin.X);
-                Unsafe.Add(ref htRef, dstOff + 16 + k1) += (uint)(int)(w1 * lin.Y);
-                Unsafe.Add(ref htRef, dstOff + 24 + k1) += (uint)(int)(w1 * lin.Z);
+                Unsafe.Add(ref htRef, dstOff + k1)      = (uint)(int)w1;
+                Unsafe.Add(ref htRef, dstOff + 8 + k1)  = (uint)(int)(w1 * lin.X);
+                Unsafe.Add(ref htRef, dstOff + 16 + k1) = (uint)(int)(w1 * lin.Y);
+                Unsafe.Add(ref htRef, dstOff + 24 + k1) = (uint)(int)(w1 * lin.Z);
             }
 
             // Pass 2: pure register-resident horizontal + vertical prefix sweep over the L1-hot row.
@@ -538,6 +590,7 @@ public sealed class FrameSampler
         Array.Clear(weightedTable, 0, weightedRowLength);
         ref var weightedRef = ref MemoryMarshal.GetArrayDataReference(weightedTable);
         ref var decodeRef = ref MemoryMarshal.GetReference(decode);
+        ref var invRef = ref MemoryMarshal.GetArrayDataReference(InvMaxPlus005);
         ref var pixelRef = ref MemoryMarshal.GetArrayDataReference(pixels);
 
         for (var y = 0; y < height; y++)
@@ -553,14 +606,16 @@ public sealed class FrameSampler
             var p = y * width * 4;
             for (var wx = 4; wx < weightedRowLength; wx += 4, p += 4)
             {
-                var pb = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p));
-                var pg = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 1));
-                var pr = Unsafe.Add(ref decodeRef, Unsafe.Add(ref pixelRef, p + 2));
+                var bb = Unsafe.Add(ref pixelRef, p);
+                var bg = Unsafe.Add(ref pixelRef, p + 1);
+                var br = Unsafe.Add(ref pixelRef, p + 2);
+                var pb = Unsafe.Add(ref decodeRef, bb);
+                var pg = Unsafe.Add(ref decodeRef, bg);
+                var pr = Unsafe.Add(ref decodeRef, br);
 
-                var max = Math.Max(pr, Math.Max(pg, pb));
-                var min = Math.Min(pr, Math.Min(pg, pb));
-                var sat = (max - min) / (max + 0.05);
-                var w = 1.0 + (6.0 * sat);
+                var maxByte = Math.Max(br, Math.Max(bg, bb));
+                var minByte = Math.Min(br, Math.Min(bg, bb));
+                var w = 1.0 + ((Unsafe.Add(ref decodeRef, maxByte) - Unsafe.Add(ref decodeRef, minByte)) * Unsafe.Add(ref invRef, maxByte));
                 wr += pr * w;
                 wg += pg * w;
                 wb += pb * w;
@@ -579,6 +634,7 @@ public sealed class FrameSampler
     /// The light inside <paramref name="zone"/> (normalised frame coordinates, clamped to the frame). A zone smaller
     /// than a pixel in either direction is widened to one pixel around its centre, so it always sees something.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public LightSum Sum(RectN zone)
     {
         if (Frame is null)
@@ -602,6 +658,7 @@ public sealed class FrameSampler
     /// Linear-light average inside <paramref name="zone"/>, optionally blended toward a chroma-weighted average
     /// (<paramref name="chromaWeight"/> in 0..1) so saturated accents stand out without blowing up zone brightness.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector3 SumLinear(RectN zone, float chromaWeight = 0f)
     {
         var unweighted = Sum(zone).LinearAverage;
@@ -658,6 +715,7 @@ public sealed class FrameSampler
     /// Avoids muddy complementary cancellation (e.g. orange + blue) while staying flicker-free at 49/51 splits
     /// and preserving neutral greys, white pages, and tiny cursors.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public Vector3 SampleZone(
         RectN zone,
         float chromaWeight,
@@ -707,7 +765,8 @@ public sealed class FrameSampler
         var lockLenSq = (lk.A * lk.A) + (lk.B * lk.B);
         var hasLock = lockLenSq > 0.25f;
         var k = hasLock ? ComputeSectorKernel(lk.A, lk.B) : Vector256<float>.Zero;
-        var eLock = hasLock ? Vector256.Dot(k, w) : 0f;
+        var rawELock = hasLock ? Vector256.Dot(k, w) : 0f;
+        var eLock = rawELock;
 
         // Gentle neighbor coherence tie-breaker (multiplies eLock up to 1.15x without beating 1.3x hysteresis).
         if (hasLock && neighborLockDir.LengthSquared() > 0.5f)
@@ -731,13 +790,17 @@ public sealed class FrameSampler
             take = lk.Challenge >= TakeoverDwellSeconds;
         }
 
+        float mass;
         if (take)
         {
             lk = new AccentLock { A = SectorDirA[best], B = SectorDirB[best], Challenge = 0f };
             k = ComputeSectorKernel(lk.A, lk.B);
+            mass = Vector256.Dot(k, w);
         }
-
-        var mass = Vector256.Dot(k, w);
+        else
+        {
+            mass = rawELock;
+        }
         if (mass <= 1e-7f)
         {
             return mean;
@@ -750,7 +813,7 @@ public sealed class FrameSampler
             Vector256.Dot(k, b) * invMass);
         acc = Vector3.Clamp(acc, Vector3.Zero, Vector3.One);
 
-        var accLab = OkLab.FromLinear(acc);
+        var accLab = OkLabFromLinearFast(acc);
         var c = MathF.Sqrt((accLab.Y * accLab.Y) + (accLab.Z * accLab.Z));
         if (c > 1e-4f)
         {
@@ -789,10 +852,11 @@ public sealed class FrameSampler
             return mean;
         }
 
-        var v = vMean * MathF.Pow(vAcc / vMean, tune.Lift * gate);
+        var v = MathF.Abs(vAcc - vMean) <= 1e-6f ? vMean : vMean * MathF.Pow(vAcc / vMean, tune.Lift * gate);
         return Vector3.Clamp(mix * (v / mixPeak), Vector3.Zero, Vector3.One);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ReadSectors(
         RectN zone,
         out Vector256<float> w,
@@ -840,6 +904,19 @@ public sealed class FrameSampler
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ArgMax8(Vector256<float> v, out float maxVal)
     {
+        if (Avx2.IsSupported)
+        {
+            var lo = v.GetLower();
+            var hi = v.GetUpper();
+            var m4 = Vector128.Max(lo, hi);
+            var m2 = Vector128.Max(m4, Sse.Shuffle(m4, m4, 0b01_00_11_10));
+            var m1 = Vector128.Max(m2, Sse.Shuffle(m2, m2, 0b10_11_00_01));
+            var vMax = Vector256.Create(m1, m1);
+            maxVal = m1.ToScalar();
+            var mask = Avx.MoveMask(Vector256.Equals(v, vMax));
+            return mask != 0 ? BitOperations.TrailingZeroCount((uint)mask) : 0;
+        }
+
         var best = 0;
         var bestVal = v.GetElement(0);
         for (var i = 1; i < SectorCount; i++)
@@ -890,6 +967,7 @@ public sealed class FrameSampler
     }
 
     /// <summary>Start and end of a zone along one axis, in pixels: clamped to the frame and at least one pixel long.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (double Start, double End) Extent(double start, double end, int size)
     {
         var s = Unit(start) * size;
@@ -914,42 +992,80 @@ public sealed class FrameSampler
     /// Light in the rectangle from (0, 0) to (x, y), for any real x and y inside the frame. Pixels are flat squares,
     /// so bilinear interpolation between the four nearest table corners gives this exactly.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private (double R, double G, double B) IntegralAt(double x, double y)
     {
-        var ix = Math.Min((int)x, _width - 1);
-        var iy = Math.Min((int)y, _height - 1);
+        var rowLength = (_width + 1) * 3;
+        ref var t = ref MemoryMarshal.GetArrayDataReference(_table);
+        var ix = (int)x;
+        var iy = (int)y;
         var fx = x - ix;
         var fy = y - iy;
+        if (fx == 0.0 && fy == 0.0)
+        {
+            var idx = (iy * rowLength) + (ix * 3);
+            return (Unsafe.Add(ref t, idx), Unsafe.Add(ref t, idx + 1), Unsafe.Add(ref t, idx + 2));
+        }
+
+        if (ix >= _width)
+        {
+            ix = _width - 1;
+            fx = x - ix;
+        }
+
+        if (iy >= _height)
+        {
+            iy = _height - 1;
+            fy = y - iy;
+        }
+
         var w00 = (1 - fx) * (1 - fy);
         var w10 = fx * (1 - fy);
         var w01 = (1 - fx) * fy;
         var w11 = fx * fy;
 
-        var rowLength = (_width + 1) * 3;
         var i00 = (iy * rowLength) + (ix * 3);
         var i01 = i00 + rowLength;
-        ref var t = ref MemoryMarshal.GetArrayDataReference(_table);
         return (
             (Unsafe.Add(ref t, i00) * w00) + (Unsafe.Add(ref t, i00 + 3) * w10) + (Unsafe.Add(ref t, i01) * w01) + (Unsafe.Add(ref t, i01 + 3) * w11),
             (Unsafe.Add(ref t, i00 + 1) * w00) + (Unsafe.Add(ref t, i00 + 4) * w10) + (Unsafe.Add(ref t, i01 + 1) * w01) + (Unsafe.Add(ref t, i01 + 4) * w11),
             (Unsafe.Add(ref t, i00 + 2) * w00) + (Unsafe.Add(ref t, i00 + 5) * w10) + (Unsafe.Add(ref t, i01 + 2) * w01) + (Unsafe.Add(ref t, i01 + 5) * w11));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private (double R, double G, double B, double W) IntegralWeightedAt(double x, double y)
     {
-        var ix = Math.Min((int)x, _width - 1);
-        var iy = Math.Min((int)y, _height - 1);
+        var rowLength = (_width + 1) * 4;
+        ref var t = ref MemoryMarshal.GetArrayDataReference(_weightedTable);
+        var ix = (int)x;
+        var iy = (int)y;
         var fx = x - ix;
         var fy = y - iy;
+        if (fx == 0.0 && fy == 0.0)
+        {
+            var idx = (iy * rowLength) + (ix * 4);
+            return (Unsafe.Add(ref t, idx), Unsafe.Add(ref t, idx + 1), Unsafe.Add(ref t, idx + 2), Unsafe.Add(ref t, idx + 3));
+        }
+
+        if (ix >= _width)
+        {
+            ix = _width - 1;
+            fx = x - ix;
+        }
+
+        if (iy >= _height)
+        {
+            iy = _height - 1;
+            fy = y - iy;
+        }
+
         var w00 = (1 - fx) * (1 - fy);
         var w10 = fx * (1 - fy);
         var w01 = (1 - fx) * fy;
         var w11 = fx * fy;
 
-        var rowLength = (_width + 1) * 4;
         var i00 = (iy * rowLength) + (ix * 4);
         var i01 = i00 + rowLength;
-        ref var t = ref MemoryMarshal.GetArrayDataReference(_weightedTable);
         return (
             (Unsafe.Add(ref t, i00) * w00) + (Unsafe.Add(ref t, i00 + 4) * w10) + (Unsafe.Add(ref t, i01) * w01) + (Unsafe.Add(ref t, i01 + 4) * w11),
             (Unsafe.Add(ref t, i00 + 1) * w00) + (Unsafe.Add(ref t, i00 + 5) * w10) + (Unsafe.Add(ref t, i01 + 1) * w01) + (Unsafe.Add(ref t, i01 + 5) * w11),

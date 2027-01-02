@@ -112,6 +112,7 @@ public sealed class DeviceSceneEngineTests
 
         // 4. Switch to DeviceScene again, then stop Sparkie -> light is NOT turned off or disabled again.
         await engine.UpdateConfigAndReleaseAsync(deviceSceneConfig, ["desk-bars"], ct);
+        await Task.Delay(50, ct);
         var disablesBeforeStop = light.RazerDisables;
         var turnsBeforeStop = light.TurnValues.Count;
         Assert.True(disablesBeforeStop > disablesAfterRelease);

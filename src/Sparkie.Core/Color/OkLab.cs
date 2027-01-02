@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Sparkie.Core.Color;
 
@@ -33,6 +34,7 @@ public static class OkLab
     /// projection using Björn Ottosson's sRGB cusp computation and Halley's method if any linear channel
     /// falls outside [0, 1].
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static Vector3 ToLinearGamut(Vector3 lab)
     {
         if (lab.X <= 0f)
@@ -81,6 +83,7 @@ public static class OkLab
     /// Computes the maximum saturation S = C / L for normalized hue direction (a, b) such that all linear sRGB
     /// components remain non-negative, using Björn Ottosson's polynomial approximation and one Halley refinement step.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static float ComputeMaxSaturation(float a, float b)
     {
         float k0, k1, k2, k3, k4, wl, wm, ws;
@@ -167,7 +170,7 @@ public static class OkLab
     {
         var sCusp = ComputeMaxSaturation(a, b);
         var rgbAtMax = ToLinear(new Vector3(1f, sCusp * a, sCusp * b));
-        var lCusp = MathF.Cbrt(1f / MathF.Max(MathF.Max(rgbAtMax.X, rgbAtMax.Y), rgbAtMax.Z));
+        var lCusp = FastCbrt(1f / MathF.Max(MathF.Max(rgbAtMax.X, rgbAtMax.Y), rgbAtMax.Z));
         var cCusp = lCusp * sCusp;
         return (lCusp, cCusp);
     }
@@ -176,6 +179,7 @@ public static class OkLab
     /// Computes the exact constant-lightness, constant-hue sRGB gamut boundary chroma C_max for lightness
     /// <paramref name="l"/> in (0, 1) and normalized hue direction (<paramref name="a"/>, <paramref name="b"/>).
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static float FindMaxChroma(float l, float a, float b)
     {
         var (lCusp, cCusp) = FindCusp(a, b);
@@ -240,11 +244,31 @@ public static class OkLab
         return MathF.Max(t, 0f);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static float FastCbrt(float x)
+    {
+        if (x == 0f)
+        {
+            return 0f;
+        }
+
+        var bits = BitConverter.SingleToUInt32Bits(x);
+        var sign = bits & 0x80000000u;
+        var absBits = bits & 0x7FFFFFFFu;
+        var ax = BitConverter.UInt32BitsToSingle(absBits);
+        var y = BitConverter.UInt32BitsToSingle((uint)((absBits * 0x55555556UL) >> 32) + 709958130u);
+        var y3 = y * y * y;
+        y *= (y3 + ax + ax) / (y3 + y3 + ax);
+        y3 = y * y * y;
+        y *= (y3 + ax + ax) / (y3 + y3 + ax);
+        return BitConverter.UInt32BitsToSingle(BitConverter.SingleToUInt32Bits(y) | sign);
+    }
+
     public static Vector3 FromLinear(Vector3 rgb)
     {
-        var l = MathF.Cbrt((0.4122214708f * rgb.X) + (0.5363325363f * rgb.Y) + (0.0514459929f * rgb.Z));
-        var m = MathF.Cbrt((0.2119034982f * rgb.X) + (0.6806995451f * rgb.Y) + (0.1073969566f * rgb.Z));
-        var s = MathF.Cbrt((0.0883024619f * rgb.X) + (0.2817188376f * rgb.Y) + (0.6299787005f * rgb.Z));
+        var l = FastCbrt((0.4122214708f * rgb.X) + (0.5363325363f * rgb.Y) + (0.0514459929f * rgb.Z));
+        var m = FastCbrt((0.2119034982f * rgb.X) + (0.6806995451f * rgb.Y) + (0.1073969566f * rgb.Z));
+        var s = FastCbrt((0.0883024619f * rgb.X) + (0.2817188376f * rgb.Y) + (0.6299787005f * rgb.Z));
         return new Vector3(
             (0.2104542553f * l) + (0.7936177850f * m) - (0.0040720468f * s),
             (1.9779984951f * l) - (2.4285922050f * m) + (0.4505937099f * s),

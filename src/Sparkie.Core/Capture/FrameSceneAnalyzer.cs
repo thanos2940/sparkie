@@ -84,6 +84,7 @@ public sealed class FrameSceneAnalyzer
     /// <summary>
     /// Analyzes the currently loaded frame in <paramref name="sampler"/> and updates temporal scene state.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public SceneMetrics Update(FrameSampler sampler, double dtSeconds)
     {
         ArgumentNullException.ThrowIfNull(sampler);
@@ -119,13 +120,18 @@ public sealed class FrameSceneAnalyzer
         var invCount = 1f / count;
         var halfWeight = 0.5f * invCount;
 
+        ref var cellsRef = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(cells);
+        ref var prevRef = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_prevCells);
+        ref var curHistRef = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_curHist);
+
         for (var i = 0; i < count; i++)
         {
-            var lab = cells[i];
+            var lab = Unsafe.Add(ref cellsRef, i);
             var l = Math.Clamp(lab.X, 0f, 1f);
             var a = lab.Y;
             var b = lab.Z;
-            var c = MathF.Sqrt((a * a) + (b * b));
+            var cSq = (a * a) + (b * b);
+            var c = cSq > 0f ? MathF.Sqrt(cSq) : 0f;
 
             // 1. Active cell stats (L > 0.04 automatically ignores black letterbox bars).
             if (l > ActiveCellMinL)
@@ -142,30 +148,35 @@ public sealed class FrameSceneAnalyzer
             var lb0 = Math.Min(LightnessBins - 1, (int)lPos);
             var lb1 = Math.Min(LightnessBins - 1, lb0 + 1);
             var lf = lPos - lb0;
-            _curHist[lb0] += halfWeight * (1f - lf);
-            _curHist[lb1] += halfWeight * lf;
+            Unsafe.Add(ref curHistRef, lb0) += halfWeight * (1f - lf);
+            Unsafe.Add(ref curHistRef, lb1) += halfWeight * lf;
 
             // 3. Soft 8-sector hue + 1-neutral histogram (weight 0.5 per cell).
             var chromaGate = SmoothStep(0.03f, 0.08f, c);
             var neutralW = halfWeight * (1f - chromaGate);
-            _curHist[LightnessBins + HueSectors] += neutralW;
+            Unsafe.Add(ref curHistRef, LightnessBins + HueSectors) += neutralW;
             if (chromaGate > 0f)
             {
                 var hueW = halfWeight * chromaGate;
                 var q = b / (MathF.Abs(a) + MathF.Abs(b) + 1e-12f);
                 var t = 2f * (a < 0f ? 2f - q : b < 0f ? 4f + q : q);
-                var k0 = (int)t & 7;
+                var ti = (int)t;
+                var k0 = ti & 7;
                 var k1 = (k0 + 1) & 7;
-                var hf = t - MathF.Floor(t);
-                _curHist[LightnessBins + k0] += hueW * (1f - hf);
-                _curHist[LightnessBins + k1] += hueW * hf;
+                var hf = t - ti;
+                Unsafe.Add(ref curHistRef, LightnessBins + k0) += hueW * (1f - hf);
+                Unsafe.Add(ref curHistRef, LightnessBins + k1) += hueW * hf;
             }
 
             // 4. Per-cell perceptual movement against previous frame.
             if (dimensionsMatch)
             {
-                var d = OkLab.Distance(lab, _prevCells[i]);
-                movedSum += SmoothStep(0.06f, 0.14f, d);
+                var diff = lab - Unsafe.Add(ref prevRef, i);
+                var dSq = diff.LengthSquared();
+                if (dSq > 0.0036f) // 0.06^2
+                {
+                    movedSum += dSq >= 0.0196f ? 1f : SmoothStep(0.06f, 0.14f, MathF.Sqrt(dSq));
+                }
             }
         }
 
