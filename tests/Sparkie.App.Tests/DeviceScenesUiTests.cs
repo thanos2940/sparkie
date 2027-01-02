@@ -9,6 +9,7 @@ using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Cloud;
+using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Lighting;
@@ -471,6 +472,278 @@ public sealed class DeviceScenesUiTests
         UiHarness.Pump();
         Assert.Equal(0, ui.Main.Devices[0].Model.SyncDelayMs);
         Assert.Equal("Off", ui.Main.Devices[0].SyncDelayText);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task ToggleAmbient_OnDeviceScenesTab_PreservesIncompatibleLights_AcrossSingleRoomAndAllLights()
+    {
+        var config = CreateWifiAndBleConfig();
+        config.Devices[1].Room = "Bedroom";
+        config.Devices[2].Room = "Bedroom";
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "hall-ble",
+            Name = "Hall Bulb",
+            Sku = "H6008",
+            Room = "Hallway",
+            Address = "A4:C1:38:12:E1:50",
+            Transport = TransportKind.Ble,
+            Enabled = true,
+            SegmentCount = 1,
+        });
+        config.Lighting = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 180, 90),
+            DeviceScene = new DeviceSceneSelection { SceneId = 3853, ParamId = 4280, Name = "Sunrise" },
+        };
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        var desk = ui.Main.Devices[0];
+        var floor = ui.Main.Devices[1];
+        var bedside = ui.Main.Devices[2];
+        var hall = ui.Main.Devices[3];
+
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+
+        // 1. Single Bluetooth light: refused with an error; mode unchanged and sync stays off.
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, bedside));
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.NotEqual(LightingMode.DeviceScene, bedside.EffectiveLightingMode);
+        Assert.True(vm.HasDeviceSceneError);
+        Assert.Contains("Bedside Lamp (Bluetooth)", vm.DeviceSceneError);
+
+        // 2. BLE-only room: refused with an error; mode unchanged and sync stays off.
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && t.RoomKey == "Hallway");
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.NotEqual(LightingMode.DeviceScene, hall.EffectiveLightingMode);
+        Assert.True(vm.HasDeviceSceneError);
+        Assert.Contains("Hall Bulb (Bluetooth)", vm.DeviceSceneError);
+
+        // 3. Mixed room (Wi-Fi + BLE): only the Wi-Fi light enters DeviceScene; BLE light stays SolidColor with an output slot.
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && t.RoomKey == "Bedroom");
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !vm.IsLaunchingDeviceScene, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.DeviceScene, floor.EffectiveLightingMode);
+        Assert.Equal(LightingMode.SolidColor, bedside.EffectiveLightingMode);
+        Assert.False(ui.Host.Engine.HasOutputFor("floor-lamp"));
+        Assert.True(ui.Host.Engine.HasOutputFor("bedside-ble"));
+
+        // 4. All lights toggle from stopped: global enters DeviceScene, BLE lights are preserved with SolidColor overrides.
+        await ui.Main.StopSyncAsync();
+        floor.ClearLightingOverride();
+        vm.SelectedTarget = vm.Targets[0]; // All lights
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !vm.IsLaunchingDeviceScene, Timeout));
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.DeviceScene, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(LightingMode.DeviceScene, desk.EffectiveLightingMode);
+        Assert.Equal(LightingMode.DeviceScene, floor.EffectiveLightingMode);
+        Assert.Equal(LightingMode.SolidColor, bedside.EffectiveLightingMode);
+        Assert.Equal(LightingMode.SolidColor, hall.EffectiveLightingMode);
+        Assert.True(bedside.HasLightingOverride);
+        Assert.True(hall.HasLightingOverride);
+        Assert.False(ui.Host.Engine.HasOutputFor("desk-bars"));
+        Assert.False(ui.Host.Engine.HasOutputFor("floor-lamp"));
+        Assert.True(ui.Host.Engine.HasOutputFor("bedside-ble"));
+        Assert.True(ui.Host.Engine.HasOutputFor("hall-ble"));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task AmbientAll_OnDeviceScenesTab_PreservesIncompatibleLights_AndRestoresCleanlyOnUndo()
+    {
+        var config = CreateWifiAndBleConfig();
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "hall-ble",
+            Name = "Hall Bulb",
+            Sku = "H6008",
+            Address = "A4:C1:38:12:E1:50",
+            Transport = TransportKind.Ble,
+            Enabled = true,
+            SegmentCount = 1,
+        });
+        config.Lighting = new LightingSettings
+        {
+            Mode = LightingMode.ScreenSync,
+            DeviceScene = new DeviceSceneSelection { SceneId = 3853, ParamId = 4280, Name = "Sunrise" },
+        };
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        var desk = ui.Main.Devices[0];
+        var floor = ui.Main.Devices[1];
+        var bedside = ui.Main.Devices[2];
+        var hall = ui.Main.Devices[3];
+
+        // Desk Bars (Wi-Fi) has a Scene override; Hall Bulb (BLE) has a Gradient override; Bedside Lamp (BLE) follows global ScreenSync.
+        desk.SetLightingOverride(new LightingSettings { Mode = LightingMode.Scene, SceneId = "sunset" });
+        hall.SetLightingOverride(new LightingSettings { Mode = LightingMode.Gradient });
+        ui.Main.RefreshLightingStatus();
+
+        vm.IsDeviceSceneMode = true;
+        UiHarness.Pump();
+
+        await vm.RequestAmbientAllCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && !vm.IsLaunchingDeviceScene, Timeout));
+        UiHarness.Pump();
+
+        // No confirmation modal; compatible override cleared; incompatible lights preserved; UndoBar mentions only Desk Bars.
+        Assert.False(vm.IsAmbientAllConfirmationOpen);
+        Assert.Equal(LightingMode.DeviceScene, ui.Host.Config.Lighting.Mode);
+        Assert.False(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.DeviceScene, desk.EffectiveLightingMode);
+        Assert.Equal(LightingMode.DeviceScene, floor.EffectiveLightingMode);
+        Assert.True(bedside.HasLightingOverride);
+        Assert.Equal(LightingMode.ScreenSync, bedside.EffectiveLightingMode);
+        Assert.True(hall.HasLightingOverride);
+        Assert.Equal(LightingMode.Gradient, hall.EffectiveLightingMode);
+        Assert.True(ui.Host.Engine.HasOutputFor("bedside-ble"));
+        Assert.True(ui.Host.Engine.HasOutputFor("hall-ble"));
+
+        Assert.True(vm.IsOverrideUndoVisible);
+        Assert.Contains("Desk Bars", ui.Main.OverrideUndoText);
+        Assert.DoesNotContain("Bedside Lamp", ui.Main.OverrideUndoText);
+        Assert.DoesNotContain("Hall Bulb", ui.Main.OverrideUndoText);
+
+        // Undo restores global ScreenSync, Desk Bars's Scene override, clears Bedside Lamp's preservation override, and keeps Hall Bulb's Gradient.
+        await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, desk.EffectiveLightingMode);
+        Assert.False(bedside.HasLightingOverride);
+        Assert.Equal(LightingMode.ScreenSync, bedside.EffectiveLightingMode);
+        Assert.True(hall.HasLightingOverride);
+        Assert.Equal(LightingMode.Gradient, hall.EffectiveLightingMode);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task EnablingOrWakingIncompatibleLight_WhileGlobalDeviceSceneActive_PreservesPriorModeAndOutputSlot()
+    {
+        var config = CreateWifiAndBleConfig();
+        config.Devices[2].Enabled = false; // Disabled BLE light
+        config.Devices.Add(new DeviceConfig
+        {
+            Id = "asleep-ble",
+            Name = "Asleep Lamp",
+            Sku = "H6008",
+            Address = "A4:C1:38:12:E1:51",
+            Transport = TransportKind.Ble,
+            Enabled = true,
+            SegmentCount = 1,
+        });
+        config.Lighting = new LightingSettings
+        {
+            Mode = LightingMode.SolidColor,
+            SolidColor = new Rgb(255, 160, 60),
+        };
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        await ui.Main.StartSyncAsync();
+
+        var disabledBle = ui.Main.Devices[2];
+        var asleepBle = ui.Main.Devices[3];
+
+        // Power off asleepBle for the session before launching a global device scene.
+        await ui.Main.PowerOffLightAsync(asleepBle);
+        Assert.True(asleepBle.IsSessionPoweredOff);
+
+        var vm = await OpenBrowserAsync(ui);
+        await LaunchAsync(vm, "Sunrise");
+        UiHarness.Pump();
+
+        // Both disabled and session-powered-off BLE lights were protected with SolidColor overrides.
+        Assert.Equal(LightingMode.DeviceScene, ui.Host.Config.Lighting.Mode);
+        Assert.True(disabledBle.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, disabledBle.EffectiveLightingMode);
+        Assert.True(asleepBle.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, asleepBle.EffectiveLightingMode);
+
+        // Enable the disabled BLE light and wake the powered-off BLE light -> both stay SolidColor and get engine slots.
+        disabledBle.Enabled = true;
+        await ui.Main.WakeLightAsync(asleepBle);
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Host.Engine.HasOutputFor("bedside-ble") && ui.Host.Engine.HasOutputFor("asleep-ble"),
+            Timeout));
+
+        Assert.Equal(LightingMode.SolidColor, disabledBle.EffectiveLightingMode);
+        Assert.Equal(LightingMode.SolidColor, asleepBle.EffectiveLightingMode);
+        Assert.False(ui.Host.Engine.HasOutputFor("desk-bars"));
+        Assert.False(ui.Host.Engine.HasOutputFor("floor-lamp"));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task LegacyGlobalDeviceScene_WithDisconnectedBluetoothLight_DoesNotCountItAsRunning()
+    {
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.DeviceScene,
+                SolidColor = new Rgb(200, 120, 40),
+                DeviceScene = new DeviceSceneSelection { SceneId = 3853, ParamId = 4280, Name = "Sunrise" },
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "bedside-ble",
+                    Name = "Bedside Lamp",
+                    Sku = "H6008",
+                    Address = "A4:C1:38:12:E1:4F",
+                    Transport = TransportKind.Ble,
+                    Enabled = true,
+                    SegmentCount = 1,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        await ui.Main.StartSyncAsync();
+        UiHarness.Pump();
+
+        // Engine keeps the Bluetooth slot alive, and because the fake BLE output is not Running,
+        // UpdateSyncSummary must NOT count the incompatible light as running via DeviceScene.
+        Assert.True(ui.Host.Engine.HasOutputFor("bedside-ble"));
+        var ble = ui.Main.Devices[0];
+        ble.ApplyRuntime(OutputState.Connecting, "Connecting…");
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.Contains("connecting to 1 light", ui.Main.SyncHeadline, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(ui.BindingErrors);
     }
 

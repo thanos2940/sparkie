@@ -86,6 +86,11 @@ public sealed class DeviceConfig
     /// </summary>
     public string LanDeviceId { get; set; } = string.Empty;
 
+    /// <summary>Whether Govee's cloud can start this light's own scenes: it must be on Wi-Fi, with a known model and device ID.</summary>
+    [JsonIgnore]
+    public bool CanPlayDeviceScenes =>
+        Transport == TransportKind.Lan && !string.IsNullOrWhiteSpace(LanDeviceId) && !string.IsNullOrWhiteSpace(Sku);
+
     /// <summary>Number of independently coloured segments the light exposes (colours per frame).</summary>
     public int SegmentCount { get; set; } = 1;
 

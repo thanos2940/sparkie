@@ -122,4 +122,111 @@ public sealed class DeviceSceneEngineTests
         Assert.Equal(turnsBeforeStop, light.TurnValues.Count);
         Assert.True(turnsBeforeStop >= turnsAfterRelease);
     }
+
+    [Fact]
+    public async Task GlobalDeviceSceneWithoutOverride_KeepsIncompatibleOutputsAliveInSolidColorWithoutScreenCapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replyPort = FreeUdpPort();
+        using var light = new FakeGoveeLanDevice(replyPort);
+        var lanOptions = new GoveeLanOptions
+        {
+            CommandPort = light.CommandPort,
+            ScanPort = light.ScanPort,
+            ListenPort = replyPort,
+            UseMulticast = false,
+            UseBroadcast = false,
+        };
+
+        using var lan = new GoveeLanClient(NullLog.Instance, lanOptions);
+        lan.Start();
+        var bleLink = new FakeBleLink { Sku = "H6008", EchoKeepAlives = true };
+        var capture = FakeScreenCaptureProvider.Solid(new Rgb(0, 255, 0));
+
+        var factory = new LightOutputFactory(lan, new DelegateBluetoothPlatform(bleLink), NullLog.Instance);
+        await using var engine = new SyncEngine(capture, factory, NullLog.Instance);
+
+        var sceneSelection = new DeviceSceneSelection
+        {
+            SceneId = 3853,
+            ParamId = 4280,
+            Name = "Sunrise",
+            Kind = GoveeDeviceSceneKind.BuiltIn,
+        };
+
+        var bleDevice = new DeviceConfig
+        {
+            Id = "bedside-ble",
+            Name = "Bedside Lamp",
+            Sku = "H6008",
+            Address = "A4:C1:38:12:E1:4F",
+            Transport = TransportKind.Ble,
+            BleMode = BleStreamMode.SingleColorAlt,
+            Enabled = true,
+            SegmentCount = 1,
+        };
+        var unidentifiedLan = new DeviceConfig
+        {
+            Id = "unidentified-lan",
+            Name = "Unknown LAN Light",
+            Sku = "",
+            LanDeviceId = "",
+            Address = "127.0.0.1",
+            Transport = TransportKind.Lan,
+            Enabled = true,
+            SegmentCount = 4,
+        };
+        var compatibleLan = new DeviceConfig
+        {
+            Id = "desk-bars",
+            Name = "Desk Bars",
+            Sku = "H6056",
+            LanDeviceId = FakeGoveeLanDevice.DefaultDeviceId,
+            Address = "127.0.0.1",
+            Transport = TransportKind.Lan,
+            Enabled = true,
+            SegmentCount = 10,
+        };
+
+        Assert.False(bleDevice.CanPlayDeviceScenes);
+        Assert.False(unidentifiedLan.CanPlayDeviceScenes);
+        Assert.True(compatibleLan.CanPlayDeviceScenes);
+
+        var config = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.DeviceScene,
+                SolidColor = new Rgb(220, 90, 30),
+                Brightness = 1.0,
+                DeviceScene = sceneSelection,
+            },
+            Devices = [compatibleLan, bleDevice, unidentifiedLan],
+        };
+
+        // 1. Start directly in global DeviceScene with no per-light overrides (e.g. legacy config or newly added BLE light).
+        engine.Start(config);
+        Assert.False(engine.HasOutputFor("desk-bars"));
+        Assert.True(engine.HasOutputFor("bedside-ble"));
+        Assert.True(engine.HasOutputFor("unidentified-lan"));
+
+        var deadline = DateTime.UtcNow + Timeout;
+        while (DateTime.UtcNow < deadline && !bleLink.Frames.Any(f => f.Length >= 3 && f[0] == 0x33 && f[1] == 0x05))
+        {
+            await Task.Delay(25, ct);
+        }
+
+        Assert.Contains(bleLink.Frames, f => f.Length >= 3 && f[0] == 0x33 && f[1] == 0x05);
+        Assert.Equal(0, capture.CreateCount);
+
+        // 2. Lighting-only fast path update while in global DeviceScene keeps incompatible slots alive and streaming.
+        var updated = config.Clone();
+        updated.Lighting.SolidColor = new Rgb(40, 120, 240);
+        engine.UpdateConfig(updated);
+
+        Assert.False(engine.HasOutputFor("desk-bars"));
+        Assert.True(engine.HasOutputFor("bedside-ble"));
+        Assert.True(engine.HasOutputFor("unidentified-lan"));
+        Assert.Equal(0, capture.CreateCount);
+    }
 }

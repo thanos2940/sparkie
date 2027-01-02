@@ -657,8 +657,8 @@ public sealed class SyncEngine : IAsyncDisposable
         var wanted = new Dictionary<string, DeviceConfig>(config.Devices.Count, StringComparer.Ordinal);
         foreach (var device in config.Devices)
         {
-            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
-            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address) && effectiveMode != LightingMode.DeviceScene)
+            var effectiveLighting = device.LightingOverride ?? config.Lighting;
+            if (device.Enabled && !string.IsNullOrWhiteSpace(device.Address) && !IsManagedByDeviceScene(device, effectiveLighting))
             {
                 wanted.TryAdd(device.Id, device);
             }
@@ -698,7 +698,7 @@ public sealed class SyncEngine : IAsyncDisposable
         foreach (var device in wanted.Values)
         {
             var followsGlobalLighting = device.LightingOverride is null;
-            var effectiveLighting = (device.LightingOverride ?? config.Lighting).Clone();
+            var effectiveLighting = ResolveEffectiveSlotLighting(device, config);
             var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
                 ? LightingScenes.Find(effectiveLighting.SceneId)
                 : null;
@@ -797,8 +797,8 @@ public sealed class SyncEngine : IAsyncDisposable
         for (var i = 0; i < config.Devices.Count; i++)
         {
             var device = config.Devices[i];
-            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || effectiveMode == LightingMode.DeviceScene)
+            var effectiveLighting = device.LightingOverride ?? config.Lighting;
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || IsManagedByDeviceScene(device, effectiveLighting))
             {
                 continue;
             }
@@ -838,15 +838,15 @@ public sealed class SyncEngine : IAsyncDisposable
         for (var i = 0; i < config.Devices.Count; i++)
         {
             var device = config.Devices[i];
-            var effectiveMode = (device.LightingOverride ?? config.Lighting).Mode;
-            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || effectiveMode == LightingMode.DeviceScene)
+            var effectiveSource = device.LightingOverride ?? config.Lighting;
+            if (!device.Enabled || string.IsNullOrWhiteSpace(device.Address) || IsManagedByDeviceScene(device, effectiveSource))
             {
                 continue;
             }
 
             var priorEntry = priorSlots[slotIdx];
             var followsGlobalLighting = device.LightingOverride is null;
-            var effectiveLighting = (device.LightingOverride ?? config.Lighting).Clone();
+            var effectiveLighting = ResolveEffectiveSlotLighting(device, config);
             var effectiveScene = effectiveLighting.Mode == LightingMode.Scene
                 ? LightingScenes.Find(effectiveLighting.SceneId)
                 : null;
@@ -861,6 +861,20 @@ public sealed class SyncEngine : IAsyncDisposable
 
         PublishPipeline(config, colorCopy, entries);
         return true;
+    }
+
+    private static bool IsManagedByDeviceScene(DeviceConfig device, LightingSettings effectiveLighting) =>
+        effectiveLighting.Mode == LightingMode.DeviceScene && device.CanPlayDeviceScenes;
+
+    private static LightingSettings ResolveEffectiveSlotLighting(DeviceConfig device, AppConfig config)
+    {
+        var effectiveLighting = (device.LightingOverride ?? config.Lighting).Clone();
+        if (effectiveLighting.Mode == LightingMode.DeviceScene && !device.CanPlayDeviceScenes)
+        {
+            effectiveLighting.Mode = LightingMode.SolidColor;
+        }
+
+        return effectiveLighting;
     }
 
     private void PublishPipeline(AppConfig config, ColorSettings colorCopy, SlotEntry[] entries)

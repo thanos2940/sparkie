@@ -75,8 +75,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
     public bool IsAmbientEffective => EffectiveLightingMode != LightingMode.ScreenSync;
 
     /// <summary>Whether Govee's cloud can start this light's own scenes: it must be on Wi-Fi, with a known model and device ID.</summary>
-    public bool CanPlayDeviceScenes =>
-        Model.Transport == TransportKind.Lan && !string.IsNullOrWhiteSpace(Model.LanDeviceId) && !string.IsNullOrWhiteSpace(Model.Sku);
+    public bool CanPlayDeviceScenes => Model.CanPlayDeviceScenes;
 
     public string LightingModeBadge => EffectiveLightingMode switch
     {
