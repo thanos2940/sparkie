@@ -1888,7 +1888,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     }
 
     /// <summary>Wakes a light that was powered off during the current sync session without changing its persisted Enabled flag.</summary>
-    public Task WakeLightAsync(DeviceViewModel? device)
+    public Task WakeLightAsync(DeviceViewModel? device, bool reconcileDeviceScenes = true)
     {
         if (_disposed || device is null || !device.IsSessionPoweredOff || !Devices.Contains(device))
         {
@@ -1902,7 +1902,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         {
             device.ClearRuntime("Starting...");
             Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
-            AmbientPage.ReconcileDeviceScenes();
+            if (reconcileDeviceScenes)
+            {
+                AmbientPage.ReconcileDeviceScenes();
+            }
         }
 
         RefreshLightingStatus();

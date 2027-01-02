@@ -347,6 +347,163 @@ public sealed class DeviceScenesUiTests
     }
 
     [AvaloniaFact]
+    public async Task SelectDeviceScene_RoomWithPoweredOffLight_WhileSyncing_SendsOneControlPostPerLight_AndRollsBackOn429()
+    {
+        var config = CreateWifiAndBleConfig();
+        config.Devices[0].Room = "Office";
+        config.Devices[1].Room = "Office";
+        config.Lighting.Mode = LightingMode.SolidColor;
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        var defaultRespond = ui.Cloud.RespondRequest!;
+        var rateLimitControl = false;
+        ui.Cloud.RespondRequest = (method, uri, body) =>
+            rateLimitControl && uri == GoveeCloudClient.DeviceControlUri
+                ? (HttpStatusCode.TooManyRequests, "")
+                : defaultRespond(method, uri, body);
+
+        await ui.Main.StartSyncAsync();
+        var desk = ui.Main.Devices[0];
+        var floor = ui.Main.Devices[1];
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Host.Engine.HasOutputFor("desk-bars") && ui.Host.Engine.HasOutputFor("floor-lamp"), Timeout));
+
+        await ui.Main.PowerOffLightAsync(floor, TestContext.Current.CancellationToken);
+        Assert.False(desk.IsSessionPoweredOff);
+        Assert.True(floor.IsSessionPoweredOff);
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && t.RoomName == "Office");
+        vm.IsDeviceSceneMode = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => vm.FilteredDeviceScenes.Count > 0, Timeout));
+        Assert.Equal(0, ControlRequests(ui));
+
+        // 1. HTTP 429 on control: no duplicate fire-and-forget launch, clean rollback, error preserved, woken light resumes streaming.
+        rateLimitControl = true;
+        await LaunchAsync(vm, "Sunrise");
+        UiHarness.Pump();
+
+        Assert.False(floor.IsSessionPoweredOff);
+        Assert.Equal(1, ControlRequests(ui));
+        Assert.True(vm.HasDeviceSceneError);
+        Assert.Equal(LightingMode.SolidColor, desk.EffectiveLightingMode);
+        Assert.Equal(LightingMode.SolidColor, floor.EffectiveLightingMode);
+        Assert.False(desk.HasLightingOverride);
+        Assert.False(floor.HasLightingOverride);
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Host.Engine.HasOutputFor("desk-bars") && ui.Host.Engine.HasOutputFor("floor-lamp"), Timeout));
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        Assert.Equal(1, ControlRequests(ui));
+
+        // 2. Normal launch for the same room with a powered-off light sends exactly one control POST per compatible light.
+        rateLimitControl = false;
+        await ui.Main.PowerOffLightAsync(floor, TestContext.Current.CancellationToken);
+        Assert.True(floor.IsSessionPoweredOff);
+
+        vm.IsDeviceSceneMode = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => vm.FilteredDeviceScenes.Count > 0, Timeout));
+        var beforeSuccess = ui.Cloud.DetailedRequests.Count(r => r.Uri == GoveeCloudClient.DeviceControlUri);
+
+        await LaunchAsync(vm, "Sunrise");
+        UiHarness.Pump();
+
+        Assert.False(floor.IsSessionPoweredOff);
+        Assert.Equal(LightingMode.DeviceScene, desk.EffectiveLightingMode);
+        Assert.Equal(LightingMode.DeviceScene, floor.EffectiveLightingMode);
+        Assert.Equal("Sunrise", desk.EffectiveLighting.DeviceScene?.Name);
+        Assert.Equal("Sunrise", floor.EffectiveLighting.DeviceScene?.Name);
+        Assert.False(ui.Host.Engine.HasOutputFor("desk-bars"));
+        Assert.False(ui.Host.Engine.HasOutputFor("floor-lamp"));
+        Assert.False(vm.HasDeviceSceneError);
+
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        var controlBodies = ui.Cloud.DetailedRequests
+            .Where(r => r.Uri == GoveeCloudClient.DeviceControlUri)
+            .Skip(beforeSuccess)
+            .Select(r => r.Body ?? "")
+            .ToList();
+        Assert.Equal(2, controlBodies.Count);
+        Assert.Single(controlBodies, b => b.Contains("AA:BB:CC:DD:EE:FF:00:11", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(controlBodies, b => b.Contains("11:22:33:44:55:66:77:88", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SelectDeviceScene_SinglePoweredOffLight_WhileSyncing_SendsOneControlPost_RollsBackOnFailure_AndManualWakeStillReconciles()
+    {
+        var config = CreateWifiAndBleConfig();
+        config.Lighting.Mode = LightingMode.SolidColor;
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        var defaultRespond = ui.Cloud.RespondRequest!;
+        var failControl = false;
+        ui.Cloud.RespondRequest = (method, uri, body) =>
+            failControl && uri == GoveeCloudClient.DeviceControlUri
+                ? (HttpStatusCode.TooManyRequests, "")
+                : defaultRespond(method, uri, body);
+
+        await ui.Main.StartSyncAsync();
+        var desk = ui.Main.Devices[0];
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.HasOutputFor("desk-bars"), Timeout));
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
+        vm.IsDeviceSceneMode = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => vm.FilteredDeviceScenes.Count > 0, Timeout));
+
+        // 1. Powered-off single light failing with HTTP 429 sends only one control POST and rolls back cleanly.
+        await ui.Main.PowerOffLightAsync(desk, TestContext.Current.CancellationToken);
+        Assert.True(desk.IsSessionPoweredOff);
+
+        failControl = true;
+        await LaunchAsync(vm, "Fireworks");
+        UiHarness.Pump();
+
+        Assert.False(desk.IsSessionPoweredOff);
+        Assert.Equal(1, ControlRequests(ui));
+        Assert.True(vm.HasDeviceSceneError);
+        Assert.Equal(LightingMode.SolidColor, desk.EffectiveLightingMode);
+        Assert.False(desk.HasLightingOverride);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Host.Engine.HasOutputFor("desk-bars"), Timeout));
+
+        // 2. Powered-off single light succeeding sends exactly one control POST.
+        failControl = false;
+        await ui.Main.PowerOffLightAsync(desk, TestContext.Current.CancellationToken);
+        Assert.True(desk.IsSessionPoweredOff);
+
+        vm.IsDeviceSceneMode = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => vm.FilteredDeviceScenes.Count > 0, Timeout));
+        await LaunchAsync(vm, "Fireworks");
+        UiHarness.Pump();
+
+        Assert.False(desk.IsSessionPoweredOff);
+        Assert.Equal(LightingMode.DeviceScene, desk.EffectiveLightingMode);
+        Assert.Equal("Fireworks", desk.EffectiveLighting.DeviceScene?.Name);
+        Assert.False(ui.Host.Engine.HasOutputFor("desk-bars"));
+        Assert.False(vm.HasDeviceSceneError);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+        Assert.Equal(2, ControlRequests(ui));
+
+        // 3. Manual WakeLightAsync with default reconcileDeviceScenes still reconciles and re-launches the device scene.
+        await ui.Main.PowerOffLightAsync(desk, TestContext.Current.CancellationToken);
+        Assert.True(desk.IsSessionPoweredOff);
+
+        await ui.Main.WakeLightAsync(desk);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ControlRequests(ui) == 3 && !vm.IsLaunchingDeviceScene, Timeout));
+        Assert.False(desk.IsSessionPoweredOff);
+        Assert.Equal(LightingMode.DeviceScene, desk.EffectiveLightingMode);
+        Assert.Equal("Fireworks", desk.EffectiveLighting.DeviceScene?.Name);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task LightModeMenu_WithoutAScene_OpensThePickerForThatLight_AndLaterGoesBackToItsScene()
     {
         await using var ui = UiHarness.Create(CreateWifiAndBleConfig(), secretStore: StoreWithKey());
