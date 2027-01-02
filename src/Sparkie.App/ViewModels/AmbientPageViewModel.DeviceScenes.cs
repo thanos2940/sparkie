@@ -1,6 +1,9 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Cloud;
@@ -45,6 +48,7 @@ public sealed partial class DeviceSceneItemViewModel : ObservableObject
     {
         Model = model;
         _selectAsync = selectAsync;
+        MatchKey = model.MatchKey;
         AccentStripeBrush = BuildAccentStripeBrush(model);
     }
 
@@ -52,7 +56,7 @@ public sealed partial class DeviceSceneItemViewModel : ObservableObject
 
     public string Key => Model.Key;
 
-    public string MatchKey => Model.MatchKey;
+    public string MatchKey { get; }
 
     public string Name => Model.Name;
 
@@ -139,10 +143,16 @@ public sealed partial class DeviceSceneItemViewModel : ObservableObject
 
 public sealed partial class AmbientPageViewModel
 {
+    internal static readonly TimeSpan DefaultDeviceSceneSearchDebounce = TimeSpan.FromMilliseconds(150);
+
     private static readonly string[] DefaultDeviceSceneCategories = ["All", "Nature", "Mood", "Festival", "Life"];
 
     private readonly List<DeviceSceneItemViewModel> _allDeviceScenes = [];
+    private readonly DeviceSceneItemCollection _filteredDeviceScenes = [];
+    private readonly List<DeviceSceneItemViewModel> _filteredDeviceSceneScratch = [];
     private readonly Dictionary<string, Dictionary<string, GoveeDeviceScene>> _deviceSceneLookup = new(StringComparer.OrdinalIgnoreCase);
+    private DispatcherTimer? _deviceSceneSearchDebounce;
+    private bool _deviceSceneSearchPending;
     private string _deviceSceneSearchQuery = string.Empty;
     private DeviceSceneSourceFilter _deviceSceneSourceFilter = DeviceSceneSourceFilter.All;
     private string _selectedDeviceSceneCategory = "All";
@@ -163,7 +173,9 @@ public sealed partial class AmbientPageViewModel
     /// <summary>The scene each light was last told to play while lighting is on, by light ID.</summary>
     private readonly Dictionary<string, string> _startedDeviceScenes = new(StringComparer.Ordinal);
 
-    public ObservableCollection<DeviceSceneItemViewModel> FilteredDeviceScenes { get; } = [];
+    public ObservableCollection<DeviceSceneItemViewModel> FilteredDeviceScenes => _filteredDeviceScenes;
+
+    internal bool IsDeviceSceneSearchDebounceTimerEnabled => _deviceSceneSearchDebounce?.IsEnabled ?? false;
 
     public ObservableCollection<DeviceSceneCategoryChipViewModel> DeviceSceneCategories { get; } = [];
 
@@ -340,10 +352,36 @@ public sealed partial class AmbientPageViewModel
         get => _deviceSceneSearchQuery;
         set
         {
-            if (SetProperty(ref _deviceSceneSearchQuery, value ?? string.Empty))
+            var next = value ?? string.Empty;
+            if (!SetProperty(ref _deviceSceneSearchQuery, next))
             {
-                ApplyDeviceSceneFilters();
+                return;
             }
+
+            if (string.IsNullOrWhiteSpace(next))
+            {
+                CancelPendingDeviceSceneSearch();
+                ApplyDeviceSceneFilters();
+                return;
+            }
+
+            if (_hardwareDisposed)
+            {
+                return;
+            }
+
+            _deviceSceneSearchPending = true;
+            if (_deviceSceneSearchDebounce is null)
+            {
+                _deviceSceneSearchDebounce = new DispatcherTimer
+                {
+                    Interval = DefaultDeviceSceneSearchDebounce,
+                };
+                _deviceSceneSearchDebounce.Tick += OnDeviceSceneSearchDebounceTick;
+            }
+
+            _deviceSceneSearchDebounce.Stop();
+            _deviceSceneSearchDebounce.Start();
         }
     }
 
@@ -401,10 +439,12 @@ public sealed partial class AmbientPageViewModel
     {
         if (!HasGoveeApiKey)
         {
+            CancelPendingDeviceSceneSearch();
             _isDeviceSceneApiKeyEditorOpen = false;
             _allDeviceScenes.Clear();
             _deviceSceneLookup.Clear();
-            FilteredDeviceScenes.Clear();
+            _filteredDeviceSceneScratch.Clear();
+            _filteredDeviceScenes.ReplaceAll(_filteredDeviceSceneScratch);
             _deviceSceneLoadVersion++;
             IsLoadingDeviceScenes = false;
             SetDeviceSceneError(string.Empty);
@@ -430,9 +470,9 @@ public sealed partial class AmbientPageViewModel
 
     private void NotifyDeviceScenePropertiesChanged()
     {
-        if (!IsDeviceSceneMode)
+        if (!_pageActive || !IsDeviceSceneMode)
         {
-            // The status refreshes several times a second while syncing; opening the tab brings this up to date.
+            // The status refreshes several times a second while syncing; opening the page or tab brings this up to date.
             return;
         }
 
@@ -447,6 +487,33 @@ public sealed partial class AmbientPageViewModel
         OnPropertyChanged(nameof(DeviceSceneEmptyStateText));
     }
 
+    private void OnDeviceSceneSearchDebounceTick(object? sender, EventArgs e)
+    {
+        var wasPending = _deviceSceneSearchPending;
+        CancelPendingDeviceSceneSearch();
+        if (wasPending && !_hardwareDisposed)
+        {
+            ApplyDeviceSceneFilters();
+        }
+    }
+
+    private void CancelPendingDeviceSceneSearch()
+    {
+        _deviceSceneSearchPending = false;
+        _deviceSceneSearchDebounce?.Stop();
+    }
+
+    private void DisposeDeviceScenesMode()
+    {
+        _deviceSceneSearchPending = false;
+        if (_deviceSceneSearchDebounce is not null)
+        {
+            _deviceSceneSearchDebounce.Stop();
+            _deviceSceneSearchDebounce.Tick -= OnDeviceSceneSearchDebounceTick;
+            _deviceSceneSearchDebounce = null;
+        }
+    }
+
     private void SetDeviceSceneSourceFilter(DeviceSceneSourceFilter filter)
     {
         if (_deviceSceneSourceFilter == filter)
@@ -458,6 +525,7 @@ public sealed partial class AmbientPageViewModel
         OnPropertyChanged(nameof(IsDeviceSceneSourceAll));
         OnPropertyChanged(nameof(IsDeviceSceneSourceBuiltIn));
         OnPropertyChanged(nameof(IsDeviceSceneSourceDiy));
+        CancelPendingDeviceSceneSearch();
         ApplyDeviceSceneFilters();
     }
 
@@ -474,6 +542,7 @@ public sealed partial class AmbientPageViewModel
             chip.IsSelected = string.Equals(chip.Name, category, StringComparison.OrdinalIgnoreCase);
         }
 
+        CancelPendingDeviceSceneSearch();
         ApplyDeviceSceneFilters();
     }
 
@@ -809,8 +878,9 @@ public sealed partial class AmbientPageViewModel
 
     private void ApplyDeviceSceneFilters()
     {
+        CancelPendingDeviceSceneSearch();
         var query = _deviceSceneSearchQuery.Trim();
-        FilteredDeviceScenes.Clear();
+        _filteredDeviceSceneScratch.Clear();
 
         foreach (var item in _allDeviceScenes)
         {
@@ -838,8 +908,11 @@ public sealed partial class AmbientPageViewModel
                 continue;
             }
 
-            FilteredDeviceScenes.Add(item);
+            _filteredDeviceSceneScratch.Add(item);
         }
+
+        _filteredDeviceScenes.ReplaceAll(_filteredDeviceSceneScratch);
+        _filteredDeviceSceneScratch.Clear();
 
         OnPropertyChanged(nameof(ShowDeviceSceneEmptyState));
         OnPropertyChanged(nameof(DeviceSceneEmptyStateText));
@@ -847,12 +920,20 @@ public sealed partial class AmbientPageViewModel
 
     private void RefreshDeviceSceneSelections()
     {
+        if (_allDeviceScenes.Count == 0)
+        {
+            return;
+        }
+
         var target = TargetLighting;
         var activeSelection = target.Mode == LightingMode.DeviceScene ? target.DeviceScene : null;
+        var activeMatchKey = activeSelection is { HasSelection: true }
+            ? activeSelection.ToScene().MatchKey
+            : null;
         foreach (var item in _allDeviceScenes)
         {
-            item.IsSelected = activeSelection is { HasSelection: true } &&
-                string.Equals(item.MatchKey, activeSelection.ToScene().MatchKey, StringComparison.OrdinalIgnoreCase);
+            item.IsSelected = activeMatchKey is not null &&
+                string.Equals(item.MatchKey, activeMatchKey, StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -936,10 +1017,8 @@ public sealed partial class AmbientPageViewModel
 
     /// <summary>The light's own version of a scene: models number the same scene differently.</summary>
     private GoveeDeviceScene SceneForDevice(DeviceViewModel device, GoveeDeviceScene scene) =>
-        _main.Host.SceneCache.TryGet(device.Model.Sku, device.Model.LanDeviceId, out var catalog)
-            ? catalog.Scenes.Find(s => s.Key == scene.Key && s.MatchKey == scene.MatchKey)
-                ?? catalog.Scenes.Find(s => s.MatchKey == scene.MatchKey)
-                ?? scene
+        _main.Host.SceneCache.TryFindScene(device.Model.Sku, device.Model.LanDeviceId, scene.Key, scene.MatchKey, out var found)
+            ? found
             : scene;
 
     /// <summary>
@@ -1120,4 +1199,42 @@ public sealed partial class AmbientPageViewModel
     }
 
     private readonly record struct DeviceSceneLaunch(DeviceViewModel Device, GoveeDeviceScene Scene);
+
+    private sealed class DeviceSceneItemCollection : ObservableCollection<DeviceSceneItemViewModel>
+    {
+        private static readonly PropertyChangedEventArgs CountPropertyChanged = new(nameof(Count));
+        private static readonly PropertyChangedEventArgs IndexerPropertyChanged = new("Item[]");
+        private static readonly NotifyCollectionChangedEventArgs ResetCollectionChanged =
+            new(NotifyCollectionChangedAction.Reset);
+
+        public bool ReplaceAll(List<DeviceSceneItemViewModel> items)
+        {
+            var list = (List<DeviceSceneItemViewModel>)Items;
+            if (list.Count == items.Count)
+            {
+                var same = true;
+                for (var i = 0; i < list.Count; i++)
+                {
+                    if (!ReferenceEquals(list[i], items[i]))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+
+                if (same)
+                {
+                    return false;
+                }
+            }
+
+            CheckReentrancy();
+            list.Clear();
+            list.AddRange(items);
+            OnPropertyChanged(CountPropertyChanged);
+            OnPropertyChanged(IndexerPropertyChanged);
+            OnCollectionChanged(ResetCollectionChanged);
+            return true;
+        }
+    }
 }

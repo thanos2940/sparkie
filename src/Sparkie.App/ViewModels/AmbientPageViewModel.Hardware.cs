@@ -536,8 +536,13 @@ public sealed partial class AmbientPageViewModel : IDisposable
     /// <summary>Set by the main window: whether this page can be seen. Sensors aren't read for a page nobody looks at.</summary>
     internal void SetActive(bool active)
     {
+        var wasActive = _pageActive;
         _pageActive = active;
         UpdateHardwareTelemetryDemand();
+        if (active && !wasActive && IsDeviceSceneMode)
+        {
+            NotifyDeviceScenePropertiesChanged();
+        }
     }
 
     /// <summary>Set by the tray flyout while it is open and shows a live sensor reading.</summary>
@@ -659,6 +664,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             _telemetryProbedHandler = null;
         }
 
+        DisposeDeviceScenesMode();
         UpdateHardwareTelemetryDemand();
     }
 
