@@ -171,11 +171,11 @@
         </StackPanel>
         <Button Grid.Column="1" Name="AmbientAllButton" VerticalAlignment="Center" Margin="16,0,10,0"
                 IsVisible="{Binding ShowAmbientAllButton}"
-                Command="{Binding RequestAmbientAllCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Command="{Binding RequestAmbientAllCommand}" IsEnabled="{Binding Main.CanStartOrToggleSync}"
                 Content="Ambient all"
                 ToolTip.Tip="Switch all lights to ambient lighting and clear per-light overrides" />
         <Button Grid.Column="2" Name="AmbientPowerButton" Classes="power" Classes.on="{Binding IsAmbientActive}" VerticalAlignment="Center"
-                Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Command="{Binding ToggleAmbientCommand}" IsEnabled="{Binding Main.CanStartOrToggleSync}"
                 ToolTip.Tip="{Binding AmbientPowerToolTip}">
           <StackPanel Orientation="Horizontal" Spacing="10">
             <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />

@@ -149,7 +149,7 @@
 
           <StackPanel Spacing="6">
             <Button Classes="power" Classes.on="{Binding Main.IsSyncing}" HorizontalAlignment="Stretch"
-                    Command="{Binding TogglePowerCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                    Command="{Binding TogglePowerCommand}" IsEnabled="{Binding Main.CanStartOrToggleSync}"
                     ToolTip.Tip="{Binding PowerButtonToolTip}">
               <StackPanel Orientation="Horizontal" Spacing="10">
                 <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />

@@ -4,7 +4,7 @@
              x:Class="Sparkie.App.Controls.SyncPowerButton"
              x:DataType="vm:MainViewModel">
   <Button Classes="power" Classes.on="{Binding IsScreenSyncActive}" HorizontalAlignment="Stretch"
-          Command="{Binding ToggleSyncCommand}" IsEnabled="{Binding !IsBusy}"
+          Command="{Binding ToggleSyncCommand}" IsEnabled="{Binding CanStartOrToggleSync}"
           ToolTip.Tip="{Binding PowerButtonToolTip}">
     <StackPanel Orientation="Horizontal" Spacing="10">
       <PathIcon Width="18" Height="18" Data="{StaticResource IconPower}" />

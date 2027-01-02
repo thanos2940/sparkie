@@ -1036,6 +1036,7 @@ public sealed partial class AmbientPageViewModel
         }
 
         var (compatible, _) = ResolveDeviceSceneTargets();
+        compatible = compatible.Where(d => !d.IsPoweringOff).ToList();
         if (compatible.Count == 0)
         {
             return;

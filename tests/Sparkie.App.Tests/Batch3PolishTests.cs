@@ -1,3 +1,4 @@
+using System.Net;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -7,10 +8,12 @@ using Avalonia.VisualTree;
 using Sparkie.App.Controls;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Lighting;
 using Sparkie.Core.Telemetry;
+using Sparkie.Core.Tests.Fakes;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -433,5 +436,362 @@ public sealed class Batch3PolishTests
         await settings.ExportSettingsCommand.ExecuteAsync(null);
         AssertPlain(settings.ConfigTransferError, "Couldn't export settings to my-lights.json");
         Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Partial_power_off_blocks_StartSyncAsync_and_sync_start_buttons_while_keeping_IsBusy_false()
+    {
+        await using var ui = UiHarness.Create(TwoBleLights());
+        ui.Main.PowerOffTimeout = TimeSpan.FromSeconds(30);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Bluetooth.OnConnectAsync = (address, ct) =>
+        {
+            if (address.EndsWith("01", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                return gate.Task.WaitAsync(ct);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        using var flyoutVm = new TrayFlyoutViewModel(ui.Main, static () => { }, static () => { });
+        var flyout = new Window { Width = 380, Height = 700, Content = new TrayFlyoutView { DataContext = flyoutVm } };
+        flyout.Show();
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var powerOffTask = ui.Main.PowerOffLightAsync(ui.Main.Devices[0], ct);
+            await entered.Task.WaitAsync(Timeout, ct);
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsBusy);
+            Assert.True(ui.Main.IsPoweringOffAny);
+            Assert.False(ui.Main.CanStartOrToggleSync);
+
+            ui.ShowPage(AppPage.Sync);
+            UiHarness.Pump();
+            var syncPowerButton = ui.Window.GetVisualDescendants().OfType<SyncPowerButton>().Single()
+                .GetVisualDescendants().OfType<Button>().Single();
+            var syncAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SyncAllButton");
+            Assert.False(syncPowerButton.IsEnabled);
+            Assert.False(syncAllButton.IsEnabled);
+
+            ui.ShowPage(AppPage.Ambient);
+            UiHarness.Pump();
+            var ambientPowerButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientPowerButton");
+            var ambientAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientAllButton");
+            Assert.False(ambientPowerButton.IsEnabled);
+            Assert.False(ambientAllButton.IsEnabled);
+
+            var trayPowerButton = flyout.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("power"));
+            Assert.False(trayPowerButton.IsEnabled);
+
+            await ui.Main.StartSyncAsync();
+            Assert.False(ui.Main.IsSyncing);
+            Assert.False(ui.Host.Engine.IsRunning);
+
+            gate.SetResult();
+            await powerOffTask;
+            UiHarness.Pump();
+
+            Assert.False(ui.Main.IsPoweringOffAny);
+            Assert.True(ui.Main.CanStartOrToggleSync);
+            Assert.True(ambientPowerButton.IsEnabled);
+            Assert.True(trayPowerButton.IsEnabled);
+
+            await ui.Main.StartSyncAsync();
+            Assert.True(ui.Main.IsSyncing);
+            await ui.Main.StopSyncAsync();
+            Assert.Empty(ui.BindingErrors);
+        }
+        finally
+        {
+            flyout.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Stopping_active_sync_remains_allowed_during_partial_power_off_and_handles_faulted_idle_power_off()
+    {
+        var config = TwoBleLights();
+        config.Devices[1].Enabled = false;
+        await using var ui = UiHarness.Create(config);
+        ui.Main.PowerOffTimeout = TimeSpan.FromSeconds(30);
+
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Bluetooth.OnConnectAsync = (address, ct) =>
+        {
+            if (address.EndsWith("02", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                return gate.Task.WaitAsync(ct);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var ct = TestContext.Current.CancellationToken;
+        var powerOffTask = ui.Main.PowerOffLightAsync(ui.Main.Devices[1], ct);
+        await entered.Task.WaitAsync(Timeout, ct);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsBusy);
+        Assert.True(ui.Main.IsPoweringOffAny);
+        Assert.True(ui.Main.CanStartOrToggleSync);
+
+        // Stop active sync while the idle power-off is still in flight, then fault the idle power-off.
+        var stopTask = ui.Main.StopSyncAsync();
+        gate.SetException(new InvalidOperationException("radio lost"));
+
+        await Task.WhenAll(powerOffTask, stopTask).WaitAsync(Timeout, ct);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(ui.Main.IsPoweringOffAny);
+        Assert.True(ui.Main.CanStartOrToggleSync);
+
+        // Future sync starts must not be blocked permanently after a faulted idle power-off.
+        ui.Bluetooth.OnConnectAsync = null;
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task WakeLightAsync_ignores_a_light_while_its_power_off_is_still_in_flight()
+    {
+        var config = TwoBleLights();
+        config.Devices[0].LightingOverride = new LightingSettings { Mode = LightingMode.DeviceScene };
+        await using var ui = UiHarness.Create(config);
+        ui.Main.PowerOffTimeout = TimeSpan.FromSeconds(30);
+
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Bluetooth.OnConnectAsync = (address, ct) =>
+        {
+            if (address.EndsWith("01", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                return gate.Task.WaitAsync(ct);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var ct = TestContext.Current.CancellationToken;
+        var bulb = ui.Main.Devices[0];
+        var powerOffTask = ui.Main.PowerOffLightAsync(bulb, ct);
+        await entered.Task.WaitAsync(Timeout, ct);
+        UiHarness.Pump();
+
+        Assert.True(bulb.IsPoweringOff);
+        Assert.True(bulb.IsSessionPoweredOff);
+        Assert.False(bulb.ShowWakeButton);
+
+        await ui.Main.WakeLightAsync(bulb);
+        Assert.True(bulb.IsSessionPoweredOff);
+
+        gate.SetResult();
+        await powerOffTask;
+        UiHarness.Pump();
+
+        Assert.False(bulb.IsPoweringOff);
+        Assert.True(bulb.IsSessionPoweredOff);
+        Assert.True(bulb.ShowWakeButton);
+
+        await ui.Main.WakeLightAsync(bulb);
+        Assert.False(bulb.IsSessionPoweredOff);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task SelectDeviceSceneAsync_skips_lights_that_are_currently_powering_off()
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-bars",
+                    Name = "Desk Bars",
+                    Sku = "H6056",
+                    LanDeviceId = "AA:BB:CC:DD:EE:FF:00:11",
+                    Address = "LAN",
+                    Transport = TransportKind.Lan,
+                    Room = "Desk",
+                    Enabled = true,
+                    SegmentCount = 10,
+                },
+                new DeviceConfig
+                {
+                    Id = "desk-ble",
+                    Name = "Desk Bulb",
+                    Sku = "H6008",
+                    Address = "A4:C1:38:CC:00:11",
+                    Transport = TransportKind.Ble,
+                    Room = "Desk",
+                    Enabled = true,
+                    SegmentCount = 1,
+                },
+                new DeviceConfig
+                {
+                    Id = "shelf-ble",
+                    Name = "Shelf Bulb",
+                    Sku = "H6008",
+                    Address = "A4:C1:38:CC:00:22",
+                    Transport = TransportKind.Ble,
+                    Room = "Shelf",
+                    Enabled = true,
+                    SegmentCount = 1,
+                },
+            ],
+        };
+        config.Devices[1].LightingOverride = new LightingSettings { Mode = LightingMode.DeviceScene };
+
+        var secrets = new InMemorySecretStore();
+        secrets.Save(ISecretStore.GoveeApiKeyName, "govee-test-key");
+        await using var ui = UiHarness.Create(config, secretStore: secrets);
+        ui.Main.PowerOffTimeout = TimeSpan.FromSeconds(30);
+        ui.Cloud.RespondRequest = (_, uri, _) =>
+        {
+            if (uri == GoveeCloudClient.DevicesUri)
+            {
+                return (HttpStatusCode.OK, FakeGoveeCloud.DevicesJson(("AA:BB:CC:DD:EE:FF:00:11", "H6056", "Desk Bars")));
+            }
+
+            if (uri == GoveeCloudClient.DeviceScenesUri)
+            {
+                return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson("H6056", "AA:BB:CC:DD:EE:FF:00:11", ("Sunrise", 3853, 4280)));
+            }
+
+            if (uri == GoveeCloudClient.DeviceDiyScenesUri)
+            {
+                return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson("H6056", "AA:BB:CC:DD:EE:FF:00:11"));
+            }
+
+            if (uri == GoveeCloudClient.DeviceControlUri)
+            {
+                return (HttpStatusCode.OK, """{"code":200,"message":"success"}""");
+            }
+
+            return (HttpStatusCode.NotFound, "{}");
+        };
+
+        ui.ShowPage(AppPage.Ambient);
+        var ambient = ui.Main.AmbientPage;
+        ambient.IsDeviceSceneMode = true;
+        Assert.True(await UiHarness.WaitUntilAsync(() => ambient.FilteredDeviceScenes.Count > 0, Timeout));
+        var sunrise = ambient.FilteredDeviceScenes.Single(s => s.Name == "Sunrise");
+
+        var deskBars = ui.Main.Devices[0];
+        deskBars.SetLightingOverride(new LightingSettings { Mode = LightingMode.DeviceScene });
+        await ui.Main.StartSyncAsync();
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Bluetooth.OnConnectAsync = (address, ct) =>
+        {
+            if (address.EndsWith("11", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                return gate.Task.WaitAsync(ct);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var ct = TestContext.Current.CancellationToken;
+        var powerOffTask = ui.Main.PowerOffRoomAsync("Desk", ct);
+        await entered.Task.WaitAsync(Timeout, ct);
+        UiHarness.Pump();
+
+        Assert.True(deskBars.IsPoweringOff);
+        Assert.True(deskBars.IsSessionPoweredOff);
+
+        await ambient.SelectDeviceSceneAsync(sunrise);
+        UiHarness.Pump();
+
+        Assert.True(deskBars.IsSessionPoweredOff);
+        Assert.DoesNotContain(ui.Cloud.DetailedRequests, r => r.Uri == GoveeCloudClient.DeviceControlUri);
+
+        gate.SetResult();
+        await powerOffTask;
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Idle_power_off_tracks_endpoint_in_SyncEngine_so_replacement_connection_waits_for_completion(bool faultPowerOff)
+    {
+        var config = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig { Id = "ble-1", Name = "Slow Bulb", Transport = TransportKind.Ble, Address = "A4:C1:38:CC:00:01", Room = "Desk", Enabled = true },
+            ],
+        };
+        await using var ui = UiHarness.Create(config);
+        ui.Main.PowerOffTimeout = TimeSpan.FromSeconds(30);
+
+        var powerOffEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var powerOffGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replacementConnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectCalls = 0;
+
+        ui.Bluetooth.OnConnectAsync = (_, ct) =>
+        {
+            var call = Interlocked.Increment(ref connectCalls);
+            if (call == 1)
+            {
+                powerOffEntered.TrySetResult();
+                return powerOffGate.Task.WaitAsync(ct);
+            }
+
+            replacementConnected.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        var ct = TestContext.Current.CancellationToken;
+        var powerOffTask = ui.Main.PowerOffLightAsync(ui.Main.Devices[0], ct);
+        await powerOffEntered.Task.WaitAsync(Timeout, ct);
+
+        // Even if SyncEngine.Start is invoked directly for the same BLE endpoint, ApplyLocked must wait for the
+        // tracked idle power-off to finish before opening a replacement connection.
+        ui.Host.Engine.Start(ui.Main.BuildEngineConfigSnapshot());
+        await Task.Delay(120, ct);
+        Assert.Equal(1, Volatile.Read(ref connectCalls));
+        Assert.False(replacementConnected.Task.IsCompleted);
+
+        if (faultPowerOff)
+        {
+            powerOffGate.SetException(new InvalidOperationException("power off failed"));
+        }
+        else
+        {
+            powerOffGate.SetResult();
+        }
+
+        await powerOffTask.WaitAsync(Timeout, ct);
+        await replacementConnected.Task.WaitAsync(Timeout, ct);
+        Assert.Equal(2, Volatile.Read(ref connectCalls));
+
+        await ui.Host.Engine.StopAsync().WaitAsync(Timeout, ct);
     }
 }
