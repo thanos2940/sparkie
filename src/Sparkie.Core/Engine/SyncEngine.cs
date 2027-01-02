@@ -1521,12 +1521,18 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
 
                     var normalCaptureTimeoutMs = Math.Max(1, (int)interval.TotalMilliseconds);
+                    var allModeAccentChallengeActive = pipeline.Color.SyncMode == SyncMode.All
+                        && pipeline.Color.ExtractionMode != ColorExtractionMode.Faithful
+                        && allModeAccentLock.Challenge > 0f;
+                    Vector3? expectedAllModeLinear = pipeline.Color.SyncMode == SyncMode.All && hasCachedAllModeLinear
+                        ? cachedAllModeLinear
+                        : null;
                     var useIdleWait = screenSyncIdle
                         && !lastFrameArrived
                         && last is not null
                         && _tests.IsEmpty
                         && _staticFrames.IsEmpty
-                        && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
+                        && AreAllSlotsSettledForIdleCapture(pipeline, last, content, expectedAllModeLinear, allModeAccentChallengeActive, telemetryVersion);
                     usedIdleWait = useIdleWait;
                     var captureTimeoutMs = useIdleWait ? Math.Max(normalCaptureTimeoutMs, IdleCaptureWaitMs) : normalCaptureTimeoutMs;
                     var frame = capture.CaptureFrame(captureTimeoutMs, settled: useIdleWait);
@@ -1783,13 +1789,16 @@ public sealed class SyncEngine : IAsyncDisposable
             _processMs = (_processMs * 0.9) + (Stopwatch.GetElapsedTime(workStart).TotalMilliseconds * 0.1);
             _loopRate.Add();
 
+            var allModeAccentChallengePostProcess = pipeline.Color.SyncMode == SyncMode.All
+                && pipeline.Color.ExtractionMode != ColorExtractionMode.Faithful
+                && allModeAccentLock.Challenge > 0f;
             screenSyncIdle = !lastFrameArrived
                 && last is not null
                 && captureRetryAt is null
                 && _captureState != CaptureHealthState.Paused
                 && _tests.IsEmpty
                 && _staticFrames.IsEmpty
-                && AreAllSlotsSettledForIdleCapture(pipeline, last, content, telemetryVersion);
+                && AreAllSlotsSettledForIdleCapture(pipeline, last, content, allModeLinear, allModeAccentChallengePostProcess, telemetryVersion);
 
             if (now - lastSnapshot >= (_previewFrames ? SnapshotInterval : HiddenSnapshotInterval))
             {
@@ -1851,8 +1860,24 @@ public sealed class SyncEngine : IAsyncDisposable
         return earliest;
     }
 
-    private bool AreAllSlotsSettledForIdleCapture(Pipeline pipeline, ScreenFrame last, RectN content, long telemetryVersion)
+    private bool AreAllSlotsSettledForIdleCapture(
+        Pipeline pipeline,
+        ScreenFrame last,
+        RectN content,
+        Vector3? screenAverageLinear,
+        bool allModeAccentChallengeActive,
+        long telemetryVersion)
     {
+        if (allModeAccentChallengeActive)
+        {
+            return false;
+        }
+
+        if (pipeline.Color.SyncMode == SyncMode.All && screenAverageLinear is null)
+        {
+            return false;
+        }
+
         foreach (var entry in pipeline.Slots)
         {
             var deviceId = entry.Config.Device.Id;
@@ -1861,7 +1886,7 @@ public sealed class SyncEngine : IAsyncDisposable
             var mode = entry.Config.Lighting.Mode;
             if (mode == LightingMode.ScreenSync)
             {
-                if (!entry.Slot.IsScreenSyncSettled(entry.Config, last, content, pipeline.Color, test, staticFrame))
+                if (!entry.Slot.IsScreenSyncSettled(entry.Config, last, content, pipeline.Color, screenAverageLinear, test, staticFrame))
                 {
                     return false;
                 }
@@ -2459,6 +2484,7 @@ public sealed class SyncEngine : IAsyncDisposable
         private RectN _lastContent;
         private ColorSettings? _lastColorSettings;
         private SlotConfig? _lastSlotConfig;
+        private Vector3? _lastScreenAverageLinear;
         private LightingMode? _lastLightingMode;
         private Rgb _lastSolidColor;
         private int? _lastSolidKelvin;
@@ -2608,7 +2634,14 @@ public sealed class SyncEngine : IAsyncDisposable
                 NextDelayedFrameDue is null;
         }
 
-        public bool IsScreenSyncSettled(SlotConfig config, ScreenFrame? frame, RectN content, ColorSettings color, TestPattern? test, Rgb[]? staticFrame)
+        public bool IsScreenSyncSettled(
+            SlotConfig config,
+            ScreenFrame? frame,
+            RectN content,
+            ColorSettings color,
+            Vector3? screenAverageLinear,
+            TestPattern? test,
+            Rgb[]? staticFrame)
         {
             if (test is not null || staticFrame is not null || _wasTest || frame is null)
             {
@@ -2620,6 +2653,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 && content == _lastContent
                 && ReferenceEquals(color, _lastColorSettings)
                 && ReferenceEquals(config, _lastSlotConfig)
+                && screenAverageLinear == _lastScreenAverageLinear
                 && !HasActiveAccentChallenge(color.ExtractionMode)
                 && _processor.IsSettled
                 && _repeats >= MaxUnchangedRepeats(config.Device)
@@ -2675,6 +2709,7 @@ public sealed class SyncEngine : IAsyncDisposable
 
             _lastFrame = null;
             _lastFrameSequence = -1;
+            _lastScreenAverageLinear = null;
 
             var brightness = Math.Clamp(lighting.Brightness, LightingSettings.MinBrightness, LightingSettings.MaxBrightness);
             var effectiveBrightness = brightness * Math.Clamp(device.Brightness, 0.0, 1.0);
@@ -3034,6 +3069,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 content == _lastContent &&
                 ReferenceEquals(color, _lastColorSettings) &&
                 ReferenceEquals(config, _lastSlotConfig) &&
+                screenAverageLinear == _lastScreenAverageLinear &&
                 !HasActiveAccentChallenge(color.ExtractionMode) &&
                 _processor.IsSettled)
             {
@@ -3159,6 +3195,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _lastContent = content;
             _lastColorSettings = color;
             _lastSlotConfig = config;
+            _lastScreenAverageLinear = screenAverageLinear;
 
             MapAndSubmit(config, channels);
         }
@@ -3249,6 +3286,7 @@ public sealed class SyncEngine : IAsyncDisposable
             _processor.Reset();
             _lastFrame = null;
             _lastFrameSequence = -1;
+            _lastScreenAverageLinear = null;
             ClearLightingCache();
         }
 
@@ -3259,6 +3297,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _wasTest = true;
                 _lastFrame = null;
                 _lastFrameSequence = -1;
+                _lastScreenAverageLinear = null;
                 ClearLightingCache();
                 _hardwareOutput.AsSpan().Clear();
                 staticFrame.AsSpan(0, Math.Min(staticFrame.Length, channels)).CopyTo(_hardwareOutput);
@@ -3280,6 +3319,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 _wasTest = true;
                 _lastFrame = null;
                 _lastFrameSequence = -1;
+                _lastScreenAverageLinear = null;
                 ClearLightingCache();
                 TestPatterns.Fill(pattern, _visualOutput, seconds);
                 MapAndSubmit(config, channels, holdBack: false);
