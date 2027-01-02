@@ -209,7 +209,7 @@ public sealed class DeviceScenesUiTests
         // 7. Clearing key from Lights page removes it from ISecretStore and returns Ambient page to setup prompt.
         ui.ShowPage(AppPage.Lights);
         Assert.True(ui.Main.LightsPage.HasSavedApiKey);
-        ui.Main.LightsPage.ClearSavedApiKeyCommand.Execute(null);
+        await ui.Main.LightsPage.ClearSavedApiKeyCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
         Assert.False(ui.Main.LightsPage.HasSavedApiKey);
@@ -501,4 +501,236 @@ public sealed class DeviceScenesUiTests
         }
     }
 #endif
+
+    [AvaloniaFact]
+    public async Task EnsureDeviceScenesLoadedAsync_BatchesMultiDeviceRefreshIntoSingleCacheWrite()
+    {
+        var config = new AppConfig
+        {
+            Devices = Enumerable.Range(1, 5)
+                .Select(i => new DeviceConfig
+                {
+                    Id = $"wifi-{i}",
+                    Name = $"Wi-Fi Light {i}",
+                    Sku = $"H605{i}",
+                    LanDeviceId = $"AA:BB:CC:DD:EE:FF:00:{i:X2}",
+                    Address = "LAN",
+                    Transport = TransportKind.Lan,
+                    Enabled = true,
+                    SegmentCount = 10,
+                })
+                .ToList(),
+        };
+
+        string cachePath;
+        await using (var ui = UiHarness.Create(config, secretStore: StoreWithKey()))
+        {
+            cachePath = Path.Combine(ui.Directory, "govee-scene-cache.json");
+            Assert.False(ui.Host.SceneCache.IsLoaded);
+
+            ui.Cloud.RespondRequest = (_, uri, body) =>
+            {
+                if (uri == GoveeCloudClient.DeviceScenesUri)
+                {
+                    var idx = Enumerable.Range(1, 5)
+                        .FirstOrDefault(i => body is not null && body.Contains($"AA:BB:CC:DD:EE:FF:00:{i:X2}", StringComparison.OrdinalIgnoreCase), 1);
+                    return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(
+                        $"H605{idx}",
+                        $"AA:BB:CC:DD:EE:FF:00:{idx:X2}",
+                        ("Sunrise", 3853, 4280),
+                        ("Rainbow", 4001, 4300)));
+                }
+
+                if (uri == GoveeCloudClient.DeviceDiyScenesUri)
+                {
+                    var idx = Enumerable.Range(1, 5)
+                        .FirstOrDefault(i => body is not null && body.Contains($"AA:BB:CC:DD:EE:FF:00:{i:X2}", StringComparison.OrdinalIgnoreCase), 1);
+                    return (HttpStatusCode.OK, FakeGoveeCloud.DeviceDiyScenesJson(
+                        $"H605{idx}",
+                        $"AA:BB:CC:DD:EE:FF:00:{idx:X2}",
+                        ("Custom Glow", 900100)));
+                }
+
+                return (HttpStatusCode.NotFound, "");
+            };
+
+            ui.ShowPage(AppPage.Ambient);
+            var vm = ui.Main.AmbientPage;
+            await vm.EnsureDeviceScenesLoadedAsync(forceRefresh: true);
+            await ui.Host.SceneCache.FlushAsync(TestContext.Current.CancellationToken);
+
+            Assert.Equal(1, ui.Host.SceneCache.SnapshotBuildCount);
+            Assert.Equal(5, ui.Host.SceneCache.SnapshotDeviceCloneCount);
+            Assert.Equal(1, ui.Host.SceneCache.DiskWriteCount);
+            Assert.Equal(3, vm.FilteredDeviceScenes.Count);
+        }
+
+        // UiHarness.DisposeAsync deletes ui.Directory, so verify clean AppHost.DisposeAsync flush in its own test below.
+        Assert.False(string.IsNullOrEmpty(cachePath));
+    }
+
+    [AvaloniaFact]
+    public async Task SaveGoveeApiKeyAsync_CachesKeyAndAvoidsRedundantSecretLoadsAfterNotify()
+    {
+        var spy = new SpySecretStore();
+        await using var ui = UiHarness.Create(CreateWifiAndBleConfig(), secretStore: spy);
+        ConfigureMockScenes(ui.Cloud);
+
+        await ui.Host.SaveGoveeApiKeyAsync("  govee-fresh-key  ", TestContext.Current.CancellationToken);
+        ui.Main.NotifyGoveeApiKeyChanged();
+        UiHarness.Pump();
+
+        Assert.Equal("govee-fresh-key", ui.Host.GoveeApiKey);
+        Assert.True(ui.Main.AmbientPage.HasGoveeApiKey);
+        Assert.True(ui.Main.LightsPage.HasSavedApiKey);
+        Assert.Equal(1, spy.SaveCount);
+        Assert.Equal(0, spy.LoadCount);
+
+        await ui.Host.ClearGoveeApiKeyAsync(TestContext.Current.CancellationToken);
+        ui.Main.NotifyGoveeApiKeyChanged();
+        UiHarness.Pump();
+
+        Assert.Null(ui.Host.GoveeApiKey);
+        Assert.False(ui.Main.AmbientPage.HasGoveeApiKey);
+        Assert.Equal(1, spy.DeleteCount);
+        Assert.Equal(0, spy.LoadCount);
+    }
+
+    [Fact]
+    public async Task AppHost_AsyncSecretOperations_RunOffCallingSynchronizationContext()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-host-secret-ctx-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var previousContext = SynchronizationContext.Current;
+        var sentinelContext = new SentinelSynchronizationContext();
+        try
+        {
+            var spy = new SpySecretStore();
+            await using var host = Sparkie.App.Services.AppHost.Create(new Sparkie.App.Services.AppHostOptions
+            {
+                ConfigPath = Path.Combine(dir, "config.json"),
+                LogPath = null,
+                SecretStore = spy,
+                SceneCachePath = Path.Combine(dir, "govee-scenes-cache.json"),
+                Platform = _ => new Sparkie.App.Services.PlatformServices(
+                    new Sparkie.Core.Capture.PortableCaptureProvider(),
+                    new Sparkie.App.Tests.Fakes.FakeBluetooth(),
+                    Startup: null),
+            });
+
+            SynchronizationContext.SetSynchronizationContext(sentinelContext);
+
+            Assert.Null(await host.GetGoveeApiKeyAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(1, spy.LoadCount);
+            Assert.Null(spy.LastLoadSyncContext);
+
+            await host.SaveGoveeApiKeyAsync("off-thread-key", TestContext.Current.CancellationToken);
+            Assert.Equal(1, spy.SaveCount);
+            Assert.Null(spy.LastSaveSyncContext);
+
+            await host.ClearGoveeApiKeyAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(1, spy.DeleteCount);
+            Assert.Null(spy.LastDeleteSyncContext);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AppHost_DisposeAsync_FlushesQueuedSceneCacheWrite()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-host-flush-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var cachePath = Path.Combine(dir, "govee-scenes-cache.json");
+        try
+        {
+            var host = Sparkie.App.Services.AppHost.Create(new Sparkie.App.Services.AppHostOptions
+            {
+                ConfigPath = Path.Combine(dir, "config.json"),
+                LogPath = null,
+                SecretStore = new InMemorySecretStore(),
+                SceneCachePath = cachePath,
+                Platform = _ => new Sparkie.App.Services.PlatformServices(
+                    new Sparkie.Core.Capture.PortableCaptureProvider(),
+                    new Sparkie.App.Tests.Fakes.FakeBluetooth(),
+                    Startup: null),
+            });
+
+            Assert.False(host.SceneCache.IsLoaded);
+            await host.SceneCache.SetManyAsync(
+                [
+                    (
+                        "H6056",
+                        "AA:BB:CC:DD:EE:FF:00:11",
+                        [new GoveeDeviceScene { Id = 42, ParamId = 84, Name = "Sunset", Kind = GoveeDeviceSceneKind.BuiltIn }]),
+                ],
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            // Clean shutdown must flush queued background writes before returning.
+            await host.DisposeAsync();
+
+            var reloaded = new GoveeSceneCache(cachePath);
+            await reloaded.EnsureLoadedAsync(TestContext.Current.CancellationToken);
+            Assert.True(reloaded.TryGet("H6056", "AA:BB:CC:DD:EE:FF:00:11", out var catalog));
+            Assert.Equal("Sunset", Assert.Single(catalog.Scenes).Name);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    private sealed class SpySecretStore : ISecretStore
+    {
+        private readonly InMemorySecretStore _inner = new();
+
+        public int LoadCount { get; private set; }
+
+        public int SaveCount { get; private set; }
+
+        public int DeleteCount { get; private set; }
+
+        public SynchronizationContext? LastLoadSyncContext { get; private set; }
+
+        public SynchronizationContext? LastSaveSyncContext { get; private set; }
+
+        public SynchronizationContext? LastDeleteSyncContext { get; private set; }
+
+        public string? Load(string name)
+        {
+            LoadCount++;
+            LastLoadSyncContext = SynchronizationContext.Current;
+            return _inner.Load(name);
+        }
+
+        public void Save(string name, string value)
+        {
+            SaveCount++;
+            LastSaveSyncContext = SynchronizationContext.Current;
+            _inner.Save(name, value);
+        }
+
+        public void Delete(string name)
+        {
+            DeleteCount++;
+            LastDeleteSyncContext = SynchronizationContext.Current;
+            _inner.Delete(name);
+        }
+    }
+
+    private sealed class SentinelSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
+
+        public override void Send(SendOrPostCallback d, object? state) => d(state);
+    }
 }

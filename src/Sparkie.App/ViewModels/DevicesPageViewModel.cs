@@ -700,7 +700,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
         var apiKey = !string.IsNullOrWhiteSpace(ApiKey)
             ? ApiKey.Trim()
-            : _main.Host.GoveeApiKey ?? string.Empty;
+            : await _main.Host.GetGoveeApiKeyAsync() ?? string.Empty;
         IsFetchingNames = true;
         IsNamesError = false;
         NamesStatus = "Asking Govee for your lights' names...";
@@ -742,7 +742,7 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
         try
         {
             var names = await _main.Host.Cloud.GetNamesAsync(apiKey);
-            _main.Host.SaveGoveeApiKey(apiKey);
+            await _main.Host.SaveGoveeApiKeyAsync(apiKey);
             _main.ApplyGoveeNames(names);
             RebuildDiscovered(preferReset: true);
             ApiKey = string.Empty;
@@ -764,9 +764,9 @@ public sealed partial class DevicesPageViewModel : ObservableObject, IDisposable
 
     /// <summary>Removes the saved Govee API key from OS-protected storage.</summary>
     [RelayCommand]
-    private void ClearSavedApiKey()
+    private async Task ClearSavedApiKeyAsync()
     {
-        _main.Host.ClearGoveeApiKey();
+        await _main.Host.ClearGoveeApiKeyAsync();
         ApiKey = string.Empty;
         IsNamesError = false;
         NamesStatus = "Saved Govee API key cleared.";

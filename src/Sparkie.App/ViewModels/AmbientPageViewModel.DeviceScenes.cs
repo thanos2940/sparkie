@@ -508,7 +508,7 @@ public sealed partial class AmbientPageViewModel
         try
         {
             var names = await _main.Host.Cloud.GetNamesAsync(key);
-            _main.Host.SaveGoveeApiKey(key);
+            await _main.Host.SaveGoveeApiKeyAsync(key);
             _main.ApplyGoveeNames(names);
             DeviceSceneApiKeyInput = string.Empty;
             _isDeviceSceneApiKeyEditorOpen = false;
@@ -534,7 +534,7 @@ public sealed partial class AmbientPageViewModel
     {
         var key = !string.IsNullOrWhiteSpace(DeviceSceneApiKeyInput)
             ? DeviceSceneApiKeyInput.Trim()
-            : _main.Host.GoveeApiKey ?? string.Empty;
+            : await _main.Host.GetGoveeApiKeyAsync() ?? string.Empty;
         if (key.Length == 0)
         {
             return;
@@ -566,9 +566,9 @@ public sealed partial class AmbientPageViewModel
     }
 
     [RelayCommand]
-    private void ClearDeviceSceneApiKey()
+    private async Task ClearDeviceSceneApiKeyAsync()
     {
-        _main.Host.ClearGoveeApiKey();
+        await _main.Host.ClearGoveeApiKeyAsync();
         DeviceSceneApiKeyInput = string.Empty;
         DeviceSceneApiKeyStatus = string.Empty;
         IsDeviceSceneApiKeyStatusError = false;
@@ -648,7 +648,12 @@ public sealed partial class AmbientPageViewModel
         var loadVersion = ++_deviceSceneLoadVersion;
         EvaluateDeviceSceneTargets();
         SetDeviceSceneError(string.Empty);
-        var apiKey = _main.Host.GoveeApiKey;
+        var apiKey = await _main.Host.GetGoveeApiKeyAsync();
+        if (loadVersion != _deviceSceneLoadVersion)
+        {
+            return;
+        }
+
         var (compatible, _) = ResolveDeviceSceneTargets();
         if (!forceRefresh || apiKey is null || compatible.Count == 0)
         {
@@ -666,7 +671,14 @@ public sealed partial class AmbientPageViewModel
         IsLoadingDeviceScenes = true;
         try
         {
+            await _main.Host.SceneCache.EnsureLoadedAsync();
+            if (loadVersion != _deviceSceneLoadVersion)
+            {
+                return;
+            }
+
             var perDeviceScenes = new List<(DeviceViewModel Device, IReadOnlyList<GoveeDeviceScene> Scenes)>(compatible.Count);
+            List<(string Sku, string DeviceId, IReadOnlyList<GoveeDeviceScene> Scenes)>? refreshedBatch = null;
             foreach (var device in compatible)
             {
                 var sku = device.Model.Sku;
@@ -679,7 +691,8 @@ public sealed partial class AmbientPageViewModel
                 else
                 {
                     scenes = await _main.Host.Cloud.GetAllDeviceScenesAsync(apiKey, sku, lanDeviceId);
-                    _main.Host.SceneCache.Set(sku, lanDeviceId, scenes);
+                    (refreshedBatch ??= new List<(string, string, IReadOnlyList<GoveeDeviceScene>)>(compatible.Count))
+                        .Add((sku, lanDeviceId, scenes));
                 }
 
                 perDeviceScenes.Add((device, scenes));
@@ -688,6 +701,11 @@ public sealed partial class AmbientPageViewModel
             if (loadVersion != _deviceSceneLoadVersion)
             {
                 return;
+            }
+
+            if (refreshedBatch is not null)
+            {
+                await _main.Host.SceneCache.SetManyAsync(refreshedBatch);
             }
 
             BuildCommonDeviceSceneCatalog(perDeviceScenes);
@@ -962,7 +980,7 @@ public sealed partial class AmbientPageViewModel
         GoveeCloudException? problem = null;
         try
         {
-            if (_main.Host.GoveeApiKey is not { } apiKey)
+            if (await _main.Host.GetGoveeApiKeyAsync() is not { } apiKey)
             {
                 SetDeviceSceneError("Connect your Govee API key to start this scene.", GoveeCloudErrorKind.InvalidKey);
                 return 0;

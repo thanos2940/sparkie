@@ -687,4 +687,98 @@ public class GoveeDeviceSceneCloudTests
             }
         }
     }
+
+    [Fact]
+    public async Task GoveeSceneCache_Constructor_DoesNotReadDiskUntilEnsureLoadedOrTryGet()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-cache-lazy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(dir, "govee-scenes-cache.json");
+            var seed = new GoveeSceneCache(path);
+            seed.Set(Sku, DeviceId, [new GoveeDeviceScene { Id = 1, Name = "Initial", Kind = GoveeDeviceSceneKind.BuiltIn }]);
+
+            // Constructing a new cache must not open or read the existing cache file.
+            var lazy = new GoveeSceneCache(path);
+            Assert.False(lazy.IsLoaded);
+
+            // Overwrite the file on disk before EnsureLoadedAsync runs: if constructor had read eagerly,
+            // lazy would still hold "Initial" instead of "UpdatedOnDisk".
+            var updater = new GoveeSceneCache(path);
+            updater.Set(Sku, DeviceId, [new GoveeDeviceScene { Id = 2, Name = "UpdatedOnDisk", Kind = GoveeDeviceSceneKind.BuiltIn }]);
+
+            await lazy.EnsureLoadedAsync(TestContext.Current.CancellationToken);
+            Assert.True(lazy.IsLoaded);
+            Assert.True(lazy.TryGet(Sku, DeviceId, out var catalog));
+            Assert.Equal("UpdatedOnDisk", Assert.Single(catalog.Scenes).Name);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GoveeSceneCache_SetManyAsync_BatchesIntoSingleSnapshotAndCoalescesOverlappingWrites()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sparkie-cache-batch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(dir, "govee-scenes-cache.json");
+            var cache = new GoveeSceneCache(path);
+            await cache.EnsureLoadedAsync(TestContext.Current.CancellationToken);
+
+            var batch = Enumerable.Range(1, 5)
+                .Select(i => (
+                    Sku: $"H60{i:00}",
+                    DeviceId: $"AA:BB:CC:DD:EE:FF:00:{i:X2}",
+                    Scenes: (IReadOnlyList<GoveeDeviceScene>)
+                    [
+                        new GoveeDeviceScene { Id = i * 10, ParamId = i * 20, Name = $"Scene {i}", Kind = GoveeDeviceSceneKind.BuiltIn },
+                    ]))
+                .ToList();
+
+            await cache.SetManyAsync(batch, cancellationToken: TestContext.Current.CancellationToken);
+            await cache.FlushAsync(TestContext.Current.CancellationToken);
+
+            Assert.Equal(1, cache.SnapshotBuildCount);
+            Assert.Equal(5, cache.SnapshotDeviceCloneCount);
+            Assert.Equal(1, cache.DiskWriteCount);
+
+            // Rapidly queue multiple overlapping updates and verify the newest snapshot is persisted on FlushAsync.
+            for (var round = 1; round <= 10; round++)
+            {
+                var updated = new[]
+                {
+                    (
+                        Sku: "H6001",
+                        DeviceId: "AA:BB:CC:DD:EE:FF:00:01",
+                        Scenes: (IReadOnlyList<GoveeDeviceScene>)
+                        [
+                            new GoveeDeviceScene { Id = 100 + round, Name = $"Round {round}", Kind = GoveeDeviceSceneKind.BuiltIn },
+                        ]),
+                };
+                await cache.SetManyAsync(updated, cancellationToken: TestContext.Current.CancellationToken);
+            }
+
+            await cache.FlushAsync(TestContext.Current.CancellationToken);
+
+            var reloaded = new GoveeSceneCache(path);
+            await reloaded.EnsureLoadedAsync(TestContext.Current.CancellationToken);
+            Assert.True(reloaded.TryGet("H6001", "AA:BB:CC:DD:EE:FF:00:01", out var latest));
+            Assert.Equal("Round 10", Assert.Single(latest.Scenes).Name);
+            Assert.True(reloaded.TryGet("H6005", "AA:BB:CC:DD:EE:FF:00:05", out var fifth));
+            Assert.Equal("Scene 5", Assert.Single(fifth.Scenes).Name);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }
