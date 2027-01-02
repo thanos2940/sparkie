@@ -36,25 +36,76 @@ public sealed class GoveeSceneCacheDocument
 /// Caches per-device Govee OpenAPI v2 built-in scenes and DIY modes in memory and on disk so opening the Ambient page
 /// does not repeatedly hit Govee rate limits.
 /// </summary>
+[SuppressMessage(
+    "Reliability",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "SemaphoreSlim without AvailableWaitHandle holds no unmanaged resources; FlushAsync completes pending writes before shutdown.")]
 public sealed class GoveeSceneCache
 {
     public const string CacheFileName = "govee-scenes-cache.json";
 
     private readonly string? _cachePath;
     private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly Dictionary<string, GoveeDeviceSceneCatalog> _entries = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool _loaded;
+    private Task? _loadTask;
+    private long _dirtyGeneration;
+    private long _persistedGeneration;
+    private bool _pendingDelete;
+    private bool _writerRunning;
+    private Task _activeWriteTask = Task.CompletedTask;
+
+    private long _diskWriteCount;
+    private long _snapshotBuildCount;
+    private long _snapshotDeviceCloneCount;
 
     public GoveeSceneCache(string? cachePath = null)
     {
         _cachePath = string.IsNullOrWhiteSpace(cachePath) ? null : cachePath;
-        LoadFromDisk();
+        _loaded = _cachePath is null;
     }
+
+    internal bool IsLoaded => Volatile.Read(ref _loaded);
+
+    internal long DiskWriteCount => Volatile.Read(ref _diskWriteCount);
+
+    internal long SnapshotBuildCount => Volatile.Read(ref _snapshotBuildCount);
+
+    internal long SnapshotDeviceCloneCount => Volatile.Read(ref _snapshotDeviceCloneCount);
 
     public static string MakeDeviceKey(string sku, string deviceId) =>
         $"{(sku ?? string.Empty).Trim().ToUpperInvariant()}|{(deviceId ?? string.Empty).Trim().ToUpperInvariant()}";
 
+    public Task EnsureLoadedAsync(CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _loaded))
+        {
+            return Task.CompletedTask;
+        }
+
+        Task loadTask;
+        lock (_gate)
+        {
+            if (_loaded)
+            {
+                return Task.CompletedTask;
+            }
+
+            _loadTask ??= Task.Run(LoadFromDiskCore, CancellationToken.None);
+            loadTask = _loadTask;
+        }
+
+        return cancellationToken.CanBeCanceled
+            ? loadTask.WaitAsync(cancellationToken)
+            : loadTask;
+    }
+
     public bool TryGet(string sku, string deviceId, [NotNullWhen(true)] out GoveeDeviceSceneCatalog? catalog)
     {
+        EnsureLoadedSync();
+
         var key = MakeDeviceKey(sku, deviceId);
         lock (_gate)
         {
@@ -69,60 +120,255 @@ public sealed class GoveeSceneCache
         return false;
     }
 
-    public void Set(string sku, string deviceId, IReadOnlyList<GoveeDeviceScene> scenes, DateTimeOffset? fetchedUtc = null)
+    public void Set(string sku, string deviceId, IReadOnlyList<GoveeDeviceScene> scenes, DateTimeOffset? fetchedUtc = null) =>
+        SetMany([(sku, deviceId, scenes)], fetchedUtc);
+
+    public void SetMany(
+        IReadOnlyList<(string Sku, string DeviceId, IReadOnlyList<GoveeDeviceScene> Scenes)> entries,
+        DateTimeOffset? fetchedUtc = null)
     {
-        var normalizedSku = (sku ?? string.Empty).Trim().ToUpperInvariant();
-        var normalizedId = (deviceId ?? string.Empty).Trim();
-        var key = MakeDeviceKey(normalizedSku, normalizedId);
-        var entry = new GoveeDeviceSceneCatalog
+        ArgumentNullException.ThrowIfNull(entries);
+        if (entries.Count == 0)
         {
-            Sku = normalizedSku,
-            DeviceId = normalizedId,
-            FetchedUtc = fetchedUtc ?? DateTimeOffset.UtcNow,
-            Scenes = [.. scenes.Select(static s => s.Clone())],
-        };
-
-        GoveeSceneCacheDocument? snapshot;
-        lock (_gate)
-        {
-            _entries[key] = entry;
-            snapshot = _cachePath is null ? null : BuildDocumentLocked();
+            return;
         }
 
-        if (snapshot is not null)
+        EnsureLoadedSync();
+        ApplyEntriesAndScheduleWrite(entries, fetchedUtc);
+        FlushAsync().GetAwaiter().GetResult();
+    }
+
+    public async Task SetManyAsync(
+        IReadOnlyList<(string Sku, string DeviceId, IReadOnlyList<GoveeDeviceScene> Scenes)> entries,
+        DateTimeOffset? fetchedUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        if (entries.Count == 0)
         {
-            SaveDocument(snapshot);
+            return;
         }
+
+        if (!Volatile.Read(ref _loaded))
+        {
+            await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        ApplyEntriesAndScheduleWrite(entries, fetchedUtc);
     }
 
     public void Clear()
     {
-        lock (_gate)
-        {
-            _entries.Clear();
-        }
+        MarkClearedAndScheduleWrite();
+        FlushAsync().GetAwaiter().GetResult();
+    }
 
-        if (_cachePath is not null && File.Exists(_cachePath))
+    public Task ClearAsync(CancellationToken cancellationToken = default)
+    {
+        MarkClearedAndScheduleWrite();
+        return FlushAsync(cancellationToken);
+    }
+
+    public async Task FlushAsync(CancellationToken cancellationToken = default)
+    {
+        while (true)
         {
-            try
+            Task writeTask;
+            lock (_gate)
             {
-                File.Delete(_cachePath);
+                if (_persistedGeneration >= _dirtyGeneration && !_writerRunning)
+                {
+                    return;
+                }
+
+                writeTask = ScheduleWriteLocked();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
+
+            await writeTask.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private void LoadFromDisk()
+    private void ApplyEntriesAndScheduleWrite(
+        IReadOnlyList<(string Sku, string DeviceId, IReadOnlyList<GoveeDeviceScene> Scenes)> entries,
+        DateTimeOffset? fetchedUtc)
     {
-        if (_cachePath is null || !File.Exists(_cachePath))
+        var timestamp = fetchedUtc ?? DateTimeOffset.UtcNow;
+        var prepared = new List<(string Key, GoveeDeviceSceneCatalog Catalog)>(entries.Count);
+        for (var i = 0; i < entries.Count; i++)
         {
+            var (sku, deviceId, scenes) = entries[i];
+            var normalizedSku = (sku ?? string.Empty).Trim().ToUpperInvariant();
+            var normalizedId = (deviceId ?? string.Empty).Trim();
+            var key = MakeDeviceKey(normalizedSku, normalizedId);
+            var catalog = new GoveeDeviceSceneCatalog
+            {
+                Sku = normalizedSku,
+                DeviceId = normalizedId,
+                FetchedUtc = timestamp,
+                Scenes = [.. scenes.Select(static s => s.Clone())],
+            };
+            prepared.Add((key, catalog));
+        }
+
+        lock (_gate)
+        {
+            for (var i = 0; i < prepared.Count; i++)
+            {
+                var (key, catalog) = prepared[i];
+                _entries[key] = catalog;
+            }
+
+            _pendingDelete = false;
+            _dirtyGeneration++;
+            _ = ScheduleWriteLocked();
+        }
+    }
+
+    private void MarkClearedAndScheduleWrite()
+    {
+        lock (_gate)
+        {
+            _entries.Clear();
+            Volatile.Write(ref _loaded, true);
+            _pendingDelete = true;
+            _dirtyGeneration++;
+            _ = ScheduleWriteLocked();
+        }
+    }
+
+    private Task ScheduleWriteLocked()
+    {
+        if (_cachePath is null)
+        {
+            _persistedGeneration = _dirtyGeneration;
+            _pendingDelete = false;
+            return Task.CompletedTask;
+        }
+
+        if (!_writerRunning)
+        {
+            _writerRunning = true;
+            _activeWriteTask = Task.Run(DrainWritesAsync);
+        }
+
+        return _activeWriteTask;
+    }
+
+    private async Task DrainWritesAsync()
+    {
+        await _writeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            while (true)
+            {
+                long targetGeneration;
+                bool deleteFile;
+                GoveeSceneCacheDocument? snapshot;
+
+                lock (_gate)
+                {
+                    if (_persistedGeneration >= _dirtyGeneration)
+                    {
+                        _writerRunning = false;
+                        return;
+                    }
+
+                    targetGeneration = _dirtyGeneration;
+                    deleteFile = _pendingDelete;
+                    snapshot = deleteFile ? null : BuildDocumentLocked();
+                }
+
+                if (deleteFile)
+                {
+                    DeleteCacheFile();
+                }
+                else if (snapshot is not null)
+                {
+                    SaveDocument(snapshot);
+                }
+
+                lock (_gate)
+                {
+                    if (targetGeneration > _persistedGeneration)
+                    {
+                        _persistedGeneration = targetGeneration;
+                    }
+
+                    if (_persistedGeneration >= _dirtyGeneration)
+                    {
+                        _writerRunning = false;
+                        return;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_writerRunning && _persistedGeneration >= _dirtyGeneration)
+                {
+                    _writerRunning = false;
+                }
+            }
+
+            _writeGate.Release();
+        }
+    }
+
+    private void EnsureLoadedSync()
+    {
+        if (Volatile.Read(ref _loaded))
+        {
+            return;
+        }
+
+        Task? inFlight;
+        TaskCompletionSource? ownLoad = null;
+        lock (_gate)
+        {
+            if (_loaded)
+            {
+                return;
+            }
+
+            if (_loadTask is not null)
+            {
+                inFlight = _loadTask;
+            }
+            else
+            {
+                ownLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _loadTask = ownLoad.Task;
+                inFlight = null;
+            }
+        }
+
+        if (inFlight is not null)
+        {
+            inFlight.GetAwaiter().GetResult();
             return;
         }
 
         try
         {
+            LoadFromDiskCore();
+        }
+        finally
+        {
+            ownLoad!.TrySetResult();
+        }
+    }
+
+    private void LoadFromDiskCore()
+    {
+        try
+        {
+            if (_cachePath is null || !File.Exists(_cachePath))
+            {
+                return;
+            }
+
             var json = File.ReadAllText(_cachePath);
             var doc = JsonSerializer.Deserialize(json, SparkieJsonContext.Default.GoveeSceneCacheDocument);
             if (doc?.Devices is null)
@@ -132,7 +378,11 @@ public sealed class GoveeSceneCache
 
             lock (_gate)
             {
-                _entries.Clear();
+                if (_loaded)
+                {
+                    return;
+                }
+
                 foreach (var entry in doc.Devices)
                 {
                     if (entry is null || string.IsNullOrWhiteSpace(entry.Sku) || string.IsNullOrWhiteSpace(entry.DeviceId))
@@ -142,20 +392,40 @@ public sealed class GoveeSceneCache
 
                     entry.Scenes ??= [];
                     entry.Scenes.RemoveAll(static s => s is null || string.IsNullOrWhiteSpace(s.Name));
-                    _entries[MakeDeviceKey(entry.Sku, entry.DeviceId)] = entry;
+                    var key = MakeDeviceKey(entry.Sku, entry.DeviceId);
+                    _entries.TryAdd(key, entry);
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
         }
+        finally
+        {
+            lock (_gate)
+            {
+                Volatile.Write(ref _loaded, true);
+            }
+        }
     }
 
-    private GoveeSceneCacheDocument BuildDocumentLocked() => new()
+    private GoveeSceneCacheDocument BuildDocumentLocked()
     {
-        SchemaVersion = 1,
-        Devices = _entries.Values.Select(static e => e.Clone()).ToList(),
-    };
+        var devices = new List<GoveeDeviceSceneCatalog>(_entries.Count);
+        foreach (var entry in _entries.Values)
+        {
+            devices.Add(entry.Clone());
+        }
+
+        Interlocked.Increment(ref _snapshotBuildCount);
+        Interlocked.Add(ref _snapshotDeviceCloneCount, devices.Count);
+
+        return new GoveeSceneCacheDocument
+        {
+            SchemaVersion = 1,
+            Devices = devices,
+        };
+    }
 
     private void SaveDocument(GoveeSceneCacheDocument document)
     {
@@ -176,6 +446,23 @@ public sealed class GoveeSceneCache
             var json = JsonSerializer.Serialize(document, SparkieJsonContext.Default.GoveeSceneCacheDocument);
             File.WriteAllText(temp, json);
             File.Move(temp, _cachePath, overwrite: true);
+            Interlocked.Increment(ref _diskWriteCount);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private void DeleteCacheFile()
+    {
+        if (_cachePath is null || !File.Exists(_cachePath))
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(_cachePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

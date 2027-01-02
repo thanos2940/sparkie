@@ -170,6 +170,7 @@ public sealed class AppHost : IAsyncDisposable
     /// <summary>OS-protected storage for the optional Govee API key (never written to config.json).</summary>
     public ISecretStore Secrets { get; }
 
+    private readonly SemaphoreSlim _secretGate = new(1, 1);
     private string? _goveeApiKey;
     private bool _goveeApiKeyLoaded;
 
@@ -178,39 +179,140 @@ public sealed class AppHost : IAsyncDisposable
     {
         get
         {
-            if (!_goveeApiKeyLoaded)
+            if (Volatile.Read(ref _goveeApiKeyLoaded))
             {
-                var saved = Secrets.Load(ISecretStore.GoveeApiKeyName);
-                _goveeApiKey = string.IsNullOrWhiteSpace(saved) ? null : saved;
-                _goveeApiKeyLoaded = true;
+                return Volatile.Read(ref _goveeApiKey);
             }
 
-            return _goveeApiKey;
+            _secretGate.Wait();
+            try
+            {
+                if (!Volatile.Read(ref _goveeApiKeyLoaded))
+                {
+                    var saved = Secrets.Load(ISecretStore.GoveeApiKeyName);
+                    Volatile.Write(ref _goveeApiKey, string.IsNullOrWhiteSpace(saved) ? null : saved.Trim());
+                    Volatile.Write(ref _goveeApiKeyLoaded, true);
+                }
+
+                return Volatile.Read(ref _goveeApiKey);
+            }
+            finally
+            {
+                _secretGate.Release();
+            }
+        }
+    }
+
+    /// <summary>Reads the saved Govee API key off the calling thread and caches it in memory.</summary>
+    public async Task<string?> GetGoveeApiKeyAsync(CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _goveeApiKeyLoaded))
+        {
+            return Volatile.Read(ref _goveeApiKey);
+        }
+
+        await _secretGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!Volatile.Read(ref _goveeApiKeyLoaded))
+            {
+                var saved = await Task.Run(() => Secrets.Load(ISecretStore.GoveeApiKeyName), cancellationToken).ConfigureAwait(false);
+                Volatile.Write(ref _goveeApiKey, string.IsNullOrWhiteSpace(saved) ? null : saved.Trim());
+                Volatile.Write(ref _goveeApiKeyLoaded, true);
+            }
+
+            return Volatile.Read(ref _goveeApiKey);
+        }
+        finally
+        {
+            _secretGate.Release();
         }
     }
 
     /// <exception cref="GoveeCloudException">Windows or the disk refused to store the key.</exception>
     public void SaveGoveeApiKey(string key)
     {
+        var trimmed = (key ?? string.Empty).Trim();
+        _secretGate.Wait();
         try
         {
-            Secrets.Save(ISecretStore.GoveeApiKeyName, key);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
-        {
-            Log.Warn("Govee", "Couldn't save the API key", ex);
-            throw new GoveeCloudException($"Govee accepted the key, but it couldn't be saved on this PC: {ex.Message}", ex);
-        }
+            try
+            {
+                Secrets.Save(ISecretStore.GoveeApiKeyName, trimmed);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
+            {
+                Log.Warn("Govee", "Couldn't save the API key", ex);
+                throw new GoveeCloudException($"Govee accepted the key, but it couldn't be saved on this PC: {ex.Message}", ex);
+            }
 
-        _goveeApiKeyLoaded = false;
+            Volatile.Write(ref _goveeApiKey, trimmed.Length == 0 ? null : trimmed);
+            Volatile.Write(ref _goveeApiKeyLoaded, true);
+        }
+        finally
+        {
+            _secretGate.Release();
+        }
+    }
+
+    /// <exception cref="GoveeCloudException">Windows or the disk refused to store the key.</exception>
+    public async Task SaveGoveeApiKeyAsync(string key, CancellationToken cancellationToken = default)
+    {
+        var trimmed = (key ?? string.Empty).Trim();
+        await _secretGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            try
+            {
+                await Task.Run(() => Secrets.Save(ISecretStore.GoveeApiKeyName, trimmed), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
+            {
+                Log.Warn("Govee", "Couldn't save the API key", ex);
+                throw new GoveeCloudException($"Govee accepted the key, but it couldn't be saved on this PC: {ex.Message}", ex);
+            }
+
+            Volatile.Write(ref _goveeApiKey, trimmed.Length == 0 ? null : trimmed);
+            Volatile.Write(ref _goveeApiKeyLoaded, true);
+        }
+        finally
+        {
+            _secretGate.Release();
+        }
     }
 
     /// <summary>Forgets the saved key and the scene lists read with it.</summary>
     public void ClearGoveeApiKey()
     {
-        Secrets.Delete(ISecretStore.GoveeApiKeyName);
-        SceneCache.Clear();
-        _goveeApiKeyLoaded = false;
+        _secretGate.Wait();
+        try
+        {
+            Secrets.Delete(ISecretStore.GoveeApiKeyName);
+            SceneCache.Clear();
+            Volatile.Write(ref _goveeApiKey, null);
+            Volatile.Write(ref _goveeApiKeyLoaded, true);
+        }
+        finally
+        {
+            _secretGate.Release();
+        }
+    }
+
+    /// <summary>Forgets the saved key and the scene lists read with it off the calling thread.</summary>
+    public async Task ClearGoveeApiKeyAsync(CancellationToken cancellationToken = default)
+    {
+        await _secretGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await Task.Run(() => Secrets.Delete(ISecretStore.GoveeApiKeyName), cancellationToken).ConfigureAwait(false);
+            await SceneCache.ClearAsync(cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _goveeApiKey, null);
+            Volatile.Write(ref _goveeApiKeyLoaded, true);
+        }
+        finally
+        {
+            _secretGate.Release();
+        }
     }
 
     /// <summary>Memory and disk cache for per-device Govee firmware scenes and saved DIY modes.</summary>
@@ -455,10 +557,21 @@ public sealed class AppHost : IAsyncDisposable
         Platform.Lifecycle?.Dispose();
         await Tests.DisposeAsync().ConfigureAwait(false);
         await Engine.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            using var flushCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await SceneCache.FlushAsync(flushCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Best-effort bounded flush within the app shutdown budget.
+        }
+
         Telemetry.Dispose();
         Lan.Dispose();
         _http.Dispose();
         _updateHttp.Dispose();
         Log.Dispose();
+        _secretGate.Dispose();
     }
 }
