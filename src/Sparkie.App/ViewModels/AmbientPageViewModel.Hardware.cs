@@ -17,6 +17,14 @@ namespace Sparkie.App.ViewModels;
 public sealed partial class HardwareMetricOptionViewModel : ObservableObject
 {
     private readonly Action<HardwareMetricKind> _select;
+    private readonly string _availableToolTip;
+    private readonly string _unavailableToolTip;
+    private readonly string _unavailablePillText;
+    private bool _hasFormattedPillText;
+    private bool _lastPillSupported;
+    private bool _lastPillSelected;
+    private bool _lastPillHasValue;
+    private double _lastPillRoundedValue;
 
     public HardwareMetricOptionViewModel(HardwareMetricKind metric, Action<HardwareMetricKind> select)
     {
@@ -24,6 +32,9 @@ public sealed partial class HardwareMetricOptionViewModel : ObservableObject
         _select = select;
         ShortName = HardwareMetricSettings.GetShortName(metric);
         DisplayName = HardwareMetricSettings.GetDisplayName(metric);
+        _availableToolTip = $"Drive lights from {DisplayName}";
+        _unavailableToolTip = $"{DisplayName} is unavailable on this hardware.";
+        _unavailablePillText = $"{ShortName} · N/A";
         PillText = ShortName;
     }
 
@@ -32,6 +43,10 @@ public sealed partial class HardwareMetricOptionViewModel : ObservableObject
     public string ShortName { get; }
 
     public string DisplayName { get; }
+
+    internal string AvailableToolTip => _availableToolTip;
+
+    internal string UnavailableToolTip => _unavailableToolTip;
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; }
@@ -44,6 +59,40 @@ public sealed partial class HardwareMetricOptionViewModel : ObservableObject
 
     [ObservableProperty]
     public partial string? ToolTip { get; set; }
+
+    internal void UpdatePillText(bool supported, bool isSelected, double? value)
+    {
+        var hasValue = supported && !isSelected && value is double v && double.IsFinite(v);
+        var rounded = hasValue ? Math.Round(value!.Value) : 0.0;
+
+        if (_hasFormattedPillText
+            && _lastPillSupported == supported
+            && _lastPillSelected == isSelected
+            && _lastPillHasValue == hasValue
+            && (!hasValue || _lastPillRoundedValue == rounded))
+        {
+            return;
+        }
+
+        _hasFormattedPillText = true;
+        _lastPillSupported = supported;
+        _lastPillSelected = isSelected;
+        _lastPillHasValue = hasValue;
+        _lastPillRoundedValue = rounded;
+
+        if (!supported)
+        {
+            PillText = _unavailablePillText;
+        }
+        else if (isSelected || !hasValue)
+        {
+            PillText = ShortName;
+        }
+        else
+        {
+            PillText = $"{ShortName} · {HardwareMetricSettings.FormatValue(Metric, rounded)}";
+        }
+    }
 
     [RelayCommand(CanExecute = nameof(IsAvailable))]
     private void Select() => _select(Metric);
@@ -78,6 +127,10 @@ public sealed partial class AmbientPageViewModel : IDisposable
     private string _hardwareStopHexColor = string.Empty;
     private bool _updatingHardwareStopHex;
     private bool _hardwareDisposed;
+    private bool _lastHardwareLiveHasValue;
+    private HardwareMetricKind _lastHardwareLiveMetric;
+    private double _lastHardwareLiveRoundedValue;
+    private string _hardwareLiveValueText = "—";
 
     internal static readonly TimeSpan HardwareStallThreshold = HardwareTelemetrySnapshot.StallThreshold;
 
@@ -213,10 +266,21 @@ public sealed partial class AmbientPageViewModel : IDisposable
             var metric = ActiveHardwareMetric;
             if (_latestTelemetry.GetValue(metric) is double v && double.IsFinite(v))
             {
-                return HardwareMetricSettings.FormatValue(metric, v);
+                var rounded = Math.Round(v);
+                if (!_lastHardwareLiveHasValue || _lastHardwareLiveMetric != metric || _lastHardwareLiveRoundedValue != rounded)
+                {
+                    _lastHardwareLiveHasValue = true;
+                    _lastHardwareLiveMetric = metric;
+                    _lastHardwareLiveRoundedValue = rounded;
+                    _hardwareLiveValueText = HardwareMetricSettings.FormatValue(metric, rounded);
+                }
+
+                return _hardwareLiveValueText;
             }
 
-            return "—";
+            _lastHardwareLiveHasValue = false;
+            _hardwareLiveValueText = "—";
+            return _hardwareLiveValueText;
         }
     }
 
@@ -1137,25 +1201,10 @@ public sealed partial class AmbientPageViewModel : IDisposable
             pill.IsAvailable = supported;
             pill.IsSelected = pill.Metric == active;
             pill.ToolTip = supported
-                ? $"Drive lights from {pill.DisplayName}"
-                : telemetry.GetUnavailableReason(pill.Metric) ?? $"{pill.DisplayName} is unavailable on this hardware.";
+                ? pill.AvailableToolTip
+                : telemetry.GetUnavailableReason(pill.Metric) ?? pill.UnavailableToolTip;
 
-            if (!supported)
-            {
-                pill.PillText = $"{pill.ShortName} · N/A";
-            }
-            else if (pill.IsSelected)
-            {
-                pill.PillText = pill.ShortName;
-            }
-            else if (_latestTelemetry.GetValue(pill.Metric) is double val && double.IsFinite(val))
-            {
-                pill.PillText = $"{pill.ShortName} · {HardwareMetricSettings.FormatValue(pill.Metric, val)}";
-            }
-            else
-            {
-                pill.PillText = pill.ShortName;
-            }
+            pill.UpdatePillText(supported, pill.IsSelected, supported && !pill.IsSelected ? _latestTelemetry.GetValue(pill.Metric) : null);
         }
     }
 
