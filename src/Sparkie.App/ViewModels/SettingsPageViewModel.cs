@@ -21,6 +21,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private readonly object _windowRefreshLock = new();
     private CancellationTokenSource? _windowRefreshCts;
     private int _windowRefreshGeneration;
+    private int _backupRefreshGeneration;
     private bool _windowRefreshInFlight;
     private bool _windowRefreshPending;
     private bool _autoSelectFirstWindowOnRefresh;
@@ -41,6 +42,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private string? _lastImportedFileName;
     private bool _showRestoreInStatusBanner;
     private SyncPresetKind _lastNotifiedPreset;
+    private float _lastNonZeroSceneAdaptation = ColorSettings.DefaultSceneAdaptation;
 
     public SettingsPageViewModel(MainViewModel main, Func<string, ShellLaunchResult>? openFolder = null)
     {
@@ -54,6 +56,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         Backends = new ObservableCollection<Choice<CaptureBackendKind>>(BuildBackendsForTarget(Capture.TargetKind));
         _lastLiveBackend = IsTestPatternBackend(Capture.Backend) ? CaptureBackendKind.Auto : Capture.Backend;
         _lastNotifiedPreset = SyncPresets.Detect(Color);
+        _lastNonZeroSceneAdaptation = Color.SceneAdaptation > 0f ? Color.SceneAdaptation : ColorSettings.DefaultSceneAdaptation;
         RefreshMonitors();
         SeedWindows();
         if (Capture.TargetKind == CaptureTargetKind.Window)
@@ -100,9 +103,28 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     public bool HasConfigTransferError => !string.IsNullOrWhiteSpace(ConfigTransferError);
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingTransfer))]
     [NotifyPropertyChangedFor(nameof(ShowImportUndoBanner))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
     [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial bool HasPendingImport { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingTransfer))]
+    [NotifyPropertyChangedFor(nameof(PendingTransferConfirmText))]
+    [NotifyPropertyChangedFor(nameof(PendingTransferBackupNote))]
+    [NotifyPropertyChangedFor(nameof(ShowImportUndoBanner))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
+    public partial bool HasPendingRestore { get; private set; }
+
+    public bool HasPendingTransfer => HasPendingImport || HasPendingRestore;
+
+    public string PendingTransferConfirmText => HasPendingRestore ? "Restore settings" : "Replace settings";
+
+    public string PendingTransferBackupNote => HasPendingRestore
+        ? "Your current settings will be saved to backup so you can switch back."
+        : "Your current setup will be saved to a timestamped backup and can be undone in one click.";
 
     [ObservableProperty]
     public partial string PendingImportTitle { get; private set; } = string.Empty;
@@ -121,20 +143,24 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowImportUndoBanner))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
     [NotifyPropertyChangedFor(nameof(ShowPlainConfigTransferStatus))]
     [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial bool CanUndoImport { get; private set; }
 
-    public bool ShowImportUndoBanner => CanUndoImport && !HasPendingImport;
+    public bool ShowImportUndoBanner => CanUndoImport && !HasPendingTransfer;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
     [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial bool CanRestoreBackup { get; private set; }
 
     public bool ShowStatusRestoreButton => CanRestoreBackup && HasConfigTransferStatus && _showRestoreInStatusBanner;
 
-    public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowImportUndoBanner && !ShowStatusRestoreButton;
+    public bool ShowBannerRestoreButton => ShowStatusRestoreButton && !ShowImportUndoBanner;
+
+    public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowImportUndoBanner && !ShowStatusRestoreButton && !HasPendingRestore;
 
     public IAsyncRelayCommand ConfirmImportSettingsCommand => ConfirmImportCommand;
 
@@ -489,6 +515,121 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         ? "Every light shows the screen's average colour."
         : "Each segment follows the part of the screen beside it.";
 
+    /// <summary>How each screen zone picks its colour: Faithful (Natural), Balanced, or Vivid.</summary>
+    public ColorExtractionMode ExtractionMode
+    {
+        get => Color.ExtractionMode;
+        set => SetColor(
+            Color.ExtractionMode,
+            value,
+            v => Color.ExtractionMode = v,
+            [
+                nameof(IsFaithfulExtraction),
+                nameof(IsBalancedExtraction),
+                nameof(IsVividExtraction),
+                nameof(ExtractionModeDescription),
+            ]);
+    }
+
+    public bool IsFaithfulExtraction
+    {
+        get => ExtractionMode == ColorExtractionMode.Faithful;
+        set
+        {
+            if (value)
+            {
+                ExtractionMode = ColorExtractionMode.Faithful;
+            }
+        }
+    }
+
+    public bool IsBalancedExtraction
+    {
+        get => ExtractionMode == ColorExtractionMode.Balanced;
+        set
+        {
+            if (value)
+            {
+                ExtractionMode = ColorExtractionMode.Balanced;
+            }
+        }
+    }
+
+    public bool IsVividExtraction
+    {
+        get => ExtractionMode == ColorExtractionMode.Vivid;
+        set
+        {
+            if (value)
+            {
+                ExtractionMode = ColorExtractionMode.Vivid;
+            }
+        }
+    }
+
+    public string ExtractionModeDescription => ExtractionMode switch
+    {
+        ColorExtractionMode.Balanced => "Follows the main colours.",
+        ColorExtractionMode.Vivid => "Picks out the boldest colours.",
+        _ => "Blends everything on screen.",
+    };
+
+    /// <summary>Quick toggle on Live sync: turns scene adaptation on (restoring last non-zero strength or 50%) or off (0%).</summary>
+    public bool IsSceneAdaptationEnabled
+    {
+        get => Color.SceneAdaptation > 0f;
+        set
+        {
+            if (value == IsSceneAdaptationEnabled)
+            {
+                return;
+            }
+
+            var next = value
+                ? (_lastNonZeroSceneAdaptation > 0f ? _lastNonZeroSceneAdaptation : ColorSettings.DefaultSceneAdaptation)
+                : 0f;
+            SetColor(Color.SceneAdaptation, next, v => Color.SceneAdaptation = v, [nameof(SceneAdaptationPercent)]);
+        }
+    }
+
+    /// <summary>Scene adaptation strength (0..100%) in Advanced colour tuning.</summary>
+    public double SceneAdaptationPercent
+    {
+        get => Math.Round(Color.SceneAdaptation * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            if (clamped > 0f)
+            {
+                _lastNonZeroSceneAdaptation = clamped;
+            }
+
+            SetColor(Color.SceneAdaptation, clamped, v => Color.SceneAdaptation = v, [nameof(IsSceneAdaptationEnabled)]);
+        }
+    }
+
+    /// <summary>LED vibrance boost (0..100%) in Advanced colour tuning.</summary>
+    public double VibrancePercent
+    {
+        get => Math.Round(Color.Vibrance * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            SetColor(Color.Vibrance, clamped, v => Color.Vibrance = v);
+        }
+    }
+
+    /// <summary>Scene-cut blend-speed boost (0..100%) in Advanced colour tuning.</summary>
+    public double SceneCutBoostPercent
+    {
+        get => Math.Round(Color.SceneCutBoost * 100);
+        set
+        {
+            var clamped = double.IsFinite(value) ? (float)Math.Clamp(Math.Round(value) / 100.0, 0.0, 1.0) : 0f;
+            SetColor(Color.SceneCutBoost, clamped, v => Color.SceneCutBoost = v);
+        }
+    }
+
     public double Gamma
     {
         get => Color.Gamma;
@@ -774,6 +915,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     {
         _colorResetSnapshot = null;
         SyncPresets.Apply(Color, kind);
+        if (Color.SceneAdaptation > 0f)
+        {
+            _lastNonZeroSceneAdaptation = Color.SceneAdaptation;
+        }
+
         _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
         _main.ConfigChanged(rebuildLayers: false);
@@ -799,6 +945,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
         Config.Color = _colorResetSnapshot.Clone();
         _colorResetSnapshot = null;
+        if (Color.SceneAdaptation > 0f)
+        {
+            _lastNonZeroSceneAdaptation = Color.SceneAdaptation;
+        }
+
         _lastNotifiedPreset = SyncPresets.Detect(Color);
         OnPropertyChanged(string.Empty);
         _main.ConfigChanged(rebuildLayers: false);
@@ -916,6 +1067,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
             _disposed = true;
             _windowRefreshGeneration++;
+            _backupRefreshGeneration++;
             _windowRefreshPending = false;
             _autoSelectFirstWindowOnRefresh = false;
             _windowRefreshCts?.Cancel();
@@ -1299,6 +1451,20 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private void DismissFolderError() => FolderError = null;
 
     [RelayCommand]
+    private void DismissConfigTransferStatus()
+    {
+        ClearImportUndo();
+        _showRestoreInStatusBanner = false;
+        ConfigTransferStatus = null;
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    [RelayCommand]
+    private void DismissConfigTransferError() => ConfigTransferError = null;
+
+    [RelayCommand]
     private async Task ExportSettingsAsync()
     {
         if (PickExportPathAsync is null)
@@ -1316,7 +1482,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
             ConfigTransferStatus = null;
-            ConfigTransferError = $"Couldn't open save dialog: {ex.Message}";
+            ConfigTransferError = "Couldn't open the save dialog. Open the log for details.";
             _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
             return;
         }
@@ -1342,7 +1508,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferError = null;
-            ConfigTransferStatus = $"Settings exported to {destinationPath}.";
+            ConfigTransferStatus = $"Settings exported to {Path.GetFileName(destinationPath)}.";
             OnPropertyChanged(nameof(ShowStatusRestoreButton));
             OnPropertyChanged(nameof(ShowActionBarRestoreButton));
         }
@@ -1359,7 +1525,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private async Task ImportSettingsAsync()
     {
-        ClearPendingImport();
+        ClearPendingTransfer();
 
         if (PickImportPathAsync is null)
         {
@@ -1367,7 +1533,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = "File picker is unavailable.";
-            RefreshBackupAvailability();
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
@@ -1381,9 +1547,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
-            ConfigTransferError = $"Couldn't open file dialog: {ex.Message}";
+            ConfigTransferError = "Couldn't open the file dialog. Open the log for details.";
             _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
-            RefreshBackupAvailability();
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
@@ -1399,11 +1565,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         });
         if (!loaded || candidate is null)
         {
+            _main.Host.Log.Warn("Settings", $"Couldn't read settings from {sourcePath}: {error}");
             ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
-            RefreshBackupAvailability();
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
@@ -1422,13 +1589,20 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         PendingImportCaptureSummary = BuildCaptureSummary(Config, candidate);
         _showRestoreInStatusBanner = false;
         ConfigTransferError = null;
+        ConfigTransferStatus = null;
         HasPendingImport = true;
-        RefreshBackupAvailability();
+        await RefreshBackupAvailabilityAsync();
     }
 
     [RelayCommand]
     private async Task ConfirmImportAsync()
     {
+        if (HasPendingRestore)
+        {
+            await ExecuteRestoreBackupAsync();
+            return;
+        }
+
         if (_stagedImportConfig is null)
         {
             return;
@@ -1452,26 +1626,29 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         {
             _showRestoreInStatusBanner = false;
             ConfigTransferError = error;
-            RefreshBackupAvailability();
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
-        ClearPendingImport();
+        ClearPendingTransfer();
         await _main.ReloadFromHostConfigAsync();
 
         _lastImportUndoSnapshot = previousSnapshot;
         _lastImportedFileName = fileName;
         ConfigTransferError = null;
         _showRestoreInStatusBanner = backupPath is not null;
+        await RefreshBackupAvailabilityAsync();
         ConfigTransferStatus = backupPath is not null
-            ? $"Imported settings from {fileName}. Your previous settings were saved to a backup."
+            ? $"Imported settings from {fileName}. Your previous settings were saved to {Path.GetFileName(backupPath)}."
             : $"Imported settings from {fileName}.";
         CanUndoImport = true;
-        RefreshBackupAvailability();
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
     [RelayCommand]
-    private void CancelImport() => ClearPendingImport();
+    private void CancelImport() => ClearPendingTransfer();
 
     [RelayCommand]
     private async Task UndoImportAsync()
@@ -1494,31 +1671,72 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        ClearPendingImport();
+        ClearPendingTransfer();
         ClearImportUndo();
         _showRestoreInStatusBanner = false;
         await _main.ReloadFromHostConfigAsync();
 
         ConfigTransferError = null;
+        await RefreshBackupAvailabilityAsync();
         ConfigTransferStatus = string.IsNullOrWhiteSpace(undoneFile)
             ? "Restored your previous settings."
             : $"Restored your previous settings (undid {undoneFile}).";
-        RefreshBackupAvailability();
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
     [RelayCommand]
-    private void DismissImportUndo()
-    {
-        ClearImportUndo();
-        _showRestoreInStatusBanner = false;
-        ConfigTransferStatus = null;
-        RefreshBackupAvailability();
-    }
+    private void DismissImportUndo() => DismissConfigTransferStatus();
 
     [RelayCommand]
     private async Task RestoreBackupSettingsAsync()
     {
-        ClearPendingImport();
+        ClearPendingTransfer();
+        var backupPath = _main.Host.LatestBackupConfigPath;
+        var (loaded, previewConfig, error) = await Task.Run(() =>
+        {
+            if (backupPath is null || !File.Exists(backupPath))
+            {
+                return (false, (AppConfig?)null, "No previous settings backup was found.");
+            }
+
+            var ok = ConfigStore.TryLoadForImport(backupPath, out var cfg, out var err);
+            return ok
+                ? (true, cfg, (string?)null)
+                : (false, (AppConfig?)null, $"Previous settings backup is invalid: {err}");
+        });
+        if (!loaded || previewConfig is null || backupPath is null)
+        {
+            _main.Host.Log.Warn("Settings", $"Couldn't read settings from {backupPath ?? _main.Host.BackupConfigPath}: {error}");
+            _showRestoreInStatusBanner = false;
+            ConfigTransferStatus = null;
+            ConfigTransferError = error;
+            await RefreshBackupAvailabilityAsync();
+            return;
+        }
+
+        PendingImportTitle = $"Restore previous settings from {Path.GetFileName(backupPath)}?";
+        PendingImportCurrentSummary = $"Current: {FormatConfigSummary(_main.Host.Config)}";
+        PendingImportIncomingSummary = $"Incoming: {FormatConfigSummary(previewConfig)}";
+        PendingImportLightsSummary = BuildLightsSummary(Config, previewConfig);
+        PendingImportCaptureSummary = BuildCaptureSummary(Config, previewConfig);
+        HasPendingRestore = true;
+        _showRestoreInStatusBanner = false;
+        ConfigTransferError = null;
+        ConfigTransferStatus = null;
+        await RefreshBackupAvailabilityAsync();
+    }
+
+    private async Task ExecuteRestoreBackupAsync()
+    {
+        ClearPendingTransfer();
+
+        if (_main.HasPendingSave)
+        {
+            await _main.FlushSaveAsync();
+        }
+
         var (restored, error) = await Task.Run(() =>
         {
             var ok = _main.Host.RestoreBackupConfig(out var err);
@@ -1529,7 +1747,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
-            RefreshBackupAvailability();
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
@@ -1537,8 +1755,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         _showRestoreInStatusBanner = false;
         await _main.ReloadFromHostConfigAsync();
         ConfigTransferError = null;
-        ConfigTransferStatus = "Restored your previous settings from backup.";
-        RefreshBackupAvailability();
+        await RefreshBackupAvailabilityAsync();
+        ConfigTransferStatus = "Previous settings restored from backup.";
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
     private void ClearImportUndo()
@@ -1569,7 +1790,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     public void ReloadFromConfig()
     {
         _colorResetSnapshot = null;
-        ClearPendingImport();
+        ClearPendingTransfer();
         _extraLanAddresses = string.Join(Environment.NewLine, Config.ExtraLanAddresses);
         _invalidLanAddresses = FindInvalidLanAddresses(Config.ExtraLanAddresses);
         _savedDisplayBackend = ResolveSavedDisplayBackend();
@@ -1597,11 +1818,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(string.Empty);
     }
 
-    private void ClearPendingImport()
+    private void ClearPendingTransfer()
     {
         _stagedImportConfig = null;
         _stagedImportFileName = null;
         HasPendingImport = false;
+        HasPendingRestore = false;
         PendingImportTitle = string.Empty;
         PendingImportCurrentSummary = string.Empty;
         PendingImportIncomingSummary = string.Empty;
@@ -1609,9 +1831,55 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         PendingImportCaptureSummary = null;
     }
 
-    private void RefreshBackupAvailability()
+    private void RefreshBackupAvailability() => _ = RefreshBackupAvailabilityAsync();
+
+    private async Task RefreshBackupAvailabilityAsync()
     {
-        CanRestoreBackup = _main.Host.HasValidBackupConfig();
+        int generation;
+        lock (_windowRefreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            generation = ++_backupRefreshGeneration;
+        }
+
+        var hasValidBackup = await Task.Run(() => _main.Host.HasValidBackupConfig()).ConfigureAwait(false);
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyBackupAvailability(hasValidBackup, generation);
+            return;
+        }
+
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                ApplyBackupAvailability(hasValidBackup, generation);
+            }
+            finally
+            {
+                applied.TrySetResult();
+            }
+        });
+        await applied.Task.ConfigureAwait(false);
+    }
+
+    private void ApplyBackupAvailability(bool hasValidBackup, int generation)
+    {
+        lock (_windowRefreshLock)
+        {
+            if (_disposed || generation != _backupRefreshGeneration)
+            {
+                return;
+            }
+        }
+
+        CanRestoreBackup = hasValidBackup;
         OnPropertyChanged(nameof(ShowStatusRestoreButton));
         OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }

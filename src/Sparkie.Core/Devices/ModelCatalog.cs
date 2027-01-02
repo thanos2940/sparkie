@@ -15,7 +15,9 @@ public sealed record ModelInfo(
     string Notes,
     int RazerStartDelayMs = 100,
     DeviceShapeKind Shape = DeviceShapeKind.Auto,
-    int? BleSegments = null);
+    int? BleSegments = null,
+    int? BleMaxFps = null,
+    int? BlePacketsPerSecond = null);
 
 public static partial class ModelCatalog
 {
@@ -79,7 +81,7 @@ public static partial class ModelCatalog
                 continue;
             }
 
-            if (entry.Segments is <= 0 || entry.BleSegments is <= 0)
+            if (entry.Segments is <= 0 || entry.BleSegments is <= 0 || entry.BleMaxFps is <= 0 || entry.BlePacketsPerSecond is <= 0)
             {
                 continue;
             }
@@ -111,7 +113,9 @@ public static partial class ModelCatalog
                     Notes: entry.Notes ?? existing.Notes,
                     RazerStartDelayMs: Math.Max(0, entry.RazerStartDelayMs ?? existing.RazerStartDelayMs),
                     Shape: entry.Shape ?? existing.Shape,
-                    BleSegments: entry.BleSegments ?? existing.BleSegments);
+                    BleSegments: entry.BleSegments ?? existing.BleSegments,
+                    BleMaxFps: entry.BleMaxFps ?? existing.BleMaxFps,
+                    BlePacketsPerSecond: entry.BlePacketsPerSecond ?? existing.BlePacketsPerSecond);
             }
             else
             {
@@ -124,7 +128,9 @@ public static partial class ModelCatalog
                     Notes: entry.Notes ?? string.Empty,
                     RazerStartDelayMs: Math.Max(0, entry.RazerStartDelayMs ?? 100),
                     Shape: entry.Shape ?? DeviceShapeKind.Auto,
-                    BleSegments: entry.BleSegments);
+                    BleSegments: entry.BleSegments,
+                    BleMaxFps: entry.BleMaxFps,
+                    BlePacketsPerSecond: entry.BlePacketsPerSecond);
             }
         }
     }
@@ -148,6 +154,10 @@ public static partial class ModelCatalog
         public DeviceShapeKind? Shape { get; set; }
 
         public int? BleSegments { get; set; }
+
+        public int? BleMaxFps { get; set; }
+
+        public int? BlePacketsPerSecond { get; set; }
     }
 
     /// <summary>Pulls a model number like "H6199" out of a Bluetooth name such as "ihoment_H6199_1A2B".</summary>
@@ -204,6 +214,18 @@ public static partial class ModelCatalog
         {
             device.RazerGradient = true;
             device.MaxFps = 60;
+        }
+        else if (device.Transport == TransportKind.Ble)
+        {
+            if (info.BleMaxFps is int bleMaxFps)
+            {
+                device.MaxFps = Math.Clamp(bleMaxFps, 1, 60);
+            }
+
+            if (info.BlePacketsPerSecond is int blePps)
+            {
+                device.BlePacketsPerSecond = Math.Clamp(blePps, 1, 200);
+            }
         }
     }
 

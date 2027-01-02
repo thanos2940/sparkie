@@ -79,6 +79,7 @@
       <Slider Grid.Column="1" Classes="inlineBrightness roomBrightness" Minimum="0" Maximum="100"
               Value="{Binding BrightnessPercent}" VerticalAlignment="Center"
               IsEnabled="{Binding AnyEnabled}"
+              c:SliderReset.DefaultValue="100"
               ToolTip.Tip="{Binding BrightnessToolTip}"
               AutomationProperties.Name="{Binding Name, StringFormat='Light cap for {0}'}" />
       <TextBlock Grid.Column="2" Classes="value" MinWidth="34" HorizontalAlignment="Right" TextAlignment="Right" VerticalAlignment="Center"
@@ -88,7 +89,8 @@
             Command="{Binding PowerOffRoomCommand}"
             IsEnabled="{Binding CanPowerOffRoom}"
             VerticalAlignment="Center"
-            ToolTip.Tip="{Binding PowerOffToolTip}"
+            ToolTip.Tip="{Binding PowerOffHint}"
+            ToolTip.ShowOnDisabled="True"
             AutomationProperties.Name="{Binding PowerOffAutomationName}">
       <PathIcon Classes="roomPowerOffGlyph" Data="{StaticResource IconPower}" />
     </Button>

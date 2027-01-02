@@ -51,6 +51,9 @@ public enum BleEncryptionMode
 
 public sealed class DeviceConfig
 {
+    /// <summary>Longest <see cref="SyncDelayMs"/>.</summary>
+    public const int MaxSyncDelayMs = 500;
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
     public string Name { get; set; } = "Govee light";
@@ -103,6 +106,12 @@ public sealed class DeviceConfig
 
     /// <summary>Maximum frames per second sent to this light.</summary>
     public int MaxFps { get; set; } = 30;
+
+    /// <summary>
+    /// How long colours are held back before they go to this light, in ms (0..<see cref="MaxSyncDelayMs"/>; 0 = sent
+    /// at once). Lets a fast light change together with slower ones.
+    /// </summary>
+    public int SyncDelayMs { get; set; }
 
     public bool TurnOnWhenSyncStarts { get; set; } = true;
 

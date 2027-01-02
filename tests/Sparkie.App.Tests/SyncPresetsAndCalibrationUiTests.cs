@@ -1573,7 +1573,9 @@ public sealed class SyncPresetsAndCalibrationUiTests
             Timeout));
         UiHarness.Pump();
 
-        // Simulate hardware error with a valid address: banner shows StatusText and Retry, but hides Open Connection.
+        // Simulate hardware error with a valid address: stop the live calibration output first so its status timer
+        // cannot overwrite the simulated Unavailable state during UiHarness.Pump(), then verify Retry recovers.
+        await ui.Main.StopCalibrationAsync();
         device.ApplyRuntime(Sparkie.Core.Devices.OutputState.Unavailable, "Calibration output failed: light did not respond");
         UiHarness.Pump();
 

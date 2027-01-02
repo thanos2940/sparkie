@@ -41,6 +41,105 @@ public sealed class AmbientPageTests
     ];
 
     [AvaloniaFact]
+    public async Task Ambient_light_card_problem_text_wraps_to_two_lines_and_binds_tooltip()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var healthy = ui.Main.Devices[0];
+        var tv = ui.Main.Devices[1];
+        var desk = ui.Main.Devices[2];
+
+        const string longPowerOffError = "Couldn't power off: timed out after 5s waiting for device acknowledgement on LAN";
+        const string longUnavailableError = "Calibration output failed: Bluetooth adapter disconnected while writing segment frame";
+        tv.SetPowerOffError(longPowerOffError);
+        desk.ApplyRuntime(OutputState.Unavailable, longUnavailableError);
+        UiHarness.Pump();
+
+        var cardControls = ui.Window.GetVisualDescendants().OfType<LightCardControl>().ToList();
+        Assert.Equal(3, cardControls.Count);
+
+        var tvProblem = cardControls[1].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && t.Text == longPowerOffError);
+        Assert.True(tvProblem.IsEffectivelyVisible);
+        Assert.Equal(TextWrapping.Wrap, tvProblem.TextWrapping);
+        Assert.Equal(2, tvProblem.MaxLines);
+        Assert.Equal(TextTrimming.CharacterEllipsis, tvProblem.TextTrimming);
+        Assert.Equal(tv.ProblemText, ToolTip.GetTip(tvProblem));
+
+        var deskProblem = cardControls[2].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && t.Text == longUnavailableError);
+        Assert.True(deskProblem.IsEffectivelyVisible);
+        Assert.Equal(TextWrapping.Wrap, deskProblem.TextWrapping);
+        Assert.Equal(2, deskProblem.MaxLines);
+        Assert.Equal(TextTrimming.CharacterEllipsis, deskProblem.TextTrimming);
+        Assert.Equal(desk.ProblemText, ToolTip.GetTip(deskProblem));
+
+        // Healthy card keeps ProblemText collapsed and adds no visible error line.
+        Assert.False(healthy.HasProblem);
+        var healthyProblem = cardControls[0].GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => t.Classes.Contains("caption") && (t.Classes.Contains("warning") || t.Classes.Contains("error")));
+        Assert.False(healthyProblem.IsVisible);
+        Assert.Equal(TextWrapping.Wrap, healthyProblem.TextWrapping);
+        Assert.Equal(2, healthyProblem.MaxLines);
+
+        ui.Screenshot("ambient-long-problem-text");
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_all_from_stopped_state_undo_restores_shared_settings_overrides_and_stopped_state()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        var desk = ui.Main.Devices[2];
+
+        ui.Host.Config.Lighting.Mode = LightingMode.ScreenSync;
+        ui.Host.Config.Lighting.SolidColor = new Rgb(18, 44, 88);
+        ui.Host.Config.Lighting.SolidKelvin = 4000;
+        ui.Host.Config.Lighting.Brightness = 0.80;
+        desk.SetLightingOverride(new LightingSettings
+        {
+            Mode = LightingMode.Scene,
+            SceneId = "sunset",
+            Brightness = 0.55,
+        });
+        ui.Main.RefreshLightingStatus();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.True(desk.HasLightingOverride);
+
+        await vm.RequestAmbientAllCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing, Timeout));
+        UiHarness.Pump();
+
+        Assert.False(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.True(vm.IsOverrideUndoVisible);
+        Assert.True(ui.Main.IsOverrideUndoVisible);
+
+        await vm.UndoClearedOverridesCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsSyncing);
+        Assert.False(vm.IsOverrideUndoVisible);
+        Assert.False(ui.Main.IsOverrideUndoVisible);
+        Assert.Equal(LightingMode.ScreenSync, ui.Host.Config.Lighting.Mode);
+        Assert.Equal(new Rgb(18, 44, 88), ui.Host.Config.Lighting.SolidColor);
+        Assert.Equal(4000, ui.Host.Config.Lighting.SolidKelvin);
+        Assert.Equal(0.80, ui.Host.Config.Lighting.Brightness, 3);
+        Assert.True(desk.HasLightingOverride);
+        Assert.Equal(LightingMode.Scene, desk.Model.LightingOverride!.Mode);
+        Assert.Equal("sunset", desk.Model.LightingOverride.SceneId);
+        Assert.Equal(0.55, desk.Model.LightingOverride.Brightness, 3);
+
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task Ambient_page_renders_solid_and_scene_controls_and_drives_lights()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
@@ -497,7 +596,7 @@ public sealed class AmbientPageTests
             .Where(r => r.Classes.Contains("segment"))
             .Select(r => r.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("caption")))
             .ToList();
-        Assert.Equal(4, modeCaptions.Count);
+        Assert.Equal(5, modeCaptions.Count);
 
         var sceneButtons = ui.Window.GetVisualDescendants()
             .OfType<Button>()
@@ -979,6 +1078,45 @@ public sealed class AmbientPageTests
         Assert.Equal(false, spatialToggle.IsChecked);
         Assert.False(directionSlider.IsEnabled);
         Assert.True(ui.Main.IsSyncing);
+
+        await ui.Main.StopSyncAsync();
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Ambient_spatial_scenes_toggle_updates_engine_immediately_while_syncing()
+    {
+        await using var ui = UiHarness.Create(UiTests.DemoConfig());
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.Scenes[0].SelectCommand.Execute(null); // Aurora
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsSyncing && vm.IsAmbientActive, Timeout));
+        UiHarness.Pump();
+
+        var spatialToggle = ui.Window.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(t => t.Name == "SpatialScenesToggle");
+        Assert.True(vm.SpatialScenes);
+        Assert.Equal(true, spatialToggle.IsChecked);
+
+        // Toggling SpatialScenes while syncing must push Engine.UpdateConfig immediately without waiting for the 80ms ApplyDelay timer.
+        var updatesBeforeOff = ui.Host.Engine.ConfigUpdateCount;
+        vm.SpatialScenes = false;
+        Assert.Equal(updatesBeforeOff + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.False(ui.Host.Config.Lighting.SpatialScenes);
+
+        UiHarness.Pump();
+        Assert.Equal(false, spatialToggle.IsChecked);
+        Assert.Equal("Per device", vm.SpatialModeText);
+
+        var updatesBeforeOn = ui.Host.Engine.ConfigUpdateCount;
+        vm.SpatialScenes = true;
+        Assert.Equal(updatesBeforeOn + 1, ui.Host.Engine.ConfigUpdateCount);
+        Assert.True(ui.Host.Config.Lighting.SpatialScenes);
+
+        UiHarness.Pump();
+        Assert.Equal(true, spatialToggle.IsChecked);
+        Assert.Equal("Room sync", vm.SpatialModeText);
 
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
@@ -1480,18 +1618,19 @@ public sealed class AmbientPageTests
         Assert.Equal("Ambient on", ui.Main.AmbientPage.AmbientPowerText);
 
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
-        Assert.True(ui.Main.IsSyncOverrideConfirmationOpen);
-        Assert.True(ui.Main.IsAmbientOnlyActive);
-        Assert.True(ui.Main.Devices[2].HasLightingOverride);
-
-        await ui.Main.ConfirmSyncOverrideClearCommand.ExecuteAsync(null);
-        Assert.False(ui.Main.IsSyncOverrideConfirmationOpen);
         Assert.True(ui.Main.IsScreenSyncActive);
         Assert.Equal("Sync on", ui.Main.PowerButtonText);
+        Assert.False(ui.Main.Devices[2].HasLightingOverride);
+        Assert.True(ui.Main.IsOverrideUndoVisible);
+
+        // Undo restores the scene + solid override state cleanly.
+        await ui.Main.UndoClearedOverridesCommand.ExecuteAsync(null);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.True(ui.Main.Devices[2].HasLightingOverride);
     }
 
     [AvaloniaFact]
-    public async Task Mixed_mode_sync_page_aligns_power_action_and_confirms_sync_all_before_clearing_overrides()
+    public async Task Mixed_mode_sync_page_aligns_power_action_and_sync_all_switches_with_undo()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Sync);
@@ -1499,14 +1638,15 @@ public sealed class AmbientPageTests
         // Idle state: Sync off, no glow, tooltip matches start action, Sync all hidden.
         var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("power"));
         var syncAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "SyncAllButton");
-        var confirmBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "SyncAllConfirmationBar");
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
 
         Assert.Equal("Sync off", ui.Main.PowerButtonText);
         Assert.DoesNotContain("on", power.Classes);
         Assert.Contains("on", ui.Main.PowerButtonToolTip, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Ctrl+Shift+S", ui.Main.PowerButtonToolTip, StringComparison.Ordinal);
         Assert.False(syncAllButton.IsVisible);
-        Assert.False(confirmBar.IsVisible);
+        Assert.False(undoBar.IsVisible);
 
         // Start screen sync -> Sync on, active glow, Sync all still hidden.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
@@ -1532,28 +1672,29 @@ public sealed class AmbientPageTests
         Assert.Contains("all active lights off", mixedTip, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Ctrl+Shift+S", mixedTip, StringComparison.Ordinal);
         Assert.True(syncAllButton.IsVisible);
-        Assert.False(confirmBar.IsVisible);
 
-        // Clicking Sync all opens inline confirmation bar without clearing overrides yet.
+        // Clicking Sync all switches immediately and shows the non-blocking UndoBar.
         await ui.Main.SyncPage.RequestSyncAllCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
-        Assert.True(ui.Main.SyncPage.IsSyncAllConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
-        Assert.Contains("1 custom override", ui.Main.SyncPage.SyncAllConfirmationText, StringComparison.Ordinal);
-        Assert.Contains(desk.Title, ui.Main.SyncPage.SyncAllConfirmationText, StringComparison.Ordinal);
-        Assert.True(desk.HasLightingOverride);
-        Assert.True(ui.Main.IsMixedMode);
-        ui.Screenshot("sync-mixed-confirm");
+        Assert.False(ui.Main.HasAnyLightingOverrides);
+        Assert.False(ui.Main.IsMixedMode);
+        Assert.True(ui.Main.IsScreenSyncActive);
+        Assert.False(ui.Main.IsAmbientActive);
+        Assert.Equal("Sync on", ui.Main.PowerButtonText);
+        Assert.False(syncAllButton.IsVisible);
+        Assert.True(undoBar.IsVisible);
+        Assert.Contains("1 custom override", ui.Main.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, ui.Main.OverrideUndoText, StringComparison.Ordinal);
 
-        // Cancel dismisses the inline confirmation bar and preserves overrides.
-        ui.Main.SyncPage.CancelSyncAllCommand.Execute(null);
+        // Undo restores the per-light override and mixed mode.
+        await ui.Main.UndoClearedOverridesCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
-        Assert.False(ui.Main.SyncPage.IsSyncAllConfirmationOpen);
-        Assert.False(confirmBar.IsVisible);
+        Assert.False(undoBar.IsVisible);
         Assert.True(desk.HasLightingOverride);
         Assert.True(ui.Main.IsMixedMode);
+        Assert.Equal("Mixed on", ui.Main.PowerButtonText);
 
         // Clicking Mixed on (ToggleSyncCommand) stops all lighting and hides Sync all.
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
@@ -1565,35 +1706,12 @@ public sealed class AmbientPageTests
         Assert.False(syncAllButton.IsVisible);
         Assert.True(desk.HasLightingOverride);
 
-        // Resume lighting (back into mixed mode) and confirm Sync all & clear.
-        await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
-        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsMixedActive, Timeout));
-        UiHarness.Pump();
-
-        Assert.Equal("Mixed on", ui.Main.PowerButtonText);
-        Assert.True(syncAllButton.IsVisible);
-
-        await ui.Main.SyncPage.RequestSyncAllCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-        Assert.True(confirmBar.IsVisible);
-
-        await ui.Main.SyncPage.ConfirmSyncAllCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-
-        Assert.False(confirmBar.IsVisible);
-        Assert.False(ui.Main.HasAnyLightingOverrides);
-        Assert.False(ui.Main.IsMixedMode);
-        Assert.True(ui.Main.IsScreenSyncActive);
-        Assert.False(ui.Main.IsAmbientActive);
-        Assert.Equal("Sync on", ui.Main.PowerButtonText);
-        Assert.False(syncAllButton.IsVisible);
-
         await ui.Main.StopSyncAsync();
         Assert.Empty(ui.BindingErrors);
     }
 
     [AvaloniaFact]
-    public async Task Mixed_mode_ambient_page_aligns_power_tooltip_confirmation_and_reset_all_overrides()
+    public async Task Mixed_mode_ambient_page_aligns_power_tooltip_undo_and_reset_all_overrides()
     {
         await using var ui = UiHarness.Create(UiTests.DemoConfig());
         ui.ShowPage(AppPage.Ambient);
@@ -1601,15 +1719,16 @@ public sealed class AmbientPageTests
         var vm = ui.Main.AmbientPage;
         var power = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientPowerButton");
         var ambientAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientAllButton");
-        var confirmBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "AmbientAllConfirmationBar");
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
         var resetAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ResetAllOverridesButton");
+        Assert.NotNull(undoBar);
 
         // Idle + All lights: Ambient off, dynamic tooltip, Ambient all & Reset all hidden.
         Assert.Equal("Ambient off", vm.AmbientPowerText);
         Assert.DoesNotContain("on", power.Classes);
         Assert.Equal("Turn ambient lighting on for all lights.", ToolTip.GetTip(power));
         Assert.False(ambientAllButton.IsVisible);
-        Assert.False(confirmBar.IsVisible);
+        Assert.False(undoBar.IsVisible);
         Assert.False(resetAllButton.IsVisible);
 
         // Start screen sync -> Switch to ambient, dynamic tooltip.
@@ -1648,32 +1767,30 @@ public sealed class AmbientPageTests
         Assert.True(desk.HasLightingOverride);
         Assert.True(ui.Main.IsMixedMode);
 
-        // Clicking Ambient all opens inline confirmation bar without clearing overrides.
+        // Clicking Ambient all switches immediately and shows the shared UndoBar.
         await vm.RequestAmbientAllCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
-        Assert.True(vm.IsAmbientAllConfirmationOpen);
-        Assert.True(confirmBar.IsVisible);
-        Assert.Contains("1 custom override", vm.AmbientAllConfirmationText, StringComparison.Ordinal);
-        Assert.Contains(desk.Title, vm.AmbientAllConfirmationText, StringComparison.Ordinal);
-        Assert.True(desk.HasLightingOverride);
-        ui.Screenshot("ambient-mixed-confirm");
+        Assert.False(desk.HasLightingOverride);
+        Assert.True(ui.Main.IsAmbientOnlyActive);
+        Assert.True(undoBar.IsVisible);
+        Assert.Contains("1 custom override", ui.Main.OverrideUndoText, StringComparison.Ordinal);
+        Assert.Contains(desk.Title, ui.Main.OverrideUndoText, StringComparison.Ordinal);
 
         // Verify narrow width (1000 px) layout has no clipping or overlap.
         ui.Window.Width = 1000;
         UiHarness.Pump();
         Assert.True(WindowRect(ui.Window, power).Right <= 1000);
-        Assert.True(WindowRect(ui.Window, confirmBar).Right <= 1000);
-        Assert.False(WindowRect(ui.Window, ambientAllButton).Intersects(WindowRect(ui.Window, power)));
-        ui.Screenshot("ambient-mixed-confirm-narrow");
+        Assert.True(WindowRect(ui.Window, undoBar).Right <= 1000);
         ui.Window.Width = 1280;
         UiHarness.Pump();
 
-        // Cancel preserves overrides.
-        vm.CancelAmbientAllCommand.Execute(null);
+        // Undo restores the per-light override and mixed mode.
+        await ui.Main.UndoClearedOverridesCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.False(confirmBar.IsVisible);
+        Assert.False(undoBar.IsVisible);
         Assert.True(desk.HasLightingOverride);
+        Assert.True(ui.Main.IsMixedActive);
 
         // Selecting an individual light updates tooltip and hides Ambient all and Reset all.
         vm.SelectedTarget = vm.Targets.Single(t => ReferenceEquals(t.Device, desk));
@@ -1709,19 +1826,15 @@ public sealed class AmbientPageTests
         Assert.DoesNotContain("on", power.Classes);
         Assert.False(ambientAllButton.IsVisible);
 
-        // Restart into mixed mode and confirm Ambient all & clear.
+        // Restart into mixed mode and click Ambient all (switches immediately + offers UndoBar).
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
         Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.IsMixedActive, Timeout));
         UiHarness.Pump();
 
         await vm.RequestAmbientAllCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.True(confirmBar.IsVisible);
 
-        await vm.ConfirmAmbientAllCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-
-        Assert.False(confirmBar.IsVisible);
+        Assert.True(undoBar.IsVisible);
         Assert.False(ui.Main.HasAnyLightingOverrides);
         Assert.False(ui.Main.IsMixedMode);
         Assert.True(ui.Main.IsAmbientOnlyActive);
@@ -2714,15 +2827,16 @@ public sealed class AmbientPageTests
         var vm = ui.Main.AmbientPage;
         var tv = ui.Main.Devices[1];
         var desk = ui.Main.Devices[2];
-        var undoBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "ClearedOverridesUndoBar");
-        var undoButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "UndoClearedOverridesButton");
-        var dismissButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DismissClearedOverridesButton");
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
+        var undoButton = undoBar.FindControl<Button>("UndoBarActionButton");
+        var dismissButton = undoBar.FindControl<Button>("UndoBarDismissButton");
+        Assert.NotNull(undoButton);
+        Assert.NotNull(dismissButton);
         var resetAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ResetAllOverridesButton");
         var ambientAllButton = ui.Window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "AmbientAllButton");
 
         Assert.False(undoBar.IsVisible);
-        Assert.Contains("banner", undoBar.Classes);
-        Assert.Contains("info", undoBar.Classes);
 
         // Start ScreenSync and give Desk lamp a custom warm-white override (mixed mode).
         await ui.Main.ToggleSyncCommand.ExecuteAsync(null);
@@ -2778,7 +2892,7 @@ public sealed class AmbientPageTests
         Assert.True(resetAllButton.IsVisible);
         Assert.True(ui.Main.IsMixedActive);
 
-        // 2. Confirming Ambient all with 2 overrides clears them, shows the Undo banner, and Undo restores overrides + shared ScreenSync mode.
+        // 2. Requesting Ambient all with 2 overrides immediately switches all lights, shows the non-blocking Undo banner, and Undo restores overrides + shared ScreenSync mode.
         tv.SetLightingOverride(new LightingSettings
         {
             Mode = LightingMode.Scene,
@@ -2790,12 +2904,7 @@ public sealed class AmbientPageTests
 
         await vm.RequestAmbientAllCommand.ExecuteAsync(null);
         UiHarness.Pump();
-        Assert.True(vm.IsAmbientAllConfirmationOpen);
 
-        await vm.ConfirmAmbientAllCommand.ExecuteAsync(null);
-        UiHarness.Pump();
-
-        Assert.False(vm.IsAmbientAllConfirmationOpen);
         Assert.False(ui.Main.HasAnyLightingOverrides);
         Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
         Assert.True(ui.Main.IsAmbientOnlyActive);
@@ -3533,7 +3642,8 @@ public sealed class AmbientPageTests
         var bars = ui.Main.Devices[0];
         var tv = ui.Main.Devices[1];
         var desk = ui.Main.Devices[2];
-        var undoBar = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "ClearedOverridesUndoBar");
+        var undoBar = ui.Window.FindControl<UndoBar>("MainUndoBar");
+        Assert.NotNull(undoBar);
         var keptBadge = ui.Window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "KeptOverridesBadge");
 
         // Start ambient gradient on all lights.
