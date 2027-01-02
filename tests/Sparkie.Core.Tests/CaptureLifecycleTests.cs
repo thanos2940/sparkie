@@ -733,10 +733,160 @@ public class CaptureLifecycleTests
         await engine.StopAsync();
     }
 
+    [Theory]
+    [InlineData(ColorExtractionMode.Balanced)]
+    [InlineData(ColorExtractionMode.Vivid)]
+    public async Task SyncEngine_WholeScreenAccentChallenge_StaysOutOfIdleWaitAndDeliversFlippedColorWithoutNewFrame(
+        ColorExtractionMode extractionMode)
+    {
+        var red = new Rgb(230, 20, 20);
+        var blue = new Rgb(20, 60, 240);
+        var neutral = new Rgb(30, 30, 30);
+
+        // Frame 1: Red (25% width) beats Blue (15% width) on a dark neutral background so allModeAccentLock locks onto Red.
+        // Frame 2: Blue (25% width) beats Red (15% width) by ~1.67x — inside (TakeoverHysteresisRatio=1.3, TakeoverFastRatio=2.5)
+        // with only 20% of pixels changed so scene cut detection does not fire and the 0.20s dwell timer must run.
+        var redDominantFrame = SplitHueBgra(160, 90, red, redColumns: 40, blue, blueColumns: 24, neutral);
+        var blueChallengingFrame = SplitHueBgra(160, 90, red, redColumns: 24, blue, blueColumns: 40, neutral);
+
+        var challengeActive = 0;
+        var flippedToBlue = 0;
+        var idleCallsDuringChallenge = 0;
+        var activeCallsDuringChallenge = 0;
+        var submittedColor = Rgb.Black;
+
+        var capture = new SignalledStillScreenCapture(
+            redDominantFrame,
+            onCaptureCall: (timeoutMs, settled) =>
+            {
+                if (Volatile.Read(ref challengeActive) == 0 || Volatile.Read(ref flippedToBlue) != 0)
+                {
+                    return;
+                }
+
+                if (settled || timeoutMs >= SyncEngine.IdleCaptureWaitMs)
+                {
+                    Interlocked.Increment(ref idleCallsDuringChallenge);
+                }
+                else
+                {
+                    Interlocked.Increment(ref activeCallsDuringChallenge);
+                }
+            });
+
+        var provider = new FakeScreenCaptureProvider(_ => capture);
+        await using var engine = new SyncEngine(
+            provider,
+            device => new CallbackLightOutput(device, colors =>
+            {
+                if (colors.Length == 0)
+                {
+                    return;
+                }
+
+                var first = colors[0];
+                submittedColor = first;
+                if (Volatile.Read(ref challengeActive) != 0 && first.B > first.R + 40)
+                {
+                    Volatile.Write(ref flippedToBlue, 1);
+                }
+            }),
+            NullLog.Instance);
+
+        var config = CreateTestConfig();
+        config.Capture.TargetFps = 60;
+        config.Color.SyncMode = SyncMode.All;
+        config.Color.ExtractionMode = extractionMode;
+        config.Color.SmoothingMs = 0;
+        engine.Start(config);
+
+        // Wait until Frame 1 locks onto Red and settles into idle capture wait.
+        Assert.True(
+            SpinWait.SpinUntil(() => submittedColor.R > submittedColor.B + 40 && capture.InIdleWait, 5000),
+            $"Expected SyncEngine to lock onto Red and enter idle wait (last={submittedColor}, inIdle={capture.InIdleWait}).");
+
+        // Publish Frame 2 once; no Frame 3 will ever be published.
+        Volatile.Write(ref challengeActive, 1);
+        capture.PublishNextFrame(blueChallengingFrame);
+
+        // Wait for the 0.20s accent challenge dwell to finish and deliver the flipped Blue hue on duplicate frames.
+        Assert.True(
+            SpinWait.SpinUntil(() => Volatile.Read(ref flippedToBlue) != 0, 5000),
+            $"Expected SyncEngine to deliver the flipped Blue hue without a new GPU frame (last={submittedColor}).");
+
+        // While the challenge was dwelling, SyncEngine must have stayed out of idle capture wait.
+        Assert.Equal(0, Volatile.Read(ref idleCallsDuringChallenge));
+        Assert.True(
+            Volatile.Read(ref activeCallsDuringChallenge) >= 2,
+            $"Expected multiple active (non-idle) duplicate-frame ticks during the 0.20s dwell, got {Volatile.Read(ref activeCallsDuringChallenge)}.");
+
+        // Once the flipped colour has been delivered and settled, SyncEngine must re-enter idle capture wait.
+        Assert.True(
+            SpinWait.SpinUntil(() => capture.InIdleWait, 5000),
+            "Expected SyncEngine to enter idle capture wait after the flipped Whole Screen colour settled.");
+        Assert.True(capture.LastTimeoutMs >= SyncEngine.IdleCaptureWaitMs);
+        Assert.True(capture.LastSettled);
+
+        await engine.StopAsync();
+    }
+
+    private static byte[] SplitHueBgra(int width, int height, Rgb leftColor, int redColumns, Rgb rightColor, int blueColumns, Rgb background)
+    {
+        var pixels = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                Rgb c;
+                if (x < redColumns)
+                {
+                    c = leftColor;
+                }
+                else if (x >= width - blueColumns)
+                {
+                    c = rightColor;
+                }
+                else
+                {
+                    c = background;
+                }
+
+                var i = ((y * width) + x) * 4;
+                pixels[i] = c.B;
+                pixels[i + 1] = c.G;
+                pixels[i + 2] = c.R;
+                pixels[i + 3] = 255;
+            }
+        }
+
+        return pixels;
+    }
+
+    private sealed class CallbackLightOutput(DeviceConfig device, Action<ReadOnlySpan<Rgb>> onSubmit) : ILightOutput
+    {
+        public DeviceConfig Device { get; private set; } = device;
+        public OutputState State => OutputState.Running;
+        public string Status => "Running";
+        public double FramesPerSecond => 0;
+        public double PacketsPerSecond => 0;
+        public event EventHandler<string>? AddressChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start() { }
+        public void Submit(ReadOnlySpan<Rgb> colors, int kelvin = 0, int brightnessPercent = 0) => onSubmit(colors);
+        public void UpdateSettings(DeviceConfig updated) => Device = updated;
+        public Task StopAsync() => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class SignalledStillScreenCapture : IScreenCapture
     {
         private readonly ManualResetEventSlim _frameReady = new(true);
         private readonly Lock _lock = new();
+        private readonly Action<int, bool>? _onCaptureCall;
         private byte[] _pixels;
         private long _sequence = 1;
         private long _deliveredSequence;
@@ -746,8 +896,14 @@ public class CaptureLifecycleTests
         private int _activeCallsAfterLastFrame;
 
         public SignalledStillScreenCapture(Rgb initialColor)
+            : this(SolidBgra(160, 90, initialColor))
         {
-            _pixels = SolidBgra(160, 90, initialColor);
+        }
+
+        public SignalledStillScreenCapture(byte[] initialPixels, Action<int, bool>? onCaptureCall = null)
+        {
+            _pixels = initialPixels;
+            _onCaptureCall = onCaptureCall;
         }
 
         public string Description => "Desktop Duplication · Display 1 · 1920×1080 → 160×90";
@@ -760,11 +916,13 @@ public class CaptureLifecycleTests
 
         public int ActiveCallsAfterLastFrame => Volatile.Read(ref _activeCallsAfterLastFrame);
 
-        public void PublishNextFrame(Rgb color)
+        public void PublishNextFrame(Rgb color) => PublishNextFrame(SolidBgra(160, 90, color));
+
+        public void PublishNextFrame(byte[] pixels)
         {
             lock (_lock)
             {
-                _pixels = SolidBgra(160, 90, color);
+                _pixels = pixels;
                 _sequence++;
                 Volatile.Write(ref _activeCallsAfterLastFrame, 0);
                 _frameReady.Set();
@@ -777,6 +935,7 @@ public class CaptureLifecycleTests
         {
             Volatile.Write(ref _lastTimeoutMs, timeoutMs);
             Volatile.Write(ref _lastSettled, settled ? 1 : 0);
+            _onCaptureCall?.Invoke(timeoutMs, settled);
             if (!settled)
             {
                 Interlocked.Increment(ref _activeCallsAfterLastFrame);
