@@ -127,7 +127,17 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
         OnPropertyChanged(nameof(CanSyncAllLights));
     }
 
-    private void OnSaveStateChanged() => OnPropertyChanged(nameof(FooterSaveStatus));
+    private void OnSaveStateChanged()
+    {
+        if (HasFooterSaveError)
+        {
+            // An earlier "Layout saved." is no longer true, and must not come back once saving works again.
+            SaveStatus = string.Empty;
+        }
+
+        OnPropertyChanged(nameof(HasFooterSaveError));
+        OnPropertyChanged(nameof(FooterSaveStatus));
+    }
 
     public MainViewModel Main => _main;
 
@@ -971,11 +981,16 @@ public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping
     public bool HasSaveStatus => SaveStatus.Length > 0;
 
     /// <summary>Live auto-save status shown in the pinned Step 3 footer.</summary>
-    public string FooterSaveStatus => HasSaveStatus
-        ? SaveStatus
-        : _main.IsSavePending
-            ? "Saving changes…"
-            : "Saved automatically";
+    public string FooterSaveStatus => _main.IsSavePending
+        ? "Saving changes…"
+        : HasFooterSaveError
+            ? "Couldn't save changes"
+            : HasSaveStatus
+                ? SaveStatus
+                : "Saved automatically";
+
+    /// <summary>True when the footer reports a failed save (an edit waiting to be saved takes its place until that save ends).</summary>
+    public bool HasFooterSaveError => _main.HasSaveError && !_main.IsSavePending;
 
     /// <summary>Shows the runs editor, combined segments, custom area sliders and other advanced tools.</summary>
     [ObservableProperty]

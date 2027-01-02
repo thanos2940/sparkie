@@ -32,7 +32,7 @@ internal sealed class DemandGatedTelemetryPoller : IDisposable
 
     private readonly Lock _leaseGate = new();
     private readonly Lock _nativeGate = new();
-    private readonly Timer _timer;
+    private readonly ITimer _timer;
 
     private HardwareTelemetrySnapshot _current = HardwareTelemetrySnapshot.Unavailable;
     private int _activeLeases;
@@ -46,7 +46,8 @@ internal sealed class DemandGatedTelemetryPoller : IDisposable
         Func<bool, TelemetryPollResult> pollLocked,
         Action cleanupLocked,
         TimeSpan pollInterval,
-        TimeSpan primingFollowUpDelay)
+        TimeSpan primingFollowUpDelay,
+        TimeProvider? timeProvider = null)
     {
         _log = log;
         _initializeLocked = initializeLocked;
@@ -54,7 +55,9 @@ internal sealed class DemandGatedTelemetryPoller : IDisposable
         _cleanupLocked = cleanupLocked;
         _pollInterval = pollInterval;
         _primingFollowUpDelay = primingFollowUpDelay;
-        _timer = new Timer(OnTimerTick, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+        // One-shot, set again after each poll: a slow poll then delays the next one instead of overlapping it.
+        _timer = (timeProvider ?? TimeProvider.System).CreateTimer(OnTimerTick, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public HardwareTelemetrySnapshot Current => Volatile.Read(ref _current);
@@ -77,7 +80,7 @@ internal sealed class DemandGatedTelemetryPoller : IDisposable
             _activeLeases++;
             if (_activeLeases == 1)
             {
-                _timer.Change(TimeSpan.Zero, _pollInterval);
+                _timer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
             }
         }
 
@@ -111,49 +114,10 @@ internal sealed class DemandGatedTelemetryPoller : IDisposable
             return;
         }
 
+        var nextPoll = _pollInterval;
         try
         {
-            TelemetryPollResult result;
-            lock (_nativeGate)
-            {
-                if (_disposed)
-                {
-                    return;
-                }
-
-                var justInitialized = false;
-                if (!_initialized)
-                {
-                    _initializeLocked();
-                    _initialized = true;
-                    justInitialized = true;
-                }
-
-                result = _pollLocked(justInitialized);
-            }
-
-            if (_disposed)
-            {
-                return;
-            }
-
-            Volatile.Write(ref _current, result.Snapshot);
-
-            if (result.NeedsPrimingFollowUp)
-            {
-                lock (_leaseGate)
-                {
-                    if (!_disposed && _activeLeases > 0)
-                    {
-                        _timer.Change(_primingFollowUpDelay, _pollInterval);
-                    }
-                }
-            }
-
-            if (!_disposed)
-            {
-                Updated?.Invoke(result.Snapshot);
-            }
+            nextPoll = Poll(reprobe: false);
         }
         catch (Exception ex)
         {
@@ -162,6 +126,72 @@ internal sealed class DemandGatedTelemetryPoller : IDisposable
         finally
         {
             Volatile.Write(ref _polling, 0);
+            ScheduleNext(nextPoll);
+        }
+    }
+
+    /// <summary>
+    /// Closes and reopens the sensors and publishes a fresh snapshot, whether or not a lease is held. Blocks on the
+    /// native work, but leases can still be taken and released meanwhile.
+    /// </summary>
+    public void Reprobe()
+    {
+        try
+        {
+            ScheduleNext(Poll(reprobe: true));
+        }
+        catch (Exception ex)
+        {
+            _log.Warn(Source, $"Couldn't reopen hardware sensors: {ex.Message}");
+        }
+    }
+
+    /// <returns>How long to wait before the next poll.</returns>
+    private TimeSpan Poll(bool reprobe)
+    {
+        TelemetryPollResult result;
+        lock (_nativeGate)
+        {
+            if (_disposed)
+            {
+                return _pollInterval;
+            }
+
+            if (reprobe && _initialized)
+            {
+                _initialized = false;
+                _cleanupLocked();
+            }
+
+            var justInitialized = !_initialized;
+            if (justInitialized)
+            {
+                _initializeLocked();
+                _initialized = true;
+            }
+
+            result = _pollLocked(justInitialized);
+
+            // Written under the gate so a poll that was already running can't replace a newer snapshot.
+            Volatile.Write(ref _current, result.Snapshot);
+        }
+
+        if (!_disposed)
+        {
+            Updated?.Invoke(result.Snapshot);
+        }
+
+        return result.NeedsPrimingFollowUp ? _primingFollowUpDelay : _pollInterval;
+    }
+
+    private void ScheduleNext(TimeSpan delay)
+    {
+        lock (_leaseGate)
+        {
+            if (!_disposed && _activeLeases > 0)
+            {
+                _timer.Change(delay, Timeout.InfiniteTimeSpan);
+            }
         }
     }
 

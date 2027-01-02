@@ -22,6 +22,9 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
     private readonly ILog _log;
     private readonly DemandGatedTelemetryPoller _poller;
+    private readonly TimeProvider _timeProvider;
+    private readonly HardwareMetricHealthTracker _health;
+    private readonly GpuEngineLoad _gpuEngines = new();
 
     // PDH handles (CPU & GPU engine load)
     private nint _pdhQuery;
@@ -31,6 +34,7 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
     // DXGI VRAM handle
     private IDXGIAdapter3? _vramAdapter;
+    private long? _vramAdapterLuid;
 
     // Dynamic GPU temperature backends (NVIDIA NVML or AMD ADL)
     private NvmlBackend? _nvml;
@@ -42,16 +46,23 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
     private bool _gpuTempSupported;
     private string? _gpuTempSource;
 
-    public WindowsHardwareTelemetryProvider(ILog log)
+    // What the last finished probe found, read from any thread. Null until the first probe is done; while re-probing it
+    // keeps the previous answer so sensors don't flicker to unavailable.
+    private volatile SensorSupport? _support;
+
+    public WindowsHardwareTelemetryProvider(ILog log, TimeProvider? timeProvider = null)
     {
         _log = log;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _health = new HardwareMetricHealthTracker(_timeProvider);
         _poller = new DemandGatedTelemetryPoller(
             log,
             InitializeSensorsLocked,
             PollSensorsLocked,
             CleanupSensorsLocked,
             PollInterval,
-            PrimingFollowUpDelay);
+            PrimingFollowUpDelay,
+            _timeProvider);
     }
 
     public HardwareTelemetrySnapshot Current => _poller.Current;
@@ -64,27 +75,30 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
     public IDisposable AcquireLease() => _poller.AcquireLease();
 
+    public bool IsProbed => _support is not null;
+
+    public void Reprobe()
+    {
+        _log.Info(Source, "Looking for hardware sensors again.");
+        _poller.Reprobe();
+    }
+
     public bool IsMetricSupported(HardwareMetricKind metric)
     {
-        if (!_poller.IsInitialized)
-        {
-            return metric is HardwareMetricKind.GpuTemperature
-                or HardwareMetricKind.GpuLoad
-                or HardwareMetricKind.CpuLoad
-                or HardwareMetricKind.VramUsage
-                or HardwareMetricKind.RamUsage;
-        }
-
+        var support = _support;
         return metric switch
         {
-            HardwareMetricKind.GpuTemperature => _gpuTempSupported,
-            HardwareMetricKind.GpuLoad => _gpuLoadSupported,
-            HardwareMetricKind.CpuLoad => _cpuSupported,
-            HardwareMetricKind.VramUsage => _vramSupported,
+            HardwareMetricKind.GpuTemperature => support?.GpuTemperature ?? true,
+            HardwareMetricKind.GpuLoad => support?.GpuLoad ?? true,
+            HardwareMetricKind.CpuLoad => support?.CpuLoad ?? true,
+            HardwareMetricKind.VramUsage => support?.Vram ?? true,
             HardwareMetricKind.RamUsage => true,
             _ => false,
         };
     }
+
+    public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) =>
+        IsMetricSupported(metric) ? _health.GetHealth(metric, Current) : HardwareMetricHealth.Unavailable;
 
     public string? GetUnavailableReason(HardwareMetricKind metric)
     {
@@ -95,11 +109,11 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
 
         return metric switch
         {
-            HardwareMetricKind.GpuTemperature => "No supported NVIDIA (NVML) or AMD (ADL) GPU temperature driver detected.",
-            HardwareMetricKind.GpuLoad => "Windows GPU performance counters are unavailable on this system.",
-            HardwareMetricKind.VramUsage => "No compatible DXGI graphics adapter detected for VRAM monitoring.",
-            HardwareMetricKind.CpuLoad => "Windows CPU performance counters are unavailable on this system.",
-            _ => "Sensor unavailable on this hardware.",
+            HardwareMetricKind.GpuTemperature => "GPU temperature requires a supported NVIDIA or AMD graphics driver.",
+            HardwareMetricKind.GpuLoad => "GPU load sensors aren't available on this device.",
+            HardwareMetricKind.VramUsage => "Video memory monitoring isn't available on this graphics adapter.",
+            HardwareMetricKind.CpuLoad => "CPU load sensors aren't available on this device.",
+            _ => "This sensor isn't available on this device.",
         };
     }
 
@@ -108,6 +122,8 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         InitializePdh();
         InitializeDxgiVram();
         InitializeGpuTemperature();
+        _health.Reset();
+        _support = new SensorSupport(_gpuTempSupported, _gpuLoadSupported, _cpuSupported, _vramSupported);
     }
 
     private void InitializePdh()
@@ -177,6 +193,7 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
                         bestAdapter?.Dispose();
                         bestAdapter = candidate;
                         bestDedicatedVram = dedicated;
+                        _vramAdapterLuid = GpuEngineLoad.CombineLuid(desc.Luid.HighPart, desc.Luid.LowPart);
                     }
                     else
                     {
@@ -193,6 +210,7 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
             _log.Warn(Source, $"DXGI VRAM telemetry initialization failed: {ex.Message}");
             _vramAdapter?.Dispose();
             _vramAdapter = null;
+            _vramAdapterLuid = null;
             _vramSupported = false;
         }
     }
@@ -233,8 +251,9 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
             CpuLoadPercent: cpuLoad,
             VramUsagePercent: vramUsage,
             RamUsagePercent: ramUsage,
-            TimestampUtc: DateTimeOffset.UtcNow,
+            TimestampUtc: _timeProvider.GetUtcNow(),
             GpuTemperatureSource: _gpuTempSource);
+        _health.Observe(snapshot);
 
         var needsPrimingFollowUp = justInitialized &&
             ((_cpuSupported && cpuLoad is null) || (_gpuLoadSupported && gpuLoad is null));
@@ -257,7 +276,7 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         double? cpu = null;
         if (_cpuCounter != 0 &&
             PdhGetFormattedCounterValue(_cpuCounter, PdhFmtDouble, out _, out var cpuVal) == 0 &&
-            cpuVal.CStatus == 0 &&
+            PdhCounterStatus.IsUsable(cpuVal.CStatus) &&
             double.IsFinite(cpuVal.DoubleValue))
         {
             cpu = Math.Clamp(cpuVal.DoubleValue, 0.0, 100.0);
@@ -292,18 +311,19 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
                     }
 
                     var items = (PdhFmtCounterValueItem*)ptr;
-                    var total = 0.0;
-                    var anyValid = false;
+                    _gpuEngines.Reset();
                     for (var i = 0; i < itemCount; i++)
                     {
-                        if (items[i].FmtValue.CStatus == 0 && double.IsFinite(items[i].FmtValue.DoubleValue))
+                        if (items[i].Name != 0 && PdhCounterStatus.IsUsable(items[i].FmtValue.CStatus))
                         {
-                            total += Math.Max(0.0, items[i].FmtValue.DoubleValue);
-                            anyValid = true;
+                            _gpuEngines.Add(
+                                MemoryMarshal.CreateReadOnlySpanFromNullTerminated((char*)items[i].Name),
+                                items[i].FmtValue.DoubleValue);
                         }
                     }
 
-                    return anyValid ? Math.Clamp(total, 0.0, 100.0) : null;
+                    // The card whose temperature and memory are shown, so all GPU readings describe the same one.
+                    return _gpuEngines.GetBusiest(_vramAdapterLuid);
                 }
             }
 
@@ -393,13 +413,19 @@ public sealed unsafe class WindowsHardwareTelemetryProvider : IHardwareTelemetry
         CleanupPdh();
         _vramAdapter?.Dispose();
         _vramAdapter = null;
+        _vramAdapterLuid = null;
+        _vramSupported = false;
         _nvml?.Dispose();
         _nvml = null;
         _adl?.Dispose();
         _adl = null;
+        _gpuTempSupported = false;
+        _gpuTempSource = null;
     }
 
     public void Dispose() => _poller.Dispose();
+
+    private sealed record SensorSupport(bool GpuTemperature, bool GpuLoad, bool CpuLoad, bool Vram);
 
     // --- Win32 PDH & GlobalMemoryStatusEx P/Invoke ---
 

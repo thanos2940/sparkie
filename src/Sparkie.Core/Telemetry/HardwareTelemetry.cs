@@ -2,6 +2,22 @@ using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Telemetry;
 
+/// <summary>How well a hardware sensor is doing.</summary>
+public enum HardwareMetricHealth
+{
+    /// <summary>The latest reading has a value.</summary>
+    Live,
+
+    /// <summary>Supported, but no value has arrived yet (or only just stopped arriving).</summary>
+    WarmingUp,
+
+    /// <summary>Supported, but without a value for longer than <see cref="HardwareTelemetrySnapshot.StallThreshold"/>.</summary>
+    Stalled,
+
+    /// <summary>This PC can't supply the sensor.</summary>
+    Unavailable,
+}
+
 /// <summary>Immutable point-in-time snapshot of live system hardware metrics.</summary>
 public sealed record HardwareTelemetrySnapshot(
     double? GpuTemperatureC,
@@ -12,6 +28,9 @@ public sealed record HardwareTelemetrySnapshot(
     DateTimeOffset TimestampUtc,
     string? GpuTemperatureSource = null)
 {
+    /// <summary>How long a sensor may go without a value before it counts as stalled and lights stop holding its last colour.</summary>
+    public static readonly TimeSpan StallThreshold = TimeSpan.FromSeconds(5);
+
     public static HardwareTelemetrySnapshot Unavailable { get; } = new(
         GpuTemperatureC: null,
         GpuLoadPercent: null,
@@ -60,6 +79,26 @@ public interface IHardwareTelemetryProvider : IDisposable
     /// Disposing the returned handle is idempotent.
     /// </summary>
     IDisposable AcquireLease() => NoOpTelemetryLease.Instance;
+
+    /// <summary>
+    /// False until the sensors have been looked for, which happens with the first lease. Until then
+    /// <see cref="IsMetricSupported"/> is a guess that assumes every metric works.
+    /// </summary>
+    bool IsProbed => true;
+
+    /// <summary>Current health of <paramref name="metric"/>. Must be non-blocking and thread-safe.</summary>
+    HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) =>
+        !IsMetricSupported(metric) ? HardwareMetricHealth.Unavailable
+        : Current.HasValidValue(metric) ? HardwareMetricHealth.Live
+        : HardwareMetricHealth.WarmingUp;
+
+    /// <summary>
+    /// Closes the sensors, looks for them again and publishes a fresh snapshot, e.g. after a graphics driver restart.
+    /// Can take a second or more, so don't call it on the UI thread.
+    /// </summary>
+    void Reprobe()
+    {
+    }
 }
 
 internal sealed class NoOpTelemetryLease : IDisposable
